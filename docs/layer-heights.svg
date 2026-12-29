@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="360" viewBox="0 0 960 360" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="460" viewBox="0 0 960 460" role="img" aria-labelledby="title description">
   <title id="title">Frustum 4:3 layer heights</title>
-  <desc id="description">End sections through two studs of each fully seated stack. One 13⅓ mm brick, two 6⅔ mm half plates and four 3⅓ mm quarter plates reach the same deck height. The top studs add 2.20 mm, giving about 15.53 mm overall.</desc>
+  <desc id="description">End sections through two studs. One Full brick and four fully seated Quad bricks reach the same 13⅓ mm deck height. Each Quad brick contributes 3⅓ mm. The top studs add 2.20 mm, giving about 15.53 mm overall.</desc>
   <defs>
     <style>
       text { font-family: system-ui, sans-serif; font-size: 19px; fill: #243444 }
@@ -31,44 +31,39 @@
       <rect width="12" height="12" fill="#ffebbc"/>
       <use xlink:href="#hatch" stroke="#e1b45e"/>
     </pattern>
-    <!-- 12 px/mm throughout. The local origin is the left edge of the top deck.
+    <!-- 18 px/mm. The local origin is the left edge of the top deck.
          Across flats, the stud base is 6.80 mm and the pocket opening is 6.75 mm.
          Each taper offsets the section by 2.20 × tan(20°) on each side. -->
-    <path id="full" d="M0 0H18L27.6088 -26.4H89.9912L99.6 0H138L147.6088 -26.4H209.9912L219.6 0H237.6
-      V160H219.3L209.6912 133.6H147.9088L138.3 160H99.3L89.6912 133.6H27.9088L18.3 160H0Z"/>
-    <path id="half" d="M0 0H18L27.6088 -26.4H89.9912L99.6 0H138L147.6088 -26.4H209.9912L219.6 0H237.6
-      V80H219.3L209.6912 53.6H147.9088L138.3 80H99.3L89.6912 53.6H27.9088L18.3 80H0Z"/>
-    <path id="quarter" d="M0 0H18L27.6088 -26.4H89.9912L99.6 0H138L147.6088 -26.4H209.9912L219.6 0H237.6
-      V40H219.3L209.6912 13.6H147.9088L138.3 40H99.3L89.6912 13.6H27.9088L18.3 40H0Z"/>
+    <path id="full" d="M0 0H27L41.41322 -39.6H134.98678L149.4 0H207L221.41322 -39.6H314.98678L329.4 0H356.4
+      V240H328.95L314.53678 200.4H221.86322L207.45 240H148.95L134.53678 200.4H41.86322L27.45 240H0Z"/>
+    <path id="quad" d="M0 0H27L41.41322 -39.6H134.98678L149.4 0H207L221.41322 -39.6H314.98678L329.4 0H356.4
+      V60H328.95L314.53678 20.4H221.86322L207.45 60H148.95L134.53678 20.4H41.86322L27.45 60H0Z"/>
   </defs>
-  <rect width="960" height="360" fill="#fff"/>
-  <text class="heading" x="30" y="38">4:3 layer heights</text>
+  <rect width="960" height="460" fill="#fff"/>
+  <text class="heading" x="30" y="38">Frustum 4:3 layer heights</text>
   <text x="930" y="38" text-anchor="end">End sections · Dimensions in mm</text>
-  <path class="guide" d="M319.8 108H361.2M598.8 108H640.2M319.8 268H361.2M598.8 268H640.2"/>
-  <g class="cut" transform="translate(82.2 108)">
+  <path class="guide" d="M439.2 126H520.8M439.2 366H487"/>
+  <g class="cut" transform="translate(82.8 126)">
     <use xlink:href="#full" class="red"/>
-    <g transform="translate(279 0)">
-      <use xlink:href="#half" y="80" class="blue"/>
-      <use xlink:href="#half" class="red"/>
-    </g>
-    <g transform="translate(558 0)">
-      <use xlink:href="#quarter" y="120" class="blue"/>
-      <use xlink:href="#quarter" y="80" class="green"/>
-      <use xlink:href="#quarter" y="40" class="amber"/>
-      <use xlink:href="#quarter" class="red"/>
+    <g transform="translate(438 0)">
+      <use xlink:href="#quad" y="180" class="blue"/>
+      <use xlink:href="#quad" y="120" class="green"/>
+      <use xlink:href="#quad" y="60" class="amber"/>
+      <use xlink:href="#quad" class="red"/>
     </g>
   </g>
-  <path class="dim" d="M76 108H47M76 268H47M55 108V268M49 114l12 -12M49 274l12 -12
-    M856 81.6H913M884 268H913M905 81.6V268M899 87.6l12 -12M899 274l12 -12"/>
+  <path class="dim" d="M118 86.4H47M76 126H47M76 366H47M55 86.4V366M49 92.4l12 -12M49 132l12 -12M49 372l12 -12
+    M514 306H487M514 366H487M495 306V366M489 312l12 -12M489 372l12 -12
+    M842 86.4H913M884 366H913M905 86.4V366M899 92.4l12 -12M899 372l12 -12"/>
   <g text-anchor="middle">
-    <text transform="translate(39 188) rotate(-90)">13⅓</text>
-    <text transform="translate(934 174.8) rotate(-90)">≈ 15.53</text>
-    <path class="dim" style="stroke-width:2.6" d="M332 183h17M332 191h17M611 183h17M611 191h17"/>
-    <text class="part" x="201" y="304">One full brick</text>
-    <text class="part" x="480" y="304">Two half plates</text>
-    <text class="part" x="759" y="304">Four quarter plates</text>
-    <text x="201" y="334">13⅓</text>
-    <text x="480" y="334">2 × 6⅔</text>
-    <text x="759" y="334">4 × 3⅓</text>
+    <text x="26" y="113">2.20</text>
+    <text transform="translate(39 246) rotate(-90)">13⅓</text>
+    <text transform="translate(479 336) rotate(-90)">3⅓</text>
+    <text transform="translate(934 226.2) rotate(-90)">≈ 15.53</text>
+    <path class="dim" style="stroke-width:3" d="M466 240h28M466 252h28"/>
+    <text class="part" x="261" y="404">One Full brick</text>
+    <text class="part" x="699" y="404">Four Quad bricks</text>
+    <text x="261" y="434">13⅓ mm</text>
+    <text x="699" y="434">4 × 3⅓ mm</text>
   </g>
 </svg>

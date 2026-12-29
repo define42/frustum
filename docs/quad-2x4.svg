@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="884" viewBox="0 0 960 884" role="img" aria-labelledby="title description">
-  <title id="title">Frustum 4:3 system — 2 × 4 half-height plate</title>
-  <desc id="description">A top view and section through four studs. The body is 39.8 by 19.8 by 6⅔ mm. This part is one half of the full brick height in the 4:3 system. Studs are spaced 10 mm apart and rise 2.2 mm. Pockets are 2.2 mm deep. Both taper 20 degrees from vertical.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="824" viewBox="0 0 960 824" role="img" aria-labelledby="title description">
+  <title id="title">Frustum 4:3 system — 2 × 4 Quad brick (quarter height)</title>
+  <desc id="description">Top view and section through four studs. The Quad brick body is 39.8 by 19.8 by 3⅓ mm, one quarter of the Full brick body height. Studs are spaced 10 mm apart and rise 2.2 mm. Pockets are 2.2 mm deep. Both taper 20 degrees from vertical.</desc>
   <defs>
     <style>
       text { font-family: system-ui, sans-serif; font-size: 19px; fill: #243444 }
@@ -31,8 +31,8 @@
       <use xlink:href="#stud" x="750"/>
     </g>
   </defs>
-  <rect width="960" height="884" fill="#ffffff"/>
-  <text class="heading" x="38" y="43" style="font-size:27px">2 × 4 half-height plate</text>
+  <rect width="960" height="824" fill="#ffffff"/>
+  <text class="heading" x="38" y="43" style="font-size:27px">2 × 4 Quad brick · Quarter height</text>
   <text x="922" y="42" text-anchor="end" class="cut">Frustum 4:3 system</text>
   <path d="M38 66H922" stroke="#cdd5de"/>
   <g transform="translate(0 76)">
@@ -60,23 +60,23 @@
   <path class="shape" fill="url(#section)" d="M121.8 612H148.8L163.2132 572.4H256.7868L271.2 612
     H328.8L343.2132 572.4H436.7868L451.2 612
     H508.8L523.2132 572.4H616.7868L631.2 612
-    H688.8L703.2132 572.4H796.7868L811.2 612H838.2V732
-    H810.75L796.3368 692.4H703.6632L689.25 732
-    H630.75L616.3368 692.4H523.6632L509.25 732
-    H450.75L436.3368 692.4H343.6632L329.25 732
-    H270.75L256.3368 692.4H163.6632L149.25 732H121.8Z"/>
-  <path class="dim" d="M114 612H65M114 732H65M155 572.4H65M74 572.4V732
-                        M68 578.4l12 -12M68 618l12 -12M68 738l12 -12
-                        M805 572.4H897M846 732H897M888 572.4V732M882 578.4l12 -12M882 738l12 -12
-                        M149.25 740V778M270.75 740V778M149.25 769H270.75M143.25 775l12 -12M264.75 775l12 -12
+    H688.8L703.2132 572.4H796.7868L811.2 612H838.2V672
+    H810.75L796.3368 632.4H703.6632L689.25 672
+    H630.75L616.3368 632.4H523.6632L509.25 672
+    H450.75L436.3368 632.4H343.6632L329.25 672
+    H270.75L256.3368 632.4H163.6632L149.25 672H121.8Z"/>
+  <path class="dim" d="M114 612H65M114 672H65M155 572.4H65M74 572.4V672
+                        M68 578.4l12 -12M68 618l12 -12M68 678l12 -12
+                        M805 572.4H897M846 672H897M888 572.4V672M882 578.4l12 -12M882 678l12 -12
+                        M149.25 680V718M270.75 680V718M149.25 709H270.75M143.25 715l12 -12M264.75 715l12 -12
                         M688.8 605V525M811.2 605V525M688.8 534H811.2M682.8 540l12 -12M805.2 540l12 -12
-                        M390 692.4V761M384 738l12 -12M384 698.4l12 -12M381 732H445"/>
+                        M390 632.4V701M384 678l12 -12M384 638.4l12 -12M381 672H445"/>
   <g text-anchor="middle">
-    <text transform="translate(55 672) rotate(-90)">6⅔</text>
+    <text transform="translate(55 642) rotate(-90)">3⅓</text>
     <text x="40" y="599">2.20</text>
-    <text transform="translate(912 652.2) rotate(-90)">≈ 8.87</text>
-    <text x="210" y="795">6.75</text>
-    <text x="390" y="785">2.20</text>
+    <text transform="translate(912 622.2) rotate(-90)">≈ 5.53</text>
+    <text x="210" y="735">6.75</text>
+    <text x="390" y="725">2.20</text>
     <text x="750" y="522">6.80</text>
   </g>
   <path class="dim" stroke-dasharray="5 4" d="M508.8 612V499"/>

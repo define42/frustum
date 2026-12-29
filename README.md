@@ -1,29 +1,31 @@
 # Frustum
 
-Frustum is a modular construction brick with flat-topped square studs and matching pockets. The **4:3 ratio** gives a 13⅓ mm body height on a 10 mm stud grid. Four fully seated 3⅓ mm plates equal one full brick in height.
+Frustum supports two brick heights on a **10 mm stud grid**. The **Full** brick has a 4:3 body height to pitch ratio. The **Quad** brick is one quarter as tall. Four fully seated Quads match one Full at both the top face and the stud tips.
 
-**[Brick specification](SPEC.md)** · [Full brick](docs/brick-2x4.svg) · [Half plate](docs/half-plate-2x4.svg) · [Quarter plate](docs/quarter-plate-2x4.svg)
+![End sections of a Full brick and four fully seated Quad bricks. Both reach 13⅓ mm to the top face and about 15.53 mm to the stud tips.](docs/layer-heights.svg)
 
-![One full brick, two half plates and four quarter plates each measure 13⅓ mm to the top deck when fully seated, or about 15.53 mm including the top studs.](docs/layer-heights.svg)
+## Reference 2 × 4 bricks
 
-## Reference 2 × 4 brick
+| [Specification](SPEC.md) | Body height | With studs | Drawing | 3D model | Print model |
+| --- | ---: | ---: | --- | --- | --- |
+| [Full](SPEC.md#full-brick) | 13⅓ mm | ≈ 15.53 mm | [Full drawing](docs/brick-2x4.svg) | [GLB](models/brick-2x4-ratio-4-3.glb) | [STL](models/brick-2x4-ratio-4-3.stl) |
+| [Quad](SPEC.md#quad-brick) | 3⅓ mm | ≈ 5.53 mm | [Quad drawing](docs/quad-2x4.svg) | [GLB](models/quad-2x4.glb) | [STL](models/quad-2x4.stl) |
 
-The brick measures 19.8 × 39.8 × 15.53 mm overall, including the 2.2 mm studs. The stud and pocket faces taper 20° from vertical. The fit is a prototype and still needs physical testing.
+Both bricks measure 19.80 × 39.80 mm across the base. Their square studs and pockets taper 20° from vertical. The fit and [stack alignment](SPEC.md#stack-alignment) still need physical testing.
 
-- [3D model (GLB)](models/brick-2x4-ratio-4-3.glb) with a red plastic finish, in metres with Y up
-- [Print model (STL)](models/brick-2x4-ratio-4-3.stl) in millimetres with Z up
-- [Three.js geometry generator](src/frustum-brick.mjs) in millimetres with Y up
+GLB files use metres with Y up. STL files use millimetres with Z up.
 
-## Generate a brick or plate
+## Generate a brick
 
-Install Three.js with `npm install three`. From the repository root, an ES module can generate all three sizes.
+Install Three.js with `npm install three`. From the repository root, use the [geometry generator](src/frustum-brick.mjs) in an ES module. Its units are millimetres with Y up.
 
 ```js
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
-const brick = createFrustumBrickGeometry(2, 4);
-const halfPlate = createFrustumBrickGeometry(2, 4, { height: 20 / 3 });
-const quarterPlate = createFrustumBrickGeometry(2, 4, { height: 10 / 3 });
+const full = createFrustumBrickGeometry(2, 4);
+const quad = createFrustumBrickGeometry(2, 4, { height: 'quad' });
 ```
 
-The `height` option sets the body height. The studs and pockets retain their original dimensions.
+Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
+
+Run `node --test` to check the supported heights and the alignment of four fully seated Quads with one Full.

@@ -4,8 +4,8 @@ import * as THREE from 'three';
  * A flat-shaded brick centered on X and Z, with the bottom face at Y = 0.
  * All linear dimensions are in millimetres. The angle of each face is measured
  * from vertical in a section through the middle of the square.
- * The body height defaults to 4/3 of the pitch, excluding studs.
- * For a quarter plate on the 10 mm grid, pass { height: 10 / 3 }.
+ * The body height excludes studs. Set height to 'full' (default, 4 × pitch / 3)
+ * or 'quad' (pitch / 3). The exact numeric heights are also accepted.
  * Clearance is the total gap between adjacent bricks on the same grid.
  * By default the pocket is 0.05 mm narrower than the stud across its
  * full width. Use pocketBaseSize = baseSize for a nominal line-to-line fit.
@@ -14,7 +14,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   const {
     pitch = 10,
     clearance = 0.2,
-    height = pitch * 4 / 3,
+    height: requestedHeight = 'full',
     studHeight = 2.2,
     baseSize = 6.8,
     angleDegrees = 20,
@@ -25,11 +25,22 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   if (![studsX, studsZ].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new RangeError('Stud counts must be positive integers.');
   }
-  if (![pitch, height, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
+  if (![pitch, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isFinite(clearance) || clearance < 0 || baseSize >= pitch - clearance ||
       !Number.isFinite(angleDegrees) || angleDegrees < 0 || angleDegrees >= 90) {
     throw new RangeError('Check the brick dimensions and angle. The stud base must fit within the available width after clearance.');
   }
+  const quadHeight = pitch / 3;
+  const fullHeight = 4 * quadHeight;
+  let height;
+  if (requestedHeight === 'full' || requestedHeight === fullHeight) {
+    height = fullHeight;
+  } else if (requestedHeight === 'quad' || requestedHeight === quadHeight) {
+    height = quadHeight;
+  } else {
+    throw new RangeError("Use height 'full' (4 × pitch / 3) or 'quad' (pitch / 3).");
+  }
+
   const inset = studHeight * Math.tan(THREE.MathUtils.degToRad(angleDegrees));
   const topSize = baseSize - 2 * inset;
   const pocketTopSize = pocketBaseSize - 2 * inset;

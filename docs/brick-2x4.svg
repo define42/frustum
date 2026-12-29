@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="1004" viewBox="0 0 960 1004" role="img" aria-labelledby="title description">
-  <title id="title">Frustum 4:3 system — 2 × 4 full brick</title>
-  <desc id="description">A top view and section through four studs. The body is 39.8 by 19.8 by 13⅓ mm. This part is one full brick in the 4:3 system. Studs are spaced 10 mm apart and rise 2.2 mm. Pockets are 2.2 mm deep. Both taper 20 degrees from vertical.</desc>
+  <title id="title">Frustum 4:3 system — 2 × 4 Full brick</title>
+  <desc id="description">Top view and section through four studs. The Full brick body is 39.8 by 19.8 by 13⅓ mm, the same height as four fully seated Quad brick bodies. Studs are spaced 10 mm apart and rise 2.2 mm. Pockets are 2.2 mm deep. Both taper 20 degrees from vertical.</desc>
   <defs>
     <style>
       text { font-family: system-ui, sans-serif; font-size: 19px; fill: #243444 }
@@ -32,7 +32,7 @@
     </g>
   </defs>
   <rect width="960" height="1004" fill="#ffffff"/>
-  <text class="heading" x="38" y="43" style="font-size:27px">2 × 4 full brick</text>
+  <text class="heading" x="38" y="43" style="font-size:27px">2 × 4 Full brick</text>
   <text x="922" y="42" text-anchor="end" class="cut">Frustum 4:3 system</text>
   <path d="M38 66H922" stroke="#cdd5de"/>
   <g transform="translate(0 76)">
