@@ -287,6 +287,8 @@ function apply(next, source, error = 'geoError') {
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
   $('dimensions').title='Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
   $('triangles').hidden=model.placeholder;
+  actionButton('triangles').disabled=model.placeholder || !viewer;
+  $('triangles').disabled=!viewer;
   $('triangleCount').textContent=model.placeholder ? '' : model.triangleCount.toLocaleString('en-US')+' triangles';
   write('id',model.id??'');
   $('id').placeholder='Paste a standard ID';
@@ -404,8 +406,10 @@ function labelView(name) {
 }
 function action(name,forced) {
   const btn=actionButton(name);
+  if(btn.disabled && forced===undefined)return;
   const on=forced??(btn.getAttribute('aria-pressed')!=='true');
   if(btn.hasAttribute('aria-pressed'))pressed(btn,on);
+  if(name==='triangles')pressed($('triangles'),on);
   if(name==='focus'){
     document.body.classList.toggle('focus',on);
     document.querySelector('aside').inert=on;
@@ -424,6 +428,7 @@ function action(name,forced) {
   viewer?.action(name,on);
 }
 for (const el of all('[data-action]')) el.onclick=()=>action(el.dataset.action);
+listen('triangles','click',()=>action('triangles'));
 function chooseView(name) {
   closeMenus();
   action('rotate',false);
@@ -438,7 +443,7 @@ document.addEventListener('keydown',e=>{
     return;
   }
   if(e.metaKey||e.ctrlKey||e.altKey||e.target.matches('input,select,textarea'))return;
-  const name={f:'fit',g:'grid',r:'rotate','+':'in','=':'in','-':'out'}[e.key.toLowerCase()];
+  const name={f:'fit',g:'grid',r:'rotate',t:'triangles','+':'in','=':'in','-':'out'}[e.key.toLowerCase()];
   if(name){e.preventDefault();action(name);}
 });
 function lighting() {
@@ -453,7 +458,7 @@ listen('reset','click',()=>{
   closeMenus();
   apply(standard());
   $('ev').value=1;$('turn').value=0;$('backdrop').value='Slate';lighting();
-  action('grid',true);chooseView('Perspective');
+  action('grid',true);action('triangles',false);chooseView('Perspective');
   $('controls').scrollTop=0;
   $('dimensionsPanel').open=false;
   notify('Reset to the gold 2 × 4');

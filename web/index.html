@@ -37,7 +37,7 @@
         <h1><span id="name">2 × 4 Full</span><span id="heading"><span id="degrees"></span><span id="facing"></span></span></h1>
         <div class="mesh-info">
           <span id="dimensions"></span>
-          <span id="triangles" hidden><i data-icon="triangles"></i><span id="triangleCount"></span></span>
+          <button id="triangles" aria-pressed="false" title="Show triangle edges (T)" hidden><i data-icon="triangles"></i><span id="triangleCount"></span></button>
         </div>
         <div id="shapeInfo" hidden></div>
         <div id="placeholder" role="status" hidden></div>
@@ -61,6 +61,7 @@
         <b></b>
         <button data-action="rotate" aria-pressed="false" title="Auto-rotate (R)" aria-label="Auto-rotate"><i data-icon="orbit"></i></button>
         <button data-action="grid" aria-pressed="true" title="Show grid (G)" aria-label="Show grid"><i data-icon="grid"></i></button>
+        <button data-action="triangles" aria-pressed="false" title="Show triangle edges (T)" aria-label="Show triangle edges" aria-keyshortcuts="T"><i data-icon="triangles"></i></button>
         <div class="dropdown">
           <button data-toggle="light" title="Studio lighting" aria-label="Studio lighting" aria-expanded="false"><i data-icon="sun"></i></button>
           <div class="menu" id="light" hidden>

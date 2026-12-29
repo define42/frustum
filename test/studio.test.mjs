@@ -4,7 +4,7 @@ import {
   CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE,
   encodeBrickId, formatBrickId,
 } from '../src/brick-id.mjs';
-import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
+import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
 import {
   build, defaults, fromFile, preset, properties, readID, shapeNames, standard, withCode, withPhysical,
 } from '../web/parameters.mjs';
@@ -120,6 +120,15 @@ test('Studio counts mesh triangles through rotation and pocket edits and omits p
   const placeholder = build({ ...part, shapeType: 7 }, brick);
   assert.equal(placeholder.geometry, brick.geometry);
   assert.equal(placeholder.triangleCount, null);
+});
+
+test('the triangle overlay receives consecutive vertex triples for every supported shape', () => {
+  for (const shapeType of SUPPORTED_SHAPES) {
+    const model = build({ ...standard(), shapeType });
+    // The preview shader uses gl_VertexID % 3 to identify each triangle corner.
+    assert.equal(model.geometry.index, null);
+    assert.equal(model.geometry.attributes.position.count, 3 * model.triangleCount);
+  }
 });
 
 test('Studio switches between Slope and rectangular meshes and only counts studs for a rear row', () => {

@@ -15,9 +15,9 @@ Open [Brick Studio](http://127.0.0.1:4173/). The server listens only on this com
 
 Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fingers to pan. The camera menu includes an underside view. Press **F** to frame the model, **G** to toggle the grid and **R** to toggle rotation. The lighting menu adjusts exposure, light direction and the backdrop.
 
-Choose a shape, set the width and length in grid cells, then choose Full or Quad. Switching shapes keeps your size and material. Use an example button to load the complete design.
+The triangle count beside the dimensions updates as you edit the mesh and matches the GLB and STL exports. Click the count, use the triangle button beside the grid, or press **T** to toggle triangle edges on the shaded brick. Choose **Top** to inspect the studs or **Underside** to see the pockets. PNG snapshots include the overlay when it’s on. The GLB, STL and settings files are unchanged. Placeholder shapes have no count or overlay.
 
-The preview shows the brick’s triangle count beside its dimensions. It updates as you edit the mesh and matches the triangles in the GLB and STL exports. Placeholder shapes have no count.
+Choose a shape, set the width and length in grid cells, then choose Full or Quad. Switching shapes keeps your size and material. Use an example button to load the complete design.
 
 | Type | Shape | Example button | Height | Finish | ID |
 | ---: | --- | --- | --- | --- | --- |

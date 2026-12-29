@@ -38,8 +38,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) clamp(366px,28vw,432px);mi
 h1{font-size:1.5rem;font-weight:590;letter-spacing:-.04em;line-height:1.25}
 #heading{display:inline-block;vertical-align:middle;border-left:1px solid var(--meta);padding-left:12px;margin-left:12px;color:var(--meta);font-size:.875rem;letter-spacing:0;font-weight:500;line-height:1.1}
 .mesh-info{display:flex;flex-wrap:wrap;gap:2px 14px;margin-top:6px;color:var(--meta);font-size:.875rem;font-variant-numeric:tabular-nums}
-#triangles{display:inline-flex;align-items:center;gap:5px}
+#triangles{pointer-events:auto;font:inherit;color:inherit;gap:5px;padding:2px 6px;margin:-2px -6px;border-radius:5px}
 #triangles svg{width:1.15em;height:1.15em}
+#triangles:hover,#triangles[aria-pressed=true]{color:var(--ink);background:#7596ff36}
 #shapeInfo{color:var(--meta);font-size:.8125rem;margin-top:3px}
 #placeholder{margin-top:5px;font-size:.8125rem;font-weight:550}
 .camera{position:absolute;top:28px;right:28px;z-index:2}
@@ -197,6 +198,9 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .long-name{font-size:1.08rem}
   #camera span{display:none}
 }
+@media(min-width:781px) and (max-width:880px){
+  #axes{bottom:98px}
+}
 @media(max-width:780px){
   body{display:block;height:auto;overflow:auto}
   header{height:56px;padding:0 15px;gap:12px}
@@ -216,7 +220,7 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .stage-title{top:12px;left:16px;right:16px}
   .camera{top:14px;right:15px}
   .toolbar{bottom:13px;padding:3px;gap:2px}
-  .toolbar button{width:37px;height:37px}
+  .toolbar button{width:min(37px,calc((100vw - 52px)/8));height:37px}
   .toolbar b{margin:0 2px}
   #axes{display:none}
   aside{display:block;border:0;overflow:visible}

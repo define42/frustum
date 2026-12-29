@@ -3,9 +3,39 @@ import { Vector3, Vector4 } from 'three';
 // Lighting and the stud grid use the oriented bounds, without preview translation.
 const positionedVertex = '#include <begin_vertex>\npartPosition = mat3(modelMatrix) * position;';
 
+// Frustum emits three consecutive vertices per triangle. Interpolate their
+// barycentric coordinates so every edge, including a flat diagonal, is drawn
+// on its own surface without a second mesh or depth bias.
+function showTriangleEdges(shader, triangleScale) {
+  shader.uniforms.triangleScale = triangleScale;
+  shader.vertexShader = 'varying vec3 barycentric;\n' + shader.vertexShader.replace(
+    '#include <begin_vertex>', `
+      #include <begin_vertex>
+      barycentric = vec3(0.);
+      barycentric[gl_VertexID % 3] = 1.;
+    `);
+  shader.fragmentShader = 'varying vec3 barycentric;\nuniform float triangleScale;\n' + shader.fragmentShader.replace(
+    '#include <colorspace_fragment>', `
+      #include <colorspace_fragment>
+      // Glass renders its back faces into a separate refraction pass.
+      #ifndef FLIP_SIDED
+      if (triangleScale > 0. && gl_FrontFacing) {
+        // Convert to screen pixels for consistent line weight when zooming.
+        vec3 dx = dFdx(barycentric), dy = dFdy(barycentric);
+        vec3 distancePx = barycentric / max(sqrt(dx*dx + dy*dy), vec3(1e-8));
+        float d = min(distancePx.x, min(distancePx.y, distancePx.z)) / triangleScale;
+        vec3 fill = gl_FragColor.rgb;
+        float brightness = dot(fill, vec3(.21,.72,.07));
+        vec3 ink = brightness < .48 ? vec3(.82,.92,1.) : vec3(.035,.075,.15);
+        gl_FragColor.rgb = mix(fill, ink, .91 * (1. - smoothstep(.16,1.08,d)));
+      }
+      #endif
+    `);
+}
+
 // Studio-only cues for flat faces. Calculate short contact shadows near the
 // square studs and a reflected softbox without changing the printable shape.
-export function lightReflective(material, model, geometry, rotation) {
+export function lightReflective(material, model, geometry, rotation, triangleScale) {
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, {
       bodySize: { value: new Vector3(model.size[0],model.body,model.size[1]) },
@@ -67,12 +97,13 @@ export function lightReflective(material, model, geometry, rotation) {
       }
       #include <opaque_fragment>
     `);
+    showTriangleEdges(shader, triangleScale);
   };
 }
 
 // For plastic, bend the lighting normal in a narrow strip at
 // each molded edge. Keep the exact, flat-sided mesh for fitting and export.
-export function lightPlastic(material, model, geometry, rotation) {
+export function lightPlastic(material, model, geometry, rotation, triangleScale) {
   const { pitch, clearance, studHeight, baseSize, angleDegrees, pocketBaseSize, includeBottomPockets } = geometry;
   const angle = angleDegrees * Math.PI / 180;
   // Signed plane distance in the same oriented coordinates as partPosition.
@@ -211,5 +242,6 @@ export function lightPlastic(material, model, geometry, rotation) {
       reflectedLight.indirectSpecular *= .28 + .72 * smoothstep(-.4,.05,surface.y);
       reflectedLight.directSpecular *= .08 * occlusion;
     `);
+    showTriangleEdges(shader, triangleScale);
   };
 }

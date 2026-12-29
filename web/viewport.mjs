@@ -130,9 +130,10 @@ export function viewport(canvas, axes, onManual) {
   brick.castShadow = brick.receiveShadow = true;
   scene.add(sun, rim, shadow, brick);
   let edge, state, width, height, marginY, angle = 0, distance = 1;
-  let plastic = false;
+  let plastic = false, triangles = false;
   let ready = false, frame, lastTime;
   const rotation = { value: 0 };
+  const triangleScale = { value: 0 };
   const matrix = new T.Matrix4(), axis = new T.Vector3();
   const arms = ['X','Y','Z'].map((label, i) => {
     const el = document.createElementNS(axes.namespaceURI, 'g');
@@ -153,6 +154,7 @@ export function viewport(canvas, axes, onManual) {
   }
   function draw() {
     if (!ready) return;
+    triangleScale.value = triangles && !state.placeholder ? renderer.getPixelRatio() : 0;
     u.fade.value = T.MathUtils.smoothstep((camera.position.y - shadow.position.y) / distance, 0, .23);
     renderer.render(scene, camera);
     orientation();
@@ -252,7 +254,7 @@ export function viewport(canvas, axes, onManual) {
     const m=brick.material;
     plastic = m.metalness === 0 && m.transmission === 0;
     const lightSurface = plastic ? lightPlastic : lightReflective;
-    lightSurface(m,next,part.geometry,rotation);
+    lightSurface(m,next,part.geometry,rotation,triangleScale);
     const [w,l,h]=next.size;
     const extent=Math.max(w,l,h);
     brick.rotation.y=next.yaw;
@@ -303,6 +305,7 @@ export function viewport(canvas, axes, onManual) {
     if (name==='in'||name==='out') zoom(name==='in'?.8:1.25);
     if (name==='fit') fit();
     if (name==='grid') u.grid.value=active?1:0;
+    if (name==='triangles') triangles=active;
     if (name==='rotate') controls.autoRotate=active;
     request();
   }
