@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="360" viewBox="0 0 960 360" role="img" aria-labelledby="title description">
+  <title id="title">Frustum 4:3 layer heights</title>
+  <desc id="description">End sections through two studs of each fully seated stack. One 13⅓ mm brick, two 6⅔ mm half plates and four 3⅓ mm quarter plates reach the same deck height. The top studs add 2.20 mm, giving about 15.53 mm overall.</desc>
+  <defs>
+    <style>
+      text { font-family: system-ui, sans-serif; font-size: 19px; fill: #243444 }
+      .heading { font-size: 22px; font-weight: 650 }
+      .part { font-size: 20px; font-weight: 600 }
+      .dim { fill: none; stroke: #46596c; stroke-width: 1.35 }
+      .guide { fill: none; stroke: #8795a4; stroke-width: 1.1; stroke-dasharray: 4 4 }
+      .cut { stroke-width: 1.65; stroke-linejoin: round }
+      .red { fill: url(#red); stroke: #892b26 }
+      .blue { fill: url(#blue); stroke: #265282 }
+      .green { fill: url(#green); stroke: #156956 }
+      .amber { fill: url(#amber); stroke: #905715 }
+    </style>
+    <path id="hatch" d="M-1 1L1 -1M-1 13L13 -1M11 13L13 11" stroke-width="1.2"/>
+    <pattern id="red" width="12" height="12" patternUnits="userSpaceOnUse">
+      <rect width="12" height="12" fill="#ffebe6"/>
+      <use xlink:href="#hatch" stroke="#dc9990"/>
+    </pattern>
+    <pattern id="blue" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(90)">
+      <rect width="12" height="12" fill="#dbeafb"/>
+      <use xlink:href="#hatch" stroke="#80a9d8"/>
+    </pattern>
+    <pattern id="green" width="12" height="12" patternUnits="userSpaceOnUse">
+      <rect width="12" height="12" fill="#daf4e9"/>
+      <use xlink:href="#hatch" stroke="#6cbaaa"/>
+    </pattern>
+    <pattern id="amber" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(90)">
+      <rect width="12" height="12" fill="#ffebbc"/>
+      <use xlink:href="#hatch" stroke="#e1b45e"/>
+    </pattern>
+    <!-- 12 px/mm throughout. The local origin is the left edge of the top deck.
+         Across flats, the stud base is 6.80 mm and the pocket opening is 6.75 mm.
+         Each taper offsets the section by 2.20 × tan(20°) on each side. -->
+    <path id="full" d="M0 0H18L27.6088 -26.4H89.9912L99.6 0H138L147.6088 -26.4H209.9912L219.6 0H237.6
+      V160H219.3L209.6912 133.6H147.9088L138.3 160H99.3L89.6912 133.6H27.9088L18.3 160H0Z"/>
+    <path id="half" d="M0 0H18L27.6088 -26.4H89.9912L99.6 0H138L147.6088 -26.4H209.9912L219.6 0H237.6
+      V80H219.3L209.6912 53.6H147.9088L138.3 80H99.3L89.6912 53.6H27.9088L18.3 80H0Z"/>
+    <path id="quarter" d="M0 0H18L27.6088 -26.4H89.9912L99.6 0H138L147.6088 -26.4H209.9912L219.6 0H237.6
+      V40H219.3L209.6912 13.6H147.9088L138.3 40H99.3L89.6912 13.6H27.9088L18.3 40H0Z"/>
+  </defs>
+  <rect width="960" height="360" fill="#fff"/>
+  <text class="heading" x="30" y="38">4:3 layer heights</text>
+  <text x="930" y="38" text-anchor="end">End sections · Dimensions in mm</text>
+  <path class="guide" d="M319.8 108H361.2M598.8 108H640.2M319.8 268H361.2M598.8 268H640.2"/>
+  <g class="cut" transform="translate(82.2 108)">
+    <use xlink:href="#full" class="red"/>
+    <g transform="translate(279 0)">
+      <use xlink:href="#half" y="80" class="blue"/>
+      <use xlink:href="#half" class="red"/>
+    </g>
+    <g transform="translate(558 0)">
+      <use xlink:href="#quarter" y="120" class="blue"/>
+      <use xlink:href="#quarter" y="80" class="green"/>
+      <use xlink:href="#quarter" y="40" class="amber"/>
+      <use xlink:href="#quarter" class="red"/>
+    </g>
+  </g>
+  <path class="dim" d="M76 108H47M76 268H47M55 108V268M49 114l12 -12M49 274l12 -12
+    M856 81.6H913M884 268H913M905 81.6V268M899 87.6l12 -12M899 274l12 -12"/>
+  <g text-anchor="middle">
+    <text transform="translate(39 188) rotate(-90)">13⅓</text>
+    <text transform="translate(934 174.8) rotate(-90)">≈ 15.53</text>
+    <path class="dim" style="stroke-width:2.6" d="M332 183h17M332 191h17M611 183h17M611 191h17"/>
+    <text class="part" x="201" y="304">One full brick</text>
+    <text class="part" x="480" y="304">Two half plates</text>
+    <text class="part" x="759" y="304">Four quarter plates</text>
+    <text x="201" y="334">13⅓</text>
+    <text x="480" y="334">2 × 6⅔</text>
+    <text x="759" y="334">4 × 3⅓</text>
+  </g>
+</svg>

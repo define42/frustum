@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="928" viewBox="0 0 960 928" role="img" aria-labelledby="title description">
-  <title id="title">Frustum 2 × 4 brick dimensions</title>
-  <desc id="description">A top view and section through four studs. The body is 39.8 by 19.8 by 13⅓ mm. The body height to stud spacing ratio is 4:3. Studs are spaced 10 mm apart and rise 2.2 mm. Pockets are 2.2 mm deep. Both taper 20 degrees from vertical.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="1004" viewBox="0 0 960 1004" role="img" aria-labelledby="title description">
+  <title id="title">Frustum 4:3 system — 2 × 4 full brick</title>
+  <desc id="description">A top view and section through four studs. The body is 39.8 by 19.8 by 13⅓ mm. This part is one full brick in the 4:3 system. Studs are spaced 10 mm apart and rise 2.2 mm. Pockets are 2.2 mm deep. Both taper 20 degrees from vertical.</desc>
   <defs>
     <style>
       text { font-family: system-ui, sans-serif; font-size: 19px; fill: #243444 }
@@ -31,9 +31,13 @@
       <use xlink:href="#stud" x="750"/>
     </g>
   </defs>
-  <rect width="960" height="928" fill="#ffffff"/>
+  <rect width="960" height="1004" fill="#ffffff"/>
+  <text class="heading" x="38" y="43" style="font-size:27px">2 × 4 full brick</text>
+  <text x="922" y="42" text-anchor="end" class="cut">Frustum 4:3 system</text>
+  <path d="M38 66H922" stroke="#cdd5de"/>
+  <g transform="translate(0 76)">
   <text class="heading" x="38" y="40">Top view</text>
-  <text x="922" y="39" text-anchor="end">Dimensions in mm</text>
+  <text x="922" y="39" text-anchor="end">10 mm grid · Dimensions in mm</text>
   <rect x="121.8" y="105.8" width="716.4" height="356.4" class="shape" fill="#fff1ee"/>
   <use xlink:href="#row" y="194"/>
   <use xlink:href="#row" y="374"/>
@@ -78,4 +82,5 @@
   <path class="dim" stroke-dasharray="5 4" d="M508.8 612V499"/>
   <path class="dim" d="M523.2132 572.4L549.15 501.14M508.8 522A90 90 0 0 1 539.5818 527.4277"/>
   <text x="528" y="492" text-anchor="middle">20°</text>
+  </g>
 </svg>

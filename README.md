@@ -2,7 +2,9 @@
 
 Frustum is a modular construction brick with flat-topped square studs and matching pockets. The **4:3 ratio** gives a 13⅓ mm body height on a 10 mm stud grid. Four fully seated 3⅓ mm plates equal one full brick in height.
 
-**[Brick specification](SPEC.md)** · [Dimensioned drawing](docs/brick-2x4.svg)
+**[Brick specification](SPEC.md)** · [Full brick](docs/brick-2x4.svg) · [Half plate](docs/half-plate-2x4.svg) · [Quarter plate](docs/quarter-plate-2x4.svg)
+
+![One full brick, two half plates and four quarter plates each measure 13⅓ mm to the top deck when fully seated, or about 15.53 mm including the top studs.](docs/layer-heights.svg)
 
 ## Reference 2 × 4 brick
 
@@ -14,12 +16,13 @@ The brick measures 19.8 × 39.8 × 15.53 mm overall, including the 2.2 mm studs.
 
 ## Generate a brick or plate
 
-Install Three.js with `npm install three`. From the repository root, an ES module can generate both sizes.
+Install Three.js with `npm install three`. From the repository root, an ES module can generate all three sizes.
 
 ```js
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
 const brick = createFrustumBrickGeometry(2, 4);
+const halfPlate = createFrustumBrickGeometry(2, 4, { height: 20 / 3 });
 const quarterPlate = createFrustumBrickGeometry(2, 4, { height: 10 / 3 });
 ```
 

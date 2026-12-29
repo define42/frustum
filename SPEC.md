@@ -38,15 +38,15 @@ For the stud, measure `d` upwards from the top face. For the pocket, measure it 
 
 ## Layer heights
 
-The 4:3 ratio applies to body height divided by horizontal stud spacing. For a 10 mm pitch, use the exact fractions below in models. Round only for display.
+The 4:3 ratio applies to the full brick's body height divided by horizontal stud spacing. For a 10 mm pitch, use the exact fractions below in models. Round only for display.
 
 | Part | Body height (mm) | Height with studs (mm) | Layers per full brick |
 | --- | ---: | ---: | ---: |
-| Full brick | 40/3 = 13⅓ | ≈ 15.53 | 1 |
-| Half plate | 20/3 = 6⅔ | ≈ 8.87 | 2 |
-| Quarter plate | 10/3 = 3⅓ | ≈ 5.53 | 4 |
+| [Full brick](docs/brick-2x4.svg) | 40/3 = 13⅓ | ≈ 15.53 | 1 |
+| [Half plate](docs/half-plate-2x4.svg) | 20/3 = 6⅔ | ≈ 8.87 | 2 |
+| [Quarter plate](docs/quarter-plate-2x4.svg) | 10/3 = 3⅓ | ≈ 5.53 | 4 |
 
-All three parts use the same stud and pocket profiles. For a fully seated stack, add the body heights and count the 2.20 mm exposed studs once. Three quarter plates span one horizontal pitch, and three full bricks span four pitches, measured between seating faces.
+All three parts use the same stud and pocket profiles. For a [fully seated stack](docs/layer-heights.svg), add the body heights and count the 2.20 mm exposed studs once. Three quarter plates span one horizontal pitch, and three full bricks span four pitches, measured between seating faces.
 
 ## Grid and placement
 
