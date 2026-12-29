@@ -123,6 +123,25 @@ fn initialize(server: &mut Server) {
 }
 
 #[test]
+fn inverted_inner_corner_seats_on_a_matching_corner_and_supports_the_lifted_cell() {
+    let mut server = Server::start(false);
+    initialize(&mut server);
+    let stats = server.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[0,0,0],"size":[2,2],"shape":"innerCorner","color":"#ff0000"},
+            {"at":[0,4,0],"size":[2,2],"shape":"invertedInnerCorner","color":"#ff0000"},
+            {"at":[0,8,0],"size":[1,1],"color":"#ff0000"}
+        ]}),
+    );
+    assert_eq!(stats["byShape"]["invertedInnerCorner"], 1);
+    let model = server.run("get_model", json!({"details":true}));
+    assert_eq!(model["details"][1]["shape"], "invertedInnerCorner");
+    assert_eq!(server.run("validate_model", json!({}))["valid"], true);
+    check_outputs(&mut server, &model["blueprint"]["parts"]);
+}
+
+#[test]
 fn edit_validate_render_and_export_over_stdio() {
     let mut server = Server::start(false);
     initialize(&mut server);

@@ -151,9 +151,11 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
         // Combine the nearest face normals within about 0.2 mm on the standard grid.
         float radius = .021 * studPitch;
         float eps = .00001 * studPitch;
-        // A pocket can only sit where neither underside plane is above the base.
-        bool overhang = roofPlane.y < 0. && (dot(roofPlane.xz, p.xz) + roofPlane.w > 0. ||
-          dot(crossPlane.xz, p.xz) + crossPlane.w > 0.);
+        // An inverted inner corner lifts only where both planes rise above the base.
+        float along = dot(roofPlane.xz, p.xz) + roofPlane.w;
+        float across = dot(crossPlane.xz, p.xz) + crossPlane.w;
+        bool overhang = roofPlane.y < 0. &&
+          (convexCorner || crossPlane.y == 0. ? max(along, across) : min(along, across)) > 0.;
         bool stud = studHalf > 0. && p.y > body + eps;
         bool pocket = !overhang && socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
         if (stud || pocket) {

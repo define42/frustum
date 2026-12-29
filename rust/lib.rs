@@ -26,6 +26,8 @@ pub enum Shape {
     InvertedSlope = 5,
     /// Full stud grid above a diagonal ridge and at most one pocket.
     ConvexInvertedSlope = 6,
+    /// Full stud grid above two inclines with an L-shaped pocket layout.
+    InvertedInnerCorner = 7,
 }
 
 impl TryFrom<u8> for Shape {
@@ -40,6 +42,7 @@ impl TryFrom<u8> for Shape {
             4 => Ok(Self::ConvexCorner),
             5 => Ok(Self::InvertedSlope),
             6 => Ok(Self::ConvexInvertedSlope),
+            7 => Ok(Self::InvertedInnerCorner),
             _ => Err(Error::UnsupportedShape(code)),
         }
     }

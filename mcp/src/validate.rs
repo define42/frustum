@@ -27,6 +27,7 @@ fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
         Shape::ConvexCorner => (rear && side, true),
         Shape::InvertedSlope => (true, rear),
         Shape::ConvexInvertedSlope => (true, rear && side),
+        Shape::InvertedInnerCorner => (true, rear || side),
     };
     (stud, seat && b.dimensions.include_bottom_pockets)
 }
@@ -39,9 +40,15 @@ fn clears_stud(upper: Brick, slope: Option<Slope>, x: i32, z: i32) -> bool {
     let tip = d.base_size / 2.0 - d.stud_height * d.angle_degrees.to_radians().tan();
     let edge = |i: i32, n: u8| (i as f64 + 0.5 - n as f64 / 2.0) * d.pitch + tip;
     let dz = s.z.grade * (s.z.ridge - edge(z, upper.studs_z));
-    let dx =
-        s.x.map_or(0.0, |a| a.grade * (a.ridge - edge(x, upper.studs_x)));
-    dz.max(dx) >= d.stud_height
+    let clearance = s.x.map_or(dz, |a| {
+        let dx = a.grade * (a.ridge - edge(x, upper.studs_x));
+        if s.convex {
+            dz.max(dx)
+        } else {
+            dz.min(dx)
+        }
+    });
+    clearance >= d.stud_height
 }
 
 // Report components relative to the largest one, breaking ties in model order.
@@ -102,7 +109,7 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
             return Err(format!("Invalid size or direction for instance {}", ids[i]));
         }
         let underside = match b.shape {
-            Shape::InvertedSlope | Shape::ConvexInvertedSlope => {
+            Shape::InvertedSlope | Shape::ConvexInvertedSlope | Shape::InvertedInnerCorner => {
                 b.mesh().map_err(|e| e.to_string())?.slope
             }
             _ => None,
@@ -262,6 +269,35 @@ mod tests {
             if collision {
                 assert_eq!(report["collisions"][0]["kind"], "studInterference");
                 assert_eq!(report["collisions"][0]["at"], json!([1, 4, 0]));
+            }
+        }
+    }
+
+    #[test]
+    fn inverted_inner_corner_needs_clearance_under_both_planes() {
+        let corner = Brick {
+            shape: Shape::InvertedInnerCorner,
+            direction: 1,
+            ..Brick::new(3, 3)
+        };
+        let mut stack = model(vec![
+            part([0, 0, 0], Brick::new(1, 1)),
+            part([0, 4, 0], corner),
+        ]);
+        // After the turn the pockets run along X=0 and Z=2. A stud at
+        // (2,0) clears both planes, but a step toward either row clips one.
+        for x in 0..3 {
+            for z in 0..3 {
+                stack.parts[0].pos = [x, 0, z];
+                let report = validate(&stack, &[1, 2]).unwrap();
+                let seated = x == 0 || z == 2;
+                assert_eq!(report["valid"], seated, "{report}");
+                if seated || (x, z) == (2, 0) {
+                    assert_eq!(report["collisions"], json!([]));
+                } else {
+                    assert_eq!(report["collisions"][0]["kind"], "studInterference");
+                    assert_eq!(report["collisions"][0]["at"], json!([x, 4, z]));
+                }
             }
         }
     }

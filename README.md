@@ -1,10 +1,10 @@
 # Frustum
 
-Frustum has seven shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)** and **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
+Frustum has eight shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)**, **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)** and **[Inverted Inner Corner](SPEC.md#inverted-inner-corner)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
 
 ## Rust library
 
-The [`frustum-brick` crate](rust/README.md) generates all seven shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
+The [`frustum-brick` crate](rust/README.md) generates all eight shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
 
 From a Rust project alongside this checkout, run `cargo add frustum-brick --path ../frustum`. The library returns positions, normals and UVs in triangle order.
 
@@ -87,10 +87,11 @@ Choose a shape, set the width and length in grid cells, then choose Full or Quad
 | 4 | Convex Corner | **2 × 2 Convex** | Full | Dark grey plastic | `0x17300011861A8021` |
 | 5 | Inverted Slope | **2 × 2 Inverted** | Full | Red plastic | `0x1730001762498021` |
 | 6 | Convex Inverted Slope | **2 × 2 Convex Inverted** | Full | White plastic | `0x1730001BFFFF8021` |
+| 7 | Inverted Inner Corner | **2 × 2 Inverted Inner** | Full | Green plastic | `0x1730001C08D38021` |
 
 - Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper or pocket opening. Stud height sets pocket depth. Clear the pocket checkbox to remove pockets. On a Tile, expand **Tile & pocket geometry** to adjust pocket depth directly. The last valid model stays visible during an invalid edit.
 - Choose **Direction** to turn the brick clockwise in 90° steps. The ID and settings file record this angle. Orbiting the camera leaves it unchanged. At 90° or 270°, a local 2 × 4 spans 4 × 2 cells in the preview grid.
-- Shape codes 7–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
+- Shape codes 8–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
 - Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. Metalness has two choices, **Non-metal** (0) and **Metal** (1). For a crystal glass 2 × 4 Full brick, paste `0x17600703FFFF2061`. Try increasing roughness to frost the glass.
 - Enter a six-digit sRGB color, such as `#000000` for black. Studio displays the nearest [RGB666 color](docs/brick-id.md#color) stored by the ID.
 - Use **IOR preset** beside Color to select one of eight refractive indices stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
@@ -125,6 +126,7 @@ The [inclined faces](SPEC.md#slope-and-corner-triangulation) span the full run o
 | 2 × 2 Convex Corner | 90 | 98 |
 | 2 × 2 Inverted Slope | 100 | 112 |
 | 2 × 2 Convex Inverted Slope | 90 | 98 |
+| 2 × 2 Inverted Inner Corner | 116 | 130 |
 
 ## Reference 4 × 3 Slope
 
@@ -175,13 +177,21 @@ The white [Full Convex Inverted Slope](SPEC.md#convex-inverted-slope) spans 19.8
 
 Choose **2 × 2 Convex Inverted** in Studio, then **Underside** to see the pocket. Clear **Base pocket** to fill it. If either dimension is one cell, the part has no pocket.
 
+## Reference 2 × 2 Inverted Inner Corner
+
+The green [Full Inverted Inner Corner](SPEC.md#inverted-inner-corner) spans 19.80 × 19.80 mm. Its flat top carries four studs. At direction 0, the underside rises toward (−X, −Z), leaving three pockets in an L along the +X and +Z edges.
+
+[GLB model](models/inverted-inner-corner-2x2.glb) · [STL print model](models/inverted-inner-corner-2x2.stl) · [Dimensions and underside calculation](SPEC.md#inverted-inner-corner)
+
+Choose **2 × 2 Inverted Inner** in Studio, then **Underside** to see both arms. Clear **Base pockets** to fill them. A 1 × N or N × 1 part has one pocket for N greater than 1. A 1 × 1 has none.
+
 ## Generate a brick
 
 After running `npm ci`, use the [geometry generator](src/frustum-brick.mjs) in an ES module from the repository root. Its units are millimetres with Y up.
 
 ```js
 import {
-  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER,
 } from './src/brick-id.mjs';
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
@@ -202,6 +212,9 @@ inverted.userData.slope.pocketCount; // 2
 const convexInverted = createFrustumBrickGeometry(2, 2, { shapeType: CONVEX_INVERTED_SLOPE });
 convexInverted.userData.slope.studCount; // 4
 convexInverted.userData.slope.pocketCount; // 1
+const invertedInner = createFrustumBrickGeometry(2, 2, { shapeType: INVERTED_INNER_CORNER });
+invertedInner.userData.slope.studCount; // 4
+invertedInner.userData.slope.pocketCount; // 3
 ```
 
 Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
@@ -227,7 +240,7 @@ The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt` to preserve 
 
 ```js
 import {
-  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER,
   encodeBrickId, formatBrickId, parseBrickId,
 } from './src/brick-id.mjs';
 import { createBrickMesh } from './src/brick-mesh.mjs';
@@ -255,6 +268,10 @@ const invertedMesh = createBrickMesh(redInverted);
 const whiteConvexInverted = encodeBrickId(2, 2, 'full', '#FFFFFF', { shapeType: CONVEX_INVERTED_SLOPE });
 formatBrickId(whiteConvexInverted); // '0x1730001BFFFF8021'
 const convexInvertedMesh = createBrickMesh(whiteConvexInverted);
+
+const greenInvertedInner = encodeBrickId(2, 2, 'full', '#008F4C', { shapeType: INVERTED_INNER_CORNER });
+formatBrickId(greenInvertedInner); // '0x1730001C08D38021'
+const invertedInnerMesh = createBrickMesh(greenInvertedInner);
 
 const crystal = encodeBrickId(2, 4, 'full', '#FFFFFF', {
   shapeType: 0,     // Rectangular brick

@@ -1,6 +1,6 @@
 # Frustum brick specification
 
-The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)** and **[Convex Inverted Slope](#convex-inverted-slope)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick.
+The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)**, **[Convex Inverted Slope](#convex-inverted-slope)** and **[Inverted Inner Corner](#inverted-inner-corner)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick.
 
 All dimensions are nominal and in millimetres. Use the exact fractions in models and round only for display. Manufacturing tolerances and pull-off force remain open.
 
@@ -11,7 +11,7 @@ All dimensions are nominal and in millimetres. Use the exact fractions in models
 | [Full brick](docs/brick-2x4.svg) | 40/3 = 13⅓ | 4:3 | ≈ 15.53 | 1 |
 | [Quad brick](docs/quad-2x4.svg) | 10/3 = 3⅓ | 1:3 | ≈ 5.53 | 4 |
 
-Measure the body from the underside seating face to the top face, excluding any studs. For the Slope, Inner Corner and Convex Corner, use the high end of the body. For both inverted slopes, measure from Y = 0 to the flat top face. Both heights use the same stud and pocket dimensions.
+Measure the body from the underside seating face to the top face, excluding any studs. For the Slope, Inner Corner and Convex Corner, use the high end of the body. For all three inverted shapes, measure from Y = 0 to the flat top face. Both heights use the same stud and pocket dimensions.
 
 ## Full brick
 
@@ -94,12 +94,12 @@ These counts apply to both Full and Quad heights. The face counts refer to the p
 
 ### Slope and corner triangulation
 
-The same strip layout applies to rectangular stud and pocket grids on slopes. On an Inner Corner with both dimensions greater than one, the outermost strip extends past the shared corner stud. The L-shaped deck around `N` studs uses `N + 5` rectangles in the preview and GLB. The STL joins the stud bases to all six edges of the L using `4 + 6 × N` triangles.
+The same strip layout applies to rectangular stud and pocket grids on slopes. On an Inner Corner or Inverted Inner Corner with both dimensions greater than one, the outermost strip extends past the shared corner stud or pocket. The L-shaped deck around `N` features uses `N + 5` rectangles in the preview and GLB. The STL joins the feature rims to all six edges of the L using `4 + 6 × N` triangles.
 
-Both versions use two triangles per four-sided wall. Where the incline meets a level section, the wall has five corners and uses three triangles. A one-cell-wide Inner Corner has a special case for printing. The valley ends on a straight wall edge, so the STL adds one triangle there to match that vertex.
+Both versions use two triangles per four-sided wall. Where the incline meets a level section, the wall has five corners and uses three triangles. Both inner corners have a special case for printing when only one axis spans a single cell. The valley ends on a straight wall edge, so the STL adds one triangle there to match that vertex.
 
 - A Slope or Inverted Slope uses two triangles for the entire incline.
-- An Inner Corner uses one triangle on each side of the diagonal valley.
+- An Inner Corner or Inverted Inner Corner uses one triangle on each side of the diagonal.
 - A Convex Corner or Convex Inverted Slope uses one triangle on each side of the ridge and one more per plane that extends past the end of the ridge.
 
 For example, the 4 × 3 Slope uses 10 wall triangles and two incline triangles. The row of four studs and its surrounding deck use 54 triangles, and the twelve pockets and surrounding underside use 158. The result is 224 triangles in the preview and GLB. The fully matched STL uses 66 for the stud row and 194 for the underside, giving 272 in total.
@@ -287,9 +287,36 @@ undersideY = max(0, gradeX × (ridgeX − x), grade × (ridgeZ − z))
 
 The generator stores the [Inverted Slope fields](#underside-calculation) in `geometry.userData.slope`, plus `convex: true`, `runX`, `ridgeX`, `gradeX` and `angleXDegrees`. The fields `run`, `grade` and `angleDegrees` describe the Z incline. Lengthening either run makes the corresponding incline gentler.
 
+## Inverted Inner Corner
+
+The **Inverted Inner Corner** (shape type 7) has a flat top with `Nx × Nz` studs. At direction 0, two inclined faces meet on the underside along a diagonal that rises toward (−X, −Z). The +X column sits flat when `Nx > 1` and the +Z row sits flat when `Nz > 1`.
+
+- With both dimensions greater than one, the L-shaped base has `Nx + Nz − 1` pockets. The two arms share one pocket at (+X, +Z).
+- A 1 × N or N × 1 part with N greater than one has a single pocket at the seated end. A 1 × 1 has no pocket.
+- Disabling pockets fills the seating area and leaves both inclines unchanged.
+
+### Reference 2 × 2 Inverted Inner Corner
+
+The 19.80 × 19.80 mm body has four top studs and three pockets. Each incline runs 9.90 mm. Both angles are measured from horizontal.
+
+| Height | Body (mm) | Thin corner (mm) | Each face | Along diagonal | With studs (mm) | Green Inverted Inner Corner ID |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Full | 13⅓ | ≈ 4.054 | ≈ 43.15° | ≈ 33.54° | ≈ 15.53 | `0x1730001C08D38021` |
+| Quad | 3⅓ | ≈ 1.013 | ≈ 13.19° | ≈ 9.41° | ≈ 5.53 | `0x1730001C08D38421` |
+
+### Inner underside calculation
+
+Use the [corner runs and grades](#convex-underside-calculation) with the full inverted drop at both heights. Before cutting pockets, take the lower of the two planes and clamp it to the base.
+
+```text
+undersideY = max(0, min(gradeX × (ridgeX − x), grade × (ridgeZ − z)))
+```
+
+The JavaScript generator stores the [Inverted Slope fields](#underside-calculation) and `runX`, `ridgeX`, `gradeX` and `angleXDegrees` in `geometry.userData.slope`. The `convex` flag is absent.
+
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. The seven defined shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5) and Convex Inverted Slope (6). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. The eight defined shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5), Convex Inverted Slope (6) and Inverted Inner Corner (7). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -329,7 +356,7 @@ A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measu
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–6. Codes 7–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–7. Codes 8–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 

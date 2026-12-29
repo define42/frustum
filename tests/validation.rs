@@ -57,6 +57,12 @@ fn checks_features_only_where_they_exist() {
     assert_eq!(narrow.mesh().unwrap().pocket_count, 0);
     narrow.studs_z = 2;
     rejects(narrow, Error::PocketFit);
+
+    narrow.shape = Shape::InvertedInnerCorner;
+    narrow.studs_x = 1;
+    rejects(narrow, Error::PocketFit);
+    narrow.studs_z = 1;
+    assert_eq!(narrow.mesh().unwrap().pocket_count, 0);
 }
 
 #[test]

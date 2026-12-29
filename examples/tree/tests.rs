@@ -50,7 +50,7 @@ fn resolved_parts_recreate_the_original_glb() {
 }
 
 #[test]
-fn editable_json_controls_all_seven_shapes_and_the_grid() {
+fn editable_json_controls_all_shapes_and_the_grid() {
     for (code, shape) in [
         "brick",
         "slope",
@@ -59,6 +59,7 @@ fn editable_json_controls_all_seven_shapes_and_the_grid() {
         "convexCorner",
         "invertedSlope",
         "convexInvertedSlope",
+        "invertedInnerCorner",
     ]
     .iter()
     .enumerate()
@@ -169,10 +170,15 @@ fn clears_stud(upper: Brick, x: i32, z: i32, lower: Brick) -> bool {
     let edge =
         |i: i32, count: u8| (i as f64 + 0.5 - count as f64 / 2.0) * upper.dimensions.pitch + tip;
     let dz = slope.z.grade * (slope.z.ridge - edge(z, upper.studs_z));
-    let dx = slope
-        .x
-        .map_or(0.0, |s| s.grade * (s.ridge - edge(x, upper.studs_x)));
-    dz.max(dx) >= d.stud_height
+    let clearance = slope.x.map_or(dz, |s| {
+        let dx = s.grade * (s.ridge - edge(x, upper.studs_x));
+        if slope.convex {
+            dz.max(dx)
+        } else {
+            dz.min(dx)
+        }
+    });
+    clearance >= d.stud_height
 }
 
 #[test]
@@ -216,6 +222,7 @@ fn trees_form_one_connected_assembly_without_collisions() {
                         Shape::ConvexCorner => (rear && side, true),
                         Shape::InvertedSlope => (true, rear),
                         Shape::ConvexInvertedSlope => (true, rear && side),
+                        Shape::InvertedInnerCorner => (true, rear || side),
                     };
                     if stud {
                         studs.insert(cell(layer + height), i);

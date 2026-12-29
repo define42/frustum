@@ -120,44 +120,55 @@ impl Builder {
         }
     }
 
-    // The two arms of the Inner Corner's L-shaped deck share their final stud.
-    pub(super) fn inner_deck(&mut self, front: Point, joint: Point, left: Point, rim: Quad) {
+    // Both arms of the L share a single stud or pocket at the corner.
+    pub(super) fn inner_deck(
+        &mut self,
+        down: bool,
+        front: Point,
+        joint: Point,
+        left: Point,
+        rim: Quad,
+    ) {
+        if down && self.mesh.pocket_count == 0 {
+            // Join the inside and outside corners without splitting any wall edge.
+            self.patch(down, [front, rim[1], rim[2], joint]);
+            self.patch(down, [joint, rim[2], rim[3], left]);
+            return;
+        }
         let (nx, nz) = (self.x.count, self.z.count);
-        let rear: Vec<_> = (0..nx).map(|x| self.feature(x, nz - 1, false)).collect();
-        let mut right: Vec<_> = (0..nz - 1)
-            .map(|z| self.feature(nx - 1, z, false))
-            .collect();
+        let rear: Vec<_> = (0..nx).map(|x| self.feature(x, nz - 1, down)).collect();
+        let mut right: Vec<_> = (0..nz - 1).map(|z| self.feature(nx - 1, z, down)).collect();
         let [a, b, c, _] = rear[nx - 1];
-        let h = self.height;
+        let h = joint.y;
         if self.compact {
-            // Carry the rightmost strip past the shared stud. The two
+            // Carry the rightmost strip past the shared feature. The two
             // horizontal strips stop at its edge, avoiding an extra patch.
             let (x, z) = (self.x.half, self.z.half);
-            self.patch(false, corners(b.x, x, -z, z, h));
-            self.patch(false, corners(-x, b.x, c.z, z, h));
-            self.patch(false, corners(-x, b.x, joint.z, a.z, h));
-            self.patch(false, corners(joint.x, a.x, -z, joint.z, h));
+            self.patch(down, corners(b.x, x, -z, z, h));
+            self.patch(down, corners(-x, b.x, c.z, z, h));
+            self.patch(down, corners(-x, b.x, joint.z, a.z, h));
+            self.patch(down, corners(joint.x, a.x, -z, joint.z, h));
             let (mut prev_x, mut prev_z) = (-x, -z);
             for base in rear {
-                self.patch(false, corners(prev_x, base[0].x, a.z, c.z, h));
+                self.patch(down, corners(prev_x, base[0].x, a.z, c.z, h));
                 prev_x = base[1].x;
             }
             for base in right {
-                self.patch(false, corners(a.x, b.x, prev_z, base[0].z, h));
+                self.patch(down, corners(a.x, b.x, prev_z, base[0].z, h));
                 prev_z = base[2].z;
             }
-            self.patch(false, corners(a.x, b.x, prev_z, joint.z, h));
+            self.patch(down, corners(a.x, b.x, prev_z, joint.z, h));
             return;
         }
 
-        // For printing, join the stud bases along each arm. The two inner
-        // border fans meet at the nearest corner of the shared stud.
+        // For printing, join the feature bases along each arm. The two inner
+        // border fans meet at the nearest corner of the shared feature.
         right.push(rear[nx - 1]);
         for pair in rear.windows(2) {
-            self.patch(false, corners(pair[0][1].x, pair[1][0].x, a.z, c.z, h));
+            self.patch(down, corners(pair[0][1].x, pair[1][0].x, a.z, c.z, h));
         }
         for pair in right.windows(2) {
-            self.patch(false, corners(a.x, b.x, pair[0][3].z, pair[1][0].z, h));
+            self.patch(down, corners(a.x, b.x, pair[0][3].z, pair[1][0].z, h));
         }
         let inner_rear: Vec<_> = rear
             .iter()
@@ -172,11 +183,11 @@ impl Builder {
             .collect();
         let outer_right: Vec<_> = right.iter().flat_map(|p| [p[1], p[2]]).collect();
         let outer_rear: Vec<_> = rear.iter().rev().flat_map(|p| [p[2], p[3]]).collect();
-        self.border(false, left, joint, &inner_rear);
-        self.border(false, joint, front, &inner_right);
-        self.border(false, front, rim[1], &[right[0][0], right[0][1]]);
-        self.border(false, rim[1], rim[2], &outer_right);
-        self.border(false, rim[2], rim[3], &outer_rear);
-        self.border(false, rim[3], left, &[rear[0][3], rear[0][0]]);
+        self.border(down, left, joint, &inner_rear);
+        self.border(down, joint, front, &inner_right);
+        self.border(down, front, rim[1], &[right[0][0], right[0][1]]);
+        self.border(down, rim[1], rim[2], &outer_right);
+        self.border(down, rim[2], rim[3], &outer_rear);
+        self.border(down, rim[3], left, &[rear[0][3], rear[0][0]]);
     }
 }

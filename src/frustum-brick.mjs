@@ -1,13 +1,16 @@
 import * as THREE from 'three';
 import {
   RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  INVERTED_INNER_CORNER,
 } from './brick-id.mjs';
 
 export const SUPPORTED_SHAPES = Object.freeze([
   RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  INVERTED_INNER_CORNER,
 ]);
 
 export function hasPocketRow(shapeType, studsZ, studsX) {
+  if (shapeType === INVERTED_INNER_CORNER) return studsX > 1 || studsZ > 1;
   if (shapeType === CONVEX_INVERTED_SLOPE) return studsX > 1 && studsZ > 1;
   return shapeType !== INVERTED_SLOPE || studsZ > 1;
 }
@@ -37,6 +40,8 @@ export class PocketFitError extends RangeError {}
  * rises toward −Z, leaving only the rear row for pockets at lengths ≥ 2.
  * The Convex Inverted Slope (shapeType 6) also rises toward −X underneath,
  * leaving one pocket at +X,+Z when both dimensions exceed one cell.
+ * The Inverted Inner Corner (shapeType 7) raises the −X,−Z underside
+ * corner, leaving pockets on the +X column and +Z row where present.
  * Level faces allow T-junctions by default. For a print mesh
  * whose triangles share complete edges, set allowTJunctions to false.
  */
@@ -61,16 +66,17 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     throw new RangeError('Stud counts must be positive integers.');
   }
   const tile = shapeType === TILE;
-  const inverted = shapeType === INVERTED_SLOPE || shapeType === CONVEX_INVERTED_SLOPE;
+  const inverted = shapeType === INVERTED_SLOPE || shapeType === CONVEX_INVERTED_SLOPE ||
+    shapeType === INVERTED_INNER_CORNER;
   const pockets = includeBottomPockets && hasPocketRow(shapeType, studsZ, studsX);
   const convex = shapeType === CONVEX_CORNER || shapeType === CONVEX_INVERTED_SLOPE;
-  const corner = shapeType === INNER_CORNER || convex;
+  const corner = shapeType === INNER_CORNER || shapeType === INVERTED_INNER_CORNER || convex;
   const slopedRows = shapeType === SLOPE || inverted || corner ? Math.max(studsZ - 1, 1) : 0;
   const slopedColumns = corner ? Math.max(studsX - 1, 1) : studsX;
-  let studCount = studsX * studsZ;
-  if (tile) studCount = 0;
-  else if (shapeType === CONVEX_CORNER) studCount = (studsX - slopedColumns) * (studsZ - slopedRows);
-  else if (!inverted) studCount -= slopedColumns * slopedRows;
+  // The level cells on the inclined side carry studs or, when inverted, pockets.
+  const levelCount = convex ? (studsX - slopedColumns) * (studsZ - slopedRows)
+    : studsX * studsZ - slopedColumns * slopedRows;
+  const studCount = tile ? 0 : inverted ? studsX * studsZ : levelCount;
   if (![pitch, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isFinite(clearance) || clearance < 0 || clearance >= pitch ||
       !Number.isFinite(angleDegrees) || angleDegrees < 0 || angleDegrees >= 90) {
@@ -269,7 +275,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
     const grade = (height - toe) / run;
     slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studCount > 0, studCount };
-    if (inverted) Object.assign(slope, { inverted: true, pocketCount: pockets ? (convex ? 1 : studsX) : 0 });
+    if (inverted) Object.assign(slope, { inverted: true, pocketCount: pockets ? levelCount : 0 });
     if (corner) {
       const ridgeX = edge(slopedColumns, studsX);
       const runX = ridgeX - edge(0, studsX);
@@ -279,15 +285,24 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
   }
 
-  // On an L-shaped Inner Corner the two arms share the last stud.
+  // The two arms share one stud or pocket where they meet.
   function addInnerDeck(front, joint, left) {
-    const rear = Array.from({ length: studsX }, (_, x) => addFeature(x, studsZ - 1, false));
-    const right = Array.from({ length: studsZ - 1 }, (_, z) => addFeature(studsX - 1, z, false));
+    const [, frontRight, rearRight, rearLeft] = inverted ? bottom : deck;
+    const triangle = surfaceTriangle(inverted);
+    if (inverted && !pockets) {
+      // Join the two arms diagonally to keep all six rim edges whole.
+      triangle(front, frontRight, rearRight);
+      triangle(front, rearRight, joint);
+      triangle(joint, rearRight, rearLeft);
+      triangle(joint, rearLeft, left);
+      return;
+    }
+    const rear = Array.from({ length: studsX }, (_, x) => addFeature(x, studsZ - 1, inverted));
+    const right = Array.from({ length: studsZ - 1 }, (_, z) => addFeature(studsX - 1, z, inverted));
     const [a, b, c] = rear.at(-1);
-    const triangle = surfaceTriangle(false);
-    const fill = (x0, x1, z0, z1) => rectangle(triangle, x0, x1, z0, z1, height);
+    const fill = (x0, x1, z0, z1) => rectangle(triangle, x0, x1, z0, z1, joint.y);
     if (allowTJunctions) {
-      // Extend the outermost strip past the shared stud. The two rear
+      // Extend the outermost strip past the shared cell. The two rear
       // strips stop at its edge, so no extra patch is needed at the turn.
       fill(b.x, xMax, zMin, zMax);
       fill(xMin, b.x, c.z, zMax);
@@ -307,11 +322,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
 
     // Match all six outer edges of the L to the feature perimeter.
-    // The two inner borders both terminate at the shared stud's near corner.
+    // Both inner borders terminate at the shared feature's near corner.
     right.push(rear.at(-1));
     for (let i = 1; i < rear.length; i++) fill(rear[i - 1][1].x, rear[i][0].x, a.z, c.z);
     for (let i = 1; i < right.length; i++) fill(a.x, b.x, right[i - 1][3].z, right[i][0].z);
-    const [, frontRight, rearRight, rearLeft] = deck;
     border(triangle, left, joint, rear.flatMap(([p, q]) => [p, q]).slice(0, -1));
     border(triangle, joint, front, right.flatMap(([p, , , s]) => [p, s]).slice(0, -1).reverse());
     border(triangle, front, frontRight, [right[0][0], right[0][1]]);
@@ -373,7 +387,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
           // A narrow valley ends on a straight wall edge. Match that vertex
           // for printing, even though the wall stays rectangular.
           if (!allowTJunctions) bends[hasColumn ? 2 : 1] = joint;
-          addFlatDeck(false, hasColumn ? slopedColumns : 0, hasRow ? slopedRows : 0);
+          addFlatDeck(inverted, hasColumn ? slopedColumns : 0, hasRow ? slopedRows : 0);
         }
       }
     }

@@ -85,6 +85,7 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
         (Shape::ConvexCorner, 1, 8, 138, 162),
         (Shape::InvertedSlope, 8, 2, 148, 176),
         (Shape::ConvexInvertedSlope, 8, 1, 138, 162),
+        (Shape::InvertedInnerCorner, 8, 5, 188, 226),
     ] {
         for height in [Height::Full, Height::Quad] {
             let brick = Brick {
@@ -103,6 +104,8 @@ fn narrow_corners_and_grid_limits() {
         let mut part = Brick::new(x, z);
         part.shape = Shape::InnerCorner;
         check_modes(&part, 1, 5, 95, 112);
+        part.shape = Shape::InvertedInnerCorner;
+        check_modes(&part, 5, 1, 95, 112);
         part.shape = Shape::ConvexCorner;
         check_modes(&part, 0, 5, 78, 94);
         part.shape = Shape::ConvexInvertedSlope;
@@ -110,6 +113,42 @@ fn narrow_corners_and_grid_limits() {
     }
     check_modes(&Brick::new(1, 1), 1, 1, 44, 44);
     check_modes(&Brick::new(32, 32), 1024, 1024, 24844, 32780);
+    let corner = |n| Brick {
+        shape: Shape::InvertedInnerCorner,
+        ..Brick::new(n, n)
+    };
+    check_modes(&corner(1), 1, 0, 28, 28);
+    check_modes(&corner(32), 1024, 63, 13196, 17410);
+}
+
+#[test]
+fn inverted_inner_corner_lifts_only_the_front_left_corner() {
+    let mut part = Brick {
+        shape: Shape::InvertedInnerCorner,
+        ..Brick::new(2, 2)
+    };
+    for (height, h) in [(Height::Full, 40.0 / 3.0), (Height::Quad, 10.0 / 3.0)] {
+        part.height = height;
+        part.dimensions.include_bottom_pockets = true;
+        check_modes(&part, 4, 3, 116, 130);
+        let mesh = part.mesh().unwrap();
+        let slope = mesh.slope.unwrap();
+        assert!(slope.inverted && !slope.convex);
+        assert_eq!(slope.x, Some(slope.z));
+        let rise = 19.9 * 25_f64.to_radians().tan() * h / (40.0 / 3.0);
+        assert!((slope.toe - (h - rise)).abs() < 1e-10);
+        assert!(mesh.positions.contains(&[-9.9, rise as f32, -9.9]));
+        // Check a corner of each square opening on the level underside.
+        for x in [-5.0, 5.0] {
+            for z in [-5.0, 5.0] {
+                let corner = [x - 3.375, 0.0, z - 3.375];
+                assert_eq!(mesh.positions.contains(&corner), x > 0.0 || z > 0.0);
+            }
+        }
+        part.dimensions.include_bottom_pockets = false;
+        check_modes(&part, 4, 0, 74, 82);
+        assert_eq!(part.mesh().unwrap().slope, Some(slope));
+    }
 }
 
 #[test]

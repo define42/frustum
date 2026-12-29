@@ -82,9 +82,11 @@ To make a two-piece stack, first call `create_model` with `{"name":"Stack"}`, th
 
 - `at` is the minimum corner `[x,y,z]`. X and Z count 10 mm cells. Y counts Quad layers of 10/3 mm. A `full` body adds four layers and a `quad` adds one.
 - `size` is the world footprint after rotation, 1–32 cells on each axis. `direction` counts clockwise quarter-turns from above, 0–3. A turn alone keeps the local dimensions and the minimum corner.
-- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope` and `convexInvertedSlope`. New parts default to `brick`, `full` and direction 0.
+- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope` and `invertedInnerCorner`. New parts default to `brick`, `full` and direction 0.
 - `color` accepts a palette name or a six-digit sRGB value such as `#2461DB`. The ID stores the nearest RGB666 colour. The server uses the blueprint format's standard nonmetallic finish.
 - A batch either succeeds completely or leaves the model and undo history unchanged. Each success advances the revision. The last 32 edits are undoable. The editor supports up to 10,000 parts and 1,000,000 display triangles.
+
+To build a corner overhang, place a 2 × 2 `invertedInnerCorner` on a 2 × 2 `innerCorner` with the same direction. Three pockets seat on the lower part’s L-shaped stud pattern. The top has all four studs.
 
 ### Check the result and save
 

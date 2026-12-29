@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
 import {
-  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, RECTANGULAR, SLOPE, TILE, encodeBrickId,
+  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER, INVERTED_SLOPE,
+  RECTANGULAR, SLOPE, TILE, encodeBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
@@ -13,6 +14,7 @@ const inverted = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...o
 const corner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INNER_CORNER });
 const convex = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: CONVEX_CORNER });
 const convexInverted = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: CONVEX_INVERTED_SLOPE });
+const invertedInner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INVERTED_INNER_CORNER });
 const tile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: TILE });
 
 function close(actual, expected, tolerance = 0.00005) {
@@ -222,7 +224,7 @@ function checkSlopeCounts(geometry, make, x, z, requireClosed) {
   if (make === slope || make === inverted) {
     assert.deepEqual(walls, [2 + bendZ, 2 + bendZ, 2, 2]);
     assert.deepEqual(inclines, [0, 2]);
-  } else if (make === corner) {
+  } else if (make === corner || make === invertedInner) {
     // On a one-cell-wide print the valley ends on a straight wall edge.
     const splitX = requireClosed && x === 1 ? bendZ : 0;
     const splitZ = requireClosed && z === 1 ? bendX : 0;
@@ -440,8 +442,8 @@ const cornerSizes = [[1, 1], [1, 32], [32, 1], [2, 2], [4, 3], [3, 4], [31, 32],
 function checkCornerPlanes(geometry, x, z, height, shapeType) {
   const { position, normal } = geometry.attributes;
   const profile = geometry.userData.slope;
-  const isConvex = shapeType !== INNER_CORNER;
-  const isInverted = shapeType === CONVEX_INVERTED_SLOPE;
+  const isConvex = shapeType === CONVEX_CORNER || shapeType === CONVEX_INVERTED_SLOPE;
+  const isInverted = shapeType === INVERTED_INNER_CORNER || shapeType === CONVEX_INVERTED_SLOPE;
   const orientation = isInverted ? -1 : 1;
   assert.equal(profile.convex, isConvex ? true : undefined);
   const surface = isConvex ? Math.min : Math.max;
@@ -468,8 +470,10 @@ function checkCornerPlanes(geometry, x, z, height, shapeType) {
     if (ny <= 0) continue;
     points.forEach((p, j) => p.fromBufferAttribute(position, i + j));
     if (isInverted) {
-      // Exclude the level seating cell and reflect the underside back to a roof.
-      if (points.every(p => p.x >= left + runX - 1e-5 && p.z >= front + runZ - 1e-5)) continue;
+      // Exclude the level seating area and reflect the underside back to a roof.
+      const side = points.every(p => p.x >= left + runX - 1e-5);
+      const rear = points.every(p => p.z >= front + runZ - 1e-5);
+      if (isConvex ? side && rear : side || rear) continue;
       for (const p of points) p.y = body - p.y;
     }
     if (points.some(p => p.y > body + 1e-5)) continue;
@@ -659,6 +663,60 @@ test('Convex Inverted Slope shape 6 rotates its single seating cell clockwise', 
     const mesh = createBrickMesh(id);
     close(probe(mesh, x, z, true).point.y, 2.2);
     close(probe(mesh, -x, -z, true).point.y, 15 * Math.tan(25 * radians));
+  }
+});
+
+test('Inverted Inner Corner has two underside planes, a fully studded top and an L of pockets', () => {
+  for (const [x, z] of cornerSizes) {
+    for (const height of ['full', 'quad']) {
+      const geometry = checkSlopedMeshes(invertedInner, x, z, { height });
+      checkCornerPlanes(geometry, x, z, height, INVERTED_INNER_CORNER);
+      const profile = geometry.userData.slope;
+      assert.equal(profile.inverted, true);
+      assert.equal(profile.studCount, x * z);
+      assert.equal(profile.pocketCount, x > 1 && z > 1 ? x + z - 1 : Number(x * z > 1));
+      const body = height === 'full' ? 40 / 3 : 10 / 3;
+      close(geometry.boundingBox.min.y, 0);
+      close(geometry.boundingBox.max.y, body + 2.2);
+      if (x * z > 32) continue;
+      const mesh = new Mesh(geometry);
+      for (let i = 0; i < x; i++) for (let j = 0; j < z; j++) {
+        const cx = 10 * (i + 0.5 - x / 2), cz = 10 * (j + 0.5 - z / 2);
+        close(probe(mesh, cx, cz).point.y, body + 2.2);
+        close(probe(mesh, cx + 4, cz).point.y, body);
+        const pocket = (x > 1 && i === x - 1) || (z > 1 && j === z - 1);
+        const rise = Math.min((profile.ridgeX - cx) * profile.gradeX, (profile.ridgeZ - cz) * profile.grade);
+        close(probe(mesh, cx, cz, true).point.y, pocket ? 2.2 : rise);
+      }
+    }
+  }
+});
+
+test('Inverted Inner Corner keeps the entire seating area when pockets are filled', () => {
+  const options = { height: 'quad', pitch: 12, clearance: 0.4, studHeight: 3, pocketBaseSize: 8, angleDegrees: 15 };
+  for (const includeBottomPockets of [true, false]) {
+    const geometry = checkSlopedMeshes(invertedInner, 5, 3, { ...options, includeBottomPockets });
+    const { runX, run, pocketCount, toe } = geometry.userData.slope;
+    assert.equal(pocketCount, includeBottomPockets ? 7 : 0);
+    close(toe, 4 - 23.8 * Math.tan(25 * radians) / 4);
+    close(flatArea(geometry, 0) / (59.6 * 35.6 - runX * run - pocketCount * 8 ** 2), 1);
+    const mesh = new Mesh(geometry);
+    for (const [x, z] of [[-24, 12], [24, 12], [24, -12]]) {
+      close(probe(mesh, x, z, true).point.y, includeBottomPockets ? 3 : 0);
+      close(probe(mesh, x + 4 - 1.5 * Math.tan(15 * radians), z, true).point.y, includeBottomPockets ? 1.5 : 0);
+    }
+    for (const [x, z] of [[1, 4], [4, 1]]) checkSlopedMeshes(invertedInner, x, z, { includeBottomPockets });
+  }
+});
+
+test('Inverted Inner Corner shape 7 rotates the lifted corner and all three seats together', () => {
+  const corners = [[-5, -5], [5, -5], [5, 5], [-5, 5]];
+  for (let direction = 0; direction < 4; direction++) {
+    const id = encodeBrickId(2, 2, 'full', '#008F4C', { shapeType: INVERTED_INNER_CORNER, direction });
+    const mesh = createBrickMesh(id);
+    for (const [i, [x, z]] of corners.entries()) {
+      close(probe(mesh, x, z, true).point.y, i === direction ? 19.9 * Math.tan(25 * radians) * 5 / 9.9 : 2.2);
+    }
   }
 });
 

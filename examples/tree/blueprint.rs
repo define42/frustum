@@ -140,6 +140,7 @@ enum Instruction {
     ConvexCorner(Piece),
     InvertedSlope(Piece),
     ConvexInvertedSlope(Piece),
+    InvertedInnerCorner(Piece),
     Crown {
         at: [i16; 3],
         radius: u8,
@@ -189,6 +190,7 @@ impl Instruction {
             Self::ConvexCorner(p) => (Shape::ConvexCorner, p),
             Self::InvertedSlope(p) => (Shape::InvertedSlope, p),
             Self::ConvexInvertedSlope(p) => (Shape::ConvexInvertedSlope, p),
+            Self::InvertedInnerCorner(p) => (Shape::InvertedInnerCorner, p),
             Self::Crown { at, radius, colors } => {
                 // Three rows above a 5 × 5 underside, at most 31 studs across.
                 if !(3..=15).contains(&radius) {

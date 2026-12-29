@@ -42,7 +42,7 @@ This model stacks a Full brick on a Quad plate. Save the JSON as `stack.json` an
 
 - `at` is the minimum corner of the rotated footprint, in `[x, y, z]` order. X and Z count 10 mm cells. Y counts Quad layers of 10/3 mm. A Full brick adds four layers. The example's plate starts at Y = 0, so its stud tips seat in the brick at Y = 1.
 - `size` specifies the **world** width and depth after rotation, each 1–32 cells. The loader converts these to local brick dimensions. `direction` defaults to 0 and counts clockwise quarter-turns from above, from 0 to 3. `height` defaults to `full` and also accepts `quad`.
-- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope` and `convexInvertedSlope`. Each entry places one part.
+- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope` and `invertedInnerCorner`. Each entry places one part.
 - `color` names a palette entry. A list such as `["Bark", "Heartwood"]` picks one entry using the seed. Each unique palette name has an sRGB `rgb` value and may also have `autumn` and `spring` overrides. Colours round to the nearest RGB666 value for Studio IDs.
 - The generator visits groups and their instructions in file order. Each position is absolute. The optional top-level `seed` is an unsigned 32-bit integer, default 42. The optional `season` selects `summer`, `autumn` or `spring`. Command-line `--seed` and `--season` override these fields.
 

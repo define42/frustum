@@ -51,7 +51,7 @@
       "additionalProperties": false,
       "required": ["shape", "at", "size", "color"],
       "properties": {
-        "shape": {"enum": ["brick", "slope", "innerCorner", "tile", "convexCorner", "invertedSlope", "convexInvertedSlope"]},
+        "shape": {"enum": ["brick", "slope", "innerCorner", "tile", "convexCorner", "invertedSlope", "convexInvertedSlope", "invertedInnerCorner"]},
         "at": {"$ref": "#/$defs/at"},
         "size": {
           "description": "Footprint [width, depth] in grid cells.",

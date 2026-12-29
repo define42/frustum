@@ -208,6 +208,16 @@ mod tests {
     }
 
     #[test]
+    fn inverted_inner_corner_id() {
+        let mut p = Parameters::new(2, 2, 0x008f4c);
+        p.shape_type = Shape::InvertedInnerCorner as u8;
+        let id = BrickId::encode(p).unwrap();
+        assert_eq!(id.raw(), 0x1730_001c_08d3_8021);
+        assert_eq!(id.brick().unwrap().shape, Shape::InvertedInnerCorner);
+        assert_eq!(Shape::try_from(8), Err(Error::UnsupportedShape(8)));
+    }
+
+    #[test]
     fn unassigned_codes_round_trip_without_geometry() {
         let id: BrickId = "0x134512940A93B023".parse().unwrap();
         let p = id.decode();

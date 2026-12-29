@@ -1,6 +1,6 @@
 import {
   BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, packRGB666,
+  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, packRGB666,
 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { StudFitError, PocketFitError, hasPocketRow } from '../src/frustum-brick.mjs';
@@ -57,6 +57,7 @@ const examples = {
   slopeExample: { ...standard(), ...preset('Plastic'), shapeType: SLOPE, studsX: 4, studsZ: 3 },
   invertedExample: { ...standard(), ...preset('Plastic'), shapeType: INVERTED_SLOPE, studsZ: 2 },
   cornerExample: { ...standard(), ...preset('Plastic'), color: studioColor('#0055BF'), shapeType: INNER_CORNER, studsZ: 2 },
+  invertedInnerExample: { ...standard(), ...preset('Plastic'), color: studioColor('#008F4C'), shapeType: INVERTED_INNER_CORNER, studsZ: 2 },
   convexExample: { ...standard(), ...preset('Plastic'), color: studioColor('#60636A'), shapeType: CONVEX_CORNER, studsZ: 2 },
   convexInvertedExample: { ...standard(), ...preset('Plastic'), color: '#FFFFFF', shapeType: CONVEX_INVERTED_SLOPE, studsZ: 2 },
 };
@@ -254,7 +255,8 @@ function apply(next, source, error = 'geoError') {
   const editingPocket = source === $('pocketBaseSize') || source === $('pocketBaseSizeRange');
   showPockets(hasBase || editingPocket);
   $('pockets').checked=g.includeBottomPockets;
-  $('pocketLabel').textContent=inverted ? (corner ? 'Base pocket' : 'Base pockets') : 'Bottom pockets';
+  const singlePocket = model.slope?.convex || part.studsX === 1 || (corner && part.studsZ === 1);
+  $('pocketLabel').textContent=inverted ? (singlePocket ? 'Base pocket' : 'Base pockets') : 'Bottom pockets';
   $('geometryTitle').textContent=!hasBase ? 'Stud geometry' : tile ? 'Tile & pocket geometry' : studless ? 'Pocket geometry' : 'Stud & pocket geometry';
   $('baseSize').closest('.property').hidden=studless && source !== $('baseSize') && source !== $('baseSizeRange');
   const depthLabel=studless ? 'Pocket depth' : profiles.studHeight[0];

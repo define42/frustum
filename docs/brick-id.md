@@ -81,11 +81,12 @@ The six-bit `shapeType` field is independent of the footprint, height and materi
 | 4 (`CONVEX_CORNER`) | [Convex Corner](../SPEC.md#convex-corner), two faces meeting along a diagonal ridge | `createBrickMesh` builds the corner. |
 | 5 (`INVERTED_SLOPE`) | [Inverted Slope](../SPEC.md#inverted-slope), sloping underside and solid studs on a flat top | `createBrickMesh` builds the inverted slope. |
 | 6 (`CONVEX_INVERTED_SLOPE`) | [Convex Inverted Slope](../SPEC.md#convex-inverted-slope), two sloping underside faces and a fully studded top | `createBrickMesh` builds the convex inverted slope. |
-| 7–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
+| 7 (`INVERTED_INNER_CORNER`) | [Inverted Inner Corner](../SPEC.md#inverted-inner-corner), a fully studded top and an L-shaped base | `createBrickMesh` builds the inverted inner corner. |
+| 8–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
 
-Brick Studio renders and exports all seven shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
+Brick Studio renders and exports all eight shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
 
-The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells without studs. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. All seven shapes support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
+The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells without studs. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. All eight shapes support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
 
 | Height | Bit 10 | Body at high end | Overall with studs | Overall without studs |
 | --- | ---: | ---: | ---: | ---: |
@@ -106,6 +107,8 @@ The red **2 × 2 Full Inverted Slope** (`0x1730001762498021`) has four solid stu
 
 The white **2 × 2 Full Convex Inverted Slope** (`0x1730001BFFFF8021`) has four solid studs and one pocket at (+X, +Z). Its Quad ID is `0x1730001BFFFF8421`. The [Convex Inverted Slope](../SPEC.md#convex-inverted-slope) has a solid stud in every cell. If either axis spans one cell, there is no pocket.
 
+The green **2 × 2 Full Inverted Inner Corner** (`0x1730001C08D38021`) has four solid studs and three pockets in an L. Its Quad ID is `0x1730001C08D38421`. The [Inverted Inner Corner](../SPEC.md#inverted-inner-corner) places its pockets where the Inner Corner has studs.
+
 Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID. X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Store quantity, position, additional scene transforms and individual copy identity separately.
 
 ## Direction
@@ -121,7 +124,7 @@ These examples use the same local 2 × 4 Full brick in each direction. The X and
 | 2 | 180° | +Z | 19.80 × 39.80 | `0x17604703FFFF2061` | `0x17305003FD407061` |
 | 3 | 270° | −X | 39.80 × 19.80 | `0x17606703FFFF2061` | `0x17307003FD407061` |
 
-Local −Z points toward the low edge of a Slope and the thin edge of an Inverted Slope. For the Inner Corner and Convex Corner, directions 0 through 3 put the low end of the diagonal at (−X, −Z), (+X, −Z), (+X, +Z) and (−X, +Z), respectively. The high end of the Convex Corner lies diagonally opposite. For the Convex Inverted Slope, the base pocket rotates through (+X, +Z), (−X, +Z), (−X, −Z) and (+X, −Z).
+Local −Z points toward the low edge of a Slope and the thin edge of an Inverted Slope. For the Inner Corner and Convex Corner, directions 0 through 3 put the low end of the diagonal at (−X, −Z), (+X, −Z), (+X, +Z) and (−X, +Z), respectively. The raised underside corner of the Inverted Inner Corner follows the same sequence. The high end of the Convex Corner lies diagonally opposite. For the Convex Inverted Slope, the base pocket rotates through (+X, +Z), (−X, +Z), (−X, −Z) and (+X, −Z).
 
 A 180° turn reverses the slope. The same turn can look identical on a Brick or Tile. Keep the two directions distinct when saving or loading the ID. The [mesh helper](../src/brick-mesh.mjs) `createBrickMesh(id)` applies `mesh.rotation.y = -direction * Math.PI / 2` in radians. The geometry stays in local coordinates. For the examples above, the stored counts stay 2 × 4.
 
@@ -276,7 +279,7 @@ Run this ES module from the repository root. The [ID module](../src/brick-id.mjs
 ```js
 import {
   IOR_VALUES, ROUGHNESS_VALUES, SLOPE, INNER_CORNER, TILE,
-  CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId, packRGB666, unpackRGB666,
 } from './src/brick-id.mjs';
 
@@ -315,6 +318,9 @@ formatBrickId(redInverted); // '0x1730001762498021'
 
 const whiteConvexInverted = encodeBrickId(2, 2, 'full', '#FFFFFF', { shapeType: CONVEX_INVERTED_SLOPE });
 formatBrickId(whiteConvexInverted); // '0x1730001BFFFF8021'
+
+const greenInvertedInner = encodeBrickId(2, 2, 'full', '#008F4C', { shapeType: INVERTED_INNER_CORNER });
+formatBrickId(greenInvertedInner); // '0x1730001C08D38021'
 
 const packed = packRGB666('#C0C0C0'); // 0x2FBEF
 const expanded = unpackRGB666(packed); // 0xBEBEBE
@@ -359,6 +365,7 @@ All rows use direction 0. See the [direction examples](#direction) for turns of 
 | 6 | 2 × 2 | `#FFFFFF` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730001BFFFF8021` | `0x1730001BFFFF8421` |
 | 6 | 1 × 2 | `#FFFFFF` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730001BFFFF8020` | `0x1730001BFFFF8420` |
 | 7 | 2 × 4 | `#000000` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730001C00008061` | `0x1730001C00008461` |
+| 7 | 2 × 2 | `#008F4C` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730001C08D38021` | `0x1730001C08D38421` |
 | 37 | 4 × 2 | `#00AB4D` | 11 | 1 | 2 | 4 | 3 | 5 | `0x134512940A93B023` | `0x134512940A93B423` |
 | 63 | 32 × 32 | `#FFFFFF` | 15 | 1 | 7 | 7 | 7 | 7 | `0x177717FFFFFFF3FF` | `0x177717FFFFFFF7FF` |
 | 63 | 32 × 32 | `#000000` | 15 | 0 | 0 | 7 | 7 | 0 | `0x177000FC0000F3FF` | `0x177000FC0000F7FF` |

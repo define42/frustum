@@ -1,6 +1,6 @@
 import {
   BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, packRGB666, unpackRGB666,
+  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
@@ -10,6 +10,7 @@ import { createFrustumBrickGeometry, hasPocketRow, PocketFitError, SUPPORTED_SHA
 export const shapeNames = Object.freeze({
   [SLOPE]: 'Slope', [INNER_CORNER]: 'Inner Corner', [TILE]: 'Tile', [CONVEX_CORNER]: 'Convex Corner',
   [INVERTED_SLOPE]: 'Inverted Slope', [CONVEX_INVERTED_SLOPE]: 'Convex Inverted Slope',
+  [INVERTED_INNER_CORNER]: 'Inverted Inner Corner',
 });
 
 export const defaults = Object.freeze({

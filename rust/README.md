@@ -1,6 +1,6 @@
 # Frustum for Rust
 
-Generate a triangle mesh for any of the seven Frustum shapes in pure Rust.
+Generate a triangle mesh for any of the eight Frustum shapes in pure Rust.
 No renderer, JavaScript runtime or external crates are required.
 
 ```rust
@@ -41,6 +41,7 @@ See `examples/tree/README.md` for the blueprint format.
 ## Meshes
 
 - `Brick::new(x, z)` selects a Full brick with pockets. Each local side accepts 1 through 32 cells. Use `Brick::default()` for a 2 × 4.
+- `Shape::InvertedInnerCorner` keeps a full stud grid above two sloping underside faces. A 2 × 2 has four studs and three pockets along the +X and +Z edges.
 - `mesh()` uses the compact Studio layout. It allows T-junctions where long flat strips meet shorter edges.
 - `print_mesh()` matches every triangle edge to its neighbour. Both methods return non-indexed, flat-shaded vertex buffers in millimetres, centred on X and Z with Y up. Three consecutive positions form one triangle with outward winding. Normals and UVs use the same vertex order.
 - `direction` counts clockwise quarter-turns from above. Positions and normals include the turn. The slope profile describes the local shape before rotation.

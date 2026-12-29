@@ -139,14 +139,16 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     let grid = x.count * z.count;
     let row = if z.count > 1 { x.count } else { 0 };
     let corner = usize::from(x.count > 1 && z.count > 1);
+    let arms = grid - (x.count - 1).max(1) * (z.count - 1).max(1);
     let (stud_count, seats) = match brick.shape {
         Brick => (grid, grid),
         Tile => (0, grid),
         Slope => (row, grid),
-        InnerCorner => (grid - (x.count - 1).max(1) * (z.count - 1).max(1), grid),
+        InnerCorner => (arms, grid),
         ConvexCorner => (corner, grid),
         InvertedSlope => (grid, row),
         ConvexInvertedSlope => (grid, corner),
+        InvertedInnerCorner => (grid, arms),
     };
     let pocket_count = if d.include_bottom_pockets { seats } else { 0 };
     let inset = d.stud_height * d.angle_degrees.to_radians().tan();
@@ -168,7 +170,10 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     let slope = if matches!(brick.shape, Brick | Tile) {
         None
     } else {
-        let inverted = matches!(brick.shape, InvertedSlope | ConvexInvertedSlope);
+        let inverted = matches!(
+            brick.shape,
+            InvertedSlope | ConvexInvertedSlope | InvertedInnerCorner
+        );
         let convex = matches!(brick.shape, ConvexCorner | ConvexInvertedSlope);
         // Keep the 25° reference slope's end heights as the run changes.
         // Leave material above the pocket ceilings, even on Quad parts.
@@ -183,7 +188,8 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         Some(crate::Slope {
             toe,
             z: z.incline(height - toe),
-            x: (convex || brick.shape == InnerCorner).then(|| x.incline(height - toe)),
+            x: (convex || matches!(brick.shape, InnerCorner | InvertedInnerCorner))
+                .then(|| x.incline(height - toe)),
             inverted,
             convex,
         })
@@ -341,8 +347,8 @@ impl Builder {
             }
         } else {
             let front = point(x.ridge, y, -self.z.half);
-            self.surface(false, a, front, joint);
-            self.surface(false, a, joint, left);
+            self.surface(down, a, front, joint);
+            self.surface(down, a, joint, left);
             if nx > 1 {
                 bends[0] = Some(front);
             }
@@ -350,14 +356,14 @@ impl Builder {
                 bends[3] = Some(left);
             }
             if nx > 1 && nz > 1 {
-                self.inner_deck(front, joint, left, *face);
+                self.inner_deck(down, front, joint, left, *face);
             } else if nx > 1 || nz > 1 {
                 // Narrow valleys reach a straight wall. The print mesh
                 // needs an extra vertex there to pair every edge exactly.
                 if !self.compact {
                     bends[if nx > 1 { 2 } else { 1 }] = Some(joint);
                 }
-                self.flat_deck(false, nx - 1, nz - 1);
+                self.flat_deck(down, nx - 1, nz - 1);
             }
         }
     }
