@@ -97,7 +97,7 @@ test('emission uses the expanded RGB666 color including explicit black', () => {
 });
 
 test('unassigned shape types support materials but cannot silently generate rectangular meshes', () => {
-  for (let shapeType = 1; shapeType <= 63; shapeType++) {
+  for (let shapeType = 2; shapeType <= 63; shapeType++) {
     const height = shapeType % 2 ? 'full' : 'quad';
     const id = encodeBrickId(2, 4, height, '#D92323', { shapeType, metalness: 1 });
     const material = createBrickMaterial(id);

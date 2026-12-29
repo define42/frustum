@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { Vector3, Vector4 } from 'three';
 
 // Lighting and the stud grid use the oriented bounds, without preview translation.
 const positionedVertex = '#include <begin_vertex>\npartPosition = mat3(modelMatrix) * position;';
@@ -42,7 +42,7 @@ export function lightReflective(material, model, geometry, rotation) {
         ao = .51+.49*sqrt(rise);
       }else if(abs(n.y)<.01){
         ao = .51+.49*smoothstep(-.02,.34,elevation);
-      }else if(y<0. && p.y>0.){
+      }else if(y<0. && p.y>0. && n.y<0.){
         ao = .69;
       }
       vec3 cardRay = normalize(ray + .66 * (p-vec3(0.,bodySize.y*.5,0.))/width);
@@ -75,10 +75,19 @@ export function lightReflective(material, model, geometry, rotation) {
 export function lightPlastic(material, model, geometry, rotation) {
   const { pitch, clearance, studHeight, baseSize, angleDegrees, pocketBaseSize, includeBottomPockets } = geometry;
   const angle = angleDegrees * Math.PI / 180;
+  // Signed plane distance in the same oriented coordinates as partPosition.
+  // A single plane across all cells avoids seams and false stud highlights.
+  const roof = new Vector4(0, 0, 0, 0);
+  if (model.slope) {
+    const { grade, ridgeZ } = model.slope;
+    roof.set(-Math.sin(model.yaw) * grade, 1, -Math.cos(model.yaw) * grade, ridgeZ * grade - model.body)
+      .divideScalar(Math.hypot(1, grade));
+  }
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, {
       bodySize: { value: new Vector3(model.size[0],model.body,model.size[1]) },
       studPitch: { value: pitch },
+      roofPlane: { value: roof },
       studioTurn: rotation,
       trim: { value: clearance / 2 },
       studRise: { value: studHeight },
@@ -91,6 +100,7 @@ export function lightPlastic(material, model, geometry, rotation) {
     shader.fragmentShader = `
       centroid varying vec3 partPosition;
       uniform vec3 bodySize, slope;
+      uniform vec4 roofPlane;
       uniform float studioTurn, studPitch, trim, studRise, studHalf, socketHalf;
       vec3 roundedNormal(vec3 p, vec3 fallback, out float occlusion) {
         float body = bodySize.y;
@@ -116,6 +126,12 @@ export function lightPlastic(material, model, geometry, rotation) {
         vec3 q = p - vec3(0., body * .5, 0.);
         vec3 face = max(1. - (.5 * bodySize - abs(q)) / radius, 0.) * sign(q);
         occlusion = 1. - .68 * exp(-p.y / (.39 * studPitch));
+        if (roofPlane.y > 0.) {
+          float distanceToRoof = -dot(roofPlane, vec4(p, 1.));
+          float blend = saturate(1. - distanceToRoof / radius);
+          face += blend * roofPlane.xyz;
+          occlusion = mix(occlusion, 1., blend);
+        }
         if (p.y > body - eps || p.y < eps) {
           // Blend the deck into the foot of a stud or the lip of a socket.
           bool deck = p.y > body - eps;

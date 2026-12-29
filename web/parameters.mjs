@@ -1,5 +1,5 @@
 import {
-  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, packRGB666, unpackRGB666,
+  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
@@ -135,10 +135,13 @@ export function build(part, previous) {
     if (g.studHeight >= body) throw new RangeError('A pocket must be shallower than the body. Reduce stud height below ' + body.toFixed(3) + ' mm.');
     if (g.pocketBaseSize >= g.pitch - g.clearance || ceiling <= 0) throw new RangeError('Pocket width must exceed ' + inset.toFixed(3) + ' mm and stay below ' + (g.pitch - g.clearance).toFixed(3) + ' mm.');
   }
-  // Future shape codes round-trip as data. Only a rectangle has defined geometry.
-  const placeholder = shapeType !== RECTANGULAR;
-  const key = JSON.stringify([studsX, studsZ, height, g]);
-  const geometry = key === previous?.key ? previous.geometry : createFrustumBrickGeometry(studsX, studsZ, { ...g, height });
+  // Unassigned shapes retain their own code but use a rectangular preview.
+  const placeholder = shapeType !== RECTANGULAR && shapeType !== SLOPE;
+  const renderedType = placeholder ? RECTANGULAR : shapeType;
+  const key = JSON.stringify([renderedType, studsX, studsZ, height, g]);
+  const geometry = key === previous?.key ? previous.geometry :
+    createFrustumBrickGeometry(studsX, studsZ, { ...g, height, shapeType: renderedType });
+  const slope = geometry.userData.slope;
   const material = createBrickMaterial(encoded);
   const base = Object.fromEntries(Object.keys(properties).map(k => [k, material[k]]));
   Object.assign(material, overrides);
@@ -151,6 +154,6 @@ export function build(part, previous) {
   const id = custom ? null : formatBrickId(encoded);
   // Keep the mesh in local coordinates and fit the camera to its placed footprint.
   const [x, z] = direction % 2 ? [studsZ, studsX] : [studsX, studsZ];
-  const size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + g.studHeight];
-  return { key, id, placeholder, material, base, geometry, tip, ceiling, body, size, yaw: directionYaw(direction) };
+  const size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + (slope && !slope.hasStuds ? 0 : g.studHeight)];
+  return { key, id, placeholder, material, base, geometry, slope, tip, ceiling, body, size, yaw: directionYaw(direction) };
 }

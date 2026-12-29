@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RECTANGULAR, SLOPE } from './brick-id.mjs';
 
 /**
  * A flat-shaded brick centered on X and Z, with the bottom face at Y = 0.
@@ -9,9 +10,12 @@ import * as THREE from 'three';
  * Clearance is the total gap between adjacent bricks on the same grid.
  * By default the pocket is 0.05 mm narrower than the stud across its
  * full width. Use pocketBaseSize = baseSize for a nominal line-to-line fit.
+ * The Slope (shapeType 1) has a smooth slope toward −Z and one rear stud
+ * row, except at length 1 where the slope occupies the entire top.
  */
 export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
   const {
+    shapeType = RECTANGULAR,
     pitch = 10,
     clearance = 0.2,
     height: requestedHeight = 'full',
@@ -21,6 +25,9 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     pocketBaseSize = 6.75,
     includeBottomPockets = true,
   } = options;
+  if (shapeType !== RECTANGULAR && shapeType !== SLOPE) {
+    throw new RangeError('No geometry is defined for shape type ' + shapeType + '.');
+  }
 
   if (![studsX, studsZ].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new RangeError('Stud counts must be positive integers.');
@@ -62,10 +69,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     uvs.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
   }
 
-  function corners(x0, x1, z0, z1, y) {
+  function corners(x0, x1, z0, z1, y, rearY = y) {
     return [
       new THREE.Vector3(x0, y, z0), new THREE.Vector3(x1, y, z0),
-      new THREE.Vector3(x1, y, z1), new THREE.Vector3(x0, y, z1),
+      new THREE.Vector3(x1, rearY, z1), new THREE.Vector3(x0, rearY, z1),
     ];
   }
 
@@ -90,13 +97,29 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     const trim = i === 0 ? clearance / 2 : i === count ? -clearance / 2 : 0;
     return (i - count / 2) * pitch + trim;
   }
+
+  // Keep the end heights fixed as the footprint changes. A three-row Full
+  // Slope has a 25° slope. Leave solid material over the front pockets even
+  // for Quad height and custom stud depths.
+  const slopedRows = shapeType === SLOPE ? Math.max(studsZ - 1, 1) : 0;
+  let slope;
+  if (slopedRows) {
+    const ridgeZ = edge(slopedRows, studsZ);
+    const run = ridgeZ - edge(0, studsZ);
+    const drop = (2 * pitch - clearance / 2) * Math.tan(THREE.MathUtils.degToRad(25)) * height / fullHeight;
+    const minimum = includeBottomPockets ? studHeight + Math.min(.04 * pitch, (height - studHeight) / 2) : 0;
+    const toe = Math.max(height - drop, minimum);
+    const grade = (height - toe) / run;
+    slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studsZ > 1 };
+  }
+  const deckY = z => slope ? height - slope.grade * Math.max(0, slope.ridgeZ - z) : height;
   for (let ix = 0; ix < studsX; ix++) {
     const x0 = edge(ix, studsX), x1 = edge(ix + 1, studsX);
     const cx = (ix + 0.5 - studsX / 2) * pitch;
     for (let iz = 0; iz < studsZ; iz++) {
       const z0 = edge(iz, studsZ), z1 = edge(iz + 1, studsZ);
       const cz = (iz + 0.5 - studsZ / 2) * pitch;
-      const deck = corners(x0, x1, z0, z1, height);
+      const deck = corners(x0, x1, z0, z1, deckY(z0), deckY(z1));
       const bottom = corners(x0, x1, z0, z1, 0);
 
       // Segment each outside wall at grid boundaries to match both decks.
@@ -105,13 +128,15 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
         const j = (i + 1) % 4;
         if (outside[i]) addQuad(bottom[i], deck[i], deck[j], bottom[j]);
       }
-      addCell(deck, cx, cz, height, baseSize, topSize, false);
+      if (iz < slopedRows) addQuad(deck[0], deck[3], deck[2], deck[1]);
+      else addCell(deck, cx, cz, height, baseSize, topSize, false);
       if (includeBottomPockets) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
       else addQuad(...bottom);
     }
   }
 
   const geometry = new THREE.BufferGeometry();
+  if (slope) geometry.userData.slope = slope;
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));

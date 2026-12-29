@@ -16,6 +16,7 @@ const paths = {
   shrink: 'M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3',
   mouse: 'M5 9a7 7 0 0 1 14 0v6a7 7 0 0 1-14 0Z M12 6v4',
   full: 'M2 8h20v12H2Z M4 8l1-4h4l1 4m4 0 1-4h4l1 4',
+  slope: 'M2 16 13 8h9v12H2Z M15 8l1-4h4l1 4',
   quad: 'M2 12h20v5H2Z M4 12l1-4h4l1 4m4 0 1-4h4l1 4',
   copy: 'M8 10q0-2 2-2h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2Z M4.5 16Q3 16 3 14V5q0-2 2-2h9q2 0 2 1.5',
   check: 'M4 12.5 9.5 18 20 6',

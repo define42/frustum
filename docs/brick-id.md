@@ -63,8 +63,8 @@ Bit 63 is the most significant bit. Bit 0 is the least significant bit. Both end
 | 15–12 | 4 | Roughness | `0x000000000000F000` | 12 | 0–15 |
 | 11 | 1 | Reserved for future use | `0x0000000000000800` | 11 | 0 |
 | 10 | 1 | Body height | `0x0000000000000400` | 10 | 0 = Full, 1 = Quad |
-| 9–5 | 5 | Studs along Z minus one | `0x00000000000003E0` | 5 | 0–31 |
-| 4–0 | 5 | Studs along X minus one | `0x000000000000001F` | 0 | 0–31 |
+| 9–5 | 5 | Grid cells along Z minus one | `0x00000000000003E0` | 5 | 0–31 |
+| 4–0 | 5 | Grid cells along X minus one | `0x000000000000001F` | 0 | 0–31 |
 
 Six bits are reserved for future use (59, 55, 51, 47, 43 and 11). Writers must clear them all. Readers must reject any ID where `(id & 0x0888880000000800) != 0`.
 
@@ -74,19 +74,22 @@ The six-bit `shapeType` field is independent of the footprint, height and materi
 
 | Type | Geometry | Three.js behavior |
 | --- | --- | --- |
-| 0 | Rectangular brick, Full or Quad | `createBrickMesh` builds the specified brick. |
-| 1–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
+| 0 (`RECTANGULAR`) | Brick, flat top with studs in every cell | `createBrickMesh` builds a rectangular brick. |
+| 1 (`SLOPE`) | [Slope](../SPEC.md#slope), smooth slope toward local −Z | `createBrickMesh` builds the sloped part. |
+| 2–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
 
-`createBrickMaterial` works for every type. To inspect an unassigned type in Brick Studio, enter its code in **Shape type**. Studio labels the rectangular preview as a placeholder. You can copy its ID and save or reload settings as JSON. GLB, STL and PNG export stay disabled until you choose a supported shape.
+Brick Studio renders and exports Brick and Slope at all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
 
-Each axis accepts **1 through 32 whole studs**. Subtracting one lets five bits encode all 32 counts. A stored 0 means one stud and a stored 31 means 32 studs. Type 0 supports both heights at every footprint, including 1 × 1 and 32 × 32, for **2,048 rectangular designs**.
+The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells under the slope. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. Both shapes support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
 
-| Height | Bit 10 | Body height | Overall height with studs | Fully seated layers per Full |
+| Height | Bit 10 | Body at high end | Overall with studs | Overall without studs |
 | --- | ---: | ---: | ---: | ---: |
-| Full | 0 | 40/3 mm | ≈ 15.53 mm | 1 |
-| Quad | 1 | 10/3 mm | ≈ 5.53 mm | 4 |
+| Full | 0 | 40/3 mm | ≈ 15.53 mm | 40/3 mm |
+| Quad | 1 | 10/3 mm | ≈ 5.53 mm | 10/3 mm |
 
-The [brick specification](../SPEC.md#grid-and-placement) supplies the fixed geometry for type 0. On the 10 mm grid, the width is `10 × studsX − 0.20` mm and the length is `10 × studsZ − 0.20` mm. The Full body has a 4:3 height-to-pitch ratio. Four fully seated Quads match one Full, with only the exposed studs adding 2.20 mm. Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID.
+On the [10 mm grid](../SPEC.md#grid-and-placement), the width is `10 × studsX − 0.20` mm and the length is `10 × studsZ − 0.20` mm. Both standard shapes have a pocket beneath each cell. A Slope with at least two rows has `studsX` studs on the level rear row at +Z. With `studsZ = 1` the slope occupies the whole top, so the Slope has no studs.
+
+The red **4 × 3 Full Slope** (`0x1730000762498043`) has a 25° slope, four rear studs and twelve pockets. Its Quad counterpart (`0x1730000762498443`) has a shallower slope to clear the pockets. The [Slope profile](../SPEC.md#slope) follows from the size and height. Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID.
 
 X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Store quantity, position, additional scene transforms and individual copy identity separately.
 
@@ -103,7 +106,7 @@ These examples use the same local 2 × 4 Full brick in each direction. The X and
 | 2 | 180° | +Z | 19.80 × 39.80 | `0x17604703FFFF2061` | `0x17305003FD407061` |
 | 3 | 270° | −X | 39.80 × 19.80 | `0x17606703FFFF2061` | `0x17307003FD407061` |
 
-A 180° turn can look identical on a rectangular brick. Keep the two directions distinct when saving or loading the ID. The [mesh helper](../src/brick-mesh.mjs) `createBrickMesh(id)` applies `mesh.rotation.y = -direction * Math.PI / 2` in radians. The geometry stays in local coordinates and the stored stud counts stay 2 × 4.
+For a Slope, the local −Z axis points toward its low edge. A 180° turn reverses the slope. The same turn can look identical on a rectangular Brick. Keep the two directions distinct when saving or loading the ID. The [mesh helper](../src/brick-mesh.mjs) `createBrickMesh(id)` applies `mesh.rotation.y = -direction * Math.PI / 2` in radians. The geometry stays in local coordinates. For the examples above, the stored counts stay 2 × 4.
 
 Brick Studio’s **Direction** control changes the ID. The displayed size gives the X span, Z span and height after the turn. Orbiting the camera leaves the ID and size unchanged. GLB stores the turn as a node rotation with +Y up. STL applies it to the vertex positions before converting to +Z up. PNG captures the current preview.
 
@@ -252,7 +255,7 @@ Run this ES module from the repository root. The [ID module](../src/brick-id.mjs
 
 ```js
 import {
-  IOR_VALUES, ROUGHNESS_VALUES, encodeBrickId, decodeBrickId,
+  IOR_VALUES, ROUGHNESS_VALUES, SLOPE, encodeBrickId, decodeBrickId,
   formatBrickId, parseBrickId, packRGB666, unpackRGB666,
 } from './src/brick-id.mjs';
 
@@ -273,6 +276,9 @@ const part = decodeBrickId(wire.getBigUint64(0, false));
 const roughness = ROUGHNESS_VALUES[part.roughness]; // 0.02
 const ior = IOR_VALUES[part.iorCode];               // 1.65
 const color = part.color;                           // 0xffffff
+
+const redSlope = encodeBrickId(4, 3, 'full', '#D92323', { shapeType: SLOPE });
+formatBrickId(redSlope); // '0x1730000762498043'
 
 const packed = packRGB666('#C0C0C0'); // 0x2FBEF
 const expanded = unpackRGB666(packed); // 0xBEBEBE
@@ -299,6 +305,9 @@ All rows use direction 0. See the [direction examples](#direction) for turns of 
 | 0 | 1 × 1 | `#000000` | 0 | 0 | 0 | 0 | 0 | 0 | `0x1000000000000000` | `0x1000000000000400` |
 | 0 | 32 × 32 | `#FFFFFF` | 15 | 1 | 7 | 7 | 7 | 7 | `0x17771703FFFFF3FF` | `0x17771703FFFFF7FF` |
 | 1 | 2 × 4 | `#000000` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730000400008061` | `0x1730000400008461` |
+| 1 | 4 × 3 | `#D92323` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730000762498043` | `0x1730000762498443` |
+| 1 | 4 × 1 | `#D92323` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730000762498003` | `0x1730000762498403` |
+| 2 | 2 × 4 | `#000000` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730000800008061` | `0x1730000800008461` |
 | 37 | 4 × 2 | `#00AB4D` | 11 | 1 | 2 | 4 | 3 | 5 | `0x134512940A93B023` | `0x134512940A93B423` |
 | 63 | 32 × 32 | `#FFFFFF` | 15 | 1 | 7 | 7 | 7 | 7 | `0x177717FFFFFFF3FF` | `0x177717FFFFFFF7FF` |
 | 63 | 32 × 32 | `#000000` | 15 | 0 | 0 | 7 | 7 | 0 | `0x177000FC0000F3FF` | `0x177000FC0000F7FF` |

@@ -38,6 +38,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) clamp(366px,28vw,432px);mi
 h1{font-size:1.5rem;font-weight:590;letter-spacing:-.04em;line-height:1.25}
 #heading{display:inline-block;vertical-align:middle;border-left:1px solid var(--meta);padding-left:12px;margin-left:12px;color:var(--meta);font-size:.875rem;letter-spacing:0;font-weight:500;line-height:1.1}
 #dimensions{margin-top:6px;color:var(--meta);font-size:.875rem;font-variant-numeric:tabular-nums}
+#slopeInfo{color:var(--meta);font-size:.8125rem;margin-top:3px}
 #placeholder{margin-top:5px;font-size:.8125rem;font-weight:550}
 .camera{position:absolute;top:28px;right:28px;z-index:2}
 #camera,.toolbar{border:1px solid #ffffff24;background:#1a1d24e8;box-shadow:0 4px 14px #0002;backdrop-filter:blur(16px);color:#e1e4ee}
@@ -81,8 +82,14 @@ input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{appearance:non
 .stepper button,.id-input button{height:100%;aspect-ratio:1;flex:none;color:#b8bfce}
 .stepper i svg{width:16px}
 .heightRow,.id-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.shape-row{display:flex;gap:10px;justify-content:space-between;align-items:center}
-.shape-row .stepper{margin:0;width:38%;max-width:138px}
+.geometry-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#slopeExample{gap:6px;color:var(--light);font-size:.805rem;padding:3px 5px}
+#slopeExample svg{width:16px;height:16px}
+.shape-row{display:grid;grid-template-columns:auto minmax(0,1fr) 92px;gap:10px;align-items:center}
+.shape-row .stepper{margin:0}
+.shape-row .stepper button{width:31px}
+.shape-row .segment{width:100%}
+.shape-row .segment button{gap:5px;padding-inline:0}
 #shapeNote{color:#b4c5ff;line-height:1.45}
 #rgb666{font-variant-numeric:tabular-nums}
 .segment{display:flex;align-items:stretch;padding:3px;border:1px solid #31343d;border-radius:9px;background:#101217;height:var(--height);width:71%}
@@ -191,7 +198,7 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .focus .stage{height:100dvh}
   h1{font-size:1.125rem}
   #heading{font-size:.75rem;padding-left:9px;margin-left:9px}
-  #dimensions{font-size:.75rem;margin-top:3px}
+  #dimensions,#slopeInfo{font-size:.75rem;margin-top:3px}
   .stage-title{top:15px;left:16px}
   .camera{top:14px;right:15px}
   .toolbar{bottom:13px;padding:3px;gap:2px}
@@ -215,7 +222,8 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
 }
 @media(max-height:500px) and (max-width:780px){.stage{position:relative;height:310px}}
 @media(max-width:375px){
-  .shape-row{gap:4px}
+  .shape-row{gap:6px;grid-template-columns:auto minmax(0,1fr) 88px}
+  .shape-row .segment i{display:none}
   .shape-row .stepper button{width:30px}
   .id-head{gap:4px}
   #rgb666{font-size:.75rem}

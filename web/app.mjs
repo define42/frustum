@@ -1,4 +1,4 @@
-import { BRICK_ID_VERSION, IOR_VALUES, packRGB666 } from '../src/brick-id.mjs';
+import { BRICK_ID_VERSION, IOR_VALUES, SLOPE, packRGB666 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { defaults, standard, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, build } from './parameters.mjs';
 import { viewport } from './viewport.mjs';
@@ -43,6 +43,14 @@ for (const name of Object.keys(presets)) {
 }
 const metalButtons = all('[data-metalness]');
 const directionButtons = all('[data-direction]');
+const shapeButtons = all('[data-shape]');
+for (const button of shapeButtons) {
+  button.onclick = () => apply({ ...part, shapeType: Number(button.dataset.shape) });
+}
+listen('slopeExample','click',()=>{
+  apply({ ...standard(), ...preset('Plastic'), shapeType: SLOPE, studsX: 4, studsZ: 3 });
+  chooseView('Perspective');
+});
 const headings = ['−Z', '+X', '+Z', '−X'];
 for (const button of directionButtons) {
   button.onclick = () => apply({ ...part, direction: Number(button.dataset.direction) });
@@ -132,9 +140,11 @@ function apply(next, source, error = 'geoError') {
     setText(error,e.message);
     return false;
   }
+  const changedShape = !!current?.slope !== !!model.slope;
   part = next;
   current = model;
   viewer?.update(model, part);
+  if (changedShape && $('camera').querySelector('span').textContent === 'Perspective') viewer?.fit('Perspective');
   const write = (id, value) => {
     const field = $(id);
     if (source !== field && field.value !== String(value)) field.value=value;
@@ -143,8 +153,9 @@ function apply(next, source, error = 'geoError') {
   write('x',part.studsX);
   write('z',part.studsZ);
   write('shapeType',part.shapeType);
-  setText('shapeName',model.placeholder ? 'Unassigned' : 'Rectangular');
-  setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or use type 0 for model exports.' : '');
+  for (const button of shapeButtons) pressed(button, part.shapeType === Number(button.dataset.shape));
+  $('shapeName').textContent=model.placeholder ? 'Unassigned' : model.slope ? 'Slope' : 'Rectangular';
+  setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or choose Brick or Slope to export a model.' : '');
   setText('placeholder',model.placeholder ? 'Type '+part.shapeType+' · Rectangular placeholder' : '');
   for (const button of all('[data-export]:not([data-export=json])')) {
     button.disabled=!viewer || model.placeholder;
@@ -199,8 +210,10 @@ function apply(next, source, error = 'geoError') {
   }
   $('pockets').checked=g.includeBottomPockets;
   $('pocketBaseSize').disabled=$('pocketBaseSizeRange').disabled=!g.includeBottomPockets;
-  $('tips').textContent='Stud top '+model.tip.toFixed(2)+' mm'+(g.includeBottomPockets?' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm':' · Flat bottom');
-  $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full');
+  const studless = model.slope && !model.slope.hasStuds;
+  $('tips').textContent=(studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+(g.includeBottomPockets?' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm':' · Flat bottom');
+  $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full')+(model.slope?' Slope':'');
+  setText('slopeInfo',model.slope ? +model.slope.angleDegrees.toFixed(2)+'° slope · '+(studless ? 'No top studs' : part.studsX+' top stud'+(part.studsX===1?'':'s')) : '');
   $('heading').textContent=part.direction*90+'° · '+headings[part.direction];
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
   $('dimensions').title='Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
@@ -399,6 +412,11 @@ try{
 }catch(e){
   console.error(e);
   setText('notice','3D preview needs WebGL 2. Enable hardware acceleration and reload.');
+}
+const initialID = new URLSearchParams(location.search).get('id');
+if (initialID) {
+  try { part = readID(initialID); }
+  catch { notify('Invalid brick ID. Showing the default brick.'); }
 }
 apply(part);
 labelView('Perspective');

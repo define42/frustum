@@ -1,6 +1,6 @@
 # Frustum
 
-Frustum supports two brick heights on a **10 mm stud grid**. The **Full** brick has a 4:3 body height to pitch ratio. The **Quad** brick is one quarter as tall. Four fully seated Quads match one Full at both the top face and the stud tips.
+Frustum has two shapes on a **10 mm grid**, the rectangular **Brick** and the **[Slope](SPEC.md#slope)**. Both support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated rectangular Quads match one Full Brick at both the top face and the stud tips.
 
 ## Run Brick Studio
 
@@ -15,9 +15,10 @@ Open [Brick Studio](http://127.0.0.1:4173/). The server listens only on this com
 
 Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fingers to pan. The camera menu includes an underside view. Press **F** to frame the model, **G** to toggle the grid and **R** to toggle rotation. The lighting menu adjusts exposure, light direction and the backdrop.
 
-- Set the width and length in studs, then choose Full or Quad. Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper, pocket opening or the flat-bottom option. Stud height sets pocket depth. The last valid model stays visible during an invalid edit.
+- Choose **Brick** (type 0) or **Slope** (type 1). Set the width and length in grid cells, then choose Full or Quad. Click **4 × 3 Slope** or paste `0x1730000762498043` to load a red 4 × 3 Full Slope.
+- Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper, pocket opening or the flat-bottom option. Stud height sets pocket depth. The last valid model stays visible during an invalid edit.
 - Choose **Direction** to turn the brick clockwise in 90° steps. The ID and settings file record this angle. Orbiting the camera leaves it unchanged. At 90° or 270°, a local 2 × 4 spans 4 × 2 studs in the preview grid.
-- Leave **Shape type** at **0** for a rectangular brick. Codes 1–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
+- Shape codes 2–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
 - Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. Metalness has two choices, **Non-metal** (0) and **Metal** (1). For a crystal glass 2 × 4 Full brick, paste `0x17600703FFFF2061`. Try increasing roughness to frost the glass.
 - Enter a six-digit sRGB color, such as `#000000` for black. Studio displays the nearest [RGB666 color](docs/brick-id.md#color) stored by the ID.
 - Use **IOR preset** beside Color to select one of eight refractive indices stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
@@ -39,15 +40,26 @@ Both bricks measure 19.80 × 39.80 mm across the base. Their square studs and po
 
 GLB files use metres with Y up. STL files use millimetres with Z up.
 
+## Reference 4 × 3 Slope
+
+The [Full Slope](SPEC.md#slope) measures 39.80 × 29.80 mm at the base. Its smooth top rises 25° from horizontal to one level row of four studs. The underside has twelve pockets. The low edge points toward −Z at direction 0.
+
+[GLB model](models/slope-4x3.glb) · [STL print model](models/slope-4x3.stl) · [Dimensions and slope calculation](SPEC.md#slope)
+
+Resizing the footprint keeps the end heights fixed, so a longer part has a gentler incline. The Quad limits the drop to leave material above the pockets. At length 1 the incline spans the entire top and there are no studs.
+
 ## Generate a brick
 
 After running `npm ci`, use the [geometry generator](src/frustum-brick.mjs) in an ES module from the repository root. Its units are millimetres with Y up.
 
 ```js
+import { SLOPE } from './src/brick-id.mjs';
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
 const full = createFrustumBrickGeometry(2, 4);
 const quad = createFrustumBrickGeometry(2, 4, { height: 'quad' });
+const slope = createFrustumBrickGeometry(4, 3, { shapeType: SLOPE });
+slope.userData.slope.angleDegrees; // approximately 25
 ```
 
 Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
@@ -56,7 +68,7 @@ Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accep
 
 **[Complete ID format reference](docs/brick-id.md)** · [Bit diagram](docs/brick-id-layout.svg) · [Test vectors](docs/brick-id.md#test-vectors)
 
-Format `0x1` stores a six-bit [shape type](docs/brick-id.md#shape), the local X and Z stud counts (1–32 each), height, two-bit [direction](docs/brick-id.md#direction), 18-bit sRGB color and six material properties. Opacity, transmission, emission and refractive index each use three bits, with codes from 0 to 7. Roughness uses four bits and metalness uses one. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
+Format `0x1` stores a six-bit [shape type](docs/brick-id.md#shape), the local X and Z grid counts (1–32 each), height, two-bit [direction](docs/brick-id.md#direction), 18-bit sRGB color and six material properties. Opacity, transmission, emission and refractive index each use three bits, with codes from 0 to 7. Roughness uses four bits and metalness uses one. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
 
 | 2 × 4 Full | Decoded sRGB | Roughness | Metalness | Transmission | IOR | ID |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -70,8 +82,12 @@ All four examples use direction 0, full opacity and zero emission. For glass, tr
 The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt` to preserve the unsigned 64-bit ID. Six [reserved bits](docs/brick-id.md#bit-layout) must stay zero. Pass integer codes to the encoder and store the hexadecimal string in JSON. The [mesh helper](src/brick-mesh.mjs) applies the decoded values.
 
 ```js
-import { encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
+import { SLOPE, encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
 import { createBrickMesh } from './src/brick-mesh.mjs';
+
+const redSlope = encodeBrickId(4, 3, 'full', '#D92323', { shapeType: SLOPE });
+formatBrickId(redSlope); // '0x1730000762498043'
+const slopeMesh = createBrickMesh(redSlope);
 
 const crystal = encodeBrickId(2, 4, 'full', '#FFFFFF', {
   shapeType: 0,     // Rectangular brick

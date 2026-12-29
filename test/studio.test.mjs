@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { IOR_VALUES, ROUGHNESS_VALUES, encodeBrickId, formatBrickId } from '../src/brick-id.mjs';
+import { IOR_VALUES, ROUGHNESS_VALUES, SLOPE, encodeBrickId, formatBrickId } from '../src/brick-id.mjs';
+import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 import {
   build, defaults, fromFile, preset, properties, readID, standard, withCode, withPhysical,
 } from '../web/parameters.mjs';
@@ -85,8 +86,9 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   for (let shapeType = 0; shapeType < 64; shapeType++) {
     const part = { ...source, shapeType };
     const model = build(part, reference);
-    assert.equal(model.placeholder, shapeType !== 0);
-    assert.deepEqual(model.geometry.attributes.position.array, reference.geometry.attributes.position.array);
+    assert.equal(model.placeholder, shapeType > 1);
+    const expected = shapeType === SLOPE ? createFrustumBrickGeometry(2, 4, { shapeType: SLOPE }) : reference.geometry;
+    assert.deepEqual(model.geometry.attributes.position.array, expected.attributes.position.array);
     assert.equal(model.id, formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
     assert.deepEqual(readID(model.id), part);
     assert.deepEqual(fromFile(JSON.parse(JSON.stringify(part))), part);
@@ -98,6 +100,28 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   assert.deepEqual(readID(model.id), quad);
   assert.equal(model.material.color.getHex(), 0);
   assert.equal(build({ ...quad, shapeType: 0 }, model).placeholder, false);
+});
+
+test('Studio switches between Slope and rectangular meshes and only counts studs for a rear row', () => {
+  for (const height of ['full', 'quad']) {
+    const body = height === 'full' ? 40 / 3 : 10 / 3;
+    for (const studsZ of [1, 3]) {
+      const brick = { ...standard(), studsX: 4, studsZ, height };
+      const part = { ...brick, shapeType: SLOPE };
+      const rectangle = build(brick);
+      const model = build(part, rectangle);
+      assert.equal(model.placeholder, false);
+      assert.equal(model.slope.hasStuds, studsZ > 1);
+      assert.notDeepEqual(model.geometry.attributes.position.array, rectangle.geometry.attributes.position.array);
+      assert.deepEqual(readID(model.id), part);
+      const overall = body + (studsZ === 1 ? 0 : 2.2);
+      assert.deepEqual(model.size, [39.8, 10 * studsZ - 0.2, overall]);
+      const rotated = build({ ...part, direction: 1 }, model);
+      assert.equal(rotated.geometry, model.geometry);
+      assert.deepEqual(rotated.size, [10 * studsZ - 0.2, 39.8, overall]);
+      assert.deepEqual(build(brick, model).geometry.attributes.position.array, rectangle.geometry.attributes.position.array);
+    }
+  }
 });
 
 test('imported colors use canonical expanded RGB666 values across settings, IDs and previews', () => {

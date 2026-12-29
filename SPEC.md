@@ -1,6 +1,6 @@
 # Frustum brick specification
 
-Frustum supports two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad bricks match one Full brick. Both use a **10 mm grid** with a square pocket directly under each flat-topped square stud.
+The rectangular **Brick** and the **[Slope](#slope)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated rectangular Quads match one Full Brick.
 
 All dimensions are nominal and in millimetres. Use the exact fractions in models and round only for display. Manufacturing tolerances and pull-off force remain open.
 
@@ -11,7 +11,7 @@ All dimensions are nominal and in millimetres. Use the exact fractions in models
 | [Full brick](docs/brick-2x4.svg) | 40/3 = 13⅓ | 4:3 | ≈ 15.53 | 1 |
 | [Quad brick](docs/quad-2x4.svg) | 10/3 = 3⅓ | 1:3 | ≈ 5.53 | 4 |
 
-Measure the body from the underside seating face to the flat top face at the base of the studs. Both heights use the same stud and pocket dimensions.
+Measure the body from the underside seating face to the top face at the base of the studs. On a Slope use the high end of the body. Both heights use the same stud and pocket dimensions.
 
 ## Full brick
 
@@ -42,7 +42,7 @@ Four Quad bodies add up to `4 × (10/3) = 40/3` mm. When all three joints seat f
 
 ![One Full brick beside four fully seated Quad bricks with aligned top faces and stud tips](docs/layer-heights.svg)
 
-For a fully seated stack, count each Full as four layers and each Quad as one. Multiply the layer count by `10/3` mm and add 2.20 mm once for the exposed studs. Three Quad bodies span one horizontal pitch, and three Full bodies span four pitches.
+For a fully seated stack of rectangular bricks, count each Full as four layers and each Quad as one. Multiply the layer count by `10/3` mm and add 2.20 mm once for the exposed studs. Three Quad bodies span one horizontal pitch, and three Full bodies span four pitches.
 
 ## Stud and pocket profiles
 
@@ -63,7 +63,7 @@ pocket width = 6.75 − 2 × d × tan(20°)
 
 ## Grid and placement
 
-For an `Nx × Nz` brick, use positive integer stud counts across the local width (X) and along the local length (Z). Centre the brick on X and Z with the underside at Y = 0 and positive Y pointing up. Each grid point carries one stud and one pocket.
+For an `Nx × Nz` footprint, count grid cells across the local width (X) and along the local length (Z). Centre the brick on X and Z with the underside at Y = 0 and positive Y pointing up. The Brick has one stud and one pocket per cell. The Slope uses the same pocket grid and a different top surface.
 
 ```text
 width  = 10 × Nx − 0.20
@@ -73,11 +73,47 @@ x(i) = 10 × (i + 0.5 − Nx / 2)     i = 0 … Nx − 1
 z(j) = 10 × (j + 0.5 − Nz / 2)     j = 0 … Nz − 1
 ```
 
-Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90 mm from the wall. Adjacent bodies have a 0.20 mm gap side by side. For either 2 × 4 brick, the eight centres combine X = −5, +5 with Z = −15, −5, +5, +15. For body height `H`, the pocket ceilings lie at Y = 2.20, the top face at Y = H and the stud tops at Y = H + 2.20.
+Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90 mm from the wall. Adjacent bodies have a 0.20 mm gap side by side. For either 2 × 4 brick, the eight centres combine X = −5, +5 with Z = −15, −5, +5, +15. On a rectangular Brick of body height `H`, the pocket ceilings lie at Y = 2.20, the top face at Y = H and the stud tops at Y = H + 2.20.
+
+## Slope
+
+The **Slope** (shape type 1) has a smooth top rising from the low edge, or **toe**, at local −Z to the high end at +Z. These axes refer to the unturned part. At direction 1 the toe points toward +X. Both Full and Quad support any footprint from 1 × 1 through 32 × 32.
+
+- **Two or more rows along Z** — The rear row at +Z is level at body height `H` and carries `Nx` square studs. The slope covers the other `Nz − 1` rows. Overall height is `H + studHeight`.
+- **One row along Z** — The slope spans the whole footprint. There is no level row and there are no studs. Overall height is `H`.
+- **Underside** — The standard Slope has a pocket under every cell, including those beneath the slope. A custom flat bottom removes all pockets.
+
+### Reference 4 × 3 Slope
+
+The 39.80 × 29.80 mm base has four rear studs and twelve underside pockets. The horizontal run of the slope is 19.90 mm, leaving 9.90 mm for the level row. Measure the slope angle from horizontal. The stud and pocket faces retain their 20° taper from vertical.
+
+| Height | High end (mm) | Toe (mm) | Drop (mm) | Slope angle | With studs (mm) | Red Slope ID |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Full | 13⅓ | ≈ 4.054 | ≈ 9.280 | 25° | ≈ 15.53 | `0x1730000762498043` |
+| Quad | 3⅓ | 2.60 | ≈ 0.733 | ≈ 2.11° | ≈ 5.53 | `0x1730000762498443` |
+
+The IDs use direction 0, input color `#D92323` (decoded `#DB2424`) and the [default material codes](#material-properties). The Quad has a gentler incline because its toe must clear the pocket ceilings.
+
+### Slope calculation
+
+Let `p` be pitch, `c` total clearance, `s` stud height and `H` body height. At the standard dimensions these are 10, 0.20, 2.20 and either 40/3 or 10/3 mm. The target drop scales with body height. With pockets enabled, limit the drop to keep the toe above the pocket ceiling.
+
+```text
+run         = (Nz − 1) × p − c/2       for Nz ≥ 2
+run         = p − c                    for Nz = 1
+targetDrop  = (2 × p − c/2) × tan(25°) × H / (4 × p / 3)
+minimumToe  = s + min(0.04 × p, (H − s) / 2)
+drop        = min(targetDrop, H − minimumToe)   with pockets
+drop        = targetDrop                        with a flat bottom
+toe         = H − drop
+slope angle = atan(drop / run)
+```
+
+At a horizontal distance `d` from the toe, the top surface is at `toe + d × drop / run` for `0 ≤ d ≤ run`. Changing the width or length leaves both end heights unchanged. Increasing the run reduces the slope angle.
 
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. Shape type 0 is the rectangular brick defined above. Each axis supports 1–32 studs at either height, giving 2,048 rectangular designs. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. Shape type 0 is the rectangular Brick and type 1 is the Slope. Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -117,7 +153,7 @@ A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measu
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. Codes 1–63 are unassigned. Preserve every type on read and write. The [mesh helper](src/brick-mesh.mjs) supports only type 0 and throws `RangeError` for unassigned types. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds Brick (0) and Slope (1) geometry. Codes 2–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 
@@ -140,7 +176,7 @@ Metalness accepts only the integers 0 and 1. Reject all other values, including 
 
 ### Example IDs
 
-These 2 × 4 type 0 bricks use direction 0, full opacity and zero emission. The table shows each color after RGB666 conversion.
+These 2 × 4 Bricks and the [4 × 3 Slope](#slope) use direction 0, full opacity and zero emission. The table shows each color after RGB666 conversion.
 
 | Example | Decoded sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |

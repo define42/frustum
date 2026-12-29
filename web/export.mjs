@@ -1,6 +1,7 @@
 import { Mesh } from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { SLOPE } from '../src/brick-id.mjs';
 
 async function encode(kind, mesh, settings, canvas) {
   if (kind === 'png') {
@@ -19,7 +20,7 @@ async function encode(kind, mesh, settings, canvas) {
   }
   if (kind !== 'glb') throw new Error('Unknown export format.');
 
-  brick.name = `Frustum ${settings.studsX}×${settings.studsZ} ${settings.height}`;
+  brick.name = `Frustum ${settings.studsX}×${settings.studsZ} ${settings.height}${settings.shapeType === SLOPE ? ' Slope' : ''}`;
   brick.quaternion.copy(mesh.quaternion);
   brick.userData = { ...settings, brickId: settings.id };
   brick.geometry.scale(0.001, 0.001, 0.001); // Y up, metres
@@ -39,7 +40,8 @@ async function encode(kind, mesh, settings, canvas) {
 export async function downloadBrick(kind, mesh, settings, canvas) {
   const blob = await encode(kind, mesh, settings, canvas);
   const link = document.createElement('a');
-  link.download = `Frustum-${settings.studsX}x${settings.studsZ}-${settings.height}.${kind}`;
+  const shape = settings.shapeType === SLOPE ? '-slope' : '';
+  link.download = `Frustum-${settings.studsX}x${settings.studsZ}-${settings.height}${shape}.${kind}`;
   link.href = URL.createObjectURL(blob);
   document.body.append(link);
   link.click();
