@@ -75,6 +75,44 @@ z(j) = 10 × (j + 0.5 − Nz / 2)     j = 0 … Nz − 1
 
 Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90 mm from the wall. Adjacent bodies have a 0.20 mm gap side by side. For either 2 × 4 brick, the eight centres combine X = −5, +5 with Z = −15, −5, +5, +15. For body height `H`, the pocket ceilings lie at Y = 2.20, the top face at Y = H and the stud tops at Y = H + 2.20.
 
+## 64-bit brick ID
+
+Version 1 identifies a standard rectangular Frustum part by its **local X and Z stud counts** and **Full or Quad height**. Each side can have 1–32 studs, giving 2,048 distinct IDs. A 32 × 32 Quad is the largest supported plate. It uses the same stud and pocket profiles as every other size.
+
+The order of the axes matches the geometry generator. A 2 × 4 and a 4 × 2 have different IDs. Rotating or moving a part in a scene leaves its ID unchanged. Copies with the same dimensions and height share an ID. Store colour, placement and individual copy identity separately.
+
+### Bit layout
+
+Use an unsigned 64-bit integer with bit 0 at the least significant end. Subtract one from each count before packing so that 32 fits in five bits.
+
+| Bits | Width | Field | Version 1 value |
+| --- | ---: | --- | --- |
+| 63–60 | 4 | Format version | 1 |
+| 59–11 | 49 | Reserved | All zero |
+| 10 | 1 | Body height | 0 = Full, 1 = Quad |
+| 9–5 | 5 | Length along Z | `studsZ − 1` |
+| 4–0 | 5 | Width along X | `studsX − 1` |
+
+Use unsigned 64-bit arithmetic for every shift. Validate the counts and height before encoding. A v1 reader rejects a different version or any nonzero reserved bit. Zero is invalid.
+
+```text
+id = (1 << 60) | (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
+
+studsX = 1 + (id & 31)
+studsZ = 1 + ((id >> 5) & 31)
+isQuad = (id >> 10) & 1
+```
+
+### Example IDs
+
+| X × Z | Full | Quad |
+| --- | --- | --- |
+| 1 × 1 | `0x1000000000000000` | `0x1000000000000400` |
+| 2 × 4 | `0x1000000000000061` | `0x1000000000000461` |
+| 32 × 32 | `0x10000000000003FF` | `0x10000000000007FF` |
+
+Store the ID as eight bytes, most significant byte first. In JSON, use a string with `0x` followed by 16 hexadecimal digits, as shown above. The [JavaScript implementation](src/brick-id.mjs) uses `BigInt` because `Number` can lose the low bits of these IDs.
+
 ## Fit and prototype testing
 
 The pocket is **0.05 mm narrower** than the stud at every corresponding height. At full seating this gives 0.025 mm of horizontal interference on each side and zero nominal gap between the stud top and pocket ceiling. With perfectly rigid parts, the tapered faces first touch about 0.069 mm before the bodies meet (`0.025 / tan(20°)`). Full seating requires elastic deformation. Specify manufacturing tolerances separately from this nominal interference.

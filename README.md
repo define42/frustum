@@ -28,4 +28,18 @@ const quad = createFrustumBrickGeometry(2, 4, { height: 'quad' });
 
 Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
 
-Run `node --test` to check the supported heights and the alignment of four fully seated Quads with one Full.
+## 64-bit brick IDs
+
+The [ID format](SPEC.md#64-bit-brick-id) preserves the two local stud counts (1–32 each) and the height. The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt`. Use the hexadecimal string for JSON.
+
+```js
+import { encodeBrickId, decodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
+import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
+
+const id = encodeBrickId(2, 4, 'quad');
+const text = formatBrickId(id); // '0x1000000000000461'
+const { studsX, studsZ, height } = decodeBrickId(parseBrickId(text));
+const geometry = createFrustumBrickGeometry(studsX, studsZ, { height });
+```
+
+Run `node --test` to check all 2,048 brick IDs, the supported heights and the alignment of four fully seated Quads with one Full.
