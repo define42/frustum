@@ -1,6 +1,6 @@
 # Frustum
 
-Frustum has two shapes on a **10 mm grid**, the rectangular **Brick** and the **[Slope](SPEC.md#slope)**. Both support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated rectangular Quads match one Full Brick at both the top face and the stud tips.
+Frustum has three shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)** and **[Inner Corner](SPEC.md#inner-corner)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated rectangular Quads match one Full Brick at both the top face and the stud tips.
 
 ## Run Brick Studio
 
@@ -15,10 +15,11 @@ Open [Brick Studio](http://127.0.0.1:4173/). The server listens only on this com
 
 Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fingers to pan. The camera menu includes an underside view. Press **F** to frame the model, **G** to toggle the grid and **R** to toggle rotation. The lighting menu adjusts exposure, light direction and the backdrop.
 
-- Choose **Brick** (type 0) or **Slope** (type 1). Set the width and length in grid cells, then choose Full or Quad. Click **4 × 3 Slope** or paste `0x1730000762498043` to load a red 4 × 3 Full Slope.
+- Choose **Brick** (type 0), **Slope** (type 1) or **Inner Corner** (type 2). Set the width and length in grid cells, then choose Full or Quad. Switching shapes keeps your size and material.
+- Try **4 × 3 Slope** for a red Full Slope (`0x1730000762498043`) or **2 × 2 Corner** for a blue Full Inner Corner (`0x17300008056F8021`).
 - Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper, pocket opening or the flat-bottom option. Stud height sets pocket depth. The last valid model stays visible during an invalid edit.
 - Choose **Direction** to turn the brick clockwise in 90° steps. The ID and settings file record this angle. Orbiting the camera leaves it unchanged. At 90° or 270°, a local 2 × 4 spans 4 × 2 studs in the preview grid.
-- Shape codes 2–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
+- Shape codes 3–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
 - Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. Metalness has two choices, **Non-metal** (0) and **Metal** (1). For a crystal glass 2 × 4 Full brick, paste `0x17600703FFFF2061`. Try increasing roughness to frost the glass.
 - Enter a six-digit sRGB color, such as `#000000` for black. Studio displays the nearest [RGB666 color](docs/brick-id.md#color) stored by the ID.
 - Use **IOR preset** beside Color to select one of eight refractive indices stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
@@ -48,18 +49,28 @@ The [Full Slope](SPEC.md#slope) measures 39.80 × 29.80 mm at the base. Its smoo
 
 Resizing the footprint keeps the end heights fixed, so a longer part has a gentler incline. The Quad limits the drop to leave material above the pockets. At length 1 the incline spans the entire top and there are no studs.
 
+## Reference 2 × 2 Inner Corner
+
+The [Full Inner Corner](SPEC.md#inner-corner) measures 19.80 × 19.80 mm at the base. Two sloping faces meet along a diagonal valley. At direction 0, the valley drops toward the −X, −Z corner. Three studs form an L around the sloped cell and four pockets cover the underside.
+
+[GLB model](models/inner-corner-2x2.glb) · [STL print model](models/inner-corner-2x2.stl) · [Dimensions and valley calculation](SPEC.md#inner-corner)
+
+On a wider or longer part, the studded row and column stay at the high edges. A 1 × N or N × 1 Inner Corner has one stud for N greater than 1. The 1 × 1 version has no studs.
+
 ## Generate a brick
 
 After running `npm ci`, use the [geometry generator](src/frustum-brick.mjs) in an ES module from the repository root. Its units are millimetres with Y up.
 
 ```js
-import { SLOPE } from './src/brick-id.mjs';
+import { SLOPE, INNER_CORNER } from './src/brick-id.mjs';
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
 const full = createFrustumBrickGeometry(2, 4);
 const quad = createFrustumBrickGeometry(2, 4, { height: 'quad' });
 const slope = createFrustumBrickGeometry(4, 3, { shapeType: SLOPE });
 slope.userData.slope.angleDegrees; // approximately 25
+const corner = createFrustumBrickGeometry(2, 2, { shapeType: INNER_CORNER });
+corner.userData.slope.studCount; // 3
 ```
 
 Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
@@ -82,12 +93,16 @@ All four examples use direction 0, full opacity and zero emission. For glass, tr
 The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt` to preserve the unsigned 64-bit ID. Six [reserved bits](docs/brick-id.md#bit-layout) must stay zero. Pass integer codes to the encoder and store the hexadecimal string in JSON. The [mesh helper](src/brick-mesh.mjs) applies the decoded values.
 
 ```js
-import { SLOPE, encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
+import { SLOPE, INNER_CORNER, encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
 import { createBrickMesh } from './src/brick-mesh.mjs';
 
 const redSlope = encodeBrickId(4, 3, 'full', '#D92323', { shapeType: SLOPE });
 formatBrickId(redSlope); // '0x1730000762498043'
 const slopeMesh = createBrickMesh(redSlope);
+
+const blueCorner = encodeBrickId(2, 2, 'full', '#0055BF', { shapeType: INNER_CORNER });
+formatBrickId(blueCorner); // '0x17300008056F8021'
+const cornerMesh = createBrickMesh(blueCorner);
 
 const crystal = encodeBrickId(2, 4, 'full', '#FFFFFF', {
   shapeType: 0,     // Rectangular brick

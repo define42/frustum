@@ -169,7 +169,10 @@ export function viewport(canvas, axes, onManual) {
   function fit(view) {
     if (!state || !height || !width) return;
     // See the low end and stud row together in the default slope view.
-    const preset = view === 'Perspective' && state.slope ? [-.87,.88,-1] : directions[view];
+    let preset = directions[view];
+    if (view === 'Perspective' && state.slope) {
+      preset = state.slope.gradeX !== undefined ? [-.22,1.04,-1] : [-.87,.88,-1];
+    }
     const direction = view ? new T.Vector3(...preset) : camera.position.clone().sub(controls.target);
     direction.normalize();
     controls.enableDamping = false;

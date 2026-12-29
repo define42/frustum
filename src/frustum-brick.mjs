@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RECTANGULAR, SLOPE } from './brick-id.mjs';
+import { RECTANGULAR, SLOPE, INNER_CORNER } from './brick-id.mjs';
 
 /**
  * A flat-shaded brick centered on X and Z, with the bottom face at Y = 0.
@@ -12,6 +12,8 @@ import { RECTANGULAR, SLOPE } from './brick-id.mjs';
  * full width. Use pocketBaseSize = baseSize for a nominal line-to-line fit.
  * The Slope (shapeType 1) has a smooth slope toward −Z and one rear stud
  * row, except at length 1 where the slope occupies the entire top.
+ * The Inner Corner (shapeType 2) adds a second face sloping toward −X.
+ * Their diagonal valley ends at the (−X, −Z) corner of the footprint.
  */
 export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
   const {
@@ -25,7 +27,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     pocketBaseSize = 6.75,
     includeBottomPockets = true,
   } = options;
-  if (shapeType !== RECTANGULAR && shapeType !== SLOPE) {
+  if (![RECTANGULAR, SLOPE, INNER_CORNER].includes(shapeType)) {
     throw new RangeError('No geometry is defined for shape type ' + shapeType + '.');
   }
 
@@ -69,10 +71,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     uvs.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
   }
 
-  function corners(x0, x1, z0, z1, y, rearY = y) {
+  function corners(x0, x1, z0, z1, y) {
     return [
       new THREE.Vector3(x0, y, z0), new THREE.Vector3(x1, y, z0),
-      new THREE.Vector3(x1, rearY, z1), new THREE.Vector3(x0, rearY, z1),
+      new THREE.Vector3(x1, y, z1), new THREE.Vector3(x0, y, z1),
     ];
   }
 
@@ -101,7 +103,9 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   // Keep the end heights fixed as the footprint changes. A three-row Full
   // Slope has a 25° slope. Leave solid material over the front pockets even
   // for Quad height and custom stud depths.
-  const slopedRows = shapeType === SLOPE ? Math.max(studsZ - 1, 1) : 0;
+  const inner = shapeType === INNER_CORNER;
+  const slopedRows = shapeType === RECTANGULAR ? 0 : Math.max(studsZ - 1, 1);
+  const slopedColumns = inner ? Math.max(studsX - 1, 1) : studsX;
   let slope;
   if (slopedRows) {
     const ridgeZ = edge(slopedRows, studsZ);
@@ -110,16 +114,56 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     const minimum = includeBottomPockets ? studHeight + Math.min(.04 * pitch, (height - studHeight) / 2) : 0;
     const toe = Math.max(height - drop, minimum);
     const grade = (height - toe) / run;
-    slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studsZ > 1 };
+    const studCount = studsX * studsZ - slopedColumns * slopedRows;
+    slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studCount > 0, studCount };
+    if (inner) {
+      const ridgeX = edge(slopedColumns, studsX);
+      const runX = ridgeX - edge(0, studsX);
+      const gradeX = (height - toe) / runX;
+      Object.assign(slope, { ridgeX, runX, gradeX, angleXDegrees: THREE.MathUtils.radToDeg(Math.atan(gradeX)) });
+    }
   }
-  const deckY = z => slope ? height - slope.grade * Math.max(0, slope.ridgeZ - z) : height;
+  // The higher of the two planes forms a valley, with no step at the deck.
+  function deckY(x, z) {
+    const dz = slope.grade * (slope.ridgeZ - z);
+    const drop = inner ? Math.min(dz, slope.gradeX * (slope.ridgeX - x)) : dz;
+    return height - Math.max(0, drop);
+  }
+
+  if (inner) {
+    const xMin = edge(0, studsX), zMin = edge(0, studsZ);
+    const point = (x, z) => new THREE.Vector3(x, deckY(x, z), z);
+    function triangle(a, b, c) {
+      const normal = new THREE.Vector3().crossVectors(b.clone().sub(a), c.clone().sub(a)).normalize();
+      for (const p of [a, b, c]) {
+        positions.push(p.x, p.y, p.z);
+        normals.push(normal.x, normal.y, normal.z);
+        uvs.push((p.x - xMin) / slope.runX, (p.z - zMin) / slope.run);
+      }
+    }
+    // Triangulate each entire face, not individual cells. Its two legs must
+    // match the grid vertices of the wall and deck. The valley stays one
+    // straight shared edge even when it cuts across a non-square grid.
+    function face(wall, ridge, reverse) {
+      const emit = reverse ? (a, b, c) => triangle(a, c, b) : triangle;
+      for (let i = 0; i < wall.length - 2; i++) emit(wall[i], ridge[0], wall[i + 1]);
+      for (let i = 0; i < ridge.length - 1; i++) emit(wall.at(-2), ridge[i], ridge[i + 1]);
+    }
+    const xs = Array.from({ length: slopedColumns + 1 }, (_, i) => edge(i, studsX));
+    const zs = Array.from({ length: slopedRows + 1 }, (_, i) => edge(i, studsZ));
+    face(xs.map(x => point(x, zMin)), zs.map(z => point(slope.ridgeX, z)).reverse(), false);
+    face(zs.map(z => point(xMin, z)), xs.map(x => point(x, slope.ridgeZ)).reverse(), true);
+  }
+
   for (let ix = 0; ix < studsX; ix++) {
     const x0 = edge(ix, studsX), x1 = edge(ix + 1, studsX);
     const cx = (ix + 0.5 - studsX / 2) * pitch;
     for (let iz = 0; iz < studsZ; iz++) {
       const z0 = edge(iz, studsZ), z1 = edge(iz + 1, studsZ);
       const cz = (iz + 0.5 - studsZ / 2) * pitch;
-      const deck = corners(x0, x1, z0, z1, deckY(z0), deckY(z1));
+      const deck = corners(x0, x1, z0, z1, height);
+      const inclined = iz < slopedRows && ix < slopedColumns;
+      if (inclined) for (const p of deck) p.y = deckY(p.x, p.z);
       const bottom = corners(x0, x1, z0, z1, 0);
 
       // Segment each outside wall at grid boundaries to match both decks.
@@ -128,8 +172,8 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
         const j = (i + 1) % 4;
         if (outside[i]) addQuad(bottom[i], deck[i], deck[j], bottom[j]);
       }
-      if (iz < slopedRows) addQuad(deck[0], deck[3], deck[2], deck[1]);
-      else addCell(deck, cx, cz, height, baseSize, topSize, false);
+      if (!inclined) addCell(deck, cx, cz, height, baseSize, topSize, false);
+      else if (!inner) addQuad(deck[0], deck[3], deck[2], deck[1]);
       if (includeBottomPockets) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
       else addQuad(...bottom);
     }

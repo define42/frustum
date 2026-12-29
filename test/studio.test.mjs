@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { IOR_VALUES, ROUGHNESS_VALUES, SLOPE, encodeBrickId, formatBrickId } from '../src/brick-id.mjs';
+import { INNER_CORNER, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, encodeBrickId, formatBrickId } from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 import {
   build, defaults, fromFile, preset, properties, readID, standard, withCode, withPhysical,
@@ -86,8 +86,8 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   for (let shapeType = 0; shapeType < 64; shapeType++) {
     const part = { ...source, shapeType };
     const model = build(part, reference);
-    assert.equal(model.placeholder, shapeType > 1);
-    const expected = shapeType === SLOPE ? createFrustumBrickGeometry(2, 4, { shapeType: SLOPE }) : reference.geometry;
+    assert.equal(model.placeholder, shapeType > 2);
+    const expected = shapeType > 2 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
     assert.deepEqual(model.geometry.attributes.position.array, expected.attributes.position.array);
     assert.equal(model.id, formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
     assert.deepEqual(readID(model.id), part);
@@ -120,6 +120,32 @@ test('Studio switches between Slope and rectangular meshes and only counts studs
       assert.equal(rotated.geometry, model.geometry);
       assert.deepEqual(rotated.size, [10 * studsZ - 0.2, 39.8, overall]);
       assert.deepEqual(build(brick, model).geometry.attributes.position.array, rectangle.geometry.attributes.position.array);
+    }
+  }
+});
+
+test('Studio switches to Inner Corner, preserves its profile on rotation and handles a studless 1×1', () => {
+  const blue = readID('0x17300008056F8021');
+  assert.equal(blue.shapeType, INNER_CORNER);
+  assert.equal(blue.color, '#0055BE');
+  for (const height of ['full', 'quad']) {
+    const body = height === 'full' ? 40 / 3 : 10 / 3;
+    for (const [studsX, studsZ, count] of [[1, 1, 0], [1, 5, 1], [4, 1, 1], [2, 2, 3], [4, 3, 6]]) {
+      const part = { ...blue, studsX, studsZ, height };
+      const straight = build({ ...part, shapeType: SLOPE });
+      const model = build(part, straight);
+      assert.equal(model.placeholder, false);
+      assert.notEqual(model.geometry, straight.geometry);
+      assert.equal(model.slope.studCount, count);
+      assert.equal(model.slope.hasStuds, count > 0);
+      assert.deepEqual(model.slope, model.geometry.userData.slope);
+      const overall = body + (count ? 2.2 : 0);
+      assert.deepEqual(model.size, [studsX * 10 - 0.2, studsZ * 10 - 0.2, overall]);
+      assert.deepEqual(fromFile(JSON.parse(JSON.stringify(part))), part);
+      assert.deepEqual(readID(model.id), part);
+      const turned = build({ ...part, direction: 3 }, model);
+      assert.equal(turned.geometry, model.geometry);
+      assert.deepEqual(turned.size, [studsZ * 10 - 0.2, studsX * 10 - 0.2, overall]);
     }
   }
 });

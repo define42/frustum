@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
-import { SLOPE, encodeBrickId } from '../src/brick-id.mjs';
+import { INNER_CORNER, SLOPE, encodeBrickId } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
 const radians = Math.PI / 180;
 const slope = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: SLOPE });
+const corner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INNER_CORNER });
 
 function close(actual, expected, tolerance = 0.00005) {
   assert.ok(Math.abs(actual - expected) < tolerance, `${actual} ≠ ${expected}`);
@@ -171,5 +172,108 @@ test('Slope shape 1 places the low end at −Z, +X, +Z and −X for successive q
     const size = new Box3().setFromObject(mesh).getSize(new Vector3());
     close(size.x, direction % 2 ? 29.8 : 39.8);
     close(size.z, direction % 2 ? 39.8 : 29.8);
+  }
+});
+
+// Every roof triangle must lie wholly on one plane. A triangle spanning the
+// valley can have correct corner heights and still bridge the intended crease.
+function checkCornerRoof(geometry, x, z, height) {
+  const { position, normal } = geometry.attributes;
+  const profile = geometry.userData.slope;
+  const body = height === 'full' ? 40 / 3 : 10 / 3;
+  const toe = height === 'full' ? body - 19.9 * Math.tan(25 * radians) : 2.6;
+  const runX = x === 1 ? 9.8 : 10 * (x - 1) - 0.1;
+  const runZ = z === 1 ? 9.8 : 10 * (z - 1) - 0.1;
+  const left = -5 * x + 0.1, front = -5 * z + 0.1;
+  const gradeX = (body - toe) / runX, gradeZ = (body - toe) / runZ;
+  close(profile.toe, toe);
+  close(profile.runX, runX);
+  close(profile.run, runZ);
+  close(profile.ridgeX, left + runX);
+  close(profile.ridgeZ, front + runZ);
+  close(profile.gradeX, gradeX);
+  close(profile.grade, gradeZ);
+  close(profile.angleXDegrees, Math.atan(gradeX) / radians);
+  close(profile.angleDegrees, Math.atan(gradeZ) / radians);
+  const projected = [0, 0];
+  const points = [new Vector3(), new Vector3(), new Vector3()];
+  for (let i = 0; i < position.count; i += 3) {
+    if (normal.getY(i) <= 0) continue;
+    points.forEach((p, j) => p.fromBufferAttribute(position, i + j));
+    if (points.some(p => p.y > body + 1e-5)) continue;
+    if (points.every(p => p.y >= body - 1e-5)) continue;
+    const alongX = Math.abs(normal.getX(i)) > Math.abs(normal.getZ(i));
+    close(-normal.getX(i) / normal.getY(i), alongX ? gradeX : 0);
+    close(-normal.getZ(i) / normal.getY(i), alongX ? 0 : gradeZ);
+    for (const p of points) {
+      const u = (p.x - left) / runX, v = (p.z - front) / runZ;
+      close(p.y, toe + (body - toe) * Math.max(u, v));
+      close(p.y, toe + (body - toe) * (alongX ? u : v));
+    }
+    const [a, b, c] = points;
+    projected[alongX ? 0 : 1] += b.sub(a).cross(c.sub(a)).y / 2;
+  }
+  for (const area of projected) close(area / (runX * runZ), 0.5);
+}
+
+test('Inner Corner has two planar faces meeting in a concave valley on a closed solid', () => {
+  for (const [x, z] of [[1, 1], [1, 32], [32, 1], [2, 2], [4, 3], [3, 4], [31, 32], [32, 32]]) {
+    for (const height of ['full', 'quad']) {
+      const geometry = corner(x, z, { height });
+      checkSolid(geometry);
+      checkCornerRoof(geometry, x, z, height);
+      const { min, max } = geometry.boundingBox;
+      close(min.x, -5 * x + 0.1);
+      close(min.z, -5 * z + 0.1);
+      close(max.x, 5 * x - 0.1);
+      close(max.z, 5 * z - 0.1);
+      close(min.y, 0);
+      close(max.y, (height === 'full' ? 40 / 3 : 10 / 3) + (x * z > 1 ? 2.2 : 0));
+    }
+  }
+});
+
+test('Inner Corner has one stud on each raised cell and a pocket beneath every cell', () => {
+  for (const [x, z, count] of [[1, 1, 0], [1, 5, 1], [5, 1, 1], [2, 2, 3], [4, 3, 6]]) {
+    const mesh = new Mesh(corner(x, z));
+    assert.equal(mesh.geometry.userData.slope.studCount, count);
+    assert.equal(mesh.geometry.userData.slope.hasStuds, count > 0);
+    let studs = 0;
+    for (let i = 0; i < x; i++) for (let j = 0; j < z; j++) {
+      const cx = (i + 0.5 - x / 2) * 10, cz = (j + 0.5 - z / 2) * 10;
+      const top = probe(mesh, cx, cz).point.y;
+      if ((x > 1 && i === x - 1) || (z > 1 && j === z - 1)) {
+        close(top, 40 / 3 + 2.2);
+        close(probe(mesh, cx + 4, cz).point.y, 40 / 3);
+        studs++;
+      } else {
+        assert.ok(top < 40 / 3);
+      }
+      close(probe(mesh, cx, cz, true).point.y, 2.2);
+      close(probe(mesh, cx + 4, cz, true).point.y, 0);
+    }
+    assert.equal(studs, count);
+  }
+  const flat = new Mesh(corner(4, 3, { includeBottomPockets: false }));
+  checkSolid(flat.geometry);
+  close(probe(flat, -15, -10, true).point.y, 0);
+  const deep = corner(3, 4, { height: 'quad', studHeight: 3.1 });
+  checkSolid(deep);
+  close(deep.userData.slope.toe, (10 / 3 + 3.1) / 2);
+});
+
+test('the 2×2 blue Inner Corner rotates the low corner clockwise from −X, −Z', () => {
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  const local = corner(2, 2);
+  for (const [direction, [x, z]] of corners.entries()) {
+    const id = encodeBrickId(2, 2, 'full', '#0055BF', { shapeType: INNER_CORNER, direction });
+    const mesh = createBrickMesh(id);
+    assert.deepEqual(mesh.geometry.attributes.position.array, local.attributes.position.array);
+    assert.equal(mesh.material.color.getHex(), 0x0055be);
+    const low = probe(mesh, x * 5, z * 5).point.y;
+    close(low, 40 / 3 - 19.9 * Math.tan(25 * radians) * (5 / 9.9));
+    for (const [sx, sz] of corners) {
+      if (sx !== x || sz !== z) close(probe(mesh, sx * 5, sz * 5).point.y, 40 / 3 + 2.2);
+    }
   }
 });

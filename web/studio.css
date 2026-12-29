@@ -83,13 +83,16 @@ input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{appearance:non
 .stepper i svg{width:16px}
 .heightRow,.id-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .geometry-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
-#slopeExample{gap:6px;color:var(--light);font-size:.805rem;padding:3px 5px}
-#slopeExample svg{width:16px;height:16px}
-.shape-row{display:grid;grid-template-columns:auto minmax(0,1fr) 92px;gap:10px;align-items:center}
+.examples{display:flex;gap:6px}
+.examples button{gap:5px;color:var(--light);font-size:.77rem;padding:4px 3px;white-space:nowrap}
+.examples button::before{content:"";height:8px;width:8px;border-radius:50%;background:#ef4949}
+#cornerExample::before{background:#4188ed}
+.shape-row{display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:10px;align-items:center}
 .shape-row .stepper{margin:0}
 .shape-row .stepper button{width:31px}
 .shape-row .segment{width:100%}
-.shape-row .segment button{gap:5px;padding-inline:0}
+.shape-row .segment button{padding-inline:0;font-size:.81rem;white-space:nowrap}
+.shape-row .segment button:last-child{flex:1.75}
 #shapeNote{color:#b4c5ff;line-height:1.45}
 #rgb666{font-variant-numeric:tabular-nums}
 .segment{display:flex;align-items:stretch;padding:3px;border:1px solid #31343d;border-radius:9px;background:#101217;height:var(--height);width:71%}
@@ -182,6 +185,7 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .hint{display:none}
   .stage-title{top:22px;left:21px}
   .camera{right:19px;top:21px}
+  .inner-corner{font-size:1.08rem}
   #camera span{display:none}
 }
 @media(max-width:780px){
@@ -221,9 +225,17 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   #id{letter-spacing:.01em}
 }
 @media(max-height:500px) and (max-width:780px){.stage{position:relative;height:310px}}
+@media(max-width:425px), (min-width:781px) and (max-width:870px){
+  .inner-corner #facing{display:none}
+  .inner-corner #heading{padding-left:6px;margin-left:6px}
+}
 @media(max-width:375px){
-  .shape-row{gap:6px;grid-template-columns:auto minmax(0,1fr) 88px}
-  .shape-row .segment i{display:none}
+  .inner-corner{font-size:.94rem}
+  .geometry-heading h2{font-size:.95rem;gap:6px}
+  .shape-row{gap:6px;grid-template-columns:minmax(0,1fr) 88px}
+  .examples{gap:3px}
+  .examples button{font-size:.72rem}
+  .shape-row .segment button{font-size:.75rem}
   .shape-row .stepper button{width:30px}
   .id-head{gap:4px}
   #rgb666{font-size:.75rem}
@@ -232,4 +244,7 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   #iorControls .property,.level{gap:6px}
   .materials select{font-size:.8125rem;padding-left:7px}
   .color{padding:0 6px;gap:3px}
+}
+@media(max-width:345px){
+  .inner-corner{font-size:.86rem}
 }

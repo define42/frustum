@@ -34,7 +34,7 @@
     <section class="stage" aria-label="3D preview">
       <canvas id="scene" tabindex="0" aria-label="3D brick. Drag or use arrow keys to rotate. Scroll or pinch to zoom."></canvas>
       <div class="stage-title">
-        <h1><span id="name">2 × 4 Full</span><span id="heading"></span></h1>
+        <h1><span id="name">2 × 4 Full</span><span id="heading"><span id="degrees"></span><span id="facing"></span></span></h1>
         <div id="dimensions"></div>
         <div id="slopeInfo" hidden></div>
         <div id="placeholder" role="status" hidden></div>
@@ -76,13 +76,16 @@
         <section>
           <div class="geometry-heading">
             <h2><i data-icon="cube"></i>Geometry</h2>
-            <button id="slopeExample" title="Load the red 4 × 3 Full Slope example"><i data-icon="slope"></i>4 × 3 Slope</button>
+            <div class="examples" role="group" aria-label="Load example">
+              <button id="slopeExample" title="Load the red 4 × 3 Full Slope example">4 × 3 Slope</button>
+              <button id="cornerExample" title="Load the blue 2 × 2 Full Inner Corner example">2 × 2 Corner</button>
+            </div>
           </div>
           <div class="shape-row">
-            <label for="shapeType">Shape</label>
             <div class="segment" role="group" aria-label="Shape">
-              <button data-shape="0" aria-pressed="true" title="Shape 0 · Rectangular brick"><i data-icon="full"></i>Brick</button>
-              <button data-shape="1" aria-pressed="false" title="Shape 1 · Slope"><i data-icon="slope"></i>Slope</button>
+              <button data-shape="0" aria-pressed="true" title="Shape 0 · Rectangular brick">Brick</button>
+              <button data-shape="1" aria-pressed="false" title="Shape 1 · Slope">Slope</button>
+              <button data-shape="2" aria-pressed="false" title="Shape 2 · Inner Corner">Inner Corner</button>
             </div>
             <span class="stepper">
               <button data-step="-1" aria-label="Decrease shape type"><i data-icon="minus"></i></button>

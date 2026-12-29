@@ -76,18 +76,24 @@ export function lightPlastic(material, model, geometry, rotation) {
   const { pitch, clearance, studHeight, baseSize, angleDegrees, pocketBaseSize, includeBottomPockets } = geometry;
   const angle = angleDegrees * Math.PI / 180;
   // Signed plane distance in the same oriented coordinates as partPosition.
-  // A single plane across all cells avoids seams and false stud highlights.
+  // Each plane spans the full face, independent of how the grid divides it.
   const roof = new Vector4(0, 0, 0, 0);
+  const crossRoof = new Vector4(0, 0, 0, 0);
   if (model.slope) {
-    const { grade, ridgeZ } = model.slope;
+    const { grade, ridgeZ, gradeX, ridgeX } = model.slope;
     roof.set(-Math.sin(model.yaw) * grade, 1, -Math.cos(model.yaw) * grade, ridgeZ * grade - model.body)
       .divideScalar(Math.hypot(1, grade));
+    if (gradeX !== undefined) {
+      crossRoof.set(-Math.cos(model.yaw) * gradeX, 1, Math.sin(model.yaw) * gradeX, ridgeX * gradeX - model.body)
+        .divideScalar(Math.hypot(1, gradeX));
+    }
   }
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, {
       bodySize: { value: new Vector3(model.size[0],model.body,model.size[1]) },
       studPitch: { value: pitch },
       roofPlane: { value: roof },
+      crossPlane: { value: crossRoof },
       studioTurn: rotation,
       trim: { value: clearance / 2 },
       studRise: { value: studHeight },
@@ -100,7 +106,7 @@ export function lightPlastic(material, model, geometry, rotation) {
     shader.fragmentShader = `
       centroid varying vec3 partPosition;
       uniform vec3 bodySize, slope;
-      uniform vec4 roofPlane;
+      uniform vec4 roofPlane, crossPlane;
       uniform float studioTurn, studPitch, trim, studRise, studHalf, socketHalf;
       vec3 roundedNormal(vec3 p, vec3 fallback, out float occlusion) {
         float body = bodySize.y;
@@ -128,9 +134,19 @@ export function lightPlastic(material, model, geometry, rotation) {
         occlusion = 1. - .68 * exp(-p.y / (.39 * studPitch));
         if (roofPlane.y > 0.) {
           float distanceToRoof = -dot(roofPlane, vec4(p, 1.));
+          vec3 roofNormal = roofPlane.xyz;
+          float crease = 0.;
+          if (crossPlane.y > 0.) {
+            float crossDistance = -dot(crossPlane, vec4(p, 1.));
+            float delta = crossDistance - distanceToRoof;
+            float weight = smoothstep(-radius, radius, delta);
+            roofNormal = normalize(mix(roofNormal, crossPlane.xyz, weight));
+            distanceToRoof = max(distanceToRoof, crossDistance);
+            crease = .24 * exp(-abs(delta) / (radius * 1.5));
+          }
           float blend = saturate(1. - distanceToRoof / radius);
-          face += blend * roofPlane.xyz;
-          occlusion = mix(occlusion, 1., blend);
+          face += blend * roofNormal;
+          occlusion = mix(occlusion, 1. - crease, blend);
         }
         if (p.y > body - eps || p.y < eps) {
           // Blend the deck into the foot of a stud or the lip of a socket.

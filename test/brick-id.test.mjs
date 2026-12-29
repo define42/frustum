@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BRICK_ID_VERSION, decodeBrickId, encodeBrickId, formatBrickId, packRGB666, parseBrickId, unpackRGB666,
+  BRICK_ID_VERSION, INNER_CORNER, decodeBrickId, encodeBrickId, formatBrickId, packRGB666, parseBrickId, unpackRGB666,
 } from '../src/brick-id.mjs';
 
 const defaults = { roughness: 8, metalness: 0, transmission: 0, iorCode: 3, opacity: 7, emission: 0 };
@@ -69,6 +69,15 @@ test('all 64 shape types occupy bits 39–34 independently of RGB666', () => {
       });
     }
   }
+});
+
+test('the 2×2 blue Full Inner Corner encodes shape 2 and its RGB666 color', () => {
+  assert.equal(INNER_CORNER, 2);
+  const id = encodeBrickId(2, 2, 'full', '#0055BF', { shapeType: INNER_CORNER });
+  assert.equal(formatBrickId(id), '0x17300008056F8021');
+  assert.deepEqual(decodeBrickId(id), {
+    studsX: 2, studsZ: 2, height: 'full', shapeType: 2, direction: 0, color: 0x0055be, ...defaults,
+  });
 });
 
 test('all four directions use only bits 45 and 46, independently of metalness and the local footprint', () => {

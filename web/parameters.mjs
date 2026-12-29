@@ -1,5 +1,5 @@
 import {
-  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, packRGB666, unpackRGB666,
+  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
@@ -136,7 +136,7 @@ export function build(part, previous) {
     if (g.pocketBaseSize >= g.pitch - g.clearance || ceiling <= 0) throw new RangeError('Pocket width must exceed ' + inset.toFixed(3) + ' mm and stay below ' + (g.pitch - g.clearance).toFixed(3) + ' mm.');
   }
   // Unassigned shapes retain their own code but use a rectangular preview.
-  const placeholder = shapeType !== RECTANGULAR && shapeType !== SLOPE;
+  const placeholder = ![RECTANGULAR, SLOPE, INNER_CORNER].includes(shapeType);
   const renderedType = placeholder ? RECTANGULAR : shapeType;
   const key = JSON.stringify([renderedType, studsX, studsZ, height, g]);
   const geometry = key === previous?.key ? previous.geometry :

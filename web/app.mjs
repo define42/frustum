@@ -1,4 +1,4 @@
-import { BRICK_ID_VERSION, IOR_VALUES, SLOPE, packRGB666 } from '../src/brick-id.mjs';
+import { BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, packRGB666 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { defaults, standard, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, build } from './parameters.mjs';
 import { viewport } from './viewport.mjs';
@@ -51,7 +51,12 @@ listen('slopeExample','click',()=>{
   apply({ ...standard(), ...preset('Plastic'), shapeType: SLOPE, studsX: 4, studsZ: 3 });
   chooseView('Perspective');
 });
+listen('cornerExample','click',()=>{
+  apply({ ...standard(), ...preset('Plastic'), color: studioColor('#0055BF'), shapeType: INNER_CORNER, studsX: 2, studsZ: 2 });
+  chooseView('Perspective');
+});
 const headings = ['−Z', '+X', '+Z', '−X'];
+const corners = ['−X −Z', '+X −Z', '+X +Z', '−X +Z'];
 for (const button of directionButtons) {
   button.onclick = () => apply({ ...part, direction: Number(button.dataset.direction) });
 }
@@ -140,7 +145,7 @@ function apply(next, source, error = 'geoError') {
     setText(error,e.message);
     return false;
   }
-  const changedShape = !!current?.slope !== !!model.slope;
+  const changedShape = current ? part.shapeType !== next.shapeType : !!model.slope;
   part = next;
   current = model;
   viewer?.update(model, part);
@@ -154,8 +159,9 @@ function apply(next, source, error = 'geoError') {
   write('z',part.studsZ);
   write('shapeType',part.shapeType);
   for (const button of shapeButtons) pressed(button, part.shapeType === Number(button.dataset.shape));
-  $('shapeName').textContent=model.placeholder ? 'Unassigned' : model.slope ? 'Slope' : 'Rectangular';
-  setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or choose Brick or Slope to export a model.' : '');
+  const inner = part.shapeType === INNER_CORNER;
+  $('shapeName').textContent=model.placeholder ? 'Unassigned' : inner ? 'Inner Corner' : model.slope ? 'Slope' : 'Rectangular';
+  setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or choose a listed shape to export a model.' : '');
   setText('placeholder',model.placeholder ? 'Type '+part.shapeType+' · Rectangular placeholder' : '');
   for (const button of all('[data-export]:not([data-export=json])')) {
     button.disabled=!viewer || model.placeholder;
@@ -212,9 +218,19 @@ function apply(next, source, error = 'geoError') {
   $('pocketBaseSize').disabled=$('pocketBaseSizeRange').disabled=!g.includeBottomPockets;
   const studless = model.slope && !model.slope.hasStuds;
   $('tips').textContent=(studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+(g.includeBottomPockets?' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm':' · Flat bottom');
-  $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full')+(model.slope?' Slope':'');
-  setText('slopeInfo',model.slope ? +model.slope.angleDegrees.toFixed(2)+'° slope · '+(studless ? 'No top studs' : part.studsX+' top stud'+(part.studsX===1?'':'s')) : '');
-  $('heading').textContent=part.direction*90+'° · '+headings[part.direction];
+  $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full')+(model.slope?' '+$('shapeName').textContent:'');
+  let detail = '';
+  if (model.slope) {
+    const { angleDegrees, angleXDegrees, studCount } = model.slope;
+    const degrees = value => +value.toFixed(2)+'°';
+    const angles = !inner ? degrees(angleDegrees)+' slope' : angleDegrees === angleXDegrees ?
+      degrees(angleDegrees)+' faces' : 'X '+degrees(angleXDegrees)+' · Z '+degrees(angleDegrees);
+    detail = angles+' · '+(studless ? 'No top studs' : studCount+' top stud'+(studCount===1?'':'s'));
+  }
+  setText('slopeInfo',detail);
+  $('name').parentElement.classList.toggle('inner-corner',inner);
+  $('degrees').textContent=part.direction*90+'°';
+  $('facing').textContent=' · '+(inner?corners:headings)[part.direction];
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
   $('dimensions').title='Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
   write('id',model.id??'');

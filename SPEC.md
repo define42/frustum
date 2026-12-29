@@ -1,6 +1,6 @@
 # Frustum brick specification
 
-The rectangular **Brick** and the **[Slope](#slope)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated rectangular Quads match one Full Brick.
+The rectangular **Brick**, **[Slope](#slope)** and **[Inner Corner](#inner-corner)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated rectangular Quads match one Full Brick.
 
 All dimensions are nominal and in millimetres. Use the exact fractions in models and round only for display. Manufacturing tolerances and pull-off force remain open.
 
@@ -11,7 +11,7 @@ All dimensions are nominal and in millimetres. Use the exact fractions in models
 | [Full brick](docs/brick-2x4.svg) | 40/3 = 13⅓ | 4:3 | ≈ 15.53 | 1 |
 | [Quad brick](docs/quad-2x4.svg) | 10/3 = 3⅓ | 1:3 | ≈ 5.53 | 4 |
 
-Measure the body from the underside seating face to the top face at the base of the studs. On a Slope use the high end of the body. Both heights use the same stud and pocket dimensions.
+Measure the body from the underside seating face to the top face at the base of the studs. For the Slope and Inner Corner, use the high end of the body. Both heights use the same stud and pocket dimensions.
 
 ## Full brick
 
@@ -63,7 +63,7 @@ pocket width = 6.75 − 2 × d × tan(20°)
 
 ## Grid and placement
 
-For an `Nx × Nz` footprint, count grid cells across the local width (X) and along the local length (Z). Centre the brick on X and Z with the underside at Y = 0 and positive Y pointing up. The Brick has one stud and one pocket per cell. The Slope uses the same pocket grid and a different top surface.
+For an `Nx × Nz` footprint, count grid cells across the local width (X) and along the local length (Z). Centre the brick on X and Z with the underside at Y = 0 and positive Y pointing up. The Brick has one stud and one pocket per cell. The Slope and Inner Corner use the same pocket grid with different top surfaces.
 
 ```text
 width  = 10 × Nx − 0.20
@@ -111,9 +111,45 @@ slope angle = atan(drop / run)
 
 At a horizontal distance `d` from the toe, the top surface is at `toe + d × drop / run` for `0 ≤ d ≤ run`. Changing the width or length leaves both end heights unchanged. Increasing the run reduces the slope angle.
 
+## Inner Corner
+
+The **Inner Corner** (shape type 2) is a concave slope. Two planar faces meet along a single diagonal valley. At direction 0, the valley starts at the low corner (−X, −Z) and rises toward +X and +Z. Turning the part clockwise moves the low corner to (+X, −Z), (+X, +Z) and then (−X, +Z).
+
+### Studs and pockets
+
+- When `Nz > 1`, the outermost row along +Z is level at body height `H` and carries one stud per cell.
+- When `Nx > 1`, the outermost column along +X is also level and studded. The shared cell has one stud. For two or more cells on both axes, the L-shaped surface carries `Nx + Nz − 1` studs.
+- A 1 × N or N × 1 part with `N > 1` has one stud at the high end. A 1 × 1 part has two sloping faces and no studs.
+- The standard underside has `Nx × Nz` pockets. A custom flat bottom removes them all. Overall height is `H + studHeight` when studs are present and `H` otherwise.
+
+### Reference 2 × 2 Inner Corner
+
+The base measures 19.80 × 19.80 mm. Three studs form an L around one sloped cell. The underside has four pockets. The horizontal run is 9.90 mm along each axis. Both angles below are measured from horizontal.
+
+| Height | High end (mm) | Low corner (mm) | Each face | Along valley | With studs (mm) | Blue Inner Corner ID |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Full | 13⅓ | ≈ 4.054 | ≈ 43.15° | ≈ 33.54° | ≈ 15.53 | `0x17300008056F8021` |
+| Quad | 3⅓ | 2.60 | ≈ 4.24° | ≈ 3.00° | ≈ 5.53 | `0x17300008056F8421` |
+
+The IDs use direction 0, input color `#0055BF` (decoded `#0055BE`) and the [default material codes](#material-properties).
+
+### Valley calculation
+
+Use the [Slope calculation](#slope-calculation) for `toe`, the low corner height. The inclined region spans `max(1, Nx − 1)` columns and `max(1, Nz − 1)` rows. Compute the horizontal run separately on each axis. When a dimension is one cell, that axis has no level strip, so its run covers the entire width or length. Let `dx` and `dz` be horizontal distances from the low corner toward +X and +Z. The following gives the top surface before adding studs.
+
+```text
+run(N) = (N − 1) × p − c/2   for N ≥ 2
+run(1) = p − c
+u = min(1, dx / run(Nx))
+v = min(1, dz / run(Nz))
+y = toe + (H − toe) × max(u, v)
+```
+
+The faces meet where `u = v` inside the sloped area. The face angles are `atan((H − toe) / run(Nx))` and `atan((H − toe) / run(Nz))`. The longer run gives a gentler incline on unequal footprints.
+
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. Shape type 0 is the rectangular Brick and type 1 is the Slope. Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. The three defined shapes are Brick (0), Slope (1) and Inner Corner (2). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -153,7 +189,7 @@ A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measu
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds Brick (0) and Slope (1) geometry. Codes 2–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds Brick (0), Slope (1) and Inner Corner (2) geometry. Codes 3–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 
@@ -176,7 +212,7 @@ Metalness accepts only the integers 0 and 1. Reject all other values, including 
 
 ### Example IDs
 
-These 2 × 4 Bricks and the [4 × 3 Slope](#slope) use direction 0, full opacity and zero emission. The table shows each color after RGB666 conversion.
+These 2 × 4 Bricks, the [4 × 3 Slope](#slope) and the [2 × 2 Inner Corner](#inner-corner) use direction 0, full opacity and zero emission. The table shows each color after RGB666 conversion.
 
 | Example | Decoded sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
