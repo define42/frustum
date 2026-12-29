@@ -30,16 +30,21 @@ Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accep
 
 ## 64-bit brick IDs
 
-The [ID format](SPEC.md#64-bit-brick-id) preserves the two local stud counts (1–32 each) and the height. The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt`. Use the hexadecimal string for JSON.
+The [ID format](SPEC.md#64-bit-brick-id) preserves the two local stud counts (1–32 each), height and optional color. Pass a 24-bit sRGB integer such as `0xd92323` or a string such as `'#D92323'` to create a v2 ID. Omit the color to keep the original v1 ID. Black (`0`) is a valid color.
+
+The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt`. Use the hexadecimal string for JSON. The decoder returns a numeric `color` for v2. For v1, the example uses the reference brick's red as a display fallback.
 
 ```js
+import * as THREE from 'three';
 import { encodeBrickId, decodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
-const id = encodeBrickId(2, 4, 'quad');
-const text = formatBrickId(id); // '0x1000000000000461'
-const { studsX, studsZ, height } = decodeBrickId(parseBrickId(text));
+const id = encodeBrickId(2, 4, 'quad', '#D92323');
+const text = formatBrickId(id); // '0x200000D923230461'
+const { studsX, studsZ, height, color } = decodeBrickId(parseBrickId(text));
 const geometry = createFrustumBrickGeometry(studsX, studsZ, { height });
+const material = new THREE.MeshStandardMaterial({ color: color ?? 0xd92323 });
+const brick = new THREE.Mesh(geometry, material);
 ```
 
-Run `node --test` to check all 2,048 brick IDs, the supported heights and the alignment of four fully seated Quads with one Full.
+Run `node --test` to check both ID versions across all 2,048 shapes, color handling and the alignment of four fully seated Quads with one Full.

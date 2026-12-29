@@ -21,7 +21,7 @@ test('v1 IDs have stable numeric and text representations', () => {
   assert.equal(encodeBrickId(2, 4), encodeBrickId(2, 4, 'full'));
 });
 
-test('every supported descriptor has a unique ID and round-trips through JSON', () => {
+test('all v1 shapes have unique IDs and round-trip through JSON', () => {
   const ids = new Set();
   for (const height of ['full', 'quad']) {
     for (let studsX = 1; studsX <= 32; studsX++) {
@@ -34,6 +34,50 @@ test('every supported descriptor has a unique ID and round-trips through JSON', 
     }
   }
   assert.equal(ids.size, 2048);
+});
+
+test('v2 packs sRGB in byte order and distinguishes black from unspecified color', () => {
+  for (const [x, z, height, hex, text] of [
+    [1, 1, 'full', '#000000', '0x2000000000000000'],
+    [2, 4, 'quad', '#d92323', '0x200000D923230461'],
+    [2, 4, 'full', '#0080FF', '0x2000000080FF0061'],
+    [32, 32, 'quad', '#FFFFFF', '0x200000FFFFFF07FF'],
+  ]) {
+    const color = parseInt(hex.slice(1), 16);
+    const id = encodeBrickId(x, z, height, hex);
+    assert.equal(id, encodeBrickId(x, z, height, color));
+    assert.equal(formatBrickId(id), text);
+    assert.deepEqual(decodeBrickId(parseBrickId(text)), { studsX: x, studsZ: z, height, color });
+  }
+  assert.notEqual(encodeBrickId(1, 1, 'full', 0), encodeBrickId(1, 1));
+});
+
+test('color preserves the shape bits for all sizes and both heights', () => {
+  for (const height of ['full', 'quad']) {
+    for (let studsX = 1; studsX <= 32; studsX++) {
+      for (let studsZ = 1; studsZ <= 32; studsZ++) {
+        const shape = encodeBrickId(studsX, studsZ, height);
+        const color = 0x123456;
+        const id = encodeBrickId(studsX, studsZ, height, color);
+        assert.equal(id & 0x7ffn, shape & 0x7ffn);
+        const text = JSON.parse(JSON.stringify(formatBrickId(id)));
+        assert.deepEqual(decodeBrickId(parseBrickId(text)), { studsX, studsZ, height, color });
+      }
+    }
+  }
+});
+
+test('invalid colors and reserved bits are rejected', () => {
+  for (const color of [-1, 0x1000000, 0.5, NaN, Infinity, null, false, '#fff', '#GG1122', '#112233FF', 'red']) {
+    assert.throws(() => encodeBrickId(2, 4, 'full', color), RangeError);
+  }
+  const id = encodeBrickId(2, 4, 'quad', 0);
+  for (let bit = 11n; bit <= 63n; bit++) {
+    if (bit < 16n || bit >= 40n) {
+      assert.throws(() => decodeBrickId(id ^ (1n << bit)), RangeError);
+    }
+  }
+  assert.throws(() => parseBrickId('0x100000D923230461'), RangeError);
 });
 
 test('invalid inputs never wrap into a valid ID', () => {

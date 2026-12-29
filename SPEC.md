@@ -77,39 +77,51 @@ Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90
 
 ## 64-bit brick ID
 
-Version 1 identifies a standard rectangular Frustum part by its **local X and Z stud counts** and **Full or Quad height**. Each side can have 1–32 studs, giving 2,048 distinct IDs. A 32 × 32 Quad is the largest supported plate. It uses the same stud and pocket profiles as every other size.
+A brick ID identifies a standard rectangular Frustum part by its **local X and Z stud counts**, **Full or Quad height** and optional **sRGB color**. Each side can have 1–32 studs, giving 2,048 shapes. A 32 × 32 Quad is the largest supported plate.
 
-The order of the axes matches the geometry generator. A 2 × 4 and a 4 × 2 have different IDs. Rotating or moving a part in a scene leaves its ID unchanged. Copies with the same dimensions and height share an ID. Store colour, placement and individual copy identity separately.
+Version 1 leaves color unspecified. Version 2 encodes one opaque color per part, with 256 levels each of red, green and blue. All 16,777,216 colors are valid, including black (`#000000`). Omitting the color preserves existing v1 IDs. A v1-only reader must reject v2 IDs.
+
+The order of the axes matches the geometry generator. A 2 × 4 and a 4 × 2 have different IDs. Moving or rotating a brick in a scene leaves its ID unchanged. Copies with the same dimensions, height and color share an ID. Store placement and individual copy identity separately.
 
 ### Bit layout
 
 Use an unsigned 64-bit integer with bit 0 at the least significant end. Subtract one from each count before packing so that 32 fits in five bits.
 
-| Bits | Width | Field | Version 1 value |
+| Bits | Width | Field | Value |
 | --- | ---: | --- | --- |
-| 63–60 | 4 | Format version | 1 |
-| 59–11 | 49 | Reserved | All zero |
+| 63–60 | 4 | Format version | 1 = unspecified color, 2 = sRGB |
+| 59–40 | 20 | Reserved | All zero |
+| 39–32 | 8 | Red | 0–255 in v2, zero in v1 |
+| 31–24 | 8 | Green | 0–255 in v2, zero in v1 |
+| 23–16 | 8 | Blue | 0–255 in v2, zero in v1 |
+| 15–11 | 5 | Reserved | All zero |
 | 10 | 1 | Body height | 0 = Full, 1 = Quad |
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
-Use unsigned 64-bit arithmetic for every shift. Validate the counts and height before encoding. A v1 reader rejects a different version or any nonzero reserved bit. Zero is invalid.
+Use unsigned 64-bit arithmetic for each shift. Validate the counts, height and any supplied color before packing. The color is a 24-bit integer in `0xRRGGBB` order. Reject unknown versions, nonzero reserved bits and v1 IDs with any color bits set. Zero is invalid.
 
 ```text
-id = (1 << 60) | (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
+shape = (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
+id_v1 = (1 << 60) | shape
+id_v2 = (2 << 60) | (color << 16) | shape
 
 studsX = 1 + (id & 31)
 studsZ = 1 + ((id >> 5) & 31)
 isQuad = (id >> 10) & 1
+color_v2 = (id >> 16) & 0xFFFFFF
 ```
 
 ### Example IDs
 
-| X × Z | Full | Quad |
-| --- | --- | --- |
-| 1 × 1 | `0x1000000000000000` | `0x1000000000000400` |
-| 2 × 4 | `0x1000000000000061` | `0x1000000000000461` |
-| 32 × 32 | `0x10000000000003FF` | `0x10000000000007FF` |
+| X × Z | sRGB color | Full | Quad |
+| --- | --- | --- | --- |
+| 1 × 1 | Unspecified | `0x1000000000000000` | `0x1000000000000400` |
+| 2 × 4 | Unspecified | `0x1000000000000061` | `0x1000000000000461` |
+| 2 × 4 | `#000000` | `0x2000000000000061` | `0x2000000000000461` |
+| 2 × 4 | `#D92323` | `0x200000D923230061` | `0x200000D923230461` |
+| 32 × 32 | Unspecified | `0x10000000000003FF` | `0x10000000000007FF` |
+| 32 × 32 | `#FFFFFF` | `0x200000FFFFFF03FF` | `0x200000FFFFFF07FF` |
 
 Store the ID as eight bytes, most significant byte first. In JSON, use a string with `0x` followed by 16 hexadecimal digits, as shown above. The [JavaScript implementation](src/brick-id.mjs) uses `BigInt` because `Number` can lose the low bits of these IDs.
 
