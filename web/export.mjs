@@ -9,16 +9,18 @@ async function encode(kind, mesh, settings, canvas) {
     });
   }
 
-  // Export only the part, independent of the camera, preview transforms and helpers.
+  // Keep the part's direction, omitting preview centering and the camera.
   const brick = new Mesh(mesh.geometry.clone(), mesh.material.clone());
   if (kind === 'stl') {
-    brick.geometry.rotateX(Math.PI / 2); // Z up, millimetres
+    // STL has no node transform. Bake the turn before converting Y up to Z up.
+    brick.geometry.applyQuaternion(mesh.quaternion).rotateX(Math.PI / 2);
     const data = new STLExporter().parse(brick, { binary: true });
     return new Blob([data], { type: 'model/stl' });
   }
   if (kind !== 'glb') throw new Error('Unknown export format.');
 
   brick.name = `Frustum ${settings.studsX}×${settings.studsZ} ${settings.height}`;
+  brick.quaternion.copy(mesh.quaternion);
   brick.userData = { ...settings, brickId: settings.id };
   brick.geometry.scale(0.001, 0.001, 0.001); // Y up, metres
   const material = brick.material;

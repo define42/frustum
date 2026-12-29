@@ -34,7 +34,7 @@
     <section class="stage" aria-label="3D preview">
       <canvas id="scene" tabindex="0" aria-label="3D brick. Drag or use arrow keys to rotate. Scroll or pinch to zoom."></canvas>
       <div class="stage-title">
-        <h1 id="name">2 × 4 Full</h1>
+        <h1><span id="name">2 × 4 Full</span><span id="heading"></span></h1>
         <div id="dimensions"></div>
         <div id="placeholder" role="status" hidden></div>
       </div>
@@ -90,6 +90,14 @@
             <div class="segment" role="group" aria-label="Height">
               <button data-height="full" aria-pressed="true"><i data-icon="full"></i>Full</button>
               <button data-height="quad" aria-pressed="false"><i data-icon="quad"></i>Quad</button>
+            </div>
+          </div>
+          <div class="heightRow"><span>Direction</span>
+            <div class="segment" role="group" aria-label="Brick direction, clockwise from above">
+              <button data-direction="0" aria-pressed="true" title="Face −Z">0°</button>
+              <button data-direction="1" aria-pressed="false" title="Face +X">90°</button>
+              <button data-direction="2" aria-pressed="false" title="Face +Z">180°</button>
+              <button data-direction="3" aria-pressed="false" title="Face −X">270°</button>
             </div>
           </div>
           <div class="shape-row">

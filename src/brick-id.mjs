@@ -1,6 +1,7 @@
 // This layout is the version 1 baseline. Keep IDs as unsigned 64-bit values or BigInt.
 export const BRICK_ID_VERSION = 1n;
-const RESERVED_BITS = 0x0888_E800_0000_0800n;
+const RESERVED_BITS = 0x0888_8800_0000_0800n;
+const DIRECTION_SHIFT = 45n;
 const QUAD = 1n << 10n;
 const RGB_MASK = 0x3ffffn << 16n;
 const SHAPE_SHIFT = 34n;
@@ -55,7 +56,7 @@ export function unpackRGB666(packed) {
   return (channel(12) << 16) | (channel(6) << 8) | channel(0);
 }
 
-/** Color is required. Options contain shapeType and six independent material codes. */
+/** Direction counts clockwise quarter-turns from above. Stud counts stay local. */
 export function encodeBrickId(studsX, studsZ, height = 'full', color, options = {}) {
   if (![studsX, studsZ].every(n => Number.isInteger(n) && n >= 1 && n <= 32)) {
     throw new RangeError('Each side must be an integer from 1 to 32 studs.');
@@ -64,16 +65,20 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
     throw new RangeError("Height must be 'full' or 'quad'.");
   }
   if (!options || typeof options !== 'object' || Array.isArray(options) ||
-      Object.keys(options).some(name => name !== 'shapeType' && !Object.hasOwn(MATERIAL_FIELDS, name))) {
-    throw new TypeError('Expected an options object with only shapeType, ' + fields.join(', ') + '.');
+      Object.keys(options).some(name => name !== 'shapeType' && name !== 'direction' && !Object.hasOwn(MATERIAL_FIELDS, name))) {
+    throw new TypeError('Expected an options object with only shapeType, direction, ' + fields.join(', ') + '.');
   }
-  const { shapeType = RECTANGULAR } = options;
+  const { shapeType = RECTANGULAR, direction = 0 } = options;
   if (!Number.isInteger(shapeType) || shapeType < 0 || shapeType > 63) {
     throw new RangeError('Shape type must be an integer from 0 to 63.');
   }
+  if (!Number.isInteger(direction) || direction < 0 || direction > 3) {
+    throw new RangeError('Direction must be an integer from 0 to 3.');
+  }
   const dimensions = (height === 'quad' ? QUAD : 0n) | (BigInt(studsZ - 1) << 5n) | BigInt(studsX - 1);
   const colorBits = BigInt(packRGB666(color)) << 16n;
-  let id = (BRICK_ID_VERSION << 60n) | (BigInt(shapeType) << SHAPE_SHIFT) | colorBits | dimensions;
+  let id = (BRICK_ID_VERSION << 60n) | (BigInt(direction) << DIRECTION_SHIFT) |
+    (BigInt(shapeType) << SHAPE_SHIFT) | colorBits | dimensions;
   for (const field of fields) {
     const value = options[field] === undefined ? MATERIAL_DEFAULTS[field] : options[field];
     const { shift, mask } = MATERIAL_FIELDS[field];
@@ -92,7 +97,7 @@ function validateId(id) {
   if ((id >> 60n) !== BRICK_ID_VERSION) {
     throw new RangeError('Only format 0x' + BRICK_ID_VERSION.toString(16) + ' is supported.');
   }
-  if (id & RESERVED_BITS) throw new RangeError('Reserved bits 59, 55, 51, 47–45, 43 and 11 must be zero.');
+  if (id & RESERVED_BITS) throw new RangeError('Reserved bits 59, 55, 51, 47, 43 and 11 must be zero.');
 }
 
 export function decodeBrickId(id) {
@@ -102,6 +107,7 @@ export function decodeBrickId(id) {
     studsZ: Number((id >> 5n) & SIDE_MASK) + 1,
     height: (id & QUAD) === 0n ? 'full' : 'quad',
     shapeType: Number((id >> SHAPE_SHIFT) & 63n),
+    direction: Number((id >> DIRECTION_SHIFT) & 3n),
     color: unpackRGB666(Number((id & RGB_MASK) >> 16n)),
   };
   for (const field of fields) {

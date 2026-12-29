@@ -42,6 +42,11 @@ for (const name of Object.keys(presets)) {
   $('presets').append(button);
 }
 const metalButtons = all('[data-metalness]');
+const directionButtons = all('[data-direction]');
+const headings = ['−Z', '+X', '+Z', '−X'];
+for (const button of directionButtons) {
+  button.onclick = () => apply({ ...part, direction: Number(button.dataset.direction) });
+}
 for (const button of metalButtons) {
   const code = Number(button.dataset.metalness);
   button.onclick = () => apply(withCode(part, 'metalness', code));
@@ -149,6 +154,7 @@ function apply(next, source, error = 'geoError') {
     el.disabled=+el.dataset.step===1 ? field.valueAsNumber>=+field.max : field.valueAsNumber<=+field.min;
   }
   for(const el of all('[data-height]')) pressed(el,part.height===el.dataset.height);
+  for (const button of directionButtons) pressed(button, part.direction === Number(button.dataset.direction));
   for (const button of metalButtons) pressed(button, part.metalness === Number(button.dataset.metalness));
   for(const el of all('[data-preset]')) {
     const p=preset(el.dataset.preset);
@@ -195,8 +201,9 @@ function apply(next, source, error = 'geoError') {
   $('pocketBaseSize').disabled=$('pocketBaseSizeRange').disabled=!g.includeBottomPockets;
   $('tips').textContent='Stud top '+model.tip.toFixed(2)+' mm'+(g.includeBottomPockets?' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm':' · Flat bottom');
   $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full');
+  $('heading').textContent=part.direction*90+'° · '+headings[part.direction];
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
-  $('dimensions').title='Width × length × overall height. Body height '+model.body.toFixed(2)+' mm.';
+  $('dimensions').title='Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
   write('id',model.id??'');
   $('id').placeholder='Paste a standard ID';
   $('copy').disabled=!model.id;

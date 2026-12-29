@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Box3, Vector3 } from 'three';
 import { encodeBrickId, IOR_VALUES, ROUGHNESS_VALUES } from '../src/brick-id.mjs';
 import { createBrickMaterial, createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
@@ -61,7 +62,24 @@ test('gold, aluminium, glass and crystal share the same 2×4 Full geometry', () 
   }
 });
 
-test('a rotated footprint and Quad height reach the mesh even with all material codes set', () => {
+test('clockwise quarter-turns rotate the mesh from local −Z without rotating its geometry', () => {
+  const headings = [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]];
+  const local = createFrustumBrickGeometry(2, 4, { height: 'quad' });
+  for (const [direction, expected] of headings.entries()) {
+    const id = encodeBrickId(2, 4, 'quad', '#FFD700', { direction, metalness: 1 });
+    const mesh = createBrickMesh(id);
+    assert.ok(Math.abs(mesh.rotation.y + direction * Math.PI / 2) < 1e-12);
+    const heading = new Vector3(0, 0, -1).applyQuaternion(mesh.quaternion);
+    assert.ok(heading.distanceTo(new Vector3(...expected)) < 1e-12);
+    assert.deepEqual(mesh.geometry.attributes.position.array, local.attributes.position.array);
+    assert.equal(mesh.material.metalness, 1);
+    const size = new Box3().setFromObject(mesh).getSize(new Vector3());
+    const [x, z] = direction % 2 ? [39.8, 19.8] : [19.8, 39.8];
+    assert.ok(size.distanceTo(new Vector3(x, 10 / 3 + 2.2, z)) < 1e-5);
+  }
+});
+
+test('a 4×2 local footprint and Quad height reach the mesh even with all material codes set', () => {
   const { geometry } = createBrickMesh(0x17771703F000F423n);
   const reference = createFrustumBrickGeometry(4, 2, { height: 'quad' });
   assert.deepEqual(geometry.attributes.position.array, reference.attributes.position.array);
@@ -90,7 +108,7 @@ test('unassigned shape types support materials but cannot silently generate rect
 });
 
 test('both rendering helpers reject old IDs and each reserved bit', () => {
-  const invalid = [59n, 55n, 51n, 47n, 46n, 45n, 43n, 11n].map(bit => 0x17600703FFFF2061n | (1n << bit));
+  const invalid = [59n, 55n, 51n, 47n, 43n, 11n].map(bit => 0x17600703FFFF2061n | (1n << bit));
   for (const id of [0x5F701FFFFFFF0061n, 0x6F700FFFFFFF2061n, 0x7F700F03FFFF2061n, 0x8F700F03FFFF2061n,
     0x1F401003FD407061n, 0x1F700F03FFFF2061n, ...invalid]) {
     assert.throws(() => createBrickMaterial(id), RangeError);

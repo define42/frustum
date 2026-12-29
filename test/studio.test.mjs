@@ -22,6 +22,7 @@ test('the 2 × 4 Full presets reproduce the reference IDs and reuse geometry', (
   assert.equal(part.iorCode, 3);
   assert.equal(part.opacity, 7);
   assert.equal(part.shapeType, 0);
+  assert.equal(part.direction, 0);
   const first = build(part);
   assert.equal(first.placeholder, false);
   assert.deepEqual(first.size, [19.8, 39.8, 40 / 3 + 2.2]);
@@ -50,6 +51,34 @@ test('the 2 × 4 Full presets reproduce the reference IDs and reuse geometry', (
   }
 });
 
+test('Studio rotates world dimensions while keeping local dimensions and reusing geometry', () => {
+  const source = standard();
+  const reference = build(source);
+  const ids = [goldID, '0x17303003FD407061', '0x17305003FD407061', '0x17307003FD407061'];
+  for (const [direction, id] of ids.entries()) {
+    const part = { ...source, direction };
+    const restored = fromFile(JSON.parse(JSON.stringify({ ...part, id: goldID })));
+    assert.deepEqual(restored, part);
+    assert.deepEqual(readID(id), part);
+    const model = build(restored, reference);
+    assert.equal(model.id, id);
+    assert.equal(model.geometry, reference.geometry);
+    assert.ok(Math.abs(model.yaw + direction * Math.PI / 2) < 1e-12);
+    const [x, z] = direction % 2 ? [39.8, 19.8] : [19.8, 39.8];
+    assert.deepEqual(model.size, [x, z, 40 / 3 + 2.2]);
+    const crystal = build({ ...part, ...preset('Crystal') }, model);
+    assert.equal(crystal.yaw, model.yaw);
+    assert.equal(readID(crystal.id).direction, direction);
+  }
+  const withoutDirection = standard();
+  delete withoutDirection.direction;
+  assert.throws(() => fromFile(withoutDirection), /direction/);
+  for (const direction of [-1, 4, 90, 1.5, '2', null, false, NaN, Infinity]) {
+    assert.throws(() => fromFile({ ...source, direction }));
+    assert.throws(() => build({ ...source, direction }));
+  }
+});
+
 test('all shape types survive IDs and settings with unassigned shapes marked as placeholders', () => {
   const source = standard();
   const reference = build(source);
@@ -62,9 +91,10 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
     assert.deepEqual(readID(model.id), part);
     assert.deepEqual(fromFile(JSON.parse(JSON.stringify(part))), part);
   }
-  const quad = { ...source, height: 'quad', color: '#000000', shapeType: 63 };
+  const quad = { ...source, height: 'quad', color: '#000000', shapeType: 63, direction: 3 };
   const model = build(quad);
   assert.equal(model.placeholder, true);
+  assert.deepEqual(model.size, [39.8, 19.8, 10 / 3 + 2.2]);
   assert.deepEqual(readID(model.id), quad);
   assert.equal(model.material.color.getHex(), 0);
   assert.equal(build({ ...quad, shapeType: 0 }, model).placeholder, false);
@@ -108,7 +138,7 @@ test('ID input preserves both axes, heights, explicit color and all six codes', 
       opacity: i % 8, iorCode: (i + 2) % 8, emission: (i + 6) % 8 };
     const id = formatBrickId(encodeBrickId(studsX, studsZ, height, color, appearance));
     const part = readID(' ' + id.toLowerCase() + ' ');
-    assert.deepEqual(part, { studsX, studsZ, height, shapeType: 0, color, ...appearance, geometry: defaults, overrides: {} });
+    assert.deepEqual(part, { studsX, studsZ, height, shapeType: 0, direction: 0, color, ...appearance, geometry: defaults, overrides: {} });
     const model = build(part);
     assert.equal(model.id, id);
     assert.equal(model.material.color.getHex(), parseInt(color.slice(1), 16));
@@ -230,7 +260,7 @@ test('each custom geometry field invalidates the standard ID and rebuilds the sh
 });
 
 test('settings preserve custom geometry and optics, recomputing the ID independently of camera data', () => {
-  const custom = { ...standard(), studsX: 4, studsZ: 2, height: 'quad', color: '#0082FF',
+  const custom = { ...standard(), studsX: 4, studsZ: 2, height: 'quad', direction: 1, color: '#0082FF',
     geometry: { ...defaults, pitch: 12 }, iorCode: 6, overrides: { transmission: 0.81, thickness: 4 } };
   for (const part of [standard(), custom]) {
     const saved = JSON.stringify({ ...part, id: glassID, camera: 'Bottom' });
@@ -274,10 +304,11 @@ test('settings require a complete shape, color, geometry and six numeric codes',
 
 test('invalid IDs, malformed settings and impossible geometry are rejected', () => {
   assert.throws(() => withCode(standard(), 'shapeType', 1));
+  assert.throws(() => withCode(standard(), 'direction', 1));
   assert.throws(() => withCode(standard(), 'finish', 0));
   assert.throws(() => withPhysical(standard(), 'sheen', 0.3));
   assert.throws(() => withPhysical(standard(), 'ior', null));
-  for (const bit of [59n, 55n, 51n, 47n, 46n, 45n, 43n, 11n]) {
+  for (const bit of [59n, 55n, 51n, 47n, 43n, 11n]) {
     const invalid = BigInt(crystalID) | (1n << bit);
     assert.throws(() => readID('0x' + invalid.toString(16)));
   }

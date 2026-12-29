@@ -2,7 +2,7 @@ import {
   BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
-import { createBrickMaterial, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
+import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
 export const defaults = Object.freeze({
@@ -84,7 +84,7 @@ export function withPhysical(part, property, value) {
 }
 
 export const standard = () => ({
-  studsX: 2, studsZ: 4, height: 'full', shapeType: RECTANGULAR, geometry: { ...defaults }, ...preset('Gold'),
+  studsX: 2, studsZ: 4, height: 'full', shapeType: RECTANGULAR, direction: 0, geometry: { ...defaults }, ...preset('Gold'),
 });
 
 export function readID(text) {
@@ -94,7 +94,8 @@ export function readID(text) {
 
 // A settings file is data only. Reconstruct the shape and validate each field before use.
 export function fromFile(data) {
-  const { studsX, studsZ, height, shapeType, color, geometry, overrides } = data;
+  const { studsX, studsZ, height, shapeType, direction, color, geometry, overrides } = data;
+  if (!Number.isInteger(direction)) throw new Error('Settings must include an integer direction from 0 to 3.');
   if (!geometry || typeof geometry !== 'object' || Array.isArray(geometry) ||
       !overrides || typeof overrides !== 'object' || Array.isArray(overrides) ||
       !['full', 'quad'].includes(height) || !Number.isInteger(shapeType) || !fields.every(k => Number.isInteger(data[k])) ||
@@ -104,15 +105,15 @@ export function fromFile(data) {
     throw new Error('Choose a Frustum v' + BRICK_ID_VERSION + ' settings file with an explicit color.');
   }
   const codes = codesFor(data);
-  encodeBrickId(studsX, studsZ, height, color, { shapeType, ...codes });
-  let part = { studsX, studsZ, height, shapeType, color: studioColor(color), ...codes, geometry, overrides: {} };
+  encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codes });
+  let part = { studsX, studsZ, height, shapeType, direction, color: studioColor(color), ...codes, geometry, overrides: {} };
   for (const [key, value] of Object.entries(overrides)) part = withPhysical(part, key, value);
   return part;
 }
 
 export function build(part, previous) {
-  const { studsX, studsZ, height, shapeType = RECTANGULAR, color, geometry: g, overrides } = part;
-  const encoded = encodeBrickId(studsX, studsZ, height, color, { shapeType, ...codesFor(part) });
+  const { studsX, studsZ, height, shapeType = RECTANGULAR, direction = 0, color, geometry: g, overrides } = part;
+  const encoded = encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codesFor(part) });
   for (const [k, value] of Object.entries(overrides)) {
     if (k === 'metalness') throw new RangeError('Set metalness directly to 0 or 1.');
     if (!Object.hasOwn(properties, k)) throw new Error('Unknown material override.');
@@ -148,5 +149,8 @@ export function build(part, previous) {
   material.visible = material.opacity > 0;
   const custom = Object.keys(defaults).some(k => defaults[k] !== g[k]) || Object.keys(overrides).length > 0;
   const id = custom ? null : formatBrickId(encoded);
-  return { key, id, placeholder, material, base, geometry, tip, ceiling, body, size: [studsX * g.pitch - g.clearance, studsZ * g.pitch - g.clearance, body + g.studHeight] };
+  // Keep the mesh in local coordinates and fit the camera to its placed footprint.
+  const [x, z] = direction % 2 ? [studsZ, studsX] : [studsX, studsZ];
+  const size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + g.studHeight];
+  return { key, id, placeholder, material, base, geometry, tip, ceiling, body, size, yaw: directionYaw(direction) };
 }

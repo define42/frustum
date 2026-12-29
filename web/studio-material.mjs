@@ -1,5 +1,8 @@
 import { Vector3 } from 'three';
 
+// Lighting and the stud grid use the oriented bounds, without preview translation.
+const positionedVertex = '#include <begin_vertex>\npartPosition = mat3(modelMatrix) * position;';
+
 // Studio-only cues for flat faces. Calculate short contact shadows near the
 // square studs and a reflected softbox without changing the printable shape.
 export function lightReflective(material, model, geometry, rotation) {
@@ -13,7 +16,7 @@ export function lightReflective(material, model, geometry, rotation) {
       lightTransmission: { value: material.transmission },
     });
     shader.vertexShader = 'varying vec3 partPosition;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>', '#include <begin_vertex>\npartPosition = position;');
+      '#include <begin_vertex>', positionedVertex);
     shader.fragmentShader = `
       varying vec3 partPosition;
       uniform vec3 bodySize;
@@ -84,7 +87,7 @@ export function lightPlastic(material, model, geometry, rotation) {
       slope: { value: new Vector3(Math.cos(angle),Math.sin(angle),Math.tan(angle)) }
     });
     shader.vertexShader = 'centroid varying vec3 partPosition;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>', '#include <begin_vertex>\npartPosition = position;');
+      '#include <begin_vertex>', positionedVertex);
     shader.fragmentShader = `
       centroid varying vec3 partPosition;
       uniform vec3 bodySize, slope;

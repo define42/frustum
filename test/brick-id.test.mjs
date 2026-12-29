@@ -17,7 +17,7 @@ test('v1 requires an explicit color and accepts black in numeric and hex form', 
   assert.equal(encodeBrickId(2, 4, 'quad', '#0080ff'), 0x17300000083F8461n);
   assert.equal(encodeBrickId(4, 2, 'full', 0x0080ff), 0x17300000083F8023n);
   assert.deepEqual(decodeBrickId(0x1730000000008000n), {
-    studsX: 1, studsZ: 1, height: 'full', shapeType: 0, color: 0, ...defaults,
+    studsX: 1, studsZ: 1, height: 'full', shapeType: 0, direction: 0, color: 0, ...defaults,
   });
 });
 
@@ -65,7 +65,24 @@ test('all 64 shape types occupy bits 39–34 independently of RGB666', () => {
       assert.equal(id, 0x1730000000008461n | (BigInt(shapeType) << 34n) | bits);
       const part = decodeBrickId(parseBrickId(formatBrickId(id)));
       assert.deepEqual(part, {
-        studsX: 2, studsZ: 4, height: 'quad', shapeType, color, ...defaults,
+        studsX: 2, studsZ: 4, height: 'quad', shapeType, direction: 0, color, ...defaults,
+      });
+    }
+  }
+});
+
+test('all four directions use only bits 45 and 46, independently of metalness and the local footprint', () => {
+  const mask = 0x0000600000000000n;
+  for (const metalness of [0, 1]) {
+    const options = { metalness, transmission: 7, emission: 7, shapeType: 63 };
+    const original = encodeBrickId(3, 17, 'quad', '#FFFFFF', options);
+    assert.equal(original & mask, 0n);
+    for (let direction = 0; direction < 4; direction++) {
+      const id = encodeBrickId(3, 17, 'quad', '#FFFFFF', { ...options, direction });
+      assert.equal(id ^ original, BigInt(direction) << 45n);
+      assert.equal(id & ~mask, original);
+      assert.deepEqual(decodeBrickId(parseBrickId(formatBrickId(id))), {
+        studsX: 3, studsZ: 17, height: 'quad', color: 0xffffff, ...defaults, ...options, direction,
       });
     }
   }
@@ -80,7 +97,7 @@ test('all 2,048 ordered dimensions and heights use the low eleven bits and survi
     assert.equal(id, 0x1730000000008000n | BigInt(shape));
     assert.equal(id & (1n << 11n), 0n);
     const text = JSON.parse(JSON.stringify(formatBrickId(id)));
-    assert.deepEqual(decodeBrickId(parseBrickId(text)), { studsX, studsZ, height, shapeType: 0, color: 0, ...defaults });
+    assert.deepEqual(decodeBrickId(parseBrickId(text)), { studsX, studsZ, height, shapeType: 0, direction: 0, color: 0, ...defaults });
   }
 });
 
@@ -95,7 +112,7 @@ test('the material examples use six numeric codes without storing a preset name'
     const id = encodeBrickId(2, 4, 'full', input, options);
     assert.equal(formatBrickId(id), text);
     assert.deepEqual(decodeBrickId(parseBrickId(text.toLowerCase())), {
-      studsX: 2, studsZ: 4, height: 'full', shapeType: 0, color, ...defaults, ...options,
+      studsX: 2, studsZ: 4, height: 'full', shapeType: 0, direction: 0, color, ...defaults, ...options,
     });
   }
 });
@@ -122,7 +139,7 @@ test('every pair of material fields varies independently across all legal levels
           const changed = (BigInt(x ^ baseline[a]) << shifts[a]) | (BigInt(y ^ baseline[b]) << shifts[b]);
           assert.equal(actual ^ id, changed);
           assert.deepEqual(decodeBrickId(actual), {
-            studsX: 2, studsZ: 4, height: 'quad', shapeType: 0, color: 0xdb2424, ...options,
+            studsX: 2, studsZ: 4, height: 'quad', shapeType: 0, direction: 0, color: 0xdb2424, ...options,
           });
         }
       }
@@ -132,10 +149,10 @@ test('every pair of material fields varies independently across all legal levels
 
 test('all-zero and maximum legal codes leave the color and shape bits untouched', () => {
   const low = { roughness: 0, metalness: 0, transmission: 0, iorCode: 0, opacity: 0, emission: 0 };
-  const high = { shapeType: 63, roughness: 15, metalness: 1, transmission: 7, iorCode: 7, opacity: 7, emission: 7 };
+  const high = { shapeType: 63, direction: 3, roughness: 15, metalness: 1, transmission: 7, iorCode: 7, opacity: 7, emission: 7 };
   assert.equal(encodeBrickId(1, 1, 'full', 0, low), 0x1000000000000000n);
-  assert.equal(encodeBrickId(32, 32, 'quad', 0xffffff, high), 0x177717FFFFFFF7FFn);
-  assert.equal(encodeBrickId(32, 32, 'quad', 0, high), 0x177717FC0000F7FFn);
+  assert.equal(encodeBrickId(32, 32, 'quad', 0xffffff, high), 0x177777FFFFFFF7FFn);
+  assert.equal(encodeBrickId(32, 32, 'quad', 0, high), 0x177777FC0000F7FFn);
 });
 
 test('the encoder rejects invalid geometry, colors, levels and removed fields', () => {
@@ -156,6 +173,9 @@ test('the encoder rejects invalid geometry, colors, levels and removed fields', 
   for (const shapeType of [-1, 64, 1.5, NaN, Infinity, null, false, '1']) {
     assert.throws(() => encodeBrickId(2, 4, 'full', 0, { shapeType }), RangeError);
   }
+  for (const direction of [-1, 4, 90, 1.5, NaN, Infinity, null, false, '1']) {
+    assert.throws(() => encodeBrickId(2, 4, 'full', 0, { direction }), RangeError);
+  }
   for (const name of Object.keys(shifts)) {
     for (let code = levels[name]; code <= 15; code++) {
       assert.throws(() => encodeBrickId(2, 4, 'full', 0, { [name]: code }), RangeError);
@@ -169,7 +189,7 @@ test('the encoder rejects invalid geometry, colors, levels and removed fields', 
   }
 });
 
-test('all read paths reject other versions and all 255 nonzero combinations of the eight reserved bits', () => {
+test('all read paths reject other versions and all 63 nonzero combinations of the six reserved bits', () => {
   function reject(id) {
     assert.throws(() => parseBrickId('0x' + id.toString(16).padStart(16, '0')), RangeError);
     assert.throws(() => decodeBrickId(id), RangeError);
@@ -178,16 +198,16 @@ test('all read paths reject other versions and all 255 nonzero combinations of t
   for (let version = 0n; version <= 15n; version++) {
     if (version !== 1n) reject((version << 60n) | 0x07600703FFFF2061n);
   }
-  const reserved = [59n, 55n, 51n, 47n, 46n, 45n, 43n, 11n];
-  for (let mask = 1; mask < 256; mask++) {
-    let id = 0x17600703FFFF2061n;
+  const reserved = [59n, 55n, 51n, 47n, 43n, 11n];
+  for (let mask = 1; mask < (1 << reserved.length); mask++) {
+    let id = 0x17606703FFFF2061n;
     for (const [i, bit] of reserved.entries()) {
       if (mask & (1 << i)) id |= 1n << bit;
     }
     reject(id);
   }
   reject(0x1F700F03FFFF2061n);
-  for (let code = 2n; code <= 15n; code++) reject(0x17300003FD407061n | (code << 44n));
+  for (let code = 8n; code <= 15n; code++) reject(0x17300003FD407061n | (code << 44n));
   reject(0x1000000000000800n);
   for (let bit = 16n; bit <= 33n; bit++) reject(0x173000FC00008800n | (1n << bit));
 });

@@ -1,10 +1,10 @@
 # Frustum 64-bit brick ID
 
-A Frustum ID is an **unsigned 64-bit integer** describing a brick. It stores the shape type, footprint, body height, 18-bit sRGB color and six independent material properties. Readers accept only format **`0x1`**.
+A Frustum ID is an **unsigned 64-bit integer** describing a brick. It stores the shape type, footprint, body height, direction, 18-bit sRGB color and six independent material properties. Readers accept only format **`0x1`**.
 
 **`0x17600703FFFF2061`** describes a **2 × 4 Full** brick in **crystal glass**. Its roughness is 0.02 and its refractive index is 1.65. Both transmission and opacity are 1. The surface keeps its reflections while letting light through.
 
-[Bit layout](#bit-layout) · [Shape](#shape) · [Color](#color) · [Material properties](#material-properties) · [Encoding](#encoding) · [Decoding](#decoding-and-validation) · [Storage](#storage-and-interchange) · [Test vectors](#test-vectors)
+[Bit layout](#bit-layout) · [Shape](#shape) · [Direction](#direction) · [Color](#color) · [Material properties](#material-properties) · [Encoding](#encoding) · [Decoding](#decoding-and-validation) · [Storage](#storage-and-interchange) · [Test vectors](#test-vectors)
 
 ![Four 16-bit rows showing the fields of the 2 × 4 Full crystal glass brick](brick-id-layout.svg)
 
@@ -16,11 +16,11 @@ Read the eight bytes from left to right, most significant first. Each hexadecima
 | --- | --- | --- |
 | 0 | `17` | Format 1 and opacity 7 |
 | 1 | `60` | Refractive index code 6 and emission 0 |
-| 2 | `07` | Metalness 0 and transmission 7 |
+| 2 | `07` | Direction 0, metalness 0 and transmission 7 |
 | 3–5 | `03 FF FF` | Rectangular shape type 0 and white, RGB666 (63, 63, 63) |
 | 6–7 | `20 61` | Roughness code 2, bit 11 clear, Full height and two stud counts |
 
-Opacity, refractive index, emission and transmission each use the lower three bits of one hexadecimal digit. Their high bits must be zero. The first digit of byte 2 is 0 for a non-metal or 1 for a metal. For example, the 2 × 4 Full gold brick (`0x17301003FD407061`) has byte `10`, which gives metalness 1 and transmission 0.
+Opacity, refractive index, emission and transmission each use the lower three bits of one hexadecimal digit. Their high bits must be zero. The first digit of byte 2 equals `2 × direction + metalness`. For example, the 2 × 4 Full gold brick (`0x17301003FD407061`) has byte `10`. Turning it 90° clockwise changes that byte to `30` and leaves metalness and transmission unchanged.
 
 Read bytes 3–5 as four six-bit fields. The shape type occupies the first six bits. The remaining 18 bits store the three color channels.
 
@@ -51,7 +51,8 @@ Bit 63 is the most significant bit. Bit 0 is the least significant bit. Both end
 | 54–52 | 3 | Refractive index code | `0x0070000000000000` | 52 | 0–7 |
 | 51 | 1 | Reserved for future use | `0x0008000000000000` | 51 | 0 |
 | 50–48 | 3 | Emission | `0x0007000000000000` | 48 | 0–7 |
-| 47–45 | 3 | Reserved for future use | `0x0000E00000000000` | 45 | 0 |
+| 47 | 1 | Reserved for future use | `0x0000800000000000` | 47 | 0 |
+| 46–45 | 2 | Direction | `0x0000600000000000` | 45 | 0–3 |
 | 44 | 1 | Metalness | `0x0000100000000000` | 44 | 0 = non-metal, 1 = metal |
 | 43 | 1 | Reserved for future use | `0x0000080000000000` | 43 | 0 |
 | 42–40 | 3 | Transmission | `0x0000070000000000` | 40 | 0–7 |
@@ -65,7 +66,7 @@ Bit 63 is the most significant bit. Bit 0 is the least significant bit. Both end
 | 9–5 | 5 | Studs along Z minus one | `0x00000000000003E0` | 5 | 0–31 |
 | 4–0 | 5 | Studs along X minus one | `0x000000000000001F` | 0 | 0–31 |
 
-Eight bits are reserved for future use (59, 55, 51, 47–45, 43 and 11). Writers must clear them all. Readers must reject any ID where `(id & 0x0888E80000000800) != 0`.
+Six bits are reserved for future use (59, 55, 51, 47, 43 and 11). Writers must clear them all. Readers must reject any ID where `(id & 0x0888880000000800) != 0`.
 
 ## Shape
 
@@ -87,7 +88,24 @@ Each axis accepts **1 through 32 whole studs**. Subtracting one lets five bits e
 
 The [brick specification](../SPEC.md#grid-and-placement) supplies the fixed geometry for type 0. On the 10 mm grid, the width is `10 × studsX − 0.20` mm and the length is `10 × studsZ − 0.20` mm. The Full body has a 4:3 height-to-pitch ratio. Four fully seated Quads match one Full, with only the exposed studs adding 2.20 mm. Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID.
 
-X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Rotating a mesh in a scene leaves its local axes and ID unchanged. Identical copies share the same ID. Store quantity, position, rotation and individual copy identity separately.
+X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Store quantity, position, additional scene transforms and individual copy identity separately.
+
+## Direction
+
+Bits 46–45 store `direction`, an integer from 0 to 3. Each step turns the brick 90° clockwise about its vertical centre axis. Look down from +Y with −Z up and +X right. The default is 0, which preserves the ID of an unturned brick.
+
+These examples use the same local 2 × 4 Full brick in each direction. The X and Z spans are measured along the grid after the turn.
+
+| Direction | Clockwise angle | Local −Z points toward | X × Z spans (mm) | Crystal glass ID | Gold ID |
+| ---: | ---: | --- | --- | --- | --- |
+| 0 | 0° | −Z | 19.80 × 39.80 | `0x17600703FFFF2061` | `0x17301003FD407061` |
+| 1 | 90° | +X | 39.80 × 19.80 | `0x17602703FFFF2061` | `0x17303003FD407061` |
+| 2 | 180° | +Z | 19.80 × 39.80 | `0x17604703FFFF2061` | `0x17305003FD407061` |
+| 3 | 270° | −X | 39.80 × 19.80 | `0x17606703FFFF2061` | `0x17307003FD407061` |
+
+A 180° turn can look identical on a rectangular brick. Keep the two directions distinct when saving or loading the ID. The [mesh helper](../src/brick-mesh.mjs) `createBrickMesh(id)` applies `mesh.rotation.y = -direction * Math.PI / 2` in radians. The geometry stays in local coordinates and the stored stud counts stay 2 × 4.
+
+Brick Studio’s **Direction** control changes the ID. The displayed size gives the X span, Z span and height after the turn. Orbiting the camera leaves the ID and size unchanged. GLB stores the turn as a node rotation with +Y up. STL applies it to the vertex positions before converting to +Z up. PNG captures the current preview.
 
 ## Color
 
@@ -113,7 +131,7 @@ The [Three.js helpers](../src/brick-mesh.mjs) `createBrickMesh(id)` and `createB
 
 ## Material properties
 
-Opacity, transmission, emission and refractive index each use three bits. Roughness uses four bits and metalness uses one. Pass the integer codes below to `encodeBrickId`. The renderer converts them to decimal values for `MeshPhysicalMaterial`. A material sample such as gold or glass sets several fields at once. The ID stores only the resulting codes and color alongside the shape and tag.
+Opacity, transmission, emission and refractive index each use three bits. Roughness uses four bits and metalness uses one. Pass the integer codes below to `encodeBrickId`. The renderer converts them to decimal values for `MeshPhysicalMaterial`. A material sample such as gold or glass sets several fields at once. The ID stores only the resulting codes and color alongside the shape, direction and tag.
 
 | Option | Codes | Default code | Three.js property | Rendering value |
 | --- | --- | ---: | --- | --- |
@@ -175,15 +193,15 @@ Brick Studio stores all six codes in the ID for standard geometry. Custom indice
 Use unsigned 64-bit operands before shifting. Validate the original values before packing so an out-of-range value cannot overwrite another field.
 
 1. Require integer `studsX` and `studsZ` in 1–32. Set `isQuad` to 0 for `'full'` (the default) or 1 for `'quad'`. Reject other heights.
-2. Require an integer `shapeType` in 0–63, defaulting to 0. Fill omitted material options from the [material table](#material-properties). Reject unknown keys, noninteger codes and codes outside their ranges. In particular, `metalness` must be 0 or 1.
+2. Require integer `shapeType` in 0–63 and `direction` in 0–3. Each defaults to 0. Fill omitted material options from the [material table](#material-properties). Reject unknown keys, noninteger codes and codes outside their ranges. In particular, `metalness` must be 0 or 1.
 3. Require a color and compute `rgb666 = (red6 << 12) | (green6 << 6) | blue6` using the [six-bit channels](#color).
-4. Combine the fields with bitwise OR, leaving all eight reserved bits clear.
+4. Combine the fields with bitwise OR, leaving all six reserved bits clear.
 
 ```text
 size = (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
 id   = (1 << 60) | (opacity << 56) | (iorCode << 52) | (emission << 48)
-       | (metalness << 44) | (transmission << 40) | (shapeType << 34)
-       | (rgb666 << 16) | (roughness << 12) | size
+       | (direction << 45) | (metalness << 44) | (transmission << 40)
+       | (shapeType << 34) | (rgb666 << 16) | (roughness << 12) | size
 ```
 
 For the crystal brick, `size = 0x0060 | 0x0001 = 0x0061`. Roughness code 2 adds `0x2000`. Combining the material fields, type 0, white (`0x3FFFF`) and size gives `0x17600703FFFF2061`.
@@ -195,11 +213,12 @@ Reject an invalid ID before using any part of it. Use logical right shifts and p
 ```text
 require an integer id with 0 <= id <= 0xFFFFFFFFFFFFFFFF
 require (id >> 60) == 1
-require (id & 0x0888E80000000800) == 0
+require (id & 0x0888880000000800) == 0
 
 opacity      = (id >> 56) & 0x7
 iorCode      = (id >> 52) & 0x7
 emission     = (id >> 48) & 0x7
+direction    = (id >> 45) & 3
 metalness    = (id >> 44) & 1
 transmission = (id >> 40) & 0x7
 shapeType    = (id >> 34) & 0x3F
@@ -213,7 +232,7 @@ color = unpackRGB666(rgb666)
 height = "quad" if isQuad == 1 else "full"
 ```
 
-Return `studsX`, `studsZ`, `height`, `shapeType`, the numeric `color` and all six material codes. Both count fields always decode to valid counts. Reject every format tag other than `0x1`.
+Return `studsX`, `studsZ`, `height`, `shapeType`, `direction`, the numeric `color` and all six material codes. Both count fields always decode to valid counts. Reject every format tag other than `0x1`.
 
 **Historical IDs.** Earlier designs also used `0x1`. The tag alone cannot distinguish those IDs from current ones. A historical ID may pass validation and describe a different brick. The codec supports only this layout and offers no conversion from older formats.
 
@@ -225,7 +244,7 @@ Format `0x1` leaves the high bit clear. Use an unsigned 64-bit integer or JavaSc
 - **Text** uses `0x` followed by exactly 16 hexadecimal digits. Write uppercase digits and keep leading zeros in each field. The JavaScript parser accepts either case for the prefix and digits. Spaces, separators and signs are invalid.
 - **JSON** uses a string, for example `{"brickId":"0x17600703FFFF2061"}`. JavaScript `Number` can lose the low bits. Use `BigInt` for arithmetic.
 
-Brick Studio settings JSON requires a top-level integer `shapeType` and a six-digit hex string `color`. Studio saves the expanded `#RRGGBB` value. For example, the aluminium preset saves `"shapeType": 0` and `"color": "#BEBEBE"`.
+Brick Studio settings JSON requires top-level integers `shapeType` and `direction` and a six-digit hex string `color`. Store the quarter-turn count from 0 to 3 explicitly, including 0 for an unturned brick. Studio saves the expanded `#RRGGBB` value. For example, the unturned aluminium preset saves `"shapeType": 0`, `"direction": 0` and `"color": "#BEBEBE"`.
 
 ### JavaScript example
 
@@ -238,7 +257,8 @@ import {
 } from './src/brick-id.mjs';
 
 const id = encodeBrickId(2, 4, 'full', '#FFFFFF', {
-  shapeType: 0, roughness: 2, metalness: 0, transmission: 7,
+  shapeType: 0, direction: 0,
+  roughness: 2, metalness: 0, transmission: 7,
   iorCode: 6, opacity: 7, emission: 0,
 });
 const json = JSON.stringify({ brickId: formatBrickId(id) });
@@ -247,7 +267,7 @@ const restored = parseBrickId(JSON.parse(json).brickId);
 const wire = new DataView(new ArrayBuffer(8));
 wire.setBigUint64(0, restored, false);
 const part = decodeBrickId(wire.getBigUint64(0, false));
-// { studsX: 2, studsZ: 4, height: 'full', shapeType: 0, color: 0xffffff,
+// { studsX: 2, studsZ: 4, height: 'full', shapeType: 0, direction: 0, color: 0xffffff,
 //   roughness: 2, metalness: 0, transmission: 7, iorCode: 6, opacity: 7, emission: 0 }
 
 const roughness = ROUGHNESS_VALUES[part.roughness]; // 0.02
@@ -258,11 +278,11 @@ const packed = packRGB666('#C0C0C0'); // 0x2FBEF
 const expanded = unpackRGB666(packed); // 0xBEBEBE
 ```
 
-The fourth argument is required. Pass an integer from `0` through `0xFFFFFF` or a six-digit `'#RRGGBB'` string. The encoder rejects missing, `undefined` and `null` colors. The fifth argument accepts `shapeType` and the six material keys shown above.
+The fourth argument is required. Pass an integer from `0` through `0xFFFFFF` or a six-digit `'#RRGGBB'` string. The encoder rejects missing, `undefined` and `null` colors. The fifth argument accepts `shapeType`, `direction` and the six material keys shown above.
 
 ## Test vectors
 
-The type and six material columns contain decimal codes. The color column shows the input to the encoder. Check the [color table](#color) for expanded values. Each pair of IDs differs only in the height bit (`0x0400`).
+All rows use direction 0. See the [direction examples](#direction) for turns of 90°, 180° and 270°. The type and six material columns contain decimal codes. The color column shows the input to the encoder. Check the [color table](#color) for expanded values. Each pair of IDs differs only in the height bit (`0x0400`).
 
 | Type | X × Z | Input sRGB | Roughness | Metalness | Transmission | IOR code | Opacity | Emission | Full | Quad |
 | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -295,8 +315,6 @@ The type 37 example decodes to `#00AA4D`. The last row demonstrates black with a
 | `0x17B01003FD407061` | Reserved bit 55 is set. |
 | `0x17381003FD407061` | Reserved bit 51 is set. |
 | `0x17309003FD407061` | Reserved bit 47 is set. |
-| `0x17305003FD407061` | Reserved bit 46 is set. |
-| `0x17303003FD407061` | Reserved bit 45 is set. |
 | `0x17301803FD407061` | Reserved bit 43 is set. |
 | `0x17301003FD407861` | Reserved bit 11 is set. |
 | `encodeBrickId(2, 4)` | A color is required. |
@@ -305,6 +323,7 @@ The type 37 example decodes to `#00AA4D`. The last row demonstrates black with a
 | `opacity: 8`, `iorCode: 8`, `emission: 8` or `transmission: 8` | Each three-bit field accepts only integers from 0 to 7. |
 | `metalness: 15` | The encoder requires 0 or 1. |
 | `metalness: 0.5` | Fractional metalness is invalid. |
+| `direction: 4` or `direction: 1.5` | The encoder requires an integer from 0 to 3. |
 | `shapeType: 64` | The encoder requires an integer from 0 to 63. |
 
 Run `node --test` from the repository root after installing dependencies to check the [ID codec](../test/brick-id.test.mjs), [material behavior](../test/brick-mesh.test.mjs) and [brick heights](../test/heights.test.mjs).

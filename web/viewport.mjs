@@ -94,7 +94,7 @@ function workplane() {
 }
 
 const directions = {
-  Perspective: [-1, .716, .645], Top: [-.0001, 1, 0], Front: [0, 0, 1], Side: [-1, 0, 0], Underside: [-.0001, -1, 0],
+  Perspective: [-1, .716, .645], Top: [0, 1, .0001], Front: [0, 0, 1], Side: [-1, 0, 0], Underside: [0, -1, .0001],
 };
 
 export function viewport(canvas, axes, onManual) {
@@ -242,6 +242,7 @@ export function viewport(canvas, axes, onManual) {
     lightSurface(m,next,part.geometry,rotation);
     const [w,l,h]=next.size;
     const extent=Math.max(w,l,h);
+    brick.rotation.y=next.yaw;
     brick.position.y=-h*.5;
     shadow.position.y=brick.position.y-extent*.0002;
     shadow.scale.setScalar(extent*10);

@@ -36,6 +36,11 @@ export function createBrickMaterial(id) {
   return materialFor(decodeBrickId(id));
 }
 
+// Three.js uses a right-handed Y axis. Clockwise from above is negative yaw.
+export function directionYaw(direction) {
+  return direction === 0 ? 0 : -direction * Math.PI / 2;
+}
+
 /** Build standard geometry in millimetres with the ID's six optical properties. */
 export function createBrickMesh(id) {
   const part = decodeBrickId(id);
@@ -43,5 +48,7 @@ export function createBrickMesh(id) {
     throw new RangeError('No geometry is defined for shape type ' + part.shapeType + '.');
   }
   const geometry = createFrustumBrickGeometry(part.studsX, part.studsZ, { height: part.height });
-  return new Mesh(geometry, materialFor(part));
+  const mesh = new Mesh(geometry, materialFor(part));
+  mesh.rotation.y = directionYaw(part.direction);
+  return mesh;
 }

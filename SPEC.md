@@ -63,7 +63,7 @@ pocket width = 6.75 − 2 × d × tan(20°)
 
 ## Grid and placement
 
-For an `Nx × Nz` brick, use positive integer stud counts across the width (X) and along the length (Z). Centre the brick on X and Z with the underside at Y = 0 and positive Y pointing up. Each grid point carries one stud and one pocket.
+For an `Nx × Nz` brick, use positive integer stud counts across the local width (X) and along the local length (Z). Centre the brick on X and Z with the underside at Y = 0 and positive Y pointing up. Each grid point carries one stud and one pocket.
 
 ```text
 width  = 10 × Nx − 0.20
@@ -77,7 +77,7 @@ Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90
 
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part. Shape type 0 is the rectangular brick defined above. Each axis supports 1–32 studs at either height, giving 2,048 rectangular designs. A 2 × 4 and a 4 × 2 have different IDs. Rotating a brick in a scene leaves its ID unchanged. Identical parts share an ID. Store placement and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. Shape type 0 is the rectangular brick defined above. Each axis supports 1–32 studs at either height, giving 2,048 rectangular designs. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -92,7 +92,8 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 | 54–52 | 3 | Refractive index code | 0–7 |
 | 51 | 1 | Reserved for future use | 0 |
 | 50–48 | 3 | Emission | 0–7 |
-| 47–45 | 3 | Reserved for future use | 0 |
+| 47 | 1 | Reserved for future use | 0 |
+| 46–45 | 2 | Direction | 0–3 clockwise quarter turns |
 | 44 | 1 | Metalness | 0 = non-metal, 1 = metal |
 | 43 | 1 | Reserved for future use | 0 |
 | 42–40 | 3 | Transmission | 0–7 |
@@ -106,7 +107,13 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
-Writers must clear all eight reserved bits (59, 55, 51, 47–45, 43 and 11). Reject any ID with a reserved bit set or a format tag other than `0x1`. Historical layouts that used `0x1` are unsupported. The tag alone cannot distinguish them from this layout.
+Writers must clear all six reserved bits (59, 55, 51, 47, 43 and 11). Reject any ID with a reserved bit set or a format tag other than `0x1`. Historical layouts that used `0x1` are unsupported. The tag alone cannot distinguish them from this layout.
+
+### Direction
+
+Read `direction` as clockwise quarter turns around the vertical axis through the brick centre. Look down from +Y with −Z up and +X right. For codes 0, 1, 2 and 3, the local −Z axis points toward −Z, +X, +Z and −X respectively. The default is 0.
+
+A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and stud counts stay unchanged. A 180° turn can look identical on a rectangular brick. Preserve all [four direction codes](docs/brick-id.md#direction).
 
 ### Shape type and color
 
@@ -133,7 +140,7 @@ Metalness accepts only the integers 0 and 1. Reject all other values, including 
 
 ### Example IDs
 
-These 2 × 4 type 0 bricks use full opacity and zero emission. The table shows each color after RGB666 conversion.
+These 2 × 4 type 0 bricks use direction 0, full opacity and zero emission. The table shows each color after RGB666 conversion.
 
 | Example | Decoded sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
