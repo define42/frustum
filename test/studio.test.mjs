@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Mesh } from 'three';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import {
   CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE,
   encodeBrickId, formatBrickId,
 } from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
+import { encodeBrick } from '../web/export.mjs';
 import {
   build, defaults, fromFile, preset, properties, readID, shapeNames, standard, withCode, withPhysical,
 } from '../web/parameters.mjs';
@@ -116,7 +119,7 @@ test('Studio counts mesh triangles through rotation and pocket edits and omits p
   assert.equal(solid.triangleCount, 96);
 
   const brick = build({ ...part, shapeType: 0 });
-  assert.equal(brick.triangleCount, 140);
+  assert.equal(brick.triangleCount, 124);
   const placeholder = build({ ...part, shapeType: 7 }, brick);
   assert.equal(placeholder.geometry, brick.geometry);
   assert.equal(placeholder.triangleCount, null);
@@ -124,10 +127,38 @@ test('Studio counts mesh triangles through rotation and pocket edits and omits p
   const full = standard();
   const tile = { ...full, shapeType: TILE };
   const flat = { ...defaults, includeBottomPockets: false };
-  assert.equal(build(full).triangleCount, 268);
-  assert.equal(build({ ...full, geometry: flat }).triangleCount, 140);
-  assert.equal(build(tile).triangleCount, 140);
+  assert.equal(build(full).triangleCount, 220);
+  assert.equal(build({ ...full, studsX: 4, studsZ: 2 }).triangleCount, 220);
+  assert.equal(build({ ...full, geometry: flat }).triangleCount, 116);
+  assert.equal(build(tile).triangleCount, 116);
   assert.equal(build({ ...tile, geometry: flat }).triangleCount, 12);
+});
+
+test('STL uses the rotated print mesh and leaves the compact preview intact', async () => {
+  const geometry = { ...defaults, pitch: 12, clearance: 0.4, studHeight: 3 };
+  const part = { ...standard(), direction: 1, height: 'quad', geometry };
+  for (const shapeType of [part.shapeType, TILE, INVERTED_SLOPE]) {
+    const settings = { ...part, shapeType };
+    const model = build(settings);
+    const mesh = new Mesh(model.geometry, model.material);
+    mesh.rotation.y = model.yaw;
+    mesh.position.y = -model.size[2] / 2;
+    const preview = mesh.geometry.attributes.position.array.slice();
+    const print = createFrustumBrickGeometry(part.studsX, part.studsZ, {
+      ...geometry, shapeType, height: part.height, allowTJunctions: false,
+    }).attributes.position;
+
+    const file = await encodeBrick('stl', mesh, settings);
+    const actual = new STLLoader().parse(await file.arrayBuffer()).attributes.position;
+    assert.equal(actual.count, print.count);
+    // Direction 1 followed by conversion to Z up maps (x, y, z) to (-z, -x, y).
+    for (let i = 0; i < print.count; i++) {
+      assert.ok(Math.abs(actual.getX(i) + print.getZ(i)) < 1e-6);
+      assert.ok(Math.abs(actual.getY(i) + print.getX(i)) < 1e-6);
+      assert.ok(Math.abs(actual.getZ(i) - print.getY(i)) < 1e-6);
+    }
+    assert.deepEqual(mesh.geometry.attributes.position.array, preview);
+  }
 });
 
 test('the triangle overlay receives consecutive vertex triples for every supported shape', () => {

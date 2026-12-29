@@ -1,25 +1,31 @@
 import { Mesh } from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 import { shapeNames } from './parameters.mjs';
 
-async function encode(kind, mesh, settings, canvas) {
+export async function encodeBrick(kind, mesh, settings, canvas) {
   if (kind === 'png') {
     return new Promise((resolve, reject) => {
       canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not capture the preview.')), 'image/png');
     });
   }
 
-  // Keep the part's direction, omitting preview centering and the camera.
-  const brick = new Mesh(mesh.geometry.clone(), mesh.material.clone());
   if (kind === 'stl') {
+    // Print the same part with fully matched edges at stud and pocket rims.
+    const { studsX, studsZ, height, shapeType, geometry } = settings;
+    const solid = createFrustumBrickGeometry(studsX, studsZ, {
+      ...geometry, height, shapeType, allowTJunctions: false,
+    });
     // STL has no node transform. Bake the turn before converting Y up to Z up.
-    brick.geometry.applyQuaternion(mesh.quaternion).rotateX(Math.PI / 2);
-    const data = new STLExporter().parse(brick, { binary: true });
+    solid.applyQuaternion(mesh.quaternion).rotateX(Math.PI / 2);
+    const data = new STLExporter().parse(new Mesh(solid, mesh.material), { binary: true });
     return new Blob([data], { type: 'model/stl' });
   }
   if (kind !== 'glb') throw new Error('Unknown export format.');
 
+  // Keep the part's direction, omitting preview centering and the camera.
+  const brick = new Mesh(mesh.geometry.clone(), mesh.material.clone());
   const shape = shapeNames[settings.shapeType];
   brick.name = `Frustum ${settings.studsX}×${settings.studsZ} ${settings.height}${shape ? ' '+shape : ''}`;
   brick.quaternion.copy(mesh.quaternion);
@@ -39,7 +45,7 @@ async function encode(kind, mesh, settings, canvas) {
 }
 
 export async function downloadBrick(kind, mesh, settings, canvas) {
-  const blob = await encode(kind, mesh, settings, canvas);
+  const blob = await encodeBrick(kind, mesh, settings, canvas);
   const link = document.createElement('a');
   const shape = shapeNames[settings.shapeType];
   const suffix = shape ? '-' + shape.toLowerCase().replaceAll(' ', '-') : '';

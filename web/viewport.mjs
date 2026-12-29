@@ -2,6 +2,21 @@ import { lightReflective, lightPlastic } from "./studio-material.mjs";
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
+function highlightEdges({ geometry, slope }) {
+  if (slope) return new T.EdgesGeometry(geometry, 8);
+
+  // The walls already trace every rim. Including flat strips would make
+  // EdgesGeometry highlight their unmatched T-junctions as well.
+  const { position, normal } = geometry.attributes;
+  const walls = new T.BufferGeometry().setAttribute('position', position);
+  const indices = [];
+  for (let i = 0; i < position.count; i += 3) {
+    if (normal.getX(i) || normal.getZ(i)) indices.push(i, i + 1, i + 2);
+  }
+  walls.setIndex(indices);
+  return new T.EdgesGeometry(walls, 8);
+}
+
 // A small HDR studio, built locally so reflections also work without a network.
 function studio(renderer) {
   const w = 512, h = 256;
@@ -244,7 +259,7 @@ export function viewport(canvas, axes, onManual) {
       if (edge) {
         brick.remove(edge);edge.geometry.dispose();edge.material.dispose();
       }
-      edge = new T.LineSegments(new T.EdgesGeometry(next.geometry, 8), new T.LineBasicMaterial({
+      edge = new T.LineSegments(highlightEdges(next), new T.LineBasicMaterial({
         transparent:true, depthWrite:false, color:0xffffff,
       }));
       brick.add(edge);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
 import {
-  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, SLOPE, TILE, encodeBrickId,
+  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, RECTANGULAR, SLOPE, TILE, encodeBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
@@ -73,6 +73,10 @@ function checkSolid(geometry) {
 
 function checkFlatFaces(geometry, body, studs, pockets) {
   checkSolid(geometry);
+  checkFaceCounts(geometry, body, 2 + 16 * studs, 2 + 16 * pockets);
+}
+
+function checkFaceCounts(geometry, body, expectedTop, expectedBottom) {
   const { position, normal } = geometry.attributes;
   const deck = Math.fround(body);
   let top = 0, bottom = 0;
@@ -96,16 +100,61 @@ function checkFlatFaces(geometry, body, studs, pockets) {
     }
   }
   assert.deepEqual(walls, { '-1,0': 2, '1,0': 2, '0,-1': 2, '0,1': 2 });
-  assert.equal(top, 2 + 16 * studs);
-  assert.equal(bottom, 2 + 16 * pockets);
+  assert.equal(top, expectedTop);
+  assert.equal(bottom, expectedBottom);
 }
+
+// Measure only the flat surface around the studs or pocket openings.
+function flatArea(geometry, y) {
+  const { position } = geometry.attributes;
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
+  let area = 0;
+  for (let i = 0; i < position.count; i += 3) {
+    if (position.getY(i) !== y || position.getY(i + 1) !== y || position.getY(i + 2) !== y) continue;
+    a.fromBufferAttribute(position, i);
+    b.fromBufferAttribute(position, i + 1);
+    c.fromBufferAttribute(position, i + 2);
+    area += Math.abs(b.sub(a).cross(c.sub(a)).y) / 2;
+  }
+  return area;
+}
+
+test('default Brick and Tile cover the gaps between features using strips along the longer axis', () => {
+  const custom = { pitch: 12, clearance: 0.4, baseSize: 8, pocketBaseSize: 7.8 };
+  for (const [x, z, options = {}] of [[1, 1], [1, 8], [8, 1], [2, 4], [4, 2], [32, 32],
+    [3, 5, custom], [5, 3, { ...custom, includeBottomPockets: false }]]) {
+    const { pitch = 10, clearance = 0.2, baseSize = 6.8, pocketBaseSize = 6.75, includeBottomPockets = true } = options;
+    const body = pitch / 3, footprint = (x * pitch - clearance) * (z * pitch - clearance);
+    const count = 2 + 12 * x * z + 4 * Math.min(x, z);
+    for (const shapeType of [RECTANGULAR, TILE]) {
+      const geometry = createFrustumBrickGeometry(x, z, { ...options, shapeType, height: 'quad' });
+      const studs = shapeType === RECTANGULAR;
+      if (x * z === 1) checkSolid(geometry);
+      checkFaceCounts(geometry, body, studs ? count : 2, includeBottomPockets ? count : 2);
+      assert.equal(geometry.userData.studCount, studs ? x * z : 0);
+      close(flatArea(geometry, Math.fround(body)) / footprint, 1 - (studs ? x * z * baseSize ** 2 / footprint : 0));
+      close(flatArea(geometry, 0) / footprint, 1 - (includeBottomPockets ? x * z * pocketBaseSize ** 2 / footprint : 0));
+      if (x * z > 32) continue;
+      const mesh = new Mesh(geometry);
+      for (let i = 0; i < x; i++) for (let j = 0; j < z; j++) {
+        const cx = (i + 0.5 - x / 2) * pitch, cz = (j + 0.5 - z / 2) * pitch;
+        close(probe(mesh, cx, cz).point.y, body + (studs ? 2.2 : 0));
+        close(probe(mesh, cx, cz, true).point.y, includeBottomPockets ? 2.2 : 0);
+        for (const [dx, dz] of [[0.43, 0], [0, 0.43], [0.43, 0.43]]) {
+          close(probe(mesh, cx + dx * pitch, cz + dz * pitch).point.y, body);
+          close(probe(mesh, cx + dx * pitch, cz + dz * pitch, true).point.y, 0);
+        }
+      }
+    }
+  }
+});
 
 test('Brick uses two triangles per wall and retains its full tapered stud and pocket grid', () => {
   const inset = 1.1 * Math.tan(20 * radians);
   for (const [x, z] of [[1, 1], [1, 5], [5, 1], [2, 4], [3, 3], [32, 32]]) {
     for (const height of ['full', 'quad']) {
       const body = height === 'full' ? 40 / 3 : 10 / 3;
-      const geometry = createFrustumBrickGeometry(x, z, { height });
+      const geometry = createFrustumBrickGeometry(x, z, { height, allowTJunctions: false });
       checkFlatFaces(geometry, body, x * z, x * z);
       if (x * z > 32) continue;
       const mesh = new Mesh(geometry);
@@ -124,6 +173,7 @@ test('Brick uses two triangles per wall and retains its full tapered stud and po
 
 test('a custom Brick without pockets has a single rectangular underside', () => {
   const geometry = createFrustumBrickGeometry(4, 3, {
+    allowTJunctions: false,
     pitch: 12, clearance: 0.4, height: 'quad', baseSize: 8, angleDegrees: 0, studHeight: 3, includeBottomPockets: false,
   });
   checkFlatFaces(geometry, 4, 12, 0);
@@ -561,7 +611,7 @@ test('Tile has a closed shell with a level, studless top across the whole footpr
   for (const [x, z] of [[1, 1], [1, 32], [32, 1], [2, 4], [32, 32]]) {
     for (const height of ['full', 'quad']) {
       const body = height === 'full' ? 40 / 3 : 10 / 3;
-      const geometry = tile(x, z, { height });
+      const geometry = tile(x, z, { height, allowTJunctions: false });
       checkFlatFaces(geometry, body, 0, x * z);
       assert.equal(geometry.userData.studCount, 0);
       assert.equal(geometry.userData.slope, undefined);
@@ -583,7 +633,7 @@ test('Tile has a closed shell with a level, studless top across the whole footpr
 });
 
 test('the 2×4 Quad Tile has a standard tapered pocket under every cell', () => {
-  const mesh = new Mesh(tile(2, 4, { height: 'quad' }));
+  const mesh = new Mesh(tile(2, 4, { height: 'quad', allowTJunctions: false }));
   const halfway = 6.75 / 2 - 1.1 * Math.tan(20 * radians);
   for (const x of [-5, 5]) for (const z of [-15, -5, 5, 15]) {
     close(probe(mesh, x, z).point.y, 10 / 3);
@@ -595,7 +645,7 @@ test('the 2×4 Quad Tile has a standard tapered pocket under every cell', () => 
 
 test('Tile accepts custom pocket depth and pitch or a completely flat underside', () => {
   // The stud base width is irrelevant to a Tile, even if its taper would leave no tip.
-  const options = { pitch: 12, clearance: 0.4, height: 4, studHeight: 3, baseSize: 1 };
+  const options = { pitch: 12, clearance: 0.4, height: 4, studHeight: 3, baseSize: 1, allowTJunctions: false };
   const mesh = new Mesh(tile(3, 2, options));
   checkFlatFaces(mesh.geometry, 4, 0, 6);
   close(mesh.geometry.boundingBox.max.x, 17.8);

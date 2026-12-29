@@ -37,6 +37,8 @@ export class PocketFitError extends RangeError {}
  * rises toward −Z, leaving only the rear row for pockets at lengths ≥ 2.
  * The Convex Inverted Slope (shapeType 6) also rises toward −X underneath,
  * leaving one pocket at +X,+Z when both dimensions exceed one cell.
+ * Brick and Tile decks allow T-junctions by default. For a print mesh
+ * whose triangles share complete edges, set allowTJunctions to false.
  */
 export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
   const {
@@ -49,6 +51,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     angleDegrees = 20,
     pocketBaseSize = 6.75,
     includeBottomPockets = true,
+    allowTJunctions = true,
   } = options;
   if (!SUPPORTED_SHAPES.includes(shapeType)) {
     throw new RangeError('No geometry is defined for shape type ' + shapeType + '.');
@@ -165,8 +168,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
   }
 
-  // A rectangular deck needs only the four body corners and the corners
-  // of its studs or pockets. Never split the edge shared with a wall.
+  // Both triangulations use the same stud bases and pocket openings.
   function addFlatDeck(rim, underside) {
     const withFeatures = underside ? pockets : !tile;
     if (!withFeatures) {
@@ -187,6 +189,29 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
         far.push(d, c);
       }
       rows.push(near, far);
+    }
+
+    // Run continuous strips along the longer axis. In each intervening
+    // column, fill just the gaps between openings. Read the bounds from the
+    // feature vertices so custom tapers and clearances meet the strips exactly.
+    // A single cell saves no triangles, so keep its edges fully matched.
+    if (allowTJunctions && studsX * studsZ > 1) {
+      const xs = [xMin, ...rows[0].map(p => p.x), xMax];
+      const zs = [zMin, ...rows.map(row => row[0].z), zMax];
+      const alongZ = studsZ >= studsX;
+      const [across, along] = alongZ ? [xs, zs] : [zs, xs];
+      const full = [along[0], along.at(-1)];
+      for (let i = 0; i < across.length - 1; i++) {
+        const u0 = across[i], u1 = across[i + 1];
+        const gaps = i % 2 === 0 ? full : along;
+        for (let j = 0; j < gaps.length; j += 2) {
+          const v0 = gaps[j], v1 = gaps[j + 1];
+          const [a, b, c, d] = alongZ ? corners(u0, u1, v0, v1, rim[0].y) : corners(v0, v1, u0, u1, rim[0].y);
+          triangle(a, b, c);
+          triangle(a, c, d);
+        }
+      }
+      return;
     }
 
     // Alternate feature footprints and gaps on each axis. Cover only the

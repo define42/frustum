@@ -15,7 +15,7 @@ Open [Brick Studio](http://127.0.0.1:4173/). The server listens only on this com
 
 Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fingers to pan. The camera menu includes an underside view. Press **F** to frame the model, **G** to toggle the grid and **R** to toggle rotation. The lighting menu adjusts exposure, light direction and the backdrop.
 
-The triangle count beside the dimensions updates as you edit the mesh and matches the GLB and STL exports. Click the count, use the triangle button beside the grid, or press **T** to toggle triangle edges on the shaded brick. Choose **Top** to inspect the studs or **Underside** to see the pockets. PNG snapshots include the overlay when it’s on. The GLB, STL and settings files are unchanged. Placeholder shapes have no count or overlay.
+The triangle count beside the dimensions updates as you edit the mesh and matches the GLB export. STL exports can have more triangles because they use fully matched edges for printing. Click the count, use the triangle button beside the grid, or press **T** to toggle triangle edges on the shaded brick. Choose **Top** to inspect the studs or **Underside** to see the pockets. PNG snapshots include the overlay when it’s on. Toggling the overlay leaves GLB, STL and settings files unchanged. Placeholder shapes have no count or overlay.
 
 Choose a shape, set the width and length in grid cells, then choose Full or Quad. Switching shapes keeps your size and material. Use an example button to load the complete design.
 
@@ -51,7 +51,7 @@ Choose a shape, set the width and length in grid cells, then choose Full or Quad
 
 Both bricks measure 19.80 × 39.80 mm across the base. Their square studs and pockets taper 20° from vertical. The fit and [stack alignment](SPEC.md#stack-alignment) still need physical testing.
 
-Each [2 × 4 brick mesh](SPEC.md#brick-and-tile-triangulation) has **268 triangles**. The four outer walls use two triangles each. The top and underside use 130 each, including the eight studs and eight pockets. Turning off pockets reduces the total to 140.
+Each [2 × 4 brick](SPEC.md#brick-and-tile-triangulation) has **220 triangles** in Studio and GLB. The top and underside use 106 each, including the eight studs and eight pockets. The four outer walls use two triangles each. Turning off pockets reduces the total to 116. The corresponding STL files have 268 and 140 triangles.
 
 GLB files use metres with Y up. STL files use millimetres with Z up.
 
@@ -115,6 +115,7 @@ import {
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
 const full = createFrustumBrickGeometry(2, 4);
+const printable = createFrustumBrickGeometry(2, 4, { allowTJunctions: false });
 const quad = createFrustumBrickGeometry(2, 4, { height: 'quad' });
 const slope = createFrustumBrickGeometry(4, 3, { shapeType: SLOPE });
 slope.userData.slope.angleDegrees; // approximately 25
@@ -133,6 +134,8 @@ convexInverted.userData.slope.pocketCount; // 1
 ```
 
 Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
+
+Brick and Tile use [T-junctions](SPEC.md#brick-and-tile-triangulation) by default. Set `allowTJunctions: false` for the same fully matched edges as Studio’s STL export.
 
 ## 64-bit brick IDs
 

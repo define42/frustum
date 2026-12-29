@@ -77,16 +77,20 @@ Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90
 
 ### Brick and Tile triangulation
 
-Each outer wall of a Brick or Tile consists of two triangles. The top and underside share the four wall corners on their respective planes. Their flat regions connect directly to the corners of the stud bases and pocket openings, so no additional vertices divide the wall edges.
+Each outer wall and each completely flat face uses two triangles. Each stud or pocket uses eight triangles for its tapered walls and two for its cap or ceiling. The flat areas around the studs and pockets have two triangulations with identical dimensions.
 
-On a face with `N` studs or pockets, the flat region uses `2 + 6 × N` triangles. Each stud or pocket adds eight triangles for its tapered walls and two for its cap or ceiling. The total for the closed mesh is `12 + 16 × (stud count + pocket count)` at either height.
+**Preview and GLB** use continuous strips along the longer axis and short rectangles to fill the gaps. A T-junction occurs where a vertex meets the middle of a neighbouring edge. This lets a single strip run past several studs or pockets. With `N = Nx × Nz` and `m = min(Nx, Nz)`, the flat area around a grid of features uses `N + 2m + 1` rectangles. On a 2 × 4 face, three long strips and ten short rectangles use 26 triangles. The eight studs or pockets add another 80.
 
-| 2 × 4 model | Top | Underside | Outer walls | Total |
-| --- | ---: | ---: | ---: | ---: |
-| Brick | 130 | 130 | 8 | 268 |
-| Brick without pockets | 130 | 2 | 8 | 140 |
-| Tile | 2 | 130 | 8 | 140 |
-| Tile without pockets | 2 | 2 | 8 | 12 |
+**STL** uses fully matched edges for printing. The flat area connects the four body corners to the corners of the stud bases or pocket openings using `2 + 6 × N` triangles. For 1 × 1 parts both versions use this layout because strips would save no triangles.
+
+These counts apply to both Full and Quad heights. The face counts refer to the preview and GLB.
+
+| 2 × 4 model | Top | Underside | Outer walls | Preview and GLB total | STL total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Brick | 106 | 106 | 8 | 220 | 268 |
+| Brick without pockets | 106 | 2 | 8 | 116 | 140 |
+| Tile | 2 | 106 | 8 | 116 | 140 |
+| Tile without pockets | 2 | 2 | 8 | 12 | 12 |
 
 ## Slope
 
