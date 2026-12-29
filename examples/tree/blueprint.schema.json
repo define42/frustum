@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Frustum blueprint",
+  "description": "Supply either editable groups of bricks and crowns or a resolved list of placed brick IDs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "palette"],
+  "oneOf": [{"required": ["groups"]}, {"required": ["parts"]}],
+  "properties": {
+    "version": {"const": 1},
+    "name": {"$ref": "#/$defs/name"},
+    "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295, "default": 42},
+    "season": {"enum": ["summer", "autumn", "spring"]},
+    "palette": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/swatch"}},
+    "groups": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/group"}},
+    "parts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/resolved"}}
+  },
+  "$defs": {
+    "name": {"type": "string", "minLength": 1},
+    "rgb": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "maxLength": 7},
+    "at": {
+      "description": "Position [x, y, z]. X and Z count grid cells. Y counts Quad layers.",
+      "type": "array", "minItems": 3, "maxItems": 3,
+      "items": {"type": "integer", "minimum": -32768, "maximum": 32767}
+    },
+    "swatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "rgb"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "rgb": {"$ref": "#/$defs/rgb", "description": "Base sRGB color, used unless the season overrides it."},
+        "autumn": {"$ref": "#/$defs/rgb"},
+        "spring": {"$ref": "#/$defs/rgb"}
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "parts"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "parts": {
+          "type": "array", "minItems": 1,
+          "items": {"oneOf": [{"$ref": "#/$defs/brick"}, {"$ref": "#/$defs/crown"}]}
+        }
+      }
+    },
+    "brick": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shape", "at", "size", "color"],
+      "properties": {
+        "shape": {"enum": ["brick", "slope", "innerCorner", "tile", "convexCorner", "invertedSlope", "convexInvertedSlope"]},
+        "at": {"$ref": "#/$defs/at"},
+        "size": {
+          "description": "Footprint [width, depth] in grid cells.",
+          "type": "array", "minItems": 2, "maxItems": 2,
+          "items": {"type": "integer", "minimum": 1, "maximum": 32}
+        },
+        "color": {
+          "description": "A palette name or a list of names to choose from using the seed.",
+          "oneOf": [
+            {"$ref": "#/$defs/name"},
+            {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/name"}}
+          ]
+        },
+        "height": {"enum": ["full", "quad"], "default": "full"},
+        "direction": {
+          "description": "Clockwise quarter turns viewed from above.",
+          "type": "integer", "minimum": 0, "maximum": 3, "default": 0
+        }
+      }
+    },
+    "crown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shape", "at", "radius", "colors"],
+      "properties": {
+        "shape": {"const": "crown"},
+        "at": {"$ref": "#/$defs/at"},
+        "radius": {"type": "integer", "minimum": 3, "maximum": 15},
+        "colors": {
+          "description": "Six palette names ordered from deep shade to leaf tips.",
+          "type": "array", "minItems": 6, "maxItems": 6,
+          "items": {"$ref": "#/$defs/name"}
+        }
+      }
+    },
+    "resolved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["brickId", "at"],
+      "properties": {
+        "brickId": {"type": "string", "pattern": "^0x[0-9A-Fa-f]{16}$", "maxLength": 18},
+        "at": {
+          "description": "Minimum corner [x, y, z] in grid cells and Quad layers.",
+          "type": "array", "minItems": 3, "maxItems": 3,
+          "items": {"type": "integer", "minimum": -32800, "maximum": 32800}
+        }
+      }
+    }
+  }
+}

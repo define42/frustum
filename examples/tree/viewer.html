@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SEASON maple · Frustum</title>
+<title>MODEL_TITLE · Frustum</title>
 <link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
@@ -11,16 +11,17 @@ body{margin:0;height:100dvh;overflow:hidden;background:radial-gradient(ellipse a
 canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
 canvas:active{cursor:grabbing}
 header,footer{position:absolute;left:0;right:0;display:flex;align-items:center;pointer-events:none}
-header{top:0;padding:clamp(20px,3.3vw,54px);align-items:flex-start;justify-content:space-between}
+header{top:0;padding:clamp(20px,3.3vw,54px);align-items:flex-start;justify-content:space-between;gap:12px}
+header>div{min-width:0}
 .brand,a,button,.bar,output{display:flex;align-items:center;justify-content:center;gap:9px}
 .brand{justify-content:flex-start;font-weight:650;font-size:17px;letter-spacing:-.7px}
 .brand svg{height:26px;width:26px;color:var(--pine)}
-h1{font:normal clamp(32px,3.6vw,58px)/1.07 Georgia,serif;letter-spacing:-.05em;margin:28px 0 10px}
+h1{font:normal clamp(32px,3.6vw,58px)/1.07 Georgia,serif;letter-spacing:-.05em;margin:28px 0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 p{margin:0;color:var(--muted);font-size:14px}
 small{display:block;margin-top:8px;color:var(--muted)}
 svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 a,button,input,.bar{pointer-events:auto}
-a{background:var(--pine);color:white;font-size:14px;font-weight:600;padding:13px 20px;border-radius:28px;text-decoration:none}
+a{flex-shrink:0;background:var(--pine);color:white;font-size:14px;font-weight:600;padding:13px 20px;border-radius:28px;text-decoration:none}
 a:hover{background:#123d29}
 footer{bottom:23px;flex-direction:column;gap:13px}
 footer p{font-size:12px}footer[hidden]{display:none}
@@ -42,14 +43,14 @@ output{font-size:13px;font-weight:600;width:93px;font-variant-numeric:tabular-nu
 @media(max-width:380px){button{width:30px}input{width:70px}output{width:71px;font-size:11px}}
 @media(max-height:500px){.brand,small{display:none}h1{margin-top:0;font-size:24px}}
 </style>
-<canvas aria-label="Interactive brick-built maple tree"></canvas>
+<canvas aria-label="Interactive Frustum model — MODEL_TITLE"></canvas>
 <header>
  <div>
   <div class="brand"><svg viewBox="0 0 28 28"><path d="M14 2 26 8.5v11L14 26 2 19.5v-11zM2 8.5 14 15 26 8.5M14 15v11M8 5.25l12 6.5"/></svg>Frustum</div>
-  <h1>SEASON maple</h1>
+  <h1>MODEL_TITLE</h1>
   <p id="stats"></p><small>Seed SEED_VALUE</small>
  </div>
- <a id="download" download="maple-SEED_VALUE.glb" title="Save the complete model"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Save GLB</a>
+ <a id="download" download="frustum-SEED_VALUE.glb" title="Save the complete model"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Save GLB</a>
 </header>
 <footer>
  <div class="bar">
@@ -77,22 +78,59 @@ function attribute(index) {
   const {bufferView, count} = model.accessors[index];
   return new Float32Array(bytes.buffer, jsonEnd + 8 + model.bufferViews[bufferView].byteOffset, count*3);
 }
+// Fit the translated part bounds before uploading positions at GPU precision.
+const lo=[Infinity,Infinity,Infinity], hi=lo.map(()=>-Infinity);
+const baseLo=lo.slice(), baseHi=hi.slice();
+let floor=0, baseArea=0;
+const boxes=model.nodes.map(({mesh,translation})=>{
+  const {min,max,count}=model.accessors[model.meshes[mesh].primitives[0].attributes.POSITION];
+  floor+=count;
+  const a=min.map((v,i)=>v+translation[i]), b=max.map((v,i)=>v+translation[i]);
+  const firstLayer=translation[1]===model.nodes[0].translation[1];
+  if(firstLayer) baseArea+=(b[0]-a[0])*(b[2]-a[2]);
+  for(let i=0;i<3;i++) {
+    lo[i]=Math.min(lo[i],a[i]);
+    hi[i]=Math.max(hi[i],b[i]);
+    if(firstLayer) {
+      baseLo[i]=Math.min(baseLo[i],a[i]);
+      baseHi[i]=Math.max(baseHi[i],b[i]);
+    }
+  }
+  return [a,b];
+});
+const center=lo.map((v,i)=>(v+hi[i])/2);
+let radius=0, horizontal=0;
+for(const [a,b] of boxes) {
+  const [x,y,z]=center.map((v,i)=>Math.max(v-a[i],b[i]-v));
+  radius=Math.max(radius,Math.hypot(x,y,z));
+  horizontal=Math.max(horizontal,Math.hypot(x,z));
+}
+const halfY=(hi[1]-lo[1])/(2*radius), halfXZ=horizontal/radius;
+
 // Batch the triangles in build order so each layer is one draw range.
-const layers = [], data = [];
+const layers = [];
+let data=new Float32Array((floor+6)*9), at=0;
 for (const node of model.nodes) {
   const {attributes, material} = model.meshes[node.mesh].primitives[0];
   const [r,g,b] = model.materials[material].pbrMetallicRoughness.baseColorFactor;
   const p = attribute(attributes.POSITION), n = attribute(attributes.NORMAL);
-  const [x,y,z] = node.translation;
-  for (let i=0; i<p.length; i+=3)
-    data.push(p[i]+x, p[i+1]+y, p[i+2]+z, n[i], n[i+1], n[i+2], r,g,b);
+  const [x,y,z] = node.translation.map((v,i)=>v-center[i]);
+  for (let i=0; i<p.length; i+=3) {
+    data[at++]=(p[i]+x)/radius; data[at++]=(p[i+1]+y)/radius; data[at++]=(p[i+2]+z)/radius;
+    data[at++]=n[i]; data[at++]=n[i+1]; data[at++]=n[i+2];
+    data[at++]=r; data[at++]=g; data[at++]=b;
+  }
   if (layers.at(-1)?.y !== y) layers.push({y, count:0});
-  layers.at(-1).vertices = data.length/9;
+  layers.at(-1).vertices = at/9;
   layers.at(-1).count++;
 }
 for (let i=1;i<layers.length;i++) layers[i].count+=layers[i-1].count;
-const floor = data.length/9;
-for (const [x,z] of [[-1,-1],[-1,1],[1,1],[-1,-1],[1,1],[1,-1]]) data.push(x,0,z,0,1,0,-1,0,0);
+// Fade the contact shadow when the first layer has wide gaps.
+const coverage=Math.min(1,baseArea/((baseHi[0]-baseLo[0])*(baseHi[2]-baseLo[2])));
+for (const [x,z] of [[-2,-2],[-2,2],[2,2],[-2,-2],[2,2],[2,-2]]) {
+  data.set([x,-halfY-.0001,z,0,1,0,-1,coverage,0],at);
+  at+=9;
+}
 
 const canvas = $('canvas'), gl = canvas.getContext('webgl2',{antialias:true,premultipliedAlpha:false});
 if (!gl) {
@@ -116,8 +154,7 @@ function program(vertex, fragment) {
 const scene = `
 layout(location=0) in vec3 position;
 uniform mat3 light;
-vec3 centered(){ return position - vec3(.005,.135,.005); }
-vec3 shadowClip(vec3 offset){ return light * (centered()+offset) * vec3(5.,5.,-4.); }
+vec3 shadowClip(vec3 offset){ return light * (position+offset) * vec3(.8,.8,-.64); }
 `;
 const depth = program(scene+'void main(){gl_Position=vec4(shadowClip(vec3(0)),1.);}', 'void main(){}');
 const draw = program(scene+`
@@ -128,14 +165,15 @@ uniform vec2 scale;
 uniform float lift;
 out vec3 N,C,P,S;
 void main(){
-  vec3 v = view * centered();
-  gl_Position = vec4(v.xy*scale + vec2(0,lift), -v.z*3., 1.);
+  vec3 v = view * position;
+  gl_Position = vec4(v.xy*scale + vec2(0,lift), -v.z*.48, 1.);
   N=normal; C=color; P=position;
-  S = shadowClip(normal*.00032)*.5+.5;
+  S = shadowClip(normal*.002)*.5+.5;
 }`, `
 in vec3 N,C,P,S;
 uniform highp sampler2DShadow shadow;
 uniform mat3 view, light;
+uniform vec4 base;
 out vec4 pixel;
 float visibility(float spread) {
   float sum=0.;
@@ -146,10 +184,11 @@ float visibility(float spread) {
 void main() {
   vec3 n=normalize(N), l=transpose(light)[2], v=transpose(view)[2];
   if(C.r<0.) {
-    vec2 d=abs(P.xz-vec2(.005));
-    float ao=1.-smoothstep(.0,.038,length(max(d-vec2(.066,.056),vec2(0))));
-    float shade=(1.-visibility(.006))*(1.-smoothstep(.11,.23,length(d)));
-    pixel=vec4(.15,.16,.09,.22*ao+.11*shade);
+    vec2 d=abs(P.xz-base.xy);
+    float blur=min(.24,.65*min(base.z,base.w));
+    float ao=1.-smoothstep(0.,blur,length(max(d-base.zw+.2*blur,vec2(0))));
+    float shade=(1.-visibility(.006))*(1.-smoothstep(.76,1.48,length(P.xz)));
+    pixel=vec4(.15,.16,.09,.22*ao*smoothstep(.15,.8,C.g)+.11*shade);
     return;
   }
   float lit=visibility(.00066);
@@ -162,8 +201,8 @@ void main() {
   pixel=vec4(pow(rgb,vec3(1./2.2)),1.);
 }`);
 gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
-gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);
-data.length=0;
+gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+data=null;
 for(let i=0;i<3;i++) {
   gl.enableVertexAttribArray(i);
   gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12);
@@ -176,6 +215,8 @@ gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,size,size);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
 gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
 gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadow,0);
 gl.drawBuffers([gl.NONE]);
@@ -190,8 +231,23 @@ for(const shader of [depth,draw]) {
   gl.useProgram(shader);
   gl.uniformMatrix3fv(gl.getUniformLocation(shader,'light'),false,light);
 }
+gl.uniform4f(gl.getUniformLocation(draw,'base'),
+  ((baseLo[0]+baseHi[0])/2-center[0])/radius, ((baseLo[2]+baseHi[2])/2-center[2])/radius,
+  (baseHi[0]-baseLo[0])/(2*radius), (baseHi[2]-baseLo[2])/(2*radius));
 const slider=$('#layer'), spin=$('#spin');
-let vertices, yaw, pitch, zoom, auto=false, frame, last;
+const initialPitch=.355;
+let vertices, yaw, pitch, zoom, auto=false, frame, last, above, below;
+// Fit every yaw without changing scale as the model spins.
+function viewHeight(angle) {
+  return 2.1*Math.min(1,halfY+halfXZ*Math.abs(Math.sin(angle)));
+}
+function layout() {
+  const heading=$('header>div').getBoundingClientRect();
+  below=canvas.clientHeight-$('footer').getBoundingClientRect().top+12;
+  const side=(canvas.clientHeight-below-24)*halfXZ/viewHeight(initialPitch);
+  above=canvas.clientWidth/2-side<heading.right+12 ? heading.bottom+8 : 24;
+  redraw();
+}
 function redraw() {
   if(!frame) frame=requestAnimationFrame(render);
 }
@@ -203,13 +259,12 @@ function render(now) {
   if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)) {
     canvas.width=Math.round(w*ratio); canvas.height=Math.round(h*ratio);
   }
-  const compact=w<740 && h>500;
-  const span=Math.min((w-24)/.28,(h-(compact?215:h>620?145:90))/.33) * zoom;
+  const span=Math.min((w-24)/(2.14*halfXZ),Math.max(1,h-above-below)/viewHeight(pitch)) * zoom;
   gl.viewport(0,0,canvas.width,canvas.height);
   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   gl.uniformMatrix3fv(gl.getUniformLocation(draw,'view'),false,basis(yaw,pitch));
   gl.uniform2f(gl.getUniformLocation(draw,'scale'),2*span/w,2*span/h);
-  gl.uniform1f(gl.getUniformLocation(draw,'lift'),(compact?-55:h>620?96:40)/h);
+  gl.uniform1f(gl.getUniformLocation(draw,'lift'),(below-above)/h);
   gl.drawArrays(gl.TRIANGLES,0,vertices);
   gl.drawArrays(gl.TRIANGLES,floor,6);
 }
@@ -218,7 +273,7 @@ slider.oninput=()=>{
   const level=layers[slider.value-1];
   vertices=level.vertices;
   $('output').textContent='Layer '+slider.value+' / '+slider.max;
-  $('#stats').textContent=level.count+' bricks · '+(vertices/3).toLocaleString('en-US')+' triangles';
+  $('#stats').textContent=level.count+(level.count===1?' brick · ':' bricks · ')+(vertices/3).toLocaleString('en-US')+' triangles';
   gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
   gl.viewport(0,0,size,size);
   gl.useProgram(depth);
@@ -234,7 +289,8 @@ function rotate(on) {
   redraw();
 }
 function reset() {
-  yaw=.50; pitch=.355; zoom=1;
+  yaw=hi[2]-lo[2]>1.6*(hi[0]-lo[0]) ? -1.07 : .50;
+  pitch=initialPitch; zoom=1;
   rotate(false); slider.value=slider.max; slider.oninput();
 }
 function magnify(factor) {
@@ -267,7 +323,8 @@ canvas.onpointermove=e=>{
 };
 canvas.onlostpointercapture=e=>touches.delete(e.pointerId);
 canvas.onwheel=e=>{e.preventDefault();magnify(Math.exp(-e.deltaY*.001))};
-window.addEventListener('resize',redraw);
+window.addEventListener('resize',layout);
 reset();
+layout();
 </script>
 </html>

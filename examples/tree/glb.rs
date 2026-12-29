@@ -1,7 +1,6 @@
-//! Small glTF 2.0 writer for the tree's fixed palette and standard parts.
+//! Small glTF 2.0 writer for layer-ordered Frustum parts.
 
-use super::{Palette, Part};
-use frustum_brick::id::{BrickId, Parameters};
+use super::blueprint::Part;
 use frustum_brick::Error;
 use std::collections::HashMap;
 
@@ -39,7 +38,8 @@ impl Buffers {
     }
 }
 
-fn material(&(name, rgb): &(&str, u32)) -> String {
+fn material((name, rgb): &(String, u32)) -> String {
+    let name = serde_json::to_string(name).expect("strings are JSON serializable");
     let [r, g, b] = [16, 8, 0].map(|shift| {
         let c = ((rgb >> shift) & 255) as f64 / 255.0;
         if c <= 0.04045 {
@@ -49,11 +49,11 @@ fn material(&(name, rgb): &(&str, u32)) -> String {
         }
     });
     format!(
-        r#"{{"name":"{name}","pbrMetallicRoughness":{{"baseColorFactor":[{r},{g},{b},1],"metallicFactor":0,"roughnessFactor":0.4}}}}"#
+        r#"{{"name":{name},"pbrMetallicRoughness":{{"baseColorFactor":[{r},{g},{b},1],"metallicFactor":0,"roughnessFactor":0.4}}}}"#
     )
 }
 
-pub(super) fn encode(parts: &[Part], palette: &Palette) -> Result<(Vec<u8>, usize), Error> {
+pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u8>, usize), Error> {
     let mut buffers = Buffers::default();
     let mut geometry = HashMap::new();
     let mut painted = HashMap::new();
@@ -90,14 +90,7 @@ pub(super) fn encode(parts: &[Part], palette: &Palette) -> Result<(Vec<u8>, usiz
             meshes.len() - 1
         });
 
-        let id = BrickId::encode(Parameters {
-            shape_type: b.shape as u8,
-            height: b.height,
-            direction: b.direction,
-            roughness: 11,
-            ..Parameters::new(b.studs_x, b.studs_z, palette[color].1)
-        })
-        .expect("validated standard brick and 24-bit palette colour");
+        let id = part.id(palette);
 
         // The layout specifies a corner in cells and Quad layers. glTF uses metres.
         let [x, layer, z] = part.pos.map(f64::from);
@@ -157,7 +150,11 @@ fn three_instances_share_geometry_across_two_materials() {
         color,
         pos: [0; 3],
     });
-    let (glb, count) = encode(&parts, &super::palette("summer").unwrap()).unwrap();
+    let (glb, count) = encode(
+        &parts,
+        &[("Red".into(), 0xff0000), ("Blue".into(), 0x0000ff)],
+    )
+    .unwrap();
     let mesh = brick.mesh().unwrap();
     assert_eq!(count, 3 * mesh.triangle_count());
 

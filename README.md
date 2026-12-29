@@ -26,7 +26,7 @@ In this repository, run `cargo test` to check the library or `cargo run --exampl
 
 <img src="docs/maple-demo.jpg" alt="The default summer maple with eight clusters of green leaves above a studded base" width="360">
 
-The [Rust tree demo](examples/tree/main.rs) builds a maple from individual Frustum parts. Inverted slopes carry the branches out from the trunk, and convex corners taper the clusters of leaves.
+The [Rust tree demo](examples/tree/main.rs) reads the [maple blueprint](examples/tree/maple.json). Its 160 individual bricks form the ground, trunk and branches. Eight `crown` entries generate the clusters of leaves. The example uses Serde to read JSON. The Rust library still has no external dependencies.
 
 ```sh
 cargo run --example tree
@@ -35,6 +35,15 @@ cargo run --example tree
 Open `target/tree.html` in a WebGL 2 browser. Drag to orbit, scroll or pinch to zoom, and move the layer slider to see how the tree fits together. The viewer works offline. The default summer maple has 415 bricks across 50 layers.
 
 The demo also writes `target/tree.glb` in metres with Y up. Each brick has its own node with a Studio ID in `extras.brickId`. Repeated parts share geometry.
+
+To edit a model without changing Rust, start with the [four instructions for a sapling](examples/tree/sapling.json) or the full maple. Pass a JSON file with `--input` and add `--parts` for a reusable list of brick IDs and positions.
+
+```sh
+cargo run --example tree -- --input examples/tree/maple.json --parts
+cargo run --example tree -- --input target/tree.parts.json --out target/rebuilt.glb
+```
+
+See the [blueprint format](examples/tree/README.md) for coordinates, colours, supported shapes and the difference between editable groups and resolved parts.
 
 Change the seed to vary the foliage or choose a palette with `--season summer`, `--season autumn` or `--season spring`. The output path names the GLB and its matching HTML file. For example, this writes `target/autumn.glb` and `target/autumn.html` while keeping the summer tree.
 

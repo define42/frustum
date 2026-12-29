@@ -30,8 +30,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 From the crate directory, run `cargo run --example tree` to assemble a maple
 from individual bricks and export it to `target/tree.glb`. Open the accompanying
 `target/tree.html` in a WebGL 2 browser to explore the model layer by layer.
-The viewer works offline. Run `cargo run --example tree -- --help` for seed,
-season and output options.
+The viewer works offline. The example uses Serde to load JSON. Its dependencies
+are only needed when building examples and tests.
+
+Run `cargo run --example tree -- --input examples/tree/maple.json --parts`
+to also write `target/tree.parts.json` with a brick ID and grid position for
+each part. You can pass that file back to `--input` to recreate the model.
+See `examples/tree/README.md` for the blueprint format.
 
 ## Meshes
 

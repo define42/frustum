@@ -1,7 +1,14 @@
-use super::{palette, tree};
-use frustum_brick::id::{BrickId, Parameters};
+use super::blueprint::{Model, Part};
+use super::{glb, viewer, MAPLE};
 use frustum_brick::{Brick, Height, Shape};
+use serde_json::{json, Value};
 use std::collections::HashMap;
+
+const SAPLING: &str = include_str!("sapling.json");
+
+fn tree(seed: u32) -> Vec<Part> {
+    Model::from_json(MAPLE, Some(seed), None).unwrap().parts
+}
 
 #[test]
 fn seed_reproduces_the_same_parts() {
@@ -11,13 +18,144 @@ fn seed_reproduces_the_same_parts() {
 }
 
 #[test]
-fn seasonal_colours_round_trip_through_studio_ids() {
-    for season in ["summer", "autumn", "spring"] {
-        for (name, rgb) in palette(season).unwrap() {
-            let id = BrickId::encode(Parameters::new(1, 1, rgb)).unwrap();
-            assert_eq!(id.decode().color, rgb, "{season} {name}");
+fn resolved_parts_recreate_the_original_glb() {
+    for (seed, season) in [(42, "summer"), (7, "autumn"), (0, "spring")] {
+        let model = Model::from_json(MAPLE, Some(seed), Some(season.into())).unwrap();
+        let data = model.resolved_json().unwrap();
+        let rebuilt = Model::from_json(&data, None, None).unwrap();
+        assert_eq!(model, rebuilt);
+        let (glb, count) = glb::encode(&model.parts, &model.palette).unwrap();
+        if seed == 42 {
+            assert_eq!((model.parts.len(), count), (415, 66_332));
+            assert_eq!(model, Model::from_json(MAPLE, None, None).unwrap());
         }
+        let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let scene: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+        let output: Value = serde_json::from_str(&data).unwrap();
+        for (i, p) in model.parts.iter().enumerate() {
+            assert_eq!(
+                output["parts"][i]["brickId"],
+                scene["nodes"][i]["extras"]["brickId"]
+            );
+            assert_eq!(
+                p.id(&model.palette).decode().color,
+                model.palette[p.color].1
+            );
+        }
+        assert_eq!(
+            glb,
+            glb::encode(&rebuilt.parts, &rebuilt.palette).unwrap().0
+        );
     }
+}
+
+#[test]
+fn editable_json_controls_all_seven_shapes_and_the_grid() {
+    for (code, shape) in [
+        "brick",
+        "slope",
+        "innerCorner",
+        "tile",
+        "convexCorner",
+        "invertedSlope",
+        "convexInvertedSlope",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let source = json!({
+            "version":1,"name":"Custom",
+            "palette":[{"name":"Sky","rgb":"#3388ff"}],
+            "groups":[{"name":"Roof", "parts":[
+                {"shape":shape, "at":[-9,3,7], "size":[4,2], "direction":1,"height":"quad","color":"Sky"}
+            ]}]
+        });
+        let model = Model::from_json(&source.to_string(), None, None).unwrap();
+        assert_eq!(model.parts.len(), 1);
+        let p = &model.parts[0];
+        assert_eq!(p.pos, [-9, 3, 7]);
+        assert_eq!(
+            p.brick,
+            Brick {
+                shape: Shape::try_from(code as u8).unwrap(),
+                height: Height::Quad,
+                direction: 1,
+                ..Brick::new(2, 4)
+            }
+        );
+        assert_eq!(p.brick, p.id(&model.palette).brick().unwrap());
+        glb::encode(&model.parts, &model.palette).unwrap();
+    }
+}
+
+#[test]
+fn colours_that_round_to_the_same_id_share_a_material() {
+    let input = SAPLING.replace("#719A3D", "#71412E");
+    let model = Model::from_json(&input, None, None).unwrap();
+    assert_eq!(model.parts[0].color, model.parts[1].color);
+    let resolved = model.resolved_json().unwrap();
+    assert_eq!(model, Model::from_json(&resolved, None, None).unwrap());
+}
+
+#[test]
+fn rejects_bad_inputs_before_export() {
+    let source: Value = serde_json::from_str(SAPLING).unwrap();
+    for key in ["seed", "season", "parts"] {
+        let mut s = source.clone();
+        s[key] = Value::Null;
+        assert!(
+            Model::from_json(&s.to_string(), None, None).is_err(),
+            "{key}"
+        );
+    }
+    for (path, bad) in [
+        ("/version", json!(2)),
+        ("/groups", json!([])),
+        ("/palette/0/rgb", json!("#xyz123")),
+        ("/palette/1/name", json!("Grass")),
+        ("/groups/0/parts/0/size", json!([0, 5])),
+        ("/groups/0/parts/0/at", json!([1.5, 2, 3])),
+        ("/groups/0/parts/1/color", json!(["Bark", "Unknown"])),
+        ("/groups/0/parts/1/shape", json!("mystery")),
+        ("/groups/0/parts/3/radius", json!(2)),
+        ("/groups/0/parts/3/radius", json!(16)),
+        ("/groups/0/parts/3/colors", json!(["Tip"])),
+    ] {
+        let mut s = source.clone();
+        *s.pointer_mut(path).unwrap() = bad;
+        assert!(
+            Model::from_json(&s.to_string(), None, None).is_err(),
+            "{path}"
+        );
+    }
+    for (key, bad) in [("direction", json!(4)), ("typo", json!(42))] {
+        let mut s = source.clone();
+        s["groups"][0]["parts"][0][key] = bad;
+        assert!(
+            Model::from_json(&s.to_string(), None, None).is_err(),
+            "{key}"
+        );
+    }
+    let resolved = Model::from_json(SAPLING, None, None)
+        .unwrap()
+        .resolved_json()
+        .unwrap();
+    assert!(Model::from_json(&resolved, Some(7), None).is_err());
+    let mut list: Value = serde_json::from_str(&resolved).unwrap();
+    list["parts"][0]["brickId"] = json!("0x0000000000000000");
+    assert!(Model::from_json(&list.to_string(), None, None).is_err());
+}
+
+#[test]
+fn names_are_data_in_the_viewer_and_glb() {
+    let input = SAPLING.replace("Grass", r#"Green \"A\""#);
+    let model = Model::from_json(&input, None, None).unwrap();
+    let (glb, _) = glb::encode(&model.parts, &model.palette).unwrap();
+    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let scene: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+    assert_eq!(scene["materials"][0]["name"], r#"Green "A""#);
+    let html = viewer(&glb, r#"<script>"Oak" & TREE_DATA</script>"#, 42);
+    assert!(html.contains("&lt;script&gt;&quot;Oak&quot; &amp; TREE_DATA&lt;/script&gt;"));
 }
 
 // For the standard taper and slopes the closest point on a stud is its
