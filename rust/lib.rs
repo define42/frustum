@@ -1,0 +1,225 @@
+#![doc = include_str!("README.md")]
+#![forbid(unsafe_code)]
+
+mod geometry;
+pub mod id;
+mod stl;
+
+use std::fmt;
+
+/// Shape codes match version 1 of the Frustum brick ID.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Shape {
+    /// Full stud grid on a rectangular body.
+    #[default]
+    Brick = 0,
+    /// Incline rising toward +Z with a rear stud row if space permits.
+    Slope = 1,
+    /// Two planes meeting along a concave valley.
+    InnerCorner = 2,
+    /// Smooth top with no studs.
+    Tile = 3,
+    /// Diagonal ridge with at most one stud at the high corner.
+    ConvexCorner = 4,
+    /// Full stud grid above an inclined underside.
+    InvertedSlope = 5,
+    /// Full stud grid above a diagonal ridge and at most one pocket.
+    ConvexInvertedSlope = 6,
+}
+
+impl TryFrom<u8> for Shape {
+    type Error = Error;
+
+    fn try_from(code: u8) -> Result<Self, Error> {
+        match code {
+            0 => Ok(Self::Brick),
+            1 => Ok(Self::Slope),
+            2 => Ok(Self::InnerCorner),
+            3 => Ok(Self::Tile),
+            4 => Ok(Self::ConvexCorner),
+            5 => Ok(Self::InvertedSlope),
+            6 => Ok(Self::ConvexInvertedSlope),
+            _ => Err(Error::UnsupportedShape(code)),
+        }
+    }
+}
+
+/// Body height, excluding the studs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Height {
+    /// Four thirds of the pitch.
+    #[default]
+    Full,
+    /// One third of the pitch.
+    Quad,
+}
+
+/// Local geometry settings. All lengths are in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dimensions {
+    /// Centre-to-centre distance between studs.
+    pub pitch: f64,
+    /// Total gap between adjacent parts.
+    pub clearance: f64,
+    /// Also used as the pocket depth.
+    pub stud_height: f64,
+    /// Side of a square stud at its base.
+    pub base_size: f64,
+    /// Stud and pocket taper from vertical.
+    pub angle_degrees: f64,
+    /// Side of a square pocket at its opening.
+    pub pocket_base_size: f64,
+    /// Place pockets wherever the underside is level.
+    pub include_bottom_pockets: bool,
+}
+
+impl Default for Dimensions {
+    fn default() -> Self {
+        Self {
+            pitch: 10.0,
+            clearance: 0.2,
+            stud_height: 2.2,
+            base_size: 6.8,
+            angle_degrees: 20.0,
+            pocket_base_size: 6.75,
+            include_bottom_pockets: true,
+        }
+    }
+}
+
+/// A part specification. Validation happens when generating a mesh or STL.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Brick {
+    /// Local width in cells, 1–32.
+    pub studs_x: u8,
+    /// Local length in cells, 1–32.
+    pub studs_z: u8,
+    /// Body profile and stud arrangement.
+    pub shape: Shape,
+    /// Height at the thick end of the body.
+    pub height: Height,
+    /// Clockwise quarter-turns seen from above, from 0 to 3.
+    pub direction: u8,
+    /// Grid, clearance, stud and pocket settings.
+    pub dimensions: Dimensions,
+}
+
+impl Default for Brick {
+    fn default() -> Self {
+        Self::new(2, 4)
+    }
+}
+
+impl Brick {
+    /// A Full brick with the standard stud and pocket dimensions.
+    pub fn new(studs_x: u8, studs_z: u8) -> Self {
+        Self {
+            studs_x,
+            studs_z,
+            shape: Shape::Brick,
+            height: Height::Full,
+            direction: 0,
+            dimensions: Dimensions::default(),
+        }
+    }
+
+    /// Build the compact display mesh. Flat regions may contain T-junctions.
+    pub fn mesh(&self) -> Result<Mesh, Error> {
+        geometry::generate(self, true)
+    }
+
+    /// Build a closed mesh with fully matched edges for printing.
+    pub fn print_mesh(&self) -> Result<Mesh, Error> {
+        geometry::generate(self, false)
+    }
+}
+
+/// A rise along one local axis, before the part's rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Incline {
+    /// Coordinate where the slope reaches the level face, in mm.
+    pub ridge: f64,
+    /// Horizontal distance from the low edge to the ridge, in mm.
+    pub run: f64,
+    /// Positive vertical displacement per unit of horizontal run.
+    pub grade: f64,
+}
+
+impl Incline {
+    /// Angle from horizontal.
+    pub fn angle_degrees(&self) -> f64 {
+        self.grade.atan().to_degrees()
+    }
+}
+
+/// Profile of the inclined faces in the part's local coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slope {
+    /// Body thickness at the thin end, in mm.
+    pub toe: f64,
+    /// Primary incline.
+    pub z: Incline,
+    /// A second incline for corner shapes.
+    pub x: Option<Incline>,
+    /// Whether the inclines form the underside.
+    pub inverted: bool,
+    /// Whether the two planes meet at a convex ridge.
+    pub convex: bool,
+}
+
+/// Flat-shaded triangles in millimetres with Y up, after applying direction.
+#[derive(Clone, Debug)]
+pub struct Mesh {
+    /// Three consecutive vertices per triangle.
+    pub positions: Vec<[f32; 3]>,
+    /// Outward unit vector at each vertex.
+    pub normals: Vec<[f32; 3]>,
+    /// Texture coordinates at each vertex.
+    pub uvs: Vec<[f32; 2]>,
+    /// Number of raised studs.
+    pub stud_count: usize,
+    /// Number of recessed pockets.
+    pub pocket_count: usize,
+    /// Local profile for slopes and corners.
+    pub slope: Option<Slope>,
+}
+
+impl Mesh {
+    /// Number of complete triangles in the position buffer.
+    pub fn triangle_count(&self) -> usize {
+        self.positions.len() / 3
+    }
+}
+
+/// Failures detected before returning a mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The local footprint is outside 1–32 cells per side.
+    InvalidSize,
+    /// A direction exceeds three quarter-turns.
+    InvalidDirection,
+    /// The specified code has no associated geometry.
+    UnsupportedShape(u8),
+    /// A linear dimension, clearance or taper is invalid.
+    InvalidDimensions,
+    /// A stud would collapse or extend to the edge of a cell.
+    StudFit,
+    /// A pocket would collapse or intersect the top or side.
+    PocketFit,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidSize => "each side must be between 1 and 32 studs",
+            Self::InvalidDirection => "direction must be between 0 and 3",
+            Self::UnsupportedShape(code) => return write!(f, "no geometry for shape {code}"),
+            Self::InvalidDimensions => "check pitch, clearance, stud dimensions and taper",
+            Self::StudFit => "leave a rim around each stud and a flat top",
+            Self::PocketFit => "leave a rim around each pocket and a ceiling below the top face",
+        })
+    }
+}
+
+impl std::error::Error for Error {}

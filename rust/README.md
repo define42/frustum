@@ -1,0 +1,75 @@
+# Frustum for Rust
+
+Generate a triangle mesh for any of the seven Frustum shapes in pure Rust.
+No renderer, JavaScript runtime or external crates are required.
+
+```rust
+use frustum_brick::{Brick, Height, Shape};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let brick = Brick::new(2, 4);
+    let preview = brick.mesh()?;
+    assert_eq!(preview.triangle_count(), 220);
+    assert_eq!(brick.print_mesh()?.triangle_count(), 268);
+
+    let slope = Brick {
+        shape: Shape::Slope,
+        height: Height::Quad,
+        direction: 1,
+        ..Brick::new(4, 3)
+    };
+    let mut stl = Vec::new();
+    slope.write_stl(&mut stl)?;
+    assert_eq!(stl.len(), 84 + 50 * 272);
+    Ok(())
+}
+```
+
+## Meshes
+
+- `Brick::new(x, z)` selects a Full brick with pockets. Each local side accepts 1 through 32 cells. Use `Brick::default()` for a 2 × 4.
+- `mesh()` uses the compact Studio layout. It allows T-junctions where long flat strips meet shorter edges.
+- `print_mesh()` matches every triangle edge to its neighbour. Both methods return non-indexed, flat-shaded vertex buffers in millimetres, centred on X and Z with Y up. Three consecutive positions form one triangle with outward winding. Normals and UVs use the same vertex order.
+- `direction` counts clockwise quarter-turns from above. Positions and normals include the turn. The slope profile describes the local shape before rotation.
+- `write_stl(writer)` builds the print mesh and writes a binary STL in millimetres with Z up.
+
+## Custom dimensions
+
+```rust
+use frustum_brick::{Brick, Dimensions, Shape};
+
+fn main() -> Result<(), frustum_brick::Error> {
+    let part = Brick {
+        shape: Shape::ConvexInvertedSlope,
+        dimensions: Dimensions {
+            pitch: 12.0,
+            clearance: 0.4,
+            include_bottom_pockets: false,
+            ..Dimensions::default()
+        },
+        ..Brick::new(2, 2)
+    };
+    let mesh = part.mesh()?;
+    assert_eq!((mesh.stud_count, mesh.pocket_count), (4, 0));
+    Ok(())
+}
+```
+
+## Studio IDs
+
+A standard ID encodes shape, size, height, direction and appearance. It uses
+the default dimensions. The decoded colour and material codes are available
+separately so you can choose how to render the part.
+
+```rust
+use frustum_brick::{id::BrickId, Shape};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let id: BrickId = "0x1730000762498043".parse()?;
+    let part = id.brick()?;
+    assert_eq!(part.shape, Shape::Slope);
+    assert_eq!(part.mesh()?.triangle_count(), 224);
+    assert_eq!(id.decode().color, 0xDB2424);
+    Ok(())
+}
+```

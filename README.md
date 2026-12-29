@@ -2,6 +2,26 @@
 
 Frustum has seven shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)** and **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
 
+## Rust library
+
+The [`frustum-brick` crate](rust/README.md) generates all seven shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
+
+From a Rust project alongside this checkout, run `cargo add frustum-brick --path ../frustum`. The library returns positions, normals and UVs in triangle order.
+
+```rust
+use frustum_brick::Brick;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let brick = Brick::new(2, 4);
+    let mesh = brick.mesh()?;
+    assert_eq!(mesh.triangle_count(), 220);
+    assert_eq!(brick.print_mesh()?.triangle_count(), 268);
+    Ok(())
+}
+```
+
+In this repository, run `cargo test` to check the library or `cargo run --example export -- target/slope.stl` to write a printable 4 × 3 Slope. After `npm ci`, run `cargo test --test studio -- --ignored` to compare Rust vertex buffers with the JavaScript generator.
+
 ## Run Brick Studio
 
 Use Node.js 22 or newer and a browser with WebGL 2. Run these commands in the directory containing `server.mjs`.

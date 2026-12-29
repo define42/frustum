@@ -1,0 +1,160 @@
+use frustum_brick::{Brick, Dimensions, Height, Mesh, Shape};
+use std::collections::{HashMap, HashSet};
+
+// Check winding against every stored normal and compute signed volume in mm³.
+fn volume(mesh: &Mesh) -> f64 {
+    let len = mesh.positions.len();
+    assert_eq!(len, 3 * mesh.triangle_count());
+    assert_eq!(mesh.normals.len(), len);
+    assert_eq!(mesh.uvs.len(), len);
+    assert!(mesh.uvs.iter().flatten().all(|v| v.is_finite()));
+    let mut total = 0.0;
+    for (points, normals) in mesh.positions.chunks(3).zip(mesh.normals.chunks(3)) {
+        let [a, b, c] = [0, 1, 2].map(|i| points[i].map(f64::from));
+        let cross = [0, 1, 2].map(|i| {
+            let j = (i + 1) % 3;
+            let k = (i + 2) % 3;
+            (b[j] - a[j]) * (c[k] - a[k]) - (c[j] - a[j]) * (b[k] - a[k])
+        });
+        let length = cross.iter().map(|n| n * n).sum::<f64>().sqrt();
+        assert!(length > 0.0, "degenerate triangle");
+        for i in 0..3 {
+            total += a[i] * cross[i] / 6.0;
+            for n in normals {
+                assert!((f64::from(n[i]) - cross[i] / length).abs() < 1e-4);
+            }
+        }
+    }
+    assert!(total > 0.0, "inward-facing shell");
+    total
+}
+
+fn check_closed(mesh: &Mesh) {
+    // Weld identical coordinates, treating signed zeros as the same point.
+    let mut vertices = HashSet::new();
+    let mut edges = HashMap::new();
+    for triangle in mesh.positions.chunks(3) {
+        let ids = [0, 1, 2].map(|i| triangle[i].map(|v| if v == 0.0 { 0 } else { v.to_bits() }));
+        vertices.extend(ids);
+        for i in 0..3 {
+            let (a, b) = (ids[i], ids[(i + 1) % 3]);
+            let counts = edges.entry((a.min(b), a.max(b))).or_insert([0, 0]);
+            counts[usize::from(a < b)] += 1;
+        }
+    }
+    assert!(edges.values().all(|counts| *counts == [1, 1]));
+    assert_eq!(vertices.len() + mesh.triangle_count(), edges.len() + 2);
+}
+
+fn check_modes(brick: &Brick, studs: usize, pockets: usize, compact: usize, print: usize) {
+    let preview = brick.mesh().unwrap();
+    let solid = brick.print_mesh().unwrap();
+    assert_eq!(preview.slope, solid.slope);
+    let d = &brick.dimensions;
+    let half = |n: u8| ((f64::from(n) * d.pitch - d.clearance) / 2.0) as f32;
+    let (x, z) = (half(brick.studs_x), half(brick.studs_z));
+    let body = match brick.height {
+        Height::Full => 4.0 * d.pitch / 3.0,
+        Height::Quad => d.pitch / 3.0,
+    };
+    let top = body + if studs > 0 { d.stud_height } else { 0.0 };
+    for (mesh, triangles) in [(&preview, compact), (&solid, print)] {
+        assert_eq!(mesh.triangle_count(), triangles);
+        assert_eq!((mesh.stud_count, mesh.pocket_count), (studs, pockets));
+        for (axis, bounds) in [(-x, x), (0.0, top as f32), (-z, z)]
+            .into_iter()
+            .enumerate()
+        {
+            let values = mesh.positions.iter().map(|p| p[axis]);
+            let min = values.clone().reduce(f32::min).unwrap();
+            let max = values.reduce(f32::max).unwrap();
+            assert_eq!((min, max), bounds);
+        }
+    }
+    assert!((volume(&preview) / volume(&solid) - 1.0).abs() < 1e-5);
+    check_closed(&solid);
+}
+
+#[test]
+fn all_shapes_have_matching_compact_and_print_volumes() {
+    for (shape, studs, pockets, compact, print) in [
+        (Shape::Brick, 8, 8, 220, 268),
+        (Shape::Slope, 2, 8, 148, 176),
+        (Shape::InnerCorner, 5, 8, 188, 226),
+        (Shape::Tile, 0, 8, 116, 140),
+        (Shape::ConvexCorner, 1, 8, 138, 162),
+        (Shape::InvertedSlope, 8, 2, 148, 176),
+        (Shape::ConvexInvertedSlope, 8, 1, 138, 162),
+    ] {
+        for height in [Height::Full, Height::Quad] {
+            let brick = Brick {
+                shape,
+                height,
+                ..Brick::new(2, 4)
+            };
+            check_modes(&brick, studs, pockets, compact, print);
+        }
+    }
+}
+
+#[test]
+fn narrow_corners_and_grid_limits() {
+    for (x, z) in [(1, 5), (5, 1)] {
+        let mut part = Brick::new(x, z);
+        part.shape = Shape::InnerCorner;
+        check_modes(&part, 1, 5, 95, 112);
+        part.shape = Shape::ConvexCorner;
+        check_modes(&part, 0, 5, 78, 94);
+        part.shape = Shape::ConvexInvertedSlope;
+        check_modes(&part, 5, 0, 78, 94);
+    }
+    check_modes(&Brick::new(1, 1), 1, 1, 44, 44);
+    check_modes(&Brick::new(32, 32), 1024, 1024, 24844, 32780);
+}
+
+#[test]
+fn clockwise_turns_rotate_positions_and_normals() {
+    let mut part = Brick {
+        shape: Shape::Slope,
+        ..Brick::new(4, 3)
+    };
+    let mut previous = part.mesh().unwrap();
+    let toe = 40.0 / 3.0 - 19.9 * 25_f64.to_radians().tan();
+    assert!(previous.positions.contains(&[-19.9, toe as f32, -14.9]));
+    for direction in [1, 2, 3, 0] {
+        part.direction = direction;
+        let next = part.mesh().unwrap();
+        for (before, after) in [
+            (&previous.positions, &next.positions),
+            (&previous.normals, &next.normals),
+        ] {
+            assert_eq!(before.len(), after.len());
+            for (&[x, y, z], &turned) in before.iter().zip(after) {
+                assert_eq!(turned, [-z, y, x]);
+            }
+        }
+        previous = next;
+    }
+}
+
+#[test]
+fn custom_quad_preserves_pitch_clearance_and_stud_height_without_pockets() {
+    let part = Brick {
+        height: Height::Quad,
+        dimensions: Dimensions {
+            pitch: 12.0,
+            clearance: 0.4,
+            stud_height: 3.0,
+            angle_degrees: 0.0,
+            base_size: 8.0,
+            include_bottom_pockets: false,
+            ..Dimensions::default()
+        },
+        ..Brick::new(3, 2)
+    };
+    check_modes(&part, 6, 0, 92, 108);
+    let mesh = part.mesh().unwrap();
+    for corner in [[-17.8, 0.0, -11.8], [17.8, 4.0, 11.8], [16.0, 7.0, 10.0]] {
+        assert!(mesh.positions.contains(&corner));
+    }
+}
