@@ -30,7 +30,9 @@ Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accep
 
 ## 64-bit brick IDs
 
-The [ID format](SPEC.md#64-bit-brick-id) stores local X and Z stud counts (1–32 each), height, optional sRGB color, [finish](SPEC.md#finish--material-type) and a [surface modifier](SPEC.md#surface-modifier). Only format `0x4` is accepted.
+**[Complete ID format reference](docs/brick-id.md)** · [Bit diagram](docs/brick-id-layout.svg) · [Test vectors](docs/brick-id.md#test-vectors)
+
+Each ID stores local X and Z stud counts (1–32 each), height, optional sRGB color, [finish](docs/brick-id.md#finish-codes) and a [surface modifier](docs/brick-id.md#surface-modifier). Only format `0x4` is accepted.
 
 The modifier ranges from **0 to 15**. It controls **luminance** for Glow, **fleck density** for Glitter and **roughness** for Satin, with 15 producing a matte surface. Solid, Transparent, Chrome, Pearl, Metallic and Rubber use fixed presets. The defaults are Solid and level 0.
 

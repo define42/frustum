@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="660" viewBox="0 0 1040 660" role="img" aria-labelledby="title description">
+  <title id="title">Frustum 64-bit brick ID layout</title>
+  <desc id="description">Read from bit 63 at the top left to bit 0 at the bottom right. The four rows are 4000, 7CD9, 2323 and 0461 in hexadecimal. The format is 4. All reserved bits are zero. Bit 48 is zero, so RGB is specified. The finish is Glow, with luminance level 12. Red, green and blue are 217, 35 and 35. Bit 10 is one for Quad height. The Z and X counts are stored as 3 and 1 for a 2 by 4 brick.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #243444; font-size: 20px }
+    .mono, .bits, .hex { font-family: ui-monospace, 'DejaVu Sans Mono', monospace }
+    .heading { font-size: 28px; font-weight: 650 }
+    .id { font-size: 27px; font-weight: 600 }
+    .hex { font-size: 25px; font-weight: 600 }
+    .position text, .position { font-size: 17px; fill: #4a6074; font-variant-numeric: tabular-nums }
+    .field { font-weight: 600 }
+    .bits { font-size: 23px; font-weight: 600 }
+    .format { fill: #e2eaf5 }
+    .reserved { fill: #f0f3f6 }
+    .flag { fill: #ffebbc }
+    .finish { fill: #e4e0fa }
+    .modifier { fill: #f1eafa }
+    .red { fill: #ffdfd9 }
+    .green { fill: #daf4e9 }
+    .blue { fill: #dbeafb }
+    .length { fill: #cfece9 }
+    .width { fill: #e0f3f2 }
+    .grid { fill: none; stroke: #71879b; stroke-width: 1.15 }
+    .rule { stroke: #cdd5de; stroke-width: 1.3 }
+  </style>
+  <rect width="1040" height="660" fill="#ffffff"/>
+  <text class="heading" x="32" y="46">Frustum 64-bit brick ID</text>
+  <text class="mono id" x="1008" y="46" text-anchor="end">0x40007CD923230461</text>
+  <text x="32" y="84">2 × 4 Quad · Glow · Luminance 12/15</text>
+  <rect x="888" y="66" width="21" height="21" rx="3" fill="#d92323"/>
+  <text class="mono" x="1008" y="84" text-anchor="end">#D92323</text>
+  <path class="rule" d="M32 105H1008"/>
+  <!-- The label under each bit index spans the exact width of its field. -->
+  <g transform="translate(0 144)">
+    <text class="position" x="32" y="-11">Bits 63–48</text>
+    <text class="hex" x="32" y="44">0x4000</text>
+    <g class="position" text-anchor="middle">
+      <text x="171" y="-11">63</text>
+      <text x="225" y="-11">62</text>
+      <text x="279" y="-11">61</text>
+      <text x="333" y="-11">60</text>
+      <text x="387" y="-11">59</text>
+      <text x="441" y="-11">58</text>
+      <text x="495" y="-11">57</text>
+      <text x="549" y="-11">56</text>
+      <text x="603" y="-11">55</text>
+      <text x="657" y="-11">54</text>
+      <text x="711" y="-11">53</text>
+      <text x="765" y="-11">52</text>
+      <text x="819" y="-11">51</text>
+      <text x="873" y="-11">50</text>
+      <text x="927" y="-11">49</text>
+      <text x="981" y="-11">48</text>
+    </g>
+    <rect class="format" x="144" width="216" height="72"/>
+    <text class="field" x="252" y="26" text-anchor="middle">Format · 4</text>
+    <rect class="reserved" x="360" width="594" height="72"/>
+    <text class="field" x="657" y="26" text-anchor="middle">Reserved · zero</text>
+    <rect class="flag" x="954" width="54" height="72"/>
+    <text class="field" x="981" y="26" text-anchor="middle">U</text>
+    <path class="grid" d="M144 0H1008V72H144ZM360 0V72M954 0V72"/>
+    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0100000000000000</text>
+  </g>
+  <g transform="translate(0 256)">
+    <text class="position" x="32" y="-11">Bits 47–32</text>
+    <text class="hex" x="32" y="44">0x7CD9</text>
+    <g class="position" text-anchor="middle">
+      <text x="171" y="-11">47</text>
+      <text x="225" y="-11">46</text>
+      <text x="279" y="-11">45</text>
+      <text x="333" y="-11">44</text>
+      <text x="387" y="-11">43</text>
+      <text x="441" y="-11">42</text>
+      <text x="495" y="-11">41</text>
+      <text x="549" y="-11">40</text>
+      <text x="603" y="-11">39</text>
+      <text x="657" y="-11">38</text>
+      <text x="711" y="-11">37</text>
+      <text x="765" y="-11">36</text>
+      <text x="819" y="-11">35</text>
+      <text x="873" y="-11">34</text>
+      <text x="927" y="-11">33</text>
+      <text x="981" y="-11">32</text>
+    </g>
+    <rect class="finish" x="144" width="216" height="72"/>
+    <text class="field" x="252" y="26" text-anchor="middle">Finish · Glow</text>
+    <rect class="modifier" x="360" width="216" height="72"/>
+    <text class="field" x="468" y="26" text-anchor="middle">Modifier · 12</text>
+    <rect class="red" x="576" width="432" height="72"/>
+    <text class="field" x="792" y="26" text-anchor="middle">Red · 217</text>
+    <path class="grid" d="M144 0H1008V72H144ZM360 0V72M576 0V72"/>
+    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0111110011011001</text>
+  </g>
+  <g transform="translate(0 368)">
+    <text class="position" x="32" y="-11">Bits 31–16</text>
+    <text class="hex" x="32" y="44">0x2323</text>
+    <g class="position" text-anchor="middle">
+      <text x="171" y="-11">31</text>
+      <text x="225" y="-11">30</text>
+      <text x="279" y="-11">29</text>
+      <text x="333" y="-11">28</text>
+      <text x="387" y="-11">27</text>
+      <text x="441" y="-11">26</text>
+      <text x="495" y="-11">25</text>
+      <text x="549" y="-11">24</text>
+      <text x="603" y="-11">23</text>
+      <text x="657" y="-11">22</text>
+      <text x="711" y="-11">21</text>
+      <text x="765" y="-11">20</text>
+      <text x="819" y="-11">19</text>
+      <text x="873" y="-11">18</text>
+      <text x="927" y="-11">17</text>
+      <text x="981" y="-11">16</text>
+    </g>
+    <rect class="green" x="144" width="432" height="72"/>
+    <text class="field" x="360" y="26" text-anchor="middle">Green · 35</text>
+    <rect class="blue" x="576" width="432" height="72"/>
+    <text class="field" x="792" y="26" text-anchor="middle">Blue · 35</text>
+    <path class="grid" d="M144 0H1008V72H144ZM576 0V72"/>
+    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0010001100100011</text>
+  </g>
+  <g transform="translate(0 480)">
+    <text class="position" x="32" y="-11">Bits 15–0</text>
+    <text class="hex" x="32" y="44">0x0461</text>
+    <g class="position" text-anchor="middle">
+      <text x="171" y="-11">15</text>
+      <text x="225" y="-11">14</text>
+      <text x="279" y="-11">13</text>
+      <text x="333" y="-11">12</text>
+      <text x="387" y="-11">11</text>
+      <text x="441" y="-11">10</text>
+      <text x="495" y="-11">9</text>
+      <text x="549" y="-11">8</text>
+      <text x="603" y="-11">7</text>
+      <text x="657" y="-11">6</text>
+      <text x="711" y="-11">5</text>
+      <text x="765" y="-11">4</text>
+      <text x="819" y="-11">3</text>
+      <text x="873" y="-11">2</text>
+      <text x="927" y="-11">1</text>
+      <text x="981" y="-11">0</text>
+    </g>
+    <rect class="reserved" x="144" width="270" height="72"/>
+    <text class="field" x="279" y="26" text-anchor="middle">Reserved · zero</text>
+    <rect class="flag" x="414" width="54" height="72"/>
+    <text class="field" x="441" y="26" text-anchor="middle">H</text>
+    <rect class="length" x="468" width="270" height="72"/>
+    <text class="field" x="603" y="26" text-anchor="middle">Z − 1 = 3</text>
+    <rect class="width" x="738" width="270" height="72"/>
+    <text class="field" x="873" y="26" text-anchor="middle">X − 1 = 1</text>
+    <path class="grid" d="M144 0H1008V72H144ZM414 0V72M468 0V72M738 0V72"/>
+    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0000010001100001</text>
+  </g>
+  <path class="rule" d="M32 575H1008"/>
+  <rect class="flag" x="32" y="592" width="36" height="46" rx="3"/>
+  <text class="field" x="50" y="622" text-anchor="middle">U</text>
+  <text class="field" x="82" y="608">Unspecified color · bit 48</text>
+  <text x="82" y="636">0 = RGB supplied · 1 = color omitted</text>
+  <rect class="flag" x="560" y="592" width="36" height="46" rx="3"/>
+  <text class="field" x="578" y="622" text-anchor="middle">H</text>
+  <text class="field" x="610" y="608">Body height · bit 10</text>
+  <text x="610" y="636">0 = Full · 1 = Quad</text>
+</svg>

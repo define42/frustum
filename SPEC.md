@@ -77,6 +77,8 @@ Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90
 
 ## 64-bit brick ID
 
+The [complete ID format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), field masks, byte order, validation rules and [test vectors](docs/brick-id.md#test-vectors).
+
 A part ID records local X and Z stud counts, Full or Quad height, optional sRGB color, finish and a surface modifier. Each side can have 1–32 studs, giving 2,048 shapes. The largest supported plate is a 32 × 32 Quad.
 
 The order of the axes matches the geometry generator. A 2 × 4 and a 4 × 2 have different IDs. Moving or rotating a brick in a scene leaves its ID unchanged. Identical part specifications share an ID. Store placement and individual copy identity separately.
