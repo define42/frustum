@@ -1,4 +1,4 @@
-import { lightSurface } from "./studio-material.mjs";
+import { lightReflective, lightPlastic } from "./studio-material.mjs";
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
@@ -99,7 +99,8 @@ const directions = {
 
 export function viewport(canvas, axes, onManual) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(pixelRatio);
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
@@ -127,6 +128,7 @@ export function viewport(canvas, axes, onManual) {
   brick.castShadow = brick.receiveShadow = true;
   scene.add(sun, rim, shadow, brick);
   let edge, state, width, height, angle = 0, distance = 1;
+  let plastic = false;
   let ready = false, frame, lastTime;
   const rotation = { value: 0 };
   const matrix = new T.Matrix4(), axis = new T.Vector3();
@@ -203,11 +205,17 @@ export function viewport(canvas, axes, onManual) {
     camera.updateProjectionMatrix();
     fit();
   }
+  function positionKey() {
+    // A lower light casts short, directional shadows across the plastic deck.
+    if (plastic) sun.position.set(-1.1,1.05,-1.48);
+    else sun.position.set(-1,1.9,-1.15);
+    sun.position.applyAxisAngle(camera.up,angle).multiplyScalar(u.scale.value);
+  }
   function lighting(degrees, exposure, style) {
     angle=degrees*Math.PI/180;
     rotation.value=angle;
     scene.environmentRotation.y=angle;
-    sun.position.set(-1,1.9,-1.15).applyAxisAngle(new T.Vector3(0,1,0),angle).multiplyScalar(u.scale.value);
+    positionKey();
     renderer.toneMappingExposure=exposure;
     background.set(style);
     u.light.value=style==='Light'?1:0;
@@ -229,6 +237,8 @@ export function viewport(canvas, axes, onManual) {
     brick.material.dispose();
     brick.material=next.material;
     const m=brick.material;
+    plastic = m.metalness === 0 && m.transmission === 0;
+    const lightSurface = plastic ? lightPlastic : lightReflective;
     lightSurface(m,next,part.geometry,rotation);
     const [w,l,h]=next.size;
     const extent=Math.max(w,l,h);
@@ -240,12 +250,21 @@ export function viewport(canvas, axes, onManual) {
     u.pitch.value=part.geometry.pitch;
     u.alpha.value=m.opacity*(1-.63*m.transmission);
     edge.material.opacity=m.opacity*(.128+.40*m.transmission);
-    edge.visible=m.visible;
+    edge.visible=m.visible && !plastic;
+    // Supersample narrow plastic highlights on standard-density displays.
+    const ratio = plastic ? Math.max(pixelRatio, 1.5) : pixelRatio;
+    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
+    renderer.toneMapping=plastic ? T.NeutralToneMapping : T.ACESFilmicToneMapping;
+    scene.environmentIntensity=plastic ? .52 : .62;
+    sun.intensity=plastic ? 2.12 : 1.62;
+    rim.intensity=plastic ? .35 : .85;
     // The thin glass finish gains visible back faces so the pockets are readable.
     m.side=m.transmission>0?T.DoubleSide:T.FrontSide;
     brick.castShadow=m.opacity===1 && m.transmission<.3;
-    sun.position.set(-1,1.9,-1.15).applyAxisAngle(new T.Vector3(0,1,0),angle).multiplyScalar(extent);
+    positionKey();
     Object.assign(sun.shadow.camera,{left:-extent,right:extent,bottom:-extent,top:extent,near:extent*.1,far:extent*6});
+    renderer.shadowMap.type=plastic ? T.PCFShadowMap : T.PCFSoftShadowMap;
+    sun.shadow.radius=plastic ? Math.min(4, 15*part.geometry.pitch/extent) : 1;
     sun.shadow.normalBias=extent*.001;
     sun.shadow.camera.updateProjectionMatrix();
     const resized = !ready || next.size.some((length,i) => length !== state.size[i]);

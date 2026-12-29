@@ -126,6 +126,10 @@ input[type=checkbox]{accent-color:var(--brand);width:16px;height:16px}
 #iorControls .unit{padding:0 3px;height:32px}
 #iorControls input[type=range]{height:32px}
 #iorNote{color:#b4c5ff;line-height:1.45}
+.level .segment{grid-column:2/-1;width:100%;height:34px}
+.level .segment button{white-space:nowrap;padding-inline:3px}
+.level .segment button:first-child{flex:1.35}
+#metalnessLabel{color:#dadde5;font-weight:460}
 .level output{color:#dfe4f1;font-size:.84rem;text-align:center;font-variant-numeric:tabular-nums}
 .level output.changed{color:var(--light)}
 .level output.changed::before{content:'· '}
@@ -191,6 +195,7 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .materials{gap:10px}
   #levels{row-gap:5px}
   #levels input{height:36px}
+  .level .segment{height:38px}
   .property{grid-template-columns:minmax(104px,1.4fr) minmax(44px,1fr) 83px;gap:8px}
   .stepper button{width:34px}
   .color{padding:0 7px;gap:6px}

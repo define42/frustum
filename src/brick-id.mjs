@@ -1,24 +1,28 @@
 // This layout is the version 1 baseline. Keep IDs as unsigned 64-bit values or BigInt.
 export const BRICK_ID_VERSION = 1n;
-const RESERVED_BIT = 1n << 11n;
+const RESERVED_BITS = 0x0888_E800_0000_0800n;
 const QUAD = 1n << 10n;
 const RGB_MASK = 0x3ffffn << 16n;
 const SHAPE_SHIFT = 34n;
 const SIDE_MASK = 31n;
 export const RECTANGULAR = 0;
-const SHIFTS = Object.freeze({
-  opacity: 56n, iorCode: 52n, emission: 48n,
-  metalness: 44n, transmission: 40n, roughness: 12n,
+const MATERIAL_FIELDS = Object.freeze({
+  opacity:      { shift: 56n, mask: 7n },
+  iorCode:      { shift: 52n, mask: 7n },
+  emission:     { shift: 48n, mask: 7n },
+  metalness:    { shift: 44n, mask: 1n },
+  transmission: { shift: 40n, mask: 7n },
+  roughness:    { shift: 12n, mask: 15n },
 });
-const fields = Object.keys(SHIFTS);
+const fields = Object.keys(MATERIAL_FIELDS);
 
 export const MATERIAL_DEFAULTS = Object.freeze({
-  opacity: 15, iorCode: 4, emission: 0, metalness: 0, transmission: 0, roughness: 8,
+  opacity: 7, iorCode: 3, emission: 0, metalness: 0, transmission: 0, roughness: 8,
 });
 
-// The first IOR code leaves the base index unspecified, rendered as 1.50.
+// Each 3-bit code selects a distinct refractive index.
 export const IOR_VALUES = Object.freeze([
-  null, 1.00, 1.33, 1.49, 1.50, 1.52, 1.59, 1.65, 1.77, 2.00, 2.33,
+  1.00, 1.33, 1.49, 1.50, 1.52, 1.59, 1.65, 2.33,
 ]);
 
 // Finer steps at the smooth end distinguish glass and polished metal.
@@ -60,7 +64,7 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
     throw new RangeError("Height must be 'full' or 'quad'.");
   }
   if (!options || typeof options !== 'object' || Array.isArray(options) ||
-      Object.keys(options).some(name => name !== 'shapeType' && !Object.hasOwn(SHIFTS, name))) {
+      Object.keys(options).some(name => name !== 'shapeType' && !Object.hasOwn(MATERIAL_FIELDS, name))) {
     throw new TypeError('Expected an options object with only shapeType, ' + fields.join(', ') + '.');
   }
   const { shapeType = RECTANGULAR } = options;
@@ -72,11 +76,12 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
   let id = (BRICK_ID_VERSION << 60n) | (BigInt(shapeType) << SHAPE_SHIFT) | colorBits | dimensions;
   for (const field of fields) {
     const value = options[field] === undefined ? MATERIAL_DEFAULTS[field] : options[field];
-    const max = field === 'iorCode' ? IOR_VALUES.length - 1 : 15;
+    const { shift, mask } = MATERIAL_FIELDS[field];
+    const max = Number(mask);
     if (!Number.isInteger(value) || value < 0 || value > max) {
       throw new RangeError(field + ' must be an integer code from 0 to ' + max + '.');
     }
-    id |= BigInt(value) << SHIFTS[field];
+    id |= BigInt(value) << shift;
   }
   return id;
 }
@@ -87,8 +92,7 @@ function validateId(id) {
   if ((id >> 60n) !== BRICK_ID_VERSION) {
     throw new RangeError('Only format 0x' + BRICK_ID_VERSION.toString(16) + ' is supported.');
   }
-  if (id & RESERVED_BIT) throw new RangeError('Reserved bit 11 must be zero.');
-  if (Number((id >> SHIFTS.iorCode) & 15n) >= IOR_VALUES.length) throw new RangeError('Reserved IOR code.');
+  if (id & RESERVED_BITS) throw new RangeError('Reserved bits 59, 55, 51, 47–45, 43 and 11 must be zero.');
 }
 
 export function decodeBrickId(id) {
@@ -100,7 +104,10 @@ export function decodeBrickId(id) {
     shapeType: Number((id >> SHAPE_SHIFT) & 63n),
     color: unpackRGB666(Number((id & RGB_MASK) >> 16n)),
   };
-  for (const field of fields) part[field] = Number((id >> SHIFTS[field]) & 15n);
+  for (const field of fields) {
+    const { shift, mask } = MATERIAL_FIELDS[field];
+    part[field] = Number((id >> shift) & mask);
+  }
   return part;
 }
 

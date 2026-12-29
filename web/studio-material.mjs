@@ -2,7 +2,7 @@ import { Vector3 } from 'three';
 
 // Studio-only cues for flat faces. Calculate short contact shadows near the
 // square studs and a reflected softbox without changing the printable shape.
-export function lightSurface(material, model, geometry, rotation) {
+export function lightReflective(material, model, geometry, rotation) {
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, {
       bodySize: { value: new Vector3(model.size[0],model.body,model.size[1]) },
@@ -63,6 +63,110 @@ export function lightSurface(material, model, geometry, rotation) {
       }
       }
       #include <opaque_fragment>
+    `);
+  };
+}
+
+// For plastic, bend the lighting normal in a narrow strip at
+// each molded edge. Keep the exact, flat-sided mesh for fitting and export.
+export function lightPlastic(material, model, geometry, rotation) {
+  const { pitch, clearance, studHeight, baseSize, angleDegrees, pocketBaseSize, includeBottomPockets } = geometry;
+  const angle = angleDegrees * Math.PI / 180;
+  material.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, {
+      bodySize: { value: new Vector3(model.size[0],model.body,model.size[1]) },
+      studPitch: { value: pitch },
+      studioTurn: rotation,
+      trim: { value: clearance / 2 },
+      studRise: { value: studHeight },
+      studHalf: { value: baseSize / 2 },
+      socketHalf: { value: includeBottomPockets ? pocketBaseSize / 2 : 0 },
+      slope: { value: new Vector3(Math.cos(angle),Math.sin(angle),Math.tan(angle)) }
+    });
+    shader.vertexShader = 'centroid varying vec3 partPosition;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\npartPosition = position;');
+    shader.fragmentShader = `
+      centroid varying vec3 partPosition;
+      uniform vec3 bodySize, slope;
+      uniform float studioTurn, studPitch, trim, studRise, studHalf, socketHalf;
+      vec3 roundedNormal(vec3 p, vec3 fallback, out float occlusion) {
+        float body = bodySize.y;
+        vec2 halfSpan = bodySize.xz * .5;
+        vec2 cell = mod(p.xz + halfSpan + trim, studPitch) - .5 * studPitch;
+        vec2 d = abs(cell);
+        // Combine the nearest face normals within about 0.2 mm on the standard grid.
+        float radius = .021 * studPitch;
+        float eps = .00001 * studPitch;
+        bool stud = p.y > body + eps;
+        bool pocket = socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
+        if (stud || pocket) {
+          float h = stud ? p.y - body : p.y;
+          float span = (stud ? studHalf : socketHalf) - h * slope.z;
+          radius = max(eps, min(radius, min(.16 * studRise, .38 * span)));
+          vec2 sides = clamp(1. - (span - d) * slope.x / radius, 0., 1.);
+          float cap = max(0., 1. - (studRise - h) / radius);
+          float root = .65 * max(0., 1. - h / (.58 * radius));
+          vec3 n = vec3(sign(cell.x) * sides.x * slope.x, (sides.x + sides.y) * slope.y + cap + root, sign(cell.y) * sides.y * slope.x);
+          occlusion = stud ? 1. - .54 * exp(-h / (.055 * studPitch)) : .75 - .35 * h / studRise;
+          return dot(n,n) > 0. ? normalize(n) * (stud ? 1. : -1.) : fallback;
+        }
+        vec3 q = p - vec3(0., body * .5, 0.);
+        vec3 face = max(1. - (.5 * bodySize - abs(q)) / radius, 0.) * sign(q);
+        occlusion = 1. - .68 * exp(-p.y / (.39 * studPitch));
+        if (p.y > body - eps || p.y < eps) {
+          // Blend the deck into the foot of a stud or the lip of a socket.
+          bool deck = p.y > body - eps;
+          float width = deck ? studHalf : socketHalf;
+          float gap = length(max(d - width, 0.));
+          occlusion = deck ? 1. - .6 * exp(-gap / (.048 * studPitch)) : 1.;
+          if (width > 0. && gap < .58 * radius) {
+            vec2 wall = sign(cell) * max(1. - abs(d - width) / (.58 * radius), 0.);
+            face.xz += wall * (deck ? 1. : -1.) * slope.x / (1.54 + slope.y);
+          }
+        }
+        return dot(face,face) > 0. ? normalize(face) : fallback;
+      }
+    ` + shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+      #include <normal_fragment_maps>
+      float occlusion;
+      vec3 surface = roundedNormal(partPosition, inverseTransformDirection(normal,viewMatrix), occlusion);
+      normal = normalize(mat3(viewMatrix) * surface);
+      // Filter the small specular highlights along the rim.
+      nonPerturbedNormal = mix(nonPerturbedNormal,normal,0.43);
+      // A faint surface grain anchored in the part, independent of the camera.
+      vec3 q = fract(partPosition * vec3(13.13,15.77,14.31));
+      q += dot(q, q.yzx + 33.33);
+      float grain = fract((q.x + q.y) * q.z) - .5;
+      roughnessFactor = clamp(roughnessFactor + .038 * grain * roughnessFactor, 0., 1.);
+      diffuseColor.rgb *= 1. + .035 * grain;
+    `).replace('#include <aomap_fragment>', `
+      #include <aomap_fragment>
+      // The ground fades out when looking up into the pockets.
+      reflectedLight.indirectDiffuse *= occlusion * (.75 + .46 * max(0., -surface.y));
+      reflectedLight.indirectSpecular *= occlusion * .66;
+      vec3 offset = (partPosition - vec3(0.,bodySize.y * .5,0.)) / max(max(bodySize.x,bodySize.z),bodySize.y);
+      float c = cos(studioTurn), s = sin(studioTurn);
+      vec3 toKey = vec3(-.6 * c - .8 * s, .36, .6 * s - .8 * c);
+      float lightFalloff = 1. + dot(offset, toKey);
+      reflectedLight.directDiffuse *= mix(.44,1.,occlusion) * lightFalloff;
+
+      // Local softboxes rotate with the environment. The position offset
+      // gives their reflections parallax across a flat side wall.
+      vec3 ray = inverseTransformDirection(reflect(-normalize(vViewPosition),normal),viewMatrix);
+      vec3 r = normalize(ray + offset * .85);
+      float side = r.x * c - r.z * s;
+      float depth = r.z * c + r.x * s;
+      float spread = .10 + .6 * pow2(material.roughness);
+      float panel = smoothstep(0.,.6,-side) * exp(-pow2((r.y-.58)/(spread * 1.65)));
+      panel += .74 * smoothstep(.1,.45,-depth) * exp(-pow2((side-.32)/spread)) * smoothstep(-.4,.15,r.y);
+      panel += .32 * smoothstep(.2,.6,-side) * exp(-pow2((r.y+.34)/spread)) * smoothstep(.1,.7,-depth);
+      panel += .4 * smoothstep(.35,.8,depth) * exp(-pow2((side+.44)/spread));
+      panel += .11 * smoothstep(.3,.85,side) * exp(-pow2((r.y+.28)/(spread*1.6)));
+      float v = saturate(dot(normal,normalize(vViewPosition)));
+      vec3 fresnel = F_Schlick(material.specularColor, material.specularF90, v);
+      reflectedLight.indirectSpecular += panel * (1.-material.roughness) * 5.2 * fresnel * occlusion;
+      reflectedLight.indirectSpecular *= .28 + .72 * smoothstep(-.4,.05,surface.y);
+      reflectedLight.directSpecular *= .08 * occlusion;
     `);
   };
 }

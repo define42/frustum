@@ -24,7 +24,7 @@ mountIcons();
 setText('idVersion', 'v' + BRICK_ID_VERSION);
 for (const [code,value] of IOR_VALUES.entries()) {
   const hex = '0x' + code.toString(16).toUpperCase();
-  const label = value === null ? 'Default (1.50)' : value.toFixed(2) + ' · ' + hex;
+  const label = value.toFixed(2) + ' · ' + hex;
   const option = new Option(label, code);
   option.title = 'IOR code ' + hex;
   $('iorCode').add(option);
@@ -41,14 +41,19 @@ for (const name of Object.keys(presets)) {
   button.onclick = () => apply({ ...part, ...preset(name) });
   $('presets').append(button);
 }
-const sliders = Object.entries(materialFields).filter(([field]) => field !== 'iorCode');
+const metalButtons = all('[data-metalness]');
+for (const button of metalButtons) {
+  const code = Number(button.dataset.metalness);
+  button.onclick = () => apply(withCode(part, 'metalness', code));
+}
+const sliders = Object.entries(materialFields).filter(([field]) => field !== 'iorCode' && field !== 'metalness');
 for (const [field, key] of sliders) {
   const row = document.createElement('div');
   row.className = 'level';
   const label = document.createElement('label');
   label.textContent = properties[key][0];
   const input = document.createElement('input');
-  Object.assign(input, { id: field+'Code', type: 'range', min: 0, max: 15, step: 1 });
+  Object.assign(input, { id: field+'Code', type: 'range', min: 0, max: MATERIAL_VALUES[key].length - 1, step: 1 });
   label.htmlFor = input.id;
   const output = document.createElement('output');
   output.id = field+'Value';
@@ -144,6 +149,7 @@ function apply(next, source, error = 'geoError') {
     el.disabled=+el.dataset.step===1 ? field.valueAsNumber>=+field.max : field.valueAsNumber<=+field.min;
   }
   for(const el of all('[data-height]')) pressed(el,part.height===el.dataset.height);
+  for (const button of metalButtons) pressed(button, part.metalness === Number(button.dataset.metalness));
   for(const el of all('[data-preset]')) {
     const p=preset(el.dataset.preset);
     pressed(el,part.color===p.color && Object.keys(materialFields).every(k=>part[k]===p[k]) &&
@@ -163,7 +169,7 @@ function apply(next, source, error = 'geoError') {
     const input=$(field+'Code'), output=$(field+'Value');
     const custom=Object.hasOwn(part.overrides,key);
     const value=model.material[key];
-    const display=['opacity','transmission','metalness'].includes(field)
+    const display=['opacity','transmission'].includes(field)
       ? Math.round(value*100)+'%' : value.toFixed(2);
     // A custom value can lie between two stops. Only approximate the thumb position.
     let stop=part[field];
@@ -175,7 +181,7 @@ function apply(next, source, error = 'geoError') {
     track(input);
     output.value=display;
     output.classList.toggle('changed',custom);
-    input.title=output.title=custom ? 'Custom value · slide to use an ID value' : 'Level '+part[field]+' of 15';
+    input.title=output.title=custom ? 'Custom value · slide to use an ID value' : 'Level '+part[field]+' of '+input.max;
     input.setAttribute('aria-valuetext',display+' · '+input.title);
   }
   const g=part.geometry;

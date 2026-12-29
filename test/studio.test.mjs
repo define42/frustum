@@ -5,20 +5,22 @@ import {
   build, defaults, fromFile, preset, properties, readID, standard, withCode, withPhysical,
 } from '../web/parameters.mjs';
 
-const crystalID = '0x1F700F03FFFF2061';
-const goldID = '0x1F40F003FD407061';
-const glassID = '0x1F400F03FFFF5061';
-const aluminiumID = '0x1F40F002FBEFA061';
-const levels = Array.from({ length: 16 }, (_, i) => i / 15);
+const crystalID = '0x17600703FFFF2061';
+const goldID = '0x17301003FD407061';
+const glassID = '0x17300703FFFF5061';
+const aluminiumID = '0x17301002FBEFA061';
+const levels = Array.from({ length: 8 }, (_, i) => i / 7);
 const codes = [
   ['iorCode', 'ior', IOR_VALUES], ['roughness', 'roughness', ROUGHNESS_VALUES],
-  ['metalness', 'metalness', levels], ['transmission', 'transmission', levels],
+  ['metalness', 'metalness', [0, 1]], ['transmission', 'transmission', levels],
   ['opacity', 'opacity', levels], ['emission', 'emissiveIntensity', levels.map(x => 2 * x)],
 ];
 
 test('the 2 × 4 Full presets reproduce the reference IDs and reuse geometry', () => {
   const part = standard();
   assert.deepEqual(readID(goldID), part);
+  assert.equal(part.iorCode, 3);
+  assert.equal(part.opacity, 7);
   assert.equal(part.shapeType, 0);
   const first = build(part);
   assert.equal(first.placeholder, false);
@@ -81,9 +83,9 @@ test('imported colors use canonical expanded RGB666 values across settings, IDs 
 
 test('glass keeps its explicit color in the preview, settings and recomputed ID', () => {
   for (const [input, color, id] of [
-    ['#000000', '#000000', '0x1F700F0000002061'],
+    ['#000000', '#000000', '0x1760070000002061'],
     ['#ffffff', '#FFFFFF', crystalID],
-    ['#0080ff', '#0082FF', '0x1F700F00083F2061'],
+    ['#0080ff', '#0082FF', '0x17600700083F2061'],
   ]) {
     const data = { ...readID(crystalID), color: input, id: goldID };
     const restored = fromFile(JSON.parse(JSON.stringify(data)));
@@ -102,15 +104,18 @@ test('ID input preserves both axes, heights, explicit color and all six codes', 
     const studsX = i + 1, studsZ = 32 - i;
     const height = i % 2 ? 'full' : 'quad';
     const color = ['#FFFFFF', '#000000', '#00AACE'][i % 3];
-    const appearance = { roughness: 15 - i, metalness: (i + 2) % 16, transmission: (i + 4) % 16,
-      opacity: i, iorCode: i % 11, emission: (i + 6) % 16 };
+    const appearance = { roughness: 15 - i, metalness: i % 2, transmission: (i + 4) % 8,
+      opacity: i % 8, iorCode: (i + 2) % 8, emission: (i + 6) % 8 };
     const id = formatBrickId(encodeBrickId(studsX, studsZ, height, color, appearance));
     const part = readID(' ' + id.toLowerCase() + ' ');
     assert.deepEqual(part, { studsX, studsZ, height, shapeType: 0, color, ...appearance, geometry: defaults, overrides: {} });
     const model = build(part);
     assert.equal(model.id, id);
     assert.equal(model.material.color.getHex(), parseInt(color.slice(1), 16));
-    assert.equal(model.material.opacity, appearance.opacity / 15);
+    assert.equal(model.material.opacity, appearance.opacity / 7);
+    assert.equal(model.material.transmission, appearance.transmission / 7);
+    assert.equal(model.material.emissiveIntensity, 2 * appearance.emission / 7);
+    assert.equal(model.material.ior, IOR_VALUES[appearance.iorCode]);
     assert.equal(model.material.visible, appearance.opacity !== 0);
   }
 });
@@ -122,23 +127,62 @@ test('each exact physical value maps back to its code and survives both save for
     for (const [code, value] of values.entries()) {
       const part = withCode(initial, field, code);
       assert.deepEqual(part, { ...initial, [field]: code });
-      if (value !== null) assert.deepEqual(withPhysical(initial, property, value), part);
+      assert.deepEqual(withPhysical(initial, property, value), part);
       const model = build(part, base);
       assert.equal(model.geometry, base.geometry);
-      assert.equal(model.material[property], value ?? 1.5);
+      assert.equal(model.material[property], value);
       assert.deepEqual(readID(model.id), part);
       assert.deepEqual(fromFile(JSON.parse(JSON.stringify(part))), part);
     }
   }
-  assert.equal(withPhysical(withCode(initial, 'iorCode', 0), 'ior', 1.50).iorCode, 4);
 });
 
-test('nonrepresentable values retain the previous codes until each override is cleared', () => {
+test('unlisted refractive indices remain exact in JSON until a listed value is chosen', () => {
+  const crystal = readID(crystalID);
+  assert.equal(crystal.iorCode, 6);
+  for (const ior of [1.01, 1.64, 1.77, 2, 2.329]) {
+    const part = withPhysical(crystal, 'ior', ior);
+    assert.deepEqual(part, { ...crystal, overrides: { ior } });
+    const restored = fromFile(JSON.parse(JSON.stringify(part)));
+    assert.deepEqual(restored, part);
+    const model = build(restored);
+    assert.equal(model.id, null);
+    assert.equal(model.material.ior, ior);
+    assert.deepEqual(withPhysical(restored, 'ior', 1.65), crystal);
+  }
+  const air = withPhysical(crystal, 'ior', 1.00);
+  assert.equal(air.iorCode, 0);
+  assert.equal(build(air).material.ior, 1);
+  assert.equal(withPhysical(air, 'ior', 1.50).iorCode, 3);
+});
+
+test('Studio switches only bit 44 for metalness and imports binary overrides as codes', () => {
+  const gold = standard();
+  assert.equal(gold.metalness, 1);
+  const plain = withPhysical(gold, 'metalness', 0);
+  assert.equal(BigInt(build(plain).id) ^ BigInt(goldID), 1n << 44n);
+  assert.deepEqual(withPhysical(plain, 'metalness', 1), gold);
+  for (const metalness of [0, 1]) {
+    const saved = { ...gold, metalness: 1 - metalness, overrides: { metalness } };
+    const restored = fromFile(saved);
+    assert.deepEqual(restored, { ...gold, metalness });
+    assert.equal(build(restored).material.metalness, metalness);
+    assert.throws(() => build(saved));
+  }
+  for (const metalness of [-1, 0.01, 0.49, 0.99, 2, 15, '1', true]) {
+    assert.throws(() => withPhysical(gold, 'metalness', metalness));
+    assert.throws(() => fromFile({ ...gold, metalness }));
+    assert.throws(() => fromFile({ ...gold, overrides: { metalness } }));
+    assert.throws(() => build({ ...gold, overrides: { metalness } }));
+  }
+});
+
+test('nonrepresentable continuous values retain the previous codes until each override is cleared', () => {
   const base = standard();
   const reference = build(base);
-  const values = { ior: 1.655683, roughness: 0.02001, metalness: 0.49, transmission: 0.71,
+  const values = { ior: 1.655683, roughness: 0.02001, transmission: 0.71,
     opacity: 0.52, emissiveIntensity: 1.53, thickness: 4, specularIntensity: 0.375 };
-  assert.deepEqual(Object.keys(properties).sort(), Object.keys(values).sort());
+  assert.deepEqual(Object.keys(properties).sort(), [...Object.keys(values), 'metalness'].sort());
   let part = base;
   for (const [name, value] of Object.entries(values)) {
     part = withPhysical(part, name, value);
@@ -187,7 +231,7 @@ test('each custom geometry field invalidates the standard ID and rebuilds the sh
 
 test('settings preserve custom geometry and optics, recomputing the ID independently of camera data', () => {
   const custom = { ...standard(), studsX: 4, studsZ: 2, height: 'quad', color: '#0082FF',
-    geometry: { ...defaults, pitch: 12 }, iorCode: 7, overrides: { transmission: 0.81, thickness: 4 } };
+    geometry: { ...defaults, pitch: 12 }, iorCode: 6, overrides: { transmission: 0.81, thickness: 4 } };
   for (const part of [standard(), custom]) {
     const saved = JSON.stringify({ ...part, id: glassID, camera: 'Bottom' });
     const restored = fromFile(JSON.parse(saved));
@@ -212,9 +256,13 @@ test('settings require a complete shape, color, geometry and six numeric codes',
     delete part[key];
     assert.throws(() => build(fromFile(part)), key);
   }
-  for (const [key] of codes) {
-    for (const bad of [null, false, '7', 0.1, -1, 16, Infinity, NaN]) {
+  for (const [key, , values] of codes) {
+    for (const bad of [null, false, '7', 0.1, -1, values.length, 16, Infinity, NaN]) {
       assert.throws(() => build(fromFile({ ...standard(), [key]: bad })), key);
+    }
+    for (let bad = values.length; bad < 16; bad++) {
+      assert.throws(() => build(withCode(standard(), key, bad)), key);
+      assert.throws(() => fromFile({ ...standard(), [key]: bad }), key);
     }
   }
   for (const [key, [, min, max]] of Object.entries(properties)) {
@@ -229,8 +277,12 @@ test('invalid IDs, malformed settings and impossible geometry are rejected', () 
   assert.throws(() => withCode(standard(), 'finish', 0));
   assert.throws(() => withPhysical(standard(), 'sheen', 0.3));
   assert.throws(() => withPhysical(standard(), 'ior', null));
+  for (const bit of [59n, 55n, 51n, 47n, 46n, 45n, 43n, 11n]) {
+    const invalid = BigInt(crystalID) | (1n << bit);
+    assert.throws(() => readID('0x' + invalid.toString(16)));
+  }
   for (const id of ['0x123', '0x5F701FFFFFFF0061', '0x6F700FFFFFFF2061', '0x7F700F03FFFF2061', '0x8F700F03FFFF2061',
-    '0x1FB00F03FFFF2061', '0x1F700F03FFFF2861', '0x1F40000000008800']) {
+    '0x1F401003FD407061', '0x1F700F03FFFF2061', '0x1730000000008800']) {
     assert.throws(() => readID(id));
   }
   for (const change of [

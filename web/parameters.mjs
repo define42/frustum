@@ -39,11 +39,11 @@ export function studioColor(color) {
 
 export const presets = {
   Plastic: { color: studioColor('#D92323') },
-  Gold: { color: studioColor('#FFD700'), metalness: 15, roughness: 7 },
-  Aluminium: { color: studioColor('#C0C0C0'), metalness: 15, roughness: 10 },
-  Chrome: { color: studioColor('#F5F7FF'), metalness: 15, roughness: 3 },
-  Glass: { color: studioColor('#FFFFFF'), transmission: 15, roughness: 5 },
-  Crystal: { color: studioColor('#FFFFFF'), transmission: 15, roughness: 2, iorCode: 7 },
+  Gold: { color: studioColor('#FFD700'), metalness: 1, roughness: 7 },
+  Aluminium: { color: studioColor('#C0C0C0'), metalness: 1, roughness: 10 },
+  Chrome: { color: studioColor('#F5F7FF'), metalness: 1, roughness: 3 },
+  Glass: { color: studioColor('#FFFFFF'), transmission: 7, roughness: 5 },
+  Crystal: { color: studioColor('#FFFFFF'), transmission: 7, roughness: 2, iorCode: 6 },
 };
 
 export function preset(name) {
@@ -74,6 +74,7 @@ export function withPhysical(part, property, value) {
   if (field) {
     const code = MATERIAL_VALUES[property].indexOf(value);
     if (code !== -1) return withCode(part, field, code);
+    if (field === 'metalness') throw new RangeError('Metalness must be 0 or 1.');
   }
   const overrides = { ...part.overrides, [property]: value };
   if ((property === 'thickness' && value === 0) || (property === 'specularIntensity' && value === 1)) {
@@ -113,6 +114,7 @@ export function build(part, previous) {
   const { studsX, studsZ, height, shapeType = RECTANGULAR, color, geometry: g, overrides } = part;
   const encoded = encodeBrickId(studsX, studsZ, height, color, { shapeType, ...codesFor(part) });
   for (const [k, value] of Object.entries(overrides)) {
+    if (k === 'metalness') throw new RangeError('Set metalness directly to 0 or 1.');
     if (!Object.hasOwn(properties, k)) throw new Error('Unknown material override.');
     const [label, min, max] = properties[k];
     if (!Number.isFinite(value) || value < min || value > max) throw new RangeError(label + ' must be between ' + min + ' and ' + (+max.toFixed(3)) + '.');

@@ -86,11 +86,16 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 | Bits | Width | Field | Stored value |
 | --- | ---: | --- | --- |
 | 63–60 | 4 | Format tag | `0x1` |
-| 59–56 | 4 | Opacity | 0–15 |
-| 55–52 | 4 | Refractive index code | `0x0`–`0xA` |
-| 51–48 | 4 | Emission | 0–15 |
-| 47–44 | 4 | Metalness | 0–15 |
-| 43–40 | 4 | Transmission | 0–15 |
+| 59 | 1 | Reserved for future use | 0 |
+| 58–56 | 3 | Opacity | 0–7 |
+| 55 | 1 | Reserved for future use | 0 |
+| 54–52 | 3 | Refractive index code | 0–7 |
+| 51 | 1 | Reserved for future use | 0 |
+| 50–48 | 3 | Emission | 0–7 |
+| 47–45 | 3 | Reserved for future use | 0 |
+| 44 | 1 | Metalness | 0 = non-metal, 1 = metal |
+| 43 | 1 | Reserved for future use | 0 |
+| 42–40 | 3 | Transmission | 0–7 |
 | 39–34 | 6 | Shape type | 0–63 |
 | 33–28 | 6 | Red | 0–63 |
 | 27–22 | 6 | Green | 0–63 |
@@ -101,7 +106,7 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
-Writers must clear bit 11. Reject any ID with bit 11 set, a format tag other than `0x1` or an IOR code in `0xB`–`0xF`. Historical layouts that used `0x1` are unsupported. The tag alone cannot distinguish them from this layout.
+Writers must clear all eight reserved bits (59, 55, 51, 47–45, 43 and 11). Reject any ID with a reserved bit set or a format tag other than `0x1`. Historical layouts that used `0x1` are unsupported. The tag alone cannot distinguish them from this layout.
 
 ### Shape type and color
 
@@ -116,13 +121,15 @@ The [six material codes](docs/brick-id.md#material-properties) are independent i
 | Field | Default code | Rendering value |
 | --- | ---: | --- |
 | `roughness` | 8 | [Roughness table](docs/brick-id.md#roughness), default 0.25 |
-| `metalness` | 0 | `metalness / 15` |
-| `transmission` | 0 | `transmission / 15` |
-| `iorCode` | 4 | [Refractive index table](docs/brick-id.md#refractive-index), default 1.50 |
-| `opacity` | 15 | `opacity / 15` |
-| `emission` | 0 | Emissive intensity `2 × emission / 15` |
+| `metalness` | 0 | 0 for non-metal or 1 for fully metallic |
+| `transmission` | 0 | `transmission / 7` |
+| `iorCode` | 3 | [Refractive index table](docs/brick-id.md#refractive-index), default 1.50 |
+| `opacity` | 7 | `opacity / 7` |
+| `emission` | 0 | Emissive intensity `2 × emission / 7` |
 
-Code 0 for IOR leaves the index unspecified and renders at 1.50. Code 4 explicitly selects 1.50. Preserve the stored code in either case.
+Opacity, transmission, emission and refractive index each use a three-bit code (0–7). All eight IOR codes select distinct values. The default code 3 selects 1.50 and code 6 selects 1.65 for crystal glass. Brick Studio saves custom indices outside the table in JSON.
+
+Metalness accepts only the integers 0 and 1. Reject all other values, including fractional overrides in settings files.
 
 ### Example IDs
 
@@ -130,12 +137,12 @@ These 2 × 4 type 0 bricks use full opacity and zero emission. The table shows e
 
 | Example | Decoded sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| Red plastic | `#DB2424` | 8 | 0 | 0 | 4 | `0x1F40000362498061` | `0x1F40000362498461` |
-| Gold | `#FFD700` | 7 | 15 | 0 | 4 | `0x1F40F003FD407061` | `0x1F40F003FD407461` |
-| Aluminium | `#BEBEBE` | 10 | 15 | 0 | 4 | `0x1F40F002FBEFA061` | `0x1F40F002FBEFA461` |
-| Chrome | `#F7F7FF` | 3 | 15 | 0 | 4 | `0x1F40F003DF7F3061` | `0x1F40F003DF7F3461` |
-| Clear glass | `#FFFFFF` | 5 | 0 | 15 | 4 | `0x1F400F03FFFF5061` | `0x1F400F03FFFF5461` |
-| Crystal glass | `#FFFFFF` | 2 | 0 | 15 | 7 | `0x1F700F03FFFF2061` | `0x1F700F03FFFF2461` |
+| Red plastic | `#DB2424` | 8 | 0 | 0 | 3 | `0x1730000362498061` | `0x1730000362498461` |
+| Gold | `#FFD700` | 7 | 1 | 0 | 3 | `0x17301003FD407061` | `0x17301003FD407461` |
+| Aluminium | `#BEBEBE` | 10 | 1 | 0 | 3 | `0x17301002FBEFA061` | `0x17301002FBEFA461` |
+| Chrome | `#F7F7FF` | 3 | 1 | 0 | 3 | `0x17301003DF7F3061` | `0x17301003DF7F3461` |
+| Clear glass | `#FFFFFF` | 5 | 0 | 7 | 3 | `0x17300703FFFF5061` | `0x17300703FFFF5461` |
+| Crystal glass | `#FFFFFF` | 2 | 0 | 7 | 6 | `0x17600703FFFF2061` | `0x17600703FFFF2461` |
 
 The format tag leaves bit 63 clear. Use unsigned 64-bit storage and write eight bytes, most significant byte first. In JSON, use a string with `0x` followed by 16 hexadecimal digits. Use `BigInt` for JavaScript arithmetic to preserve all 64 bits.
 

@@ -17,9 +17,9 @@ Drag to rotate, scroll or pinch to zoom, and right-drag or use two fingers to pa
 
 - Set the width and length in studs, then choose Full or Quad. Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper, pocket opening or the flat-bottom option. Stud height sets pocket depth. The last valid model stays visible during an invalid edit.
 - Leave **Shape type** at **0** for a rectangular brick. Codes 1–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
-- Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. For a crystal glass 2 × 4 Full brick, paste `0x1F700F03FFFF2061`. Try increasing roughness to frost the glass.
+- Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. Metalness has two choices, **Non-metal** (0) and **Metal** (1). For a crystal glass 2 × 4 Full brick, paste `0x17600703FFFF2061`. Try increasing roughness to frost the glass.
 - Enter a six-digit sRGB color, such as `#000000` for black. Studio displays the nearest [RGB666 color](docs/brick-id.md#color) stored by the ID.
-- Use **IOR preset** beside Color to select a refractive index stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
+- Use **IOR preset** beside Color to select one of eight refractive indices stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
 - Paste a [64-bit ID](docs/brick-id.md) to load a standard design and clear any overrides. Custom geometry and material values outside the ID format require **Export → Settings**. Reopen the JSON file with **Load settings**.
 - Export a GLB in metres with Y up, a binary STL in millimetres with Z up, or a PNG of the current view. STL contains geometry only. Studio lighting, contact shadows and edge highlights appear in the preview and PNG. A GLB viewer supplies its own lighting and needs transmission support for glass.
 
@@ -55,18 +55,18 @@ Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accep
 
 **[Complete ID format reference](docs/brick-id.md)** · [Bit diagram](docs/brick-id-layout.svg) · [Test vectors](docs/brick-id.md#test-vectors)
 
-Format `0x1` stores a six-bit [shape type](docs/brick-id.md#shape), the local X and Z stud counts (1–32 each), height, 18-bit sRGB color and six independent four-bit material codes. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
+Format `0x1` stores a six-bit [shape type](docs/brick-id.md#shape), the local X and Z stud counts (1–32 each), height, 18-bit sRGB color and six material properties. Opacity, transmission, emission and refractive index each use three bits, with codes from 0 to 7. Roughness uses four bits and metalness uses one. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
 
 | 2 × 4 Full | Decoded sRGB | Roughness | Metalness | Transmission | IOR | ID |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| Gold | `#FFD700` | 0.20 | 1 | 0 | 1.50 | `0x1F40F003FD407061` |
-| Aluminium | `#BEBEBE` | 0.35 | 1 | 0 | 1.50 | `0x1F40F002FBEFA061` |
-| Clear glass | `#FFFFFF` | 0.12 | 0 | 1 | 1.50 | `0x1F400F03FFFF5061` |
-| Crystal glass | `#FFFFFF` | 0.02 | 0 | 1 | 1.65 | `0x1F700F03FFFF2061` |
+| Gold | `#FFD700` | 0.20 | 1 | 0 | 1.50 | `0x17301003FD407061` |
+| Aluminium | `#BEBEBE` | 0.35 | 1 | 0 | 1.50 | `0x17301002FBEFA061` |
+| Clear glass | `#FFFFFF` | 0.12 | 0 | 1 | 1.50 | `0x17300703FFFF5061` |
+| Crystal glass | `#FFFFFF` | 0.02 | 0 | 1 | 1.65 | `0x17600703FFFF2061` |
 
 All four examples use full opacity and zero emission. For glass, transmission lets light pass through the brick. Reducing opacity fades the whole surface, including its reflections.
 
-The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt` to preserve the unsigned 64-bit ID. Bit 11 is reserved and must stay zero. Pass integer codes to the encoder and store the hexadecimal string in JSON. The [mesh helper](src/brick-mesh.mjs) applies the decoded values.
+The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt` to preserve the unsigned 64-bit ID. Eight [reserved bits](docs/brick-id.md#bit-layout) must stay zero. Pass integer codes to the encoder and store the hexadecimal string in JSON. The [mesh helper](src/brick-mesh.mjs) applies the decoded values.
 
 ```js
 import { encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
@@ -75,14 +75,14 @@ import { createBrickMesh } from './src/brick-mesh.mjs';
 const crystal = encodeBrickId(2, 4, 'full', '#FFFFFF', {
   shapeType: 0,     // Rectangular brick
   roughness: 2,     // 0.02
-  transmission: 15, // 1.00
-  iorCode: 7,       // 1.65
+  transmission: 7,  // 1.00
+  iorCode: 6,       // 1.65
 });
-const text = formatBrickId(crystal); // '0x1F700F03FFFF2061'
+const text = formatBrickId(crystal); // '0x17600703FFFF2061'
 const mesh = createBrickMesh(parseBrickId(text));
 
-const gold = encodeBrickId(2, 4, 'quad', '#FFD700', { metalness: 15, roughness: 7 });
-formatBrickId(gold); // '0x1F40F003FD407461'
+const gold = encodeBrickId(2, 4, 'quad', '#FFD700', { metalness: 1, roughness: 7 });
+formatBrickId(gold); // '0x17301003FD407461'
 ```
 
 The fourth argument is required. Pass a 24-bit sRGB integer or a `'#RRGGBB'` string. Zero means black. Each channel rounds to one of 64 levels. For example, `#C0C0C0` decodes as `#BEBEBE`.

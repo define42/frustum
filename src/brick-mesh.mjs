@@ -3,10 +3,10 @@ import { decodeBrickId, IOR_VALUES, ROUGHNESS_VALUES, RECTANGULAR } from './bric
 import { createFrustumBrickGeometry } from './frustum-brick.mjs';
 
 // These values drive both the renderer and the Studio controls.
-const linear = Object.freeze(Array.from({ length: 16 }, (_, code) => code / 15));
+const linear = Object.freeze(Array.from({ length: 8 }, (_, code) => code / 7));
 export const MATERIAL_VALUES = Object.freeze({
   roughness: ROUGHNESS_VALUES,
-  metalness: linear,
+  metalness: Object.freeze([0, 1]),
   transmission: linear,
   opacity: linear,
   emissiveIntensity: Object.freeze(linear.map(value => 2 * value)),
@@ -15,18 +15,19 @@ export const MATERIAL_VALUES = Object.freeze({
 
 function materialFor(part) {
   const { color, roughness, metalness, transmission, opacity, iorCode, emission } = part;
+  const alpha = MATERIAL_VALUES.opacity[opacity];
   return new MeshPhysicalMaterial({
     color,
     roughness: ROUGHNESS_VALUES[roughness],
     metalness: MATERIAL_VALUES.metalness[metalness],
     transmission: MATERIAL_VALUES.transmission[transmission],
-    opacity: MATERIAL_VALUES.opacity[opacity],
-    ior: IOR_VALUES[iorCode] ?? 1.5,
+    opacity: alpha,
+    ior: IOR_VALUES[iorCode],
     emissive: emission > 0 ? color : 0,
     emissiveIntensity: MATERIAL_VALUES.emissiveIntensity[emission],
-    transparent: opacity < 15,
-    depthWrite: opacity === 15,
-    visible: opacity > 0,
+    transparent: alpha < 1,
+    depthWrite: alpha === 1,
+    visible: alpha > 0,
   });
 }
 
