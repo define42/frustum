@@ -1,0 +1,12 @@
+{
+  "name": "frustum",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "three": "0.180.0"
+  }
+}

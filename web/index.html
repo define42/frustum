@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#16181d">
+  <title>Frustum · Brick Studio</title>
+  <link rel="icon" href="/web/mark.svg">
+  <link rel="stylesheet" href="/web/studio.css">
+  <script type="importmap">
+    {"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}
+  </script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="/web/mark.svg" alt="" width="34" height="34">Frustum</div>
+    <div class="subtitle">Brick Studio</div>
+    <div class="actions">
+      <button id="reset" title="Reset all settings" aria-label="Reset all settings"><i data-icon="reset"></i><span>Reset</span></button>
+      <div class="dropdown">
+        <button id="export" class="primary" data-toggle="exportMenu" aria-expanded="false"><i data-icon="download"></i>Export<i data-icon="down"></i></button>
+        <div id="exportMenu" class="menu" hidden>
+          <button data-export="glb">3D model <small>GLB</small></button>
+          <button data-export="stl">Print model <small>STL</small></button>
+          <button data-export="png">Snapshot <small>PNG</small></button>
+          <button data-export="json">Settings <small>JSON</small></button>
+          <button id="import">Load settings<i data-icon="folder"></i></button>
+        </div>
+      </div>
+      <input type="file" id="settingsFile" accept=".json,application/json" hidden>
+    </div>
+  </header>
+  <main>
+    <section class="stage" aria-label="3D preview">
+      <canvas id="scene" tabindex="0" aria-label="3D brick. Drag or use arrow keys to rotate. Scroll or pinch to zoom."></canvas>
+      <div class="stage-title">
+        <h1 id="name">2 × 4 Full</h1>
+        <div id="dimensions"></div>
+      </div>
+      <div class="dropdown camera">
+        <button id="camera" data-toggle="views" aria-expanded="false" aria-label="Camera view"><i data-icon="cube"></i><span>Perspective</span><i data-icon="down"></i></button>
+        <div id="views" class="menu" hidden>
+          <button data-view="Perspective">Perspective</button>
+          <button data-view="Top">Top</button>
+          <button data-view="Front">Front</button>
+          <button data-view="Side">Side</button>
+          <button data-view="Underside">Underside</button>
+        </div>
+      </div>
+      <div class="notice" role="status" id="notice">Preparing model…</div>
+      <svg id="axes" width="94" height="94" viewBox="-47 -47 94 94" aria-hidden="true"></svg>
+      <div class="toolbar" role="group" aria-label="View controls">
+        <button data-action="out" title="Zoom out (−)" aria-label="Zoom out"><i data-icon="minus"></i></button>
+        <button data-action="in" title="Zoom in (+)" aria-label="Zoom in"><i data-icon="plus"></i></button>
+        <button data-action="fit" title="Fit view (F)" aria-label="Fit view"><i data-icon="fit"></i></button>
+        <b></b>
+        <button data-action="rotate" aria-pressed="false" title="Auto-rotate (R)" aria-label="Auto-rotate"><i data-icon="orbit"></i></button>
+        <button data-action="grid" aria-pressed="true" title="Show grid (G)" aria-label="Show grid"><i data-icon="grid"></i></button>
+        <div class="dropdown">
+          <button data-toggle="light" title="Studio lighting" aria-label="Studio lighting" aria-expanded="false"><i data-icon="sun"></i></button>
+          <div class="menu" id="light" hidden>
+            <label>Exposure <output id="evText"></output><input type="range" min="0.1" max="3" step="0.05" id="ev" value="1"></label>
+            <label>Light rotation <output id="turnText"></output><input type="range" min="-180" max="180" id="turn" value="0"></label>
+            <label>Backdrop <select id="backdrop"><option>Slate</option><option>Light</option><option>Black</option></select></label>
+          </div>
+        </div>
+        <b></b>
+        <button data-action="focus" title="Expand preview" aria-label="Expand preview" aria-pressed="false"><i data-icon="expand"></i></button>
+      </div>
+      <div class="hint"><i data-icon="mouse"></i>Drag to rotate<span>·</span>Scroll to zoom<span>·</span>Right-drag to pan</div>
+    </section>
+    <aside aria-label="Brick parameters">
+      <div id="controls">
+        <section>
+          <h2><i data-icon="cube"></i>Geometry</h2>
+          <div class="pair">
+            <label for="x">Width <small>(X)</small>
+              <span class="stepper"><button data-step="-1" aria-label="Decrease width"><i data-icon="minus"></i></button>
+              <input id="x" type="number" value="2" min="1" max="32" aria-label="Width in studs">
+              <button data-step="1" aria-label="Increase width"><i data-icon="plus"></i></button></span>
+            </label>
+            <label for="z">Length <small>(Z)</small>
+              <span class="stepper"><button data-step="-1" aria-label="Decrease length"><i data-icon="minus"></i></button>
+              <input id="z" type="number" value="4" min="1" max="32" aria-label="Length in studs">
+              <button data-step="1" aria-label="Increase length"><i data-icon="plus"></i></button></span>
+            </label>
+          </div>
+          <div class="heightRow"><span>Height</span>
+            <div class="segment" role="group" aria-label="Height">
+              <button data-height="full" aria-pressed="true"><i data-icon="full"></i>Full</button>
+              <button data-height="quad" aria-pressed="false"><i data-icon="quad"></i>Quad</button>
+            </div>
+          </div>
+          <details id="dimensionsPanel">
+            <summary><i data-icon="right"></i>Stud &amp; pocket geometry</summary>
+            <div id="geometry"></div>
+            <label class="check"><input type="checkbox" id="pockets" checked>Bottom pockets</label>
+            <div class="meta" id="tips"></div>
+            <button class="restore" id="geometryReset"><i data-icon="reset"></i>Restore standard geometry</button>
+          </details>
+          <div class="error" id="geoError" role="alert" hidden></div>
+        </section>
+        <section>
+          <h2><i data-icon="layers"></i>Material</h2>
+          <div id="presets" role="group" aria-label="Material presets"></div>
+          <div class="pair materials">
+            <div>
+              <div class="color-head">
+                <label for="hex">Color</label>
+                <label class="default-color" title="Leave the color unspecified in the brick ID"><input type="checkbox" id="noColor" aria-label="Default color">Default</label>
+              </div>
+              <div class="color"><input type="color" aria-label="Pick color" id="picker" value="#ffd700"><input maxlength="7" id="hex" value="#FFD700" spellcheck="false" autocomplete="off"></div>
+            </div>
+            <label for="iorCode">IOR preset<select id="iorCode" title="Refractive indices by 64-bit ID code"></select></label>
+          </div>
+          <div class="error" id="colorError" role="alert" hidden>Enter a six-digit hex color.</div>
+          <div id="levels">
+            <div id="iorControls"></div>
+            <div class="error" id="iorError" role="alert" hidden></div>
+            <small id="iorNote" role="status" hidden></small>
+          </div>
+        </section>
+      </div>
+      <section id="identity">
+        <div class="id-head"><label for="id">64-bit brick ID <small>v6</small></label><small id="custom" hidden>Custom settings</small></div>
+        <div class="id-input"><input type="text" id="id" spellcheck="false" autocomplete="off" aria-label="64-bit brick ID"><button id="copy" aria-label="Copy ID" title="Copy ID"><i data-icon="copy"></i></button></div>
+        <div class="error" id="idError" role="alert" hidden></div>
+        <small id="customNote" hidden>Use JSON to keep custom values. Loading an ID restores defaults.</small>
+      </section>
+    </aside>
+  </main>
+  <div role="status" id="toast" hidden></div>
+  <script type="module" src="/web/app.mjs"></script>
+</body>
+</html>

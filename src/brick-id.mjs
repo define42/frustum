@@ -1,40 +1,29 @@
-// One unsigned 64-bit layout. All shifts use BigInt to preserve the low bits.
-const FORMAT = 5n << 60n;
-const OPACITY_SHIFT = 56n;
-const NO_COLOR = 1n << 48n;
-const FINISH_SHIFT = 44n;
-const MODIFIER_SHIFT = 40n;
-const RGB_SHIFT = 16n;
-const NIBBLE = 0xfn;
-const RGB_MASK = 0xffffffn << RGB_SHIFT;
-const SIDE_MASK = 0x1fn;
+// Format 6 uses all 64 bits. Keep the integer as BigInt through serialization.
+const FORMAT = 6n;
+const NO_COLOR = 1n << 11n;
 const QUAD = 1n << 10n;
-const PAYLOAD = (NIBBLE << OPACITY_SHIFT) | NO_COLOR | (NIBBLE << FINISH_SHIFT) |
-  (NIBBLE << MODIFIER_SHIFT) | RGB_MASK | 0x7ffn;
+const RGB_MASK = 0xffffffn << 16n;
+const SIDE_MASK = 31n;
+const SHIFTS = Object.freeze({
+  opacity: 56n, iorCode: 52n, emission: 48n,
+  metalness: 44n, transmission: 40n, roughness: 12n,
+});
+const fields = Object.keys(SHIFTS);
 
-/** Stable wire codes for bits 47–44. Codes 0x0E and 0x0F are reserved. */
-export const Finish = Object.freeze({
-  Solid: 0x00,
-  Transparent: 0x01,
-  Chrome: 0x02,
-  Pearl: 0x03,
-  Metallic: 0x04,
-  Satin: 0x05,
-  Glitter: 0x06,
-  Glow: 0x07,
-  Rubber: 0x08,
-  Milky: 0x09,
-  Speckle: 0x0A,
-  Opalescent: 0x0B,
-  Translucent: 0x0C,
-  Neon: 0x0D,
+export const MATERIAL_DEFAULTS = Object.freeze({
+  opacity: 15, iorCode: 4, emission: 0, metalness: 0, transmission: 0, roughness: 8,
 });
 
-function checkFinish(finish) {
-  if (!Number.isInteger(finish) || finish < Finish.Solid || finish > Finish.Neon) {
-    throw new RangeError('Finish must be an integer from 0x00 to 0x0D.');
-  }
-}
+// The first IOR code leaves the base index unspecified, rendered as 1.50.
+export const IOR_VALUES = Object.freeze([
+  null, 1.00, 1.33, 1.49, 1.50, 1.52, 1.59, 1.65, 1.77, 2.00, 2.33,
+]);
+
+// Finer steps at the smooth end distinguish glass and polished metal.
+export const ROUGHNESS_VALUES = Object.freeze([
+  0, 0.01, 0.02, 0.05, 0.08, 0.12, 0.15, 0.20,
+  0.25, 0.30, 0.35, 0.40, 0.50, 0.65, 0.80, 1,
+]);
 
 function rgbValue(color) {
   if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) {
@@ -44,7 +33,7 @@ function rgbValue(color) {
   throw new RangeError('Color must be #RRGGBB or an integer from 0 to 0xFFFFFF.');
 }
 
-/** The finish defines the modifier's meaning. Opacity is independent, from 0 (invisible) to 15. */
+/** Material options are independent integer codes. See docs/brick-id.md. */
 export function encodeBrickId(studsX, studsZ, height = 'full', color, options = {}) {
   if (![studsX, studsZ].every(n => Number.isInteger(n) && n >= 1 && n <= 32)) {
     throw new RangeError('Each side must be an integer from 1 to 32 studs.');
@@ -53,30 +42,29 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
     throw new RangeError("Height must be 'full' or 'quad'.");
   }
   if (!options || typeof options !== 'object' || Array.isArray(options) ||
-      Object.keys(options).some(key => key !== 'finish' && key !== 'surfaceModifier' && key !== 'opacity')) {
-    throw new TypeError('Expected an options object with only finish, surfaceModifier and opacity fields.');
+      Object.keys(options).some(name => !Object.hasOwn(SHIFTS, name))) {
+    throw new TypeError('Expected an options object with only ' + fields.join(', ') + '.');
   }
-  const { finish = Finish.Solid, surfaceModifier = 0, opacity = 15 } = options;
-  checkFinish(finish);
-  if (!Number.isInteger(surfaceModifier) || surfaceModifier < 0 || surfaceModifier > 15) {
-    throw new RangeError('Surface modifier must be an integer from 0 to 15.');
+  const shape = (height === 'quad' ? QUAD : 0n) | (BigInt(studsZ - 1) << 5n) | BigInt(studsX - 1);
+  const colorBits = color === undefined ? NO_COLOR : BigInt(rgbValue(color)) << 16n;
+  let id = (FORMAT << 60n) | colorBits | shape;
+  for (const field of fields) {
+    const value = options[field] === undefined ? MATERIAL_DEFAULTS[field] : options[field];
+    const max = field === 'iorCode' ? IOR_VALUES.length - 1 : 15;
+    if (!Number.isInteger(value) || value < 0 || value > max) {
+      throw new RangeError(field + ' must be an integer code from 0 to ' + max + '.');
+    }
+    id |= BigInt(value) << SHIFTS[field];
   }
-  if (!Number.isInteger(opacity) || opacity < 0 || opacity > 15) {
-    throw new RangeError('Opacity must be an integer from 0 to 15.');
-  }
-  const shape = (height === 'quad' ? QUAD : 0n) |
-    (BigInt(studsZ - 1) << 5n) | BigInt(studsX - 1);
-  const colorBits = color === undefined ? NO_COLOR : BigInt(rgbValue(color)) << RGB_SHIFT;
-  return FORMAT | (BigInt(opacity) << OPACITY_SHIFT) | (BigInt(finish) << FINISH_SHIFT) |
-    (BigInt(surfaceModifier) << MODIFIER_SHIFT) | colorBits | shape;
+  return id;
 }
 
 function validateId(id) {
   if (typeof id !== 'bigint') throw new TypeError('A brick ID must be a BigInt.');
   if (id < 0n || id >= (1n << 64n)) throw new RangeError('Expected an unsigned 64-bit ID.');
-  if ((id & ~PAYLOAD) !== FORMAT) throw new RangeError('Invalid format or nonzero reserved bits.');
+  if ((id >> 60n) !== FORMAT) throw new RangeError('Only format 0x6 is supported.');
+  if (Number((id >> SHIFTS.iorCode) & 15n) >= IOR_VALUES.length) throw new RangeError('Reserved IOR code.');
   if ((id & NO_COLOR) && (id & RGB_MASK)) throw new RangeError('Unspecified color requires zero RGB bits.');
-  checkFinish(Number((id >> FINISH_SHIFT) & NIBBLE));
 }
 
 export function decodeBrickId(id) {
@@ -85,11 +73,9 @@ export function decodeBrickId(id) {
     studsX: Number(id & SIDE_MASK) + 1,
     studsZ: Number((id >> 5n) & SIDE_MASK) + 1,
     height: (id & QUAD) === 0n ? 'full' : 'quad',
-    finish: Number((id >> FINISH_SHIFT) & NIBBLE),
-    surfaceModifier: Number((id >> MODIFIER_SHIFT) & NIBBLE),
-    opacity: Number((id >> OPACITY_SHIFT) & NIBBLE),
   };
-  if (!(id & NO_COLOR)) part.color = Number((id & RGB_MASK) >> RGB_SHIFT);
+  for (const field of fields) part[field] = Number((id >> SHIFTS[field]) & 15n);
+  if (!(id & NO_COLOR)) part.color = Number((id & RGB_MASK) >> 16n);
   return part;
 }
 

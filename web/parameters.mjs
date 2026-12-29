@@ -1,0 +1,139 @@
+import { MATERIAL_DEFAULTS, encodeBrickId, decodeBrickId, formatBrickId, parseBrickId } from '../src/brick-id.mjs';
+import { createBrickMaterial, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
+import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
+
+export const defaults = Object.freeze({
+  pitch: 10, clearance: 0.2, studHeight: 2.2, baseSize: 6.8, angleDegrees: 20,
+  pocketBaseSize: 6.75, includeBottomPockets: true,
+});
+
+export const profiles = {
+  pitch: ['Stud pitch', 0.1, 'mm'],
+  clearance: ['Body clearance', 0.01, 'mm'],
+  studHeight: ['Stud height', 0.05, 'mm'],
+  baseSize: ['Stud base width', 0.05, 'mm'],
+  angleDegrees: ['Taper from vertical', 1, '°'],
+  pocketBaseSize: ['Pocket opening', 0.01, 'mm'],
+};
+
+export const properties = {
+  roughness: ['Roughness', 0, 1],
+  metalness: ['Metalness', 0, 1],
+  transmission: ['Transmission', 0, 1],
+  opacity: ['Opacity', 0, 1],
+  emissiveIntensity: ['Emission', 0, 20],
+  ior: ['Refractive index', 1, 2.33333334],
+  thickness: ['Optical thickness', 0, 1000, 'mm'],
+  specularIntensity: ['Specular intensity', 0, 1],
+};
+
+export const presets = {
+  Plastic: { color: '#D92323' },
+  Gold: { color: '#FFD700', metalness: 15, roughness: 7 },
+  Aluminium: { color: '#C0C0C0', metalness: 15, roughness: 10 },
+  Chrome: { color: '#F5F7FF', metalness: 15, roughness: 3 },
+  Glass: { color: '#FFFFFF', transmission: 15, roughness: 5 },
+  Crystal: { color: '#FFFFFF', transmission: 15, roughness: 2, iorCode: 7 },
+};
+
+export function preset(name) {
+  if (!Object.hasOwn(presets, name)) throw new RangeError('Unknown preset.');
+  return { ...MATERIAL_DEFAULTS, ...presets[name], overrides: {} };
+}
+
+export const materialFields = Object.freeze({
+  roughness: 'roughness', metalness: 'metalness', transmission: 'transmission',
+  opacity: 'opacity', emission: 'emissiveIntensity', iorCode: 'ior',
+});
+const fields = Object.keys(materialFields);
+const codesFor = part => Object.fromEntries(fields.map(key => [key, part[key]]));
+
+export function withCode(part, field, code) {
+  if (!Object.hasOwn(materialFields, field)) throw new RangeError('Unknown material field.');
+  const overrides = { ...part.overrides };
+  delete overrides[materialFields[field]];
+  return { ...part, [field]: code, overrides };
+}
+
+// Only exact matches move into the ID. Keep the last code beneath any custom value.
+export function withPhysical(part, property, value) {
+  if (!Object.hasOwn(properties, property) || !Number.isFinite(value)) {
+    throw new TypeError('Enter a valid material value.');
+  }
+  const field = fields.find(key => materialFields[key] === property);
+  if (field) {
+    const code = MATERIAL_VALUES[property].indexOf(value);
+    if (code !== -1) return withCode(part, field, code);
+  }
+  const overrides = { ...part.overrides, [property]: value };
+  if ((property === 'thickness' && value === 0) || (property === 'specularIntensity' && value === 1)) {
+    delete overrides[property];
+  }
+  return { ...part, overrides };
+}
+
+export const standard = () => ({
+  studsX: 2, studsZ: 4, height: 'full', geometry: { ...defaults }, ...preset('Gold'),
+});
+
+export function readID(text) {
+  const part = decodeBrickId(parseBrickId(text.trim()));
+  const color = part.color === undefined ? null : '#' + part.color.toString(16).padStart(6, '0').toUpperCase();
+  return { ...part, color, geometry: { ...defaults }, overrides: {} };
+}
+
+// A settings file is data only. Reconstruct the shape and validate each field before use.
+export function fromFile(data) {
+  const { studsX, studsZ, height, color, geometry, overrides } = data;
+  if (!geometry || typeof geometry !== 'object' || Array.isArray(geometry) ||
+      !overrides || typeof overrides !== 'object' || Array.isArray(overrides) ||
+      !['full', 'quad'].includes(height) || !fields.every(k => Number.isInteger(data[k])) ||
+      Object.hasOwn(data, 'finish') || Object.hasOwn(data, 'surfaceModifier') ||
+      (color !== null && (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color))) ||
+      Object.keys(geometry).some(k => !Object.hasOwn(defaults, k))) {
+    throw new Error('Choose a Frustum v6 settings file.');
+  }
+  const codes = codesFor(data);
+  encodeBrickId(studsX, studsZ, height, color ?? undefined, codes);
+  let part = { studsX, studsZ, height, color: color?.toUpperCase() ?? null, ...codes, geometry, overrides: {} };
+  for (const [key, value] of Object.entries(overrides)) part = withPhysical(part, key, value);
+  return part;
+}
+
+export function build(part, previous) {
+  const { studsX, studsZ, height, color, geometry: g, overrides } = part;
+  const encoded = encodeBrickId(studsX, studsZ, height, color ?? undefined, codesFor(part));
+  for (const [k, value] of Object.entries(overrides)) {
+    if (!Object.hasOwn(properties, k)) throw new Error('Unknown material override.');
+    const [label, min, max] = properties[k];
+    if (!Number.isFinite(value) || value < min || value > max) throw new RangeError(label + ' must be between ' + min + ' and ' + (+max.toFixed(3)) + '.');
+  }
+  if (typeof g.includeBottomPockets !== 'boolean' || !Object.keys(profiles).every(k => Number.isFinite(g[k]))) {
+    throw new TypeError('Enter all geometry values.');
+  }
+  const body = g.pitch * (height === 'quad' ? 1 : 4) / 3;
+  const inset = 2 * g.studHeight * Math.tan(g.angleDegrees * Math.PI / 180);
+  const tip = g.baseSize - inset, ceiling = g.pocketBaseSize - inset;
+  if (g.pitch <= 0 || g.pitch > 10000 || g.studHeight <= 0 || g.studHeight > 10000) throw new RangeError('Pitch and stud height must be positive and at most 10,000 mm.');
+  if (g.clearance < 0 || g.clearance >= g.pitch) throw new RangeError('Clearance must be zero or more and smaller than the pitch.');
+  if (g.baseSize >= g.pitch - g.clearance) throw new RangeError('Stud width must be smaller than pitch minus clearance.');
+  if (g.angleDegrees < 0 || g.angleDegrees >= 90) throw new RangeError('Choose a taper from 0° to below 90°.');
+  if (tip <= 0) throw new RangeError('Reduce the taper or increase the stud width to keep a flat top.');
+  if (g.includeBottomPockets) {
+    if (g.studHeight >= body) throw new RangeError('A pocket must be shallower than the body. Reduce stud height below ' + body.toFixed(3) + ' mm.');
+    if (g.pocketBaseSize >= g.pitch - g.clearance || ceiling <= 0) throw new RangeError('Pocket width must exceed ' + inset.toFixed(3) + ' mm and stay below ' + (g.pitch - g.clearance).toFixed(3) + ' mm.');
+  }
+  const key = JSON.stringify([studsX, studsZ, height, g]);
+  const geometry = key === previous?.key ? previous.geometry : createFrustumBrickGeometry(studsX, studsZ, { ...g, height });
+  const material = createBrickMaterial(encoded);
+  const base = Object.fromEntries(Object.keys(properties).map(k => [k, material[k]]));
+  Object.assign(material, overrides);
+  if (material.emissiveIntensity > 0) material.emissive.copy(material.color);
+  else material.emissive.set(0);
+  material.transparent = material.opacity < 1;
+  material.depthWrite = material.opacity === 1;
+  material.visible = material.opacity > 0;
+  const custom = Object.keys(defaults).some(k => defaults[k] !== g[k]) || Object.keys(overrides).length > 0;
+  const id = custom ? null : formatBrickId(encoded);
+  return { key, id, material, base, geometry, tip, ceiling, body, size: [studsX * g.pitch - g.clearance, studsZ * g.pitch - g.clearance, body + g.studHeight] };
+}

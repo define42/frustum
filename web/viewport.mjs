@@ -1,0 +1,283 @@
+import { lightSurface } from "./studio-material.mjs";
+import * as T from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// A small HDR studio, built locally so reflections also work without a network.
+function studio(renderer) {
+  const w = 512, h = 256;
+  const pixels = new Float32Array(w * h * 4);
+  const panel = (u, v, a, b) => Math.exp(-((u / a) ** 8) - (v / b) ** 8);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const lat = (j / h - 0.5) * Math.PI, lon = (i / w - 0.5) * 2 * Math.PI;
+    const x = Math.cos(lat) * Math.cos(lon), y = Math.sin(lat), z = Math.cos(lat) * Math.sin(lon);
+    let L = .09 + .12 * (1 + y);
+    if (x > 0) L += 2.2 * panel(z + .4, y - .69, .77, .23) + 8 * panel(z + .7, y, .06, .87);
+    if (x < 0) L += 3.6 * panel(z + .64, y + .41, .15, .55) + 4.0 * panel(z - .33, y - .6, .36, .12);
+    if (z > 0) L += 5.5 * panel(x - .46, y - .22, .09, .84);
+    if (z < 0) L += 3 * panel(x + .47, y - .18, .24, .38);
+    L += 1.8 * panel(x, z, .33, .85) * Math.max(y, 0);
+    pixels.set([L, L * .974, L * .97, 1], (j * w + i) * 4);
+  }
+  const hdr = new T.DataTexture(pixels, w, h, T.RGBAFormat, T.FloatType);
+  hdr.mapping = T.EquirectangularReflectionMapping;
+  hdr.needsUpdate = true;
+  const converter = new T.PMREMGenerator(renderer);
+  const map = converter.fromEquirectangular(hdr);
+  converter.dispose();
+  hdr.dispose();
+  return map.texture;
+}
+
+function backdrop() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  const texture = new T.CanvasTexture(canvas);
+  texture.colorSpace = T.SRGBColorSpace;
+  function set(style) {
+    const [center, edge] = {
+      Slate: ['#303744', '#16191f'], Light: ['#ffffff', '#c4cbd7'], Black: ['#191a1e', '#060709'],
+    }[style];
+    const g = ctx.createRadialGradient(246, 202, 0, 256, 235, 353);
+    g.addColorStop(0, center);
+    g.addColorStop(1, edge);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 512);
+    texture.needsUpdate = true;
+  }
+  set('Slate');
+  return { texture, set };
+}
+
+// Fade the work plane at the horizon, keep grid lines about one pixel wide,
+// and hide it altogether when inspecting the pockets from below.
+function workplane() {
+  const material = new T.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: {
+      halfSize: { value: new T.Vector2() }, scale: { value: 1 }, pitch: { value: 10 },
+      grid: { value: 1 }, alpha: { value: 1 }, light: { value: 0 }, fade: { value: 1 },
+    },
+    vertexShader: `
+      varying vec2 floorPos;
+      void main(){
+        vec4 world = modelMatrix * vec4(position,1.);
+        floorPos = world.xz;
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }`,
+    fragmentShader: `
+      varying vec2 floorPos;
+      uniform vec2 halfSize;
+      uniform float scale, pitch, grid, alpha, light, fade;
+      float gridline(vec2 uv) {
+        vec2 w = max(fwidth(uv),vec2(.0001));
+        vec2 d = abs(fract(uv-.5)-.5)/w;
+        return (1.-smoothstep(.06, .9, min(d.x,d.y))) * (1.-smoothstep(.3,.8,max(w.x,w.y)));
+      }
+      void main() {
+        vec2 p = floorPos;
+        float falloff = exp(-1.35*pow(length(p)/scale,2.0));
+        float lines = gridline(p/pitch) * .10 + gridline(p/(5.*pitch)) * .055;
+        float nearD = length(max(abs(p)-halfSize,vec2(0.)));
+        float farD = length(max(abs(p-vec2(.062,.04)*scale)-halfSize,vec2(0.)));
+        float shade = (.44*exp(-nearD/(.024*scale))+.48*exp(-pow(farD/(.135*scale),2.))) * alpha;
+        float ink = lines * grid * falloff * (1.-shade);
+        float a = ink+shade;
+        vec3 col = mix(vec3(.64,.74,.91),vec3(.06,.12,.19),light)*ink/max(.0001,a);
+        gl_FragColor = vec4(col,a*fade);
+      }`
+  });
+  const mesh = new T.Mesh(new T.PlaneGeometry(1,1),material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.renderOrder = -1;
+  return mesh;
+}
+
+const directions = {
+  Perspective: [-1, .716, .645], Top: [-.0001, 1, 0], Front: [0, 0, 1], Side: [-1, 0, 0], Underside: [-.0001, -1, 0],
+};
+
+export function viewport(canvas, axes, onManual) {
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  const scene = new T.Scene();
+  const background = backdrop();
+  scene.background = background.texture;
+  scene.environment = studio(renderer);
+  scene.environmentIntensity = .62;
+  const camera = new T.PerspectiveCamera(29, 1, .1, 5000);
+  camera.position.set(...directions.Perspective);
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = .125;
+  controls.rotateSpeed = .78;
+  controls.autoRotateSpeed = 1.8;
+  controls.addEventListener('start', onManual);
+  const sun = new T.DirectionalLight(0xfff2db, 1.62);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.bias = -.00025;
+  const rim = new T.DirectionalLight(0xe4edff, .85);
+  rim.position.set(1, 2, 1.5);
+  const shadow = workplane(), u = shadow.material.uniforms;
+  const brick = new T.Mesh();
+  brick.castShadow = brick.receiveShadow = true;
+  scene.add(sun, rim, shadow, brick);
+  let edge, state, width, height, angle = 0, distance = 1;
+  let ready = false, frame, lastTime;
+  const rotation = { value: 0 };
+  const matrix = new T.Matrix4(), axis = new T.Vector3();
+  const arms = ['X','Y','Z'].map((label, i) => {
+    const el = document.createElementNS(axes.namespaceURI, 'g');
+    const color = ['#fa8993','#70d9a1','#7fa9ff'][i];
+    el.innerHTML = '<path stroke="'+color+'" stroke-width="1.7" stroke-linecap="round"/><circle r="3" fill="'+color+'"/><text font-weight="570" font-size="12" text-anchor="middle" fill="'+color+'" dy="4">'+label+'</text>';
+    axes.append(el);
+    return [...el.children];
+  });
+  function orientation() {
+    for (let i=0;i<3;i++) {
+      axis.set(0,0,0).setComponent(i,1).applyMatrix4(matrix.makeRotationFromQuaternion(camera.quaternion).invert());
+      const x=axis.x*30, y=-axis.y*30;
+      const [path, dot, label]=arms[i];
+      path.setAttribute('d','M0 0 L'+x+' '+y);
+      dot.setAttribute('cx',x);dot.setAttribute('cy',y);
+      label.setAttribute('x',x*1.45);label.setAttribute('y',y*1.45);
+    }
+  }
+  function draw() {
+    if (!ready) return;
+    u.fade.value = T.MathUtils.smoothstep((camera.position.y - shadow.position.y) / distance, 0, .23);
+    renderer.render(scene, camera);
+    orientation();
+  }
+  function tick(now) {
+    frame = null;
+    const changed = controls.update(Math.min(.05, ((now-lastTime) || 16) / 1000));
+    lastTime = now;
+    draw();
+    if (changed || controls.autoRotate) request();
+  }
+  function request() {
+    if (!frame) frame = requestAnimationFrame(tick);
+  }
+  controls.addEventListener('change', request);
+  function fit(view) {
+    if (!state || !height || !width) return;
+    const direction = view ? new T.Vector3(...directions[view]) : camera.position.clone().sub(controls.target);
+    direction.normalize();
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
+    controls.target.set(0,0,0);
+    const right = direction.clone().cross(camera.up).normalize();
+    const top = right.clone().cross(direction);
+    const [w,l,h] = state.size;
+    const aspect = width/height;
+    const ratio = Math.tan(camera.fov*Math.PI/360);
+    const spanX = ratio*aspect*(width<600?.83:.70);
+    const spanY = ratio*(height<440?.57:.61);
+    let fitDistance = 0;
+    for(const x of [-w/2,w/2]) for(const y of [-h/2,h/2]) for(const z of [-l/2,l/2]) {
+      const corner = new T.Vector3(x,y,z);
+      fitDistance = Math.max(fitDistance, corner.dot(direction) + Math.max(Math.abs(corner.dot(right))/spanX,Math.abs(corner.dot(top))/spanY));
+    }
+    distance = Math.max(fitDistance, Math.hypot(w,l,h)*.79);
+    camera.near = distance / 1000;
+    camera.far = distance * 100;
+    controls.minDistance = Math.min(distance*.8, Math.hypot(w,l,h)*.51);
+    controls.maxDistance = distance * 9;
+    camera.position.copy(direction).multiplyScalar(distance);
+    camera.updateProjectionMatrix();
+    controls.update();
+    request();
+  }
+  function resize() {
+    width=canvas.clientWidth; height=canvas.clientHeight;
+    if (!width || !height) return;
+    camera.aspect=width/height;
+    camera.setViewOffset(width,height,0,height*.061,width,height);
+    renderer.setSize(width,height,false);
+    camera.updateProjectionMatrix();
+    fit();
+  }
+  function lighting(degrees, exposure, style) {
+    angle=degrees*Math.PI/180;
+    rotation.value=angle;
+    scene.environmentRotation.y=angle;
+    sun.position.set(-1,1.9,-1.15).applyAxisAngle(new T.Vector3(0,1,0),angle).multiplyScalar(u.scale.value);
+    renderer.toneMappingExposure=exposure;
+    background.set(style);
+    u.light.value=style==='Light'?1:0;
+    request();
+  }
+  function update(next, part) {
+    const reshape=next.geometry!==brick.geometry;
+    if (reshape) {
+      brick.geometry.dispose();
+      brick.geometry=next.geometry;
+      if (edge) {
+        brick.remove(edge);edge.geometry.dispose();edge.material.dispose();
+      }
+      edge = new T.LineSegments(new T.EdgesGeometry(next.geometry, 8), new T.LineBasicMaterial({
+        transparent:true, depthWrite:false, color:0xffffff,
+      }));
+      brick.add(edge);
+    }
+    brick.material.dispose();
+    brick.material=next.material;
+    const m=brick.material;
+    lightSurface(m,next,part.geometry,rotation);
+    const [w,l,h]=next.size;
+    const extent=Math.max(w,l,h);
+    brick.position.y=-h*.5;
+    shadow.position.y=brick.position.y-extent*.0002;
+    shadow.scale.setScalar(extent*10);
+    u.halfSize.value.set(w/2,l/2);
+    u.scale.value=extent;
+    u.pitch.value=part.geometry.pitch;
+    u.alpha.value=m.opacity*(1-.63*m.transmission);
+    edge.material.opacity=m.opacity*(.128+.40*m.transmission);
+    edge.visible=m.visible;
+    // The thin glass finish gains visible back faces so the pockets are readable.
+    m.side=m.transmission>0?T.DoubleSide:T.FrontSide;
+    brick.castShadow=m.opacity===1 && m.transmission<.3;
+    sun.position.set(-1,1.9,-1.15).applyAxisAngle(new T.Vector3(0,1,0),angle).multiplyScalar(extent);
+    Object.assign(sun.shadow.camera,{left:-extent,right:extent,bottom:-extent,top:extent,near:extent*.1,far:extent*6});
+    sun.shadow.normalBias=extent*.001;
+    sun.shadow.camera.updateProjectionMatrix();
+    const resized = !ready || next.size.some((length,i) => length !== state.size[i]);
+    state=next;
+    if (resized) fit();
+    ready=true;
+    request();
+  }
+  function zoom(factor) {
+    const offset=camera.position.clone().sub(controls.target);
+    offset.setLength(T.MathUtils.clamp(offset.length()*factor,controls.minDistance,controls.maxDistance));
+    camera.position.copy(controls.target).add(offset);
+    controls.update();
+    request();
+  }
+  function action(name, active) {
+    if (name==='in'||name==='out') zoom(name==='in'?.8:1.25);
+    if (name==='fit') fit();
+    if (name==='grid') u.grid.value=active?1:0;
+    if (name==='rotate') controls.autoRotate=active;
+    request();
+  }
+  canvas.addEventListener('keydown', e => {
+    if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;
+    e.preventDefault();
+    const s = new T.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+    s.theta+=({ArrowLeft:.13,ArrowRight:-.13}[e.key]||0);
+    s.phi+=({ArrowUp:-.13,ArrowDown:.13}[e.key]||0);
+    camera.position.setFromSpherical(s.makeSafe()).add(controls.target);
+    onManual();controls.update();request();
+  });
+  resize();
+  new ResizeObserver(resize).observe(canvas);
+  return { update, action, fit, draw, lighting, brick, canvas };
+}

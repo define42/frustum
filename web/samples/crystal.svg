@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <defs>
+    <radialGradient id="glass" cx=".46" cy=".42" r=".58">
+      <stop stop-color="#4f566b"/><stop offset=".46" stop-color="#303c59"/>
+      <stop offset=".72" stop-color="#566498"/><stop offset=".83" stop-color="#b9d7fe"/>
+      <stop offset=".89" stop-color="#536096"/><stop offset=".96" stop-color="#d8f8ff"/><stop offset="1" stop-color="#9dafe1"/>
+    </radialGradient>
+    <linearGradient id="light" x1=".1" y1="0" x2=".4" y2="1">
+      <stop stop-color="#fff"/><stop offset=".48" stop-color="#effaff" stop-opacity=".13"/>
+      <stop offset=".86" stop-color="#93dfff"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+  </defs>
+  <circle cx="24" cy="24" r="24" fill="url(#glass)"/>
+  <path d="M4 23Q12 1 36 9L40 17L31 34L14 38Z" fill="url(#light)"/>
+  <path d="m8 18 10-9 4-2-2 6-10 8Zm16-12 8 1 2 4-12 2Zm-4 33L33 32L43 19Q43 37 25 43Z" fill="#fff" opacity=".92"/>
+  <path d="M7 25L15 34L19 42L11 37ZM42 16L37 19L35 11Z" fill="#b9c9ff"/>
+  <circle cx="24" cy="24" r="23.5" stroke="#fff" stroke-opacity=".78" fill="none"/>
+</svg>

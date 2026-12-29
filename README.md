@@ -2,6 +2,28 @@
 
 Frustum supports two brick heights on a **10 mm stud grid**. The **Full** brick has a 4:3 body height to pitch ratio. The **Quad** brick is one quarter as tall. Four fully seated Quads match one Full at both the top face and the stud tips.
 
+## Run Brick Studio
+
+Use Node.js 22 or newer and a browser with WebGL 2. Run these commands in the directory containing `server.mjs`.
+
+```sh
+npm ci
+npm start
+```
+
+Open [Brick Studio](http://127.0.0.1:4173/). The server listens only on this computer. Set `PORT` to change the port. Press Ctrl+C to stop it. All rendering, file import and export run in the browser. The app serves Three.js, the Inter typeface and its other assets locally.
+
+Drag to rotate, scroll or pinch to zoom, and right-drag or use two fingers to pan. The camera menu includes an underside view. Press **F** to frame the model, **G** to toggle the grid and **R** to toggle rotation. The lighting menu adjusts exposure, light direction and the backdrop.
+
+- Set the width and length in studs, then choose Full or Quad. Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper, pocket opening or the flat-bottom option. Stud height sets pocket depth. The last valid model stays visible during an invalid edit.
+- Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. For a crystal glass 2 × 4 Full brick, paste `0x6F700FFFFFFF2061`. Try increasing roughness to frost the glass.
+- Check **Default** beside Color to leave the color unspecified in the ID. Uncheck it to restore your last color.
+- Use **IOR preset** beside Color to select a refractive index stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
+- Paste a [64-bit ID](docs/brick-id.md) to load a standard design and clear any overrides. Custom geometry and material values outside the ID format require **Export → Settings**. Reopen the JSON file with **Load settings**.
+- Export a GLB in metres with Y up, a binary STL in millimetres with Z up, or a PNG of the current view. STL contains geometry only. Studio lighting, contact shadows and edge highlights appear in the preview and PNG. A GLB viewer supplies its own lighting and needs transmission support for glass.
+
+## Layer heights
+
 ![End sections of a Full brick and four fully seated Quad bricks. Both reach 13⅓ mm to the top face and about 15.53 mm to the stud tips.](docs/layer-heights.svg)
 
 ## Reference 2 × 4 bricks
@@ -17,7 +39,7 @@ GLB files use metres with Y up. STL files use millimetres with Z up.
 
 ## Generate a brick
 
-Install Three.js with `npm install three`. From the repository root, use the [geometry generator](src/frustum-brick.mjs) in an ES module. Its units are millimetres with Y up.
+After running `npm ci`, use the [geometry generator](src/frustum-brick.mjs) in an ES module from the repository root. Its units are millimetres with Y up.
 
 ```js
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
@@ -32,29 +54,35 @@ Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accep
 
 **[Complete ID format reference](docs/brick-id.md)** · [Bit diagram](docs/brick-id-layout.svg) · [Test vectors](docs/brick-id.md#test-vectors)
 
-A format `0x5` ID stores local X and Z stud counts (1–32 each), height, optional sRGB color and three independent four-bit fields for appearance.
+Format `0x6` stores the local X and Z stud counts (1–32 each), height, optional sRGB color and six independent material codes. Each code uses four bits. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
 
-- **[Finish](docs/brick-id.md#finish-codes)** selects one of 14 materials. The default is Solid.
-- **[Surface modifier](docs/brick-id.md#surface-modifier)** controls a property of that finish, such as fleck density for Glitter or luminance for Glow. It ranges from 0 to 15 and defaults to 0.
-- **[Opacity](docs/brick-id.md#opacity)** fades any finish from invisible (0) to full surface alpha (15, the default). A clear material can still transmit light at 15.
+| 2 × 4 Full | sRGB | Roughness | Metalness | Transmission | IOR | ID |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Gold | `#FFD700` | 0.20 | 1 | 0 | 1.50 | `0x6F40F0FFD7007061` |
+| Aluminium | `#C0C0C0` | 0.35 | 1 | 0 | 1.50 | `0x6F40F0C0C0C0A061` |
+| Clear glass | `#FFFFFF` | 0.12 | 0 | 1 | 1.50 | `0x6F400FFFFFFF5061` |
+| Crystal glass | `#FFFFFF` | 0.02 | 0 | 1 | 1.65 | `0x6F700FFFFFFF2061` |
 
-The example below makes a red 2 × 4 Quad with 12% glitter coverage and two-thirds opacity. Change `opacity` to 15 to keep the same glitter pattern at full opacity.
+All four examples use full opacity and zero emission. For glass, transmission lets light pass through the brick. Reducing opacity fades the whole surface, including its reflections.
 
-The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt`. Use the hexadecimal string for JSON. The [Three.js mesh helper](src/brick-mesh.mjs) applies the selected material.
+The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt`. Pass integer codes to the encoder and store the hexadecimal string in JSON. The [mesh helper](src/brick-mesh.mjs) applies the decoded values.
 
 ```js
-import { Finish, encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
+import { encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
 import { createBrickMesh } from './src/brick-mesh.mjs';
 
-const id = encodeBrickId(2, 4, 'quad', '#D92323', {
-  finish: Finish.Glitter,
-  surfaceModifier: 12,
-  opacity: 10,
+const crystal = encodeBrickId(2, 4, 'full', '#FFFFFF', {
+  roughness: 2,     // 0.02
+  transmission: 15, // 1.00
+  iorCode: 7,       // 1.65
 });
-const text = formatBrickId(id); // '0x5A006CD923230461'
-const brick = createBrickMesh(parseBrickId(text));
+const text = formatBrickId(crystal); // '0x6F700FFFFFFF2061'
+const mesh = createBrickMesh(parseBrickId(text));
+
+const gold = encodeBrickId(2, 4, 'quad', '#FFD700', { metalness: 15, roughness: 7 });
+formatBrickId(gold); // '0x6F40F0FFD7007461'
 ```
 
-Pass a color as a 24-bit sRGB integer such as `0xd92323` or a string such as `'#D92323'`. Use `undefined` to leave the color unspecified. The mesh helper uses red by default and accepts a fallback color as its second argument. Black (`0`) is valid. For reflective finishes, give the scene an environment map or suitable lighting.
+Pass a color as a 24-bit sRGB integer such as `0xd92323` or a string such as `'#D92323'`. Use `undefined` to leave the color unspecified. The mesh helper uses red by default and accepts a fallback color as its second argument. Black (`0`) is valid. An environment map helps show reflections on metal and glass.
 
-Only format `0x5` is accepted. Run `node --test` to check all 3,584 finish, modifier and opacity combinations, ID validation, material settings and brick heights.
+Only format `0x6` is accepted. Run `node --test` to check ID validation, material settings, Brick Studio and brick heights.

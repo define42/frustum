@@ -77,100 +77,57 @@ Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90
 
 ## 64-bit brick ID
 
-The [complete ID format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), field masks, byte order, validation rules and [test vectors](docs/brick-id.md#test-vectors).
+An unsigned 64-bit ID describes a standard part. Each axis supports 1–32 studs at either height, giving 2,048 ordered shapes. A 2 × 4 and a 4 × 2 have different IDs. Rotating a brick in a scene leaves its ID unchanged. Identical parts share an ID. Store placement and individual copy identity separately.
 
-A part ID records local X and Z stud counts, Full or Quad height, optional sRGB color, finish, surface modifier and opacity. Each side can have 1–32 studs, giving 2,048 shapes. The largest supported plate is a 32 × 32 Quad.
-
-The order of the axes matches the geometry generator. A 2 × 4 and a 4 × 2 have different IDs. Moving or rotating a brick in a scene leaves its ID unchanged. Identical part specifications share an ID. Store placement and individual copy identity separately.
-
-### Finish / Material Type
-
-Bits **47–44** hold exactly one finish code. Each code occupies four bits even though it is written with two hex digits. The names below match the exported [`Finish` enum](src/brick-id.mjs).
-
-| Code | Finish | Surface Modifier | Reference appearance |
-| --- | --- | --- | --- |
-| `0x00` | Solid | Surface roughness | Smooth to matte plastic |
-| `0x01` | Transparent | Transparency | Clear, tinted plastic |
-| `0x02` | Chrome | Reflectivity | Sharp reflections |
-| `0x03` | Pearl | Iridescence | Color shift under a glossy coating |
-| `0x04` | Metallic | Metallic intensity | Broad metallic reflections |
-| `0x05` | Satin | Roughness | Soft sheen to matte |
-| `0x06` | Glitter | Fleck density | Reflective flecks |
-| `0x07` | Glow | Luminance | Soft emission in the brick color |
-| `0x08` | Rubber | Surface roughness | Weak highlights |
-| `0x09` | Milky | Light scattering | Increasing haze |
-| `0x0A` | Speckle | Fleck density | Dark flecks |
-| `0x0B` | Opalescent | Opalescence intensity | Color shift and sheen in a light-transmitting material |
-| `0x0C` | Translucent | Transmission | Frosted, light-diffusing plastic |
-| `0x0D` | Neon | Emission intensity | Bright emission in the brick color |
-
-Codes `0x0E` and `0x0F` are reserved. Readers and writers must reject them.
-
-### Surface Modifier
-
-Bits **43–40** store an integer from **0 to 15**. The default is 0 for every finish. A higher value increases the property listed in the table. For example, Glitter and Speckle use the level as a percentage of the fleck mask. At level 12, both have 12% coverage. Glow at the same level has 80% of its maximum emission. Satin at level 15 gives a matte surface.
-
-The [reference material mappings](docs/brick-id.md#surface-modifier) specify how the Three.js renderer interprets each level. Set a nonzero level to see the effect of finishes such as Transparent, Glitter or Glow.
-
-### Opacity
-
-Bits **59–56** store an independent integer from **0 to 15**, defaulting to **15**. The [mesh helper](src/brick-mesh.mjs) sets surface alpha to `opacity / 15`. At 0, the entire brick is invisible, including any emission. The ID still preserves its material and color.
-
-Opacity controls how strongly the whole surface contributes to the image. Transmission controls how much light passes through the material. At opacity 15 and modifier 15, Transparent looks clear and Translucent looks frosted. Reducing opacity fades either surface, including its highlights.
+The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
 ### Bit layout
 
-Use an unsigned 64-bit integer with bit 0 at the least significant end. Subtract one from each count before packing so that 32 fits in five bits. Only the format tag `0x5` is valid.
-
-| Bits | Width | Field | Value |
+| Bits | Width | Field | Stored value |
 | --- | ---: | --- | --- |
-| 63–60 | 4 | Format tag | `0x5` |
+| 63–60 | 4 | Format tag | `0x6` |
 | 59–56 | 4 | Opacity | 0–15 |
-| 55–49 | 7 | Reserved | All zero |
-| 48 | 1 | Unspecified color | 1 if omitted, 0 if specified |
-| 47–44 | 4 | Finish / Material Type | `0x00`–`0x0D` |
-| 43–40 | 4 | Surface Modifier | 0–15 |
-| 39–32 | 8 | Red | 0–255 |
-| 31–24 | 8 | Green | 0–255 |
-| 23–16 | 8 | Blue | 0–255 |
-| 15–11 | 5 | Reserved | All zero |
+| 55–52 | 4 | Refractive index code | `0x0`–`0xA` |
+| 51–48 | 4 | Emission | 0–15 |
+| 47–44 | 4 | Metalness | 0–15 |
+| 43–40 | 4 | Transmission | 0–15 |
+| 39–16 | 24 | sRGB color | `0xRRGGBB` |
+| 15–12 | 4 | Roughness | 0–15 |
+| 11 | 1 | Unspecified color | 0 = explicit, 1 = omitted |
 | 10 | 1 | Body height | 0 = Full, 1 = Quad |
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
-Use unsigned 64-bit arithmetic for every shift. Validate the fields before packing. Store a 24-bit sRGB color in `0xRRGGBB` order. An unspecified color requires zero RGB bits. Bit 48 distinguishes unspecified color from black. Reject any other format tag, nonzero reserved bits and inconsistent color fields.
+All 64 bits are assigned. Reject other format tags, IOR codes `0xB`–`0xF` and any ID with bit 11 set and nonzero RGB. For explicit black, clear both bit 11 and the RGB bits.
 
-```text
-shape = (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
-id = (5 << 60) | (opacity << 56) | (unspecified << 48)
-     | (finish << 44) | (surfaceModifier << 40) | (rgb << 16) | shape
+### Material properties
 
-studsX = 1 + (id & 31)
-studsZ = 1 + ((id >> 5) & 31)
-isQuad = (id >> 10) & 1
-rgb = (id >> 16) & 0xFFFFFF
-surfaceModifier = (id >> 40) & 15
-finish = (id >> 44) & 15
-hasColor = ((id >> 48) & 1) == 0
-opacity = (id >> 56) & 15
-```
+The [six material codes](docs/brick-id.md#material-properties) are independent integers. The [encoder](src/brick-id.mjs) uses these defaults for omitted options.
+
+| Field | Default code | Rendering value |
+| --- | ---: | --- |
+| `roughness` | 8 | [Roughness table](docs/brick-id.md#roughness), default 0.25 |
+| `metalness` | 0 | `metalness / 15` |
+| `transmission` | 0 | `transmission / 15` |
+| `iorCode` | 4 | [Refractive index table](docs/brick-id.md#refractive-index), default 1.50 |
+| `opacity` | 15 | `opacity / 15` |
+| `emission` | 0 | Emissive intensity `2 × emission / 15` |
+
+Code 0 for IOR leaves the index unspecified and renders at 1.50. Code 4 explicitly selects 1.50. Preserve the stored code in either case.
 
 ### Example IDs
 
-In `0x5A006CD923230461` the first byte `5A` selects format 5 and opacity 10. The material byte `6C` selects Glitter with 12% fleck coverage. Replacing `5A` with `5F` changes only the opacity.
+These 2 × 4 bricks use full opacity and zero emission. The names describe the resulting appearance. Only the color and numeric properties are stored alongside the shape and tag.
 
-| X × Z | sRGB color | Finish | Modifier | Opacity | Full | Quad |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 × 1 | Omitted | Solid | 0 | 15 | `0x5F01000000000000` | `0x5F01000000000400` |
-| 2 × 4 | `#D92323` | Solid | 0 | 15 | `0x5F0000D923230061` | `0x5F0000D923230461` |
-| 2 × 4 | `#D92323` | Transparent | 12 | 15 | `0x5F001CD923230061` | `0x5F001CD923230461` |
-| 2 × 4 | `#D92323` | Glitter | 12 | 15 | `0x5F006CD923230061` | `0x5F006CD923230461` |
-| 2 × 4 | `#D92323` | Glitter | 12 | 10 | `0x5A006CD923230061` | `0x5A006CD923230461` |
-| 2 × 4 | `#D92323` | Glow | 12 | 8 | `0x58007CD923230061` | `0x58007CD923230461` |
-| 32 × 32 | `#FFFFFF` | Rubber | 10 | 7 | `0x57008AFFFFFF03FF` | `0x57008AFFFFFF07FF` |
-| 32 × 32 | `#FFFFFF` | Neon | 15 | 15 | `0x5F00DFFFFFFF03FF` | `0x5F00DFFFFFFF07FF` |
+| Example | sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
+| --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| Red plastic | `#D92323` | 8 | 0 | 0 | 4 | `0x6F4000D923238061` | `0x6F4000D923238461` |
+| Gold | `#FFD700` | 7 | 15 | 0 | 4 | `0x6F40F0FFD7007061` | `0x6F40F0FFD7007461` |
+| Aluminium | `#C0C0C0` | 10 | 15 | 0 | 4 | `0x6F40F0C0C0C0A061` | `0x6F40F0C0C0C0A461` |
+| Clear glass | `#FFFFFF` | 5 | 0 | 15 | 4 | `0x6F400FFFFFFF5061` | `0x6F400FFFFFFF5461` |
+| Crystal glass | `#FFFFFF` | 2 | 0 | 15 | 7 | `0x6F700FFFFFFF2061` | `0x6F700FFFFFFF2461` |
 
-Store the ID as eight bytes, most significant byte first. In JSON, use a string with `0x` followed by 16 hexadecimal digits, as shown above. The [JavaScript implementation](src/brick-id.mjs) uses `BigInt` because `Number` can lose the low bits of these IDs.
+Store IDs as eight bytes, most significant byte first. In JSON, use a string with `0x` followed by 16 hexadecimal digits. Use `BigInt` for JavaScript arithmetic to preserve all 64 bits.
 
 ## Fit and prototype testing
 

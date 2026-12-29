@@ -1,131 +1,84 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { encodeBrickId, Finish } from '../src/brick-id.mjs';
-import { createBrickMesh } from '../src/brick-mesh.mjs';
+import { encodeBrickId, IOR_VALUES, ROUGHNESS_VALUES } from '../src/brick-id.mjs';
+import { createBrickMaterial, createBrickMesh } from '../src/brick-mesh.mjs';
+import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
-function mesh(finish, surfaceModifier = 0, opacity) {
-  return createBrickMesh(encodeBrickId(2, 4, 'quad', '#0080FF', { finish, surfaceModifier, opacity }));
-}
+test('roughness and IOR use stable lookup tables with finer steps for polished surfaces', () => {
+  assert.ok(Object.isFrozen(ROUGHNESS_VALUES));
+  assert.ok(Object.isFrozen(IOR_VALUES));
+  assert.deepEqual(ROUGHNESS_VALUES, [
+    0, 0.01, 0.02, 0.05, 0.08, 0.12, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50, 0.65, 0.80, 1,
+  ]);
+  assert.deepEqual(IOR_VALUES, [null, 1, 1.33, 1.49, 1.5, 1.52, 1.59, 1.65, 1.77, 2, 2.33]);
+});
 
-test('all finishes preserve geometry and color, and only Glow and Neon emit', () => {
-  const reference = mesh(Finish.Solid);
-  for (const finish of Object.values(Finish)) {
-    for (let level = 0; level <= 15; level++) {
-      const { geometry, material } = mesh(finish, level);
-      assert.deepEqual(geometry.attributes.position.array, reference.geometry.attributes.position.array);
+test('each code independently controls the corresponding Three.js property', () => {
+  const baseline = { roughness: 6, metalness: 3, transmission: 9, iorCode: 2, opacity: 12, emission: 4 };
+  for (const name of Object.keys(baseline)) {
+    const levels = name === 'iorCode' ? IOR_VALUES.length : 16;
+    for (let code = 0; code < levels; code++) {
+      const options = { ...baseline, [name]: code };
+      const id = encodeBrickId(2, 4, 'quad', '#0080FF', options);
+      const material = createBrickMaterial(id);
+      assert.ok(material.isMeshPhysicalMaterial);
       assert.equal(material.color.getHex(), 0x0080ff);
-      assert.equal(material.opacity, 1);
-      assert.equal(material.transparent, false);
-      assert.equal(material.depthWrite, true);
-      const maximum = finish === Finish.Neon ? 2 : finish === Finish.Glow ? 1 : 0;
-      assert.equal(material.emissiveIntensity, maximum * level / 15);
-      if (maximum) assert.equal(material.emissive.getHex(), 0x0080ff);
+      assert.equal(material.roughness, ROUGHNESS_VALUES[options.roughness]);
+      assert.equal(material.metalness, options.metalness / 15);
+      assert.equal(material.transmission, options.transmission / 15);
+      assert.equal(material.ior, IOR_VALUES[options.iorCode] ?? 1.5);
+      assert.equal(material.emissiveIntensity, 2 * options.emission / 15);
+      assert.equal(material.emissive.getHex(), options.emission ? 0x0080ff : 0);
+      assert.equal(material.opacity, options.opacity / 15);
+      assert.equal(material.transparent, options.opacity < 15);
+      assert.equal(material.depthWrite, options.opacity === 15);
+      assert.equal(material.visible, options.opacity > 0);
     }
   }
 });
 
-test('opacity controls visibility and blending independently of every finish', () => {
-  function finishSettings(material) {
-    const { uuid, opacity, transparent, depthWrite, visible, ...settings } = material.toJSON();
-    return settings;
-  }
-  for (const finish of Object.values(Finish)) {
-    const expected = finishSettings(mesh(finish, 12).material);
-    for (let opacity = 0; opacity <= 15; opacity++) {
-      const { material } = mesh(finish, 12, opacity);
-      assert.equal(material.opacity, opacity / 15);
-      assert.equal(material.transparent, opacity < 15);
-      assert.equal(material.depthWrite, opacity === 15);
-      assert.equal(material.visible, opacity > 0);
-      assert.deepEqual(finishSettings(material), expected);
-    }
-  }
-});
-
-test('black stays distinct from the fallback color for both emissive finishes', () => {
-  for (const finish of [Finish.Glow, Finish.Neon]) {
-    for (const color of [undefined, 0]) {
-      const id = encodeBrickId(1, 1, 'full', color, { finish, surfaceModifier: 15 });
-      const { material } = createBrickMesh(id, 0x123456);
-      assert.equal(material.color.getHex(), color ?? 0x123456);
-      assert.equal(material.emissive.getHex(), color ?? 0x123456);
-    }
+test('gold, aluminium, glass and crystal share the same 2×4 Full geometry', () => {
+  const reference = createFrustumBrickGeometry(2, 4, { height: 'full' });
+  for (const [id, color, roughness, metalness, transmission, ior] of [
+    [0x6F40F0FFD7007061n, 0xffd700, 0.20, 1, 0, 1.50],
+    [0x6F40F0C0C0C0A061n, 0xc0c0c0, 0.35, 1, 0, 1.50],
+    [0x6F400FFFFFFF5061n, 0xffffff, 0.12, 0, 1, 1.50],
+    [0x6F700FFFFFFF2061n, 0xffffff, 0.02, 0, 1, 1.65],
+  ]) {
+    const { geometry, material } = createBrickMesh(id);
+    assert.deepEqual(geometry.attributes.position.array, reference.attributes.position.array);
+    assert.equal(material.color.getHex(), color);
+    assert.equal(material.roughness, roughness);
+    assert.equal(material.metalness, metalness);
+    assert.equal(material.transmission, transmission);
+    assert.equal(material.ior, ior);
+    assert.equal(material.emissiveIntensity, 0);
+    assert.equal(material.opacity, 1);
+    assert.equal(material.transparent, false);
+    assert.equal(material.depthWrite, true);
   }
 });
 
-test('Solid, Satin and Rubber range from smooth to matte', () => {
-  for (let level = 0; level <= 15; level++) {
-    const solid = mesh(Finish.Solid, level).material;
-    const satin = mesh(Finish.Satin, level).material;
-    const rubber = mesh(Finish.Rubber, level).material;
-    assert.equal(solid.roughness, level / 15);
-    assert.equal(satin.roughness, level / 15);
-    assert.equal(satin.sheenRoughness, level / 15);
-    assert.equal(satin.sheen, 0.6 * (1 - level / 15));
-    assert.equal(rubber.roughness, level / 15);
-    assert.ok(rubber.specularIntensity < solid.specularIntensity);
+test('a rotated footprint and Quad height reach the mesh even with all material codes set', () => {
+  const { geometry } = createBrickMesh(0x6FAFFFFF0000F423n);
+  const reference = createFrustumBrickGeometry(4, 2, { height: 'quad' });
+  assert.deepEqual(geometry.attributes.position.array, reference.attributes.position.array);
+});
+
+test('emission follows the base color, including explicit black and omitted color', () => {
+  for (const color of [undefined, 0, 0x123456]) {
+    const id = encodeBrickId(1, 1, 'quad', color, { emission: 15 });
+    const { material } = createBrickMesh(id, 0xabcdef);
+    assert.equal(material.color.getHex(), color ?? 0xabcdef);
+    assert.equal(material.emissive.getHex(), color ?? 0xabcdef);
+    assert.equal(material.emissiveIntensity, 2);
+    assert.equal(createBrickMaterial(id).emissive.getHex(), color ?? 0xd92323);
   }
 });
 
-test('Transparent and Translucent transmit light with different blur, Milky scatters it', () => {
-  for (let level = 0; level <= 15; level++) {
-    const clear = mesh(Finish.Transparent, level).material;
-    const frosted = mesh(Finish.Translucent, level).material;
-    const milky = mesh(Finish.Milky, level).material;
-    const t = level / 15;
-    assert.equal(clear.transmission, t);
-    assert.equal(frosted.transmission, t);
-    assert.ok(clear.roughness < frosted.roughness);
-    assert.equal(milky.roughness, 0.1 + 0.8 * t);
-    assert.equal(milky.transmission, 0.8 * (1 - t));
-  }
-});
-
-test('Chrome varies reflectivity while Metallic has a rougher metal surface', () => {
-  for (let level = 0; level <= 15; level++) {
-    const chrome = mesh(Finish.Chrome, level).material;
-    const metallic = mesh(Finish.Metallic, level).material;
-    // Three.js derives reflectivity from the index of refraction.
-    assert.ok(Math.abs(chrome.reflectivity - level / 15) < 1e-12);
-    assert.equal(chrome.metalness, level / 15);
-    assert.equal(metallic.metalness, level / 15);
-    assert.ok(chrome.roughness < metallic.roughness);
-  }
-});
-
-test('Pearl has a clear coat and Opalescent combines iridescence with transmission and sheen', () => {
-  for (let level = 0; level <= 15; level++) {
-    const pearl = mesh(Finish.Pearl, level).material;
-    const opal = mesh(Finish.Opalescent, level).material;
-    assert.equal(pearl.iridescence, level / 15);
-    assert.ok(pearl.clearcoat > 0);
-    assert.equal(pearl.transmission, 0);
-    assert.equal(opal.iridescence, level / 15);
-    assert.equal(opal.transmission, 0.4);
-    assert.equal(opal.sheen, 0.5 * (level / 15));
-  }
-});
-
-test('Glitter and Speckle reuse nested maps and add exactly 1% coverage per level', () => {
-  let previous;
-  for (let level = 0; level <= 15; level++) {
-    const glitter = mesh(Finish.Glitter, level).material;
-    const speckle = mesh(Finish.Speckle, level).material;
-    const mask = glitter.clearcoatMap;
-    assert.ok(mask.isDataTexture);
-    assert.equal(mask, glitter.sheenColorMap);
-    assert.equal(mask, mesh(Finish.Glitter, level).material.clearcoatMap);
-    assert.equal(speckle.map, mesh(Finish.Speckle, level).material.map);
-    const { data, width, height } = mask.image;
-    const specks = speckle.map.image.data;
-    let flecks = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      if (previous?.[i]) assert.equal(data[i], 255);
-      if (data[i]) flecks++;
-      assert.equal(specks[i] < 255, data[i] === 255);
-      assert.equal(specks[i + 3], 255);
-    }
-    assert.equal(flecks, width * height * level / 100);
-    previous = data;
+test('both rendering helpers reject old IDs and reserved IOR codes', () => {
+  for (const id of [0x5F701FFFFFFF0061n, 0x6FB00FFFFFFF2061n]) {
+    assert.throws(() => createBrickMaterial(id), RangeError);
+    assert.throws(() => createBrickMesh(id), RangeError);
   }
 });

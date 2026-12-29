@@ -1,0 +1,385 @@
+import { IOR_VALUES } from '../src/brick-id.mjs';
+import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
+import { defaults, standard, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, build } from './parameters.mjs';
+import { viewport } from './viewport.mjs';
+import { downloadBrick } from './export.mjs';
+import { mountIcons } from './icons.mjs';
+
+const $ = id => document.getElementById(id);
+const all = selector => [...document.querySelectorAll(selector)];
+const listen = (id, event, fn) => $(id).addEventListener(event, fn);
+const actionButton = name => document.querySelector('[data-action="' + name + '"]');
+const pressed = (button, state) => button.setAttribute('aria-pressed', String(state));
+const setText = (id, text) => { $(id).textContent = text; $(id).hidden = !text; };
+const rounded = n => +n.toFixed(5);
+let part = standard(), current, viewer, timeout, swatch = part.color;
+const track = el => el.style.setProperty('--track', (el.valueAsNumber - el.min) * 100 / (el.max - el.min) + '%');
+function notify(text) {
+  setText('toast', text);
+  clearTimeout(timeout);
+  timeout = setTimeout(() => setText('toast',''), 2800);
+}
+
+mountIcons();
+for (const [code,value] of IOR_VALUES.entries()) {
+  const hex = '0x' + code.toString(16).toUpperCase();
+  const label = value === null ? 'Default (1.50)' : value.toFixed(2) + ' · ' + hex;
+  const option = new Option(label, code);
+  option.title = 'IOR code ' + hex;
+  $('iorCode').add(option);
+}
+const customIOR = new Option('Custom', 'custom');
+customIOR.disabled = true;
+$('iorCode').add(customIOR);
+for (const name of Object.keys(presets)) {
+  const button = document.createElement('button');
+  button.dataset.preset = name;
+  button.title = name;
+  button.setAttribute('aria-label', name);
+  button.innerHTML = '<img src="/web/samples/' + name.toLowerCase() + '.svg" width="40" alt="">' + name;
+  button.onclick = () => apply({ ...part, ...preset(name) });
+  $('presets').append(button);
+}
+const sliders = Object.entries(materialFields).filter(([field]) => field !== 'iorCode');
+for (const [field, key] of sliders) {
+  const row = document.createElement('div');
+  row.className = 'level';
+  const label = document.createElement('label');
+  label.textContent = properties[key][0];
+  const input = document.createElement('input');
+  Object.assign(input, { id: field+'Code', type: 'range', min: 0, max: 15, step: 1 });
+  label.htmlFor = input.id;
+  const output = document.createElement('output');
+  output.id = field+'Value';
+  output.htmlFor.add(input.id);
+  input.oninput = () => apply(withCode(part, field, input.valueAsNumber), input);
+  row.append(label, input, output);
+  $('levels').append(row);
+}
+
+function property(key, title, step, unit, container, min, max) {
+  const row = document.createElement('div');
+  row.className='property';
+  const label=document.createElement('label');
+  label.htmlFor=key; label.textContent=title;
+  const wrap=document.createElement('div');
+  wrap.className='unit';
+  const input=document.createElement('input');
+  Object.assign(input,{id:key,type:'number',step:container==='geometry'?step:'any'});
+  if (min !== undefined) input.min=min;
+  if (max !== undefined) input.max=max;
+  const suffix=document.createElement('small');
+  suffix.textContent=unit||'';
+  wrap.append(input,suffix);
+  const slider = document.createElement('input');
+  Object.assign(slider, { type: 'range', id: key+'Range', step });
+  slider.setAttribute('aria-label',title+' slider');
+  slider.oninput = () => {
+    input.value=slider.value;
+    input.dispatchEvent(new Event('input'));
+  };
+  row.append(label,slider,wrap);
+  $(container).append(row);
+}
+for (const [k,[name,step,unit]] of Object.entries(profiles)) property(k,name,step,unit,'geometry');
+const [iorLabel,iorMin,iorMax]=properties.ior;
+property('ior',iorLabel,.01,'','iorControls',iorMin,iorMax);
+for (const id of ['ior','iorRange']) $(id).setAttribute('aria-describedby','iorError iorNote');
+
+// Keep the sliders inside the valid shape. The number fields also support
+// values outside these convenient working ranges.
+function geometryRanges(g, height) {
+  const rise = g.studHeight, angle = g.angleDegrees*Math.PI/180;
+  const width = Math.min(g.baseSize, g.includeBottomPockets ? g.pocketBaseSize : Infinity);
+  const widest = Math.max(g.baseSize, g.includeBottomPockets ? g.pocketBaseSize : 0);
+  const fraction = height==='full'?4/3:1/3;
+  const inset = 2*rise*Math.tan(angle);
+  const base = [inset,g.pitch-g.clearance];
+  return {
+    pitch:[Math.max(widest+g.clearance,g.includeBottomPockets?rise/fraction:0),Math.max(20,g.pitch+0.001)],
+    clearance:[-0.01, Math.min(Math.max(2.01,g.clearance+0.01),g.pitch-widest)],
+    angleDegrees:[-1,Math.atan(width/(2*rise))*180/Math.PI],
+    baseSize:base, pocketBaseSize:base,
+    studHeight:[0, Math.min(width/(2*Math.tan(angle)),g.includeBottomPockets?g.pitch*fraction:Math.max(10,rise+.05))],
+  };
+}
+function setRange(key,value,min,max,step) {
+  const range=$(key+'Range');
+  range.min=rounded(Math.min(value,min));
+  range.max=rounded(Math.max(value,max));
+  range.step=step;
+  range.value=value;
+  track(range);
+}
+
+// The last valid model stays on screen while a number is incomplete.
+function apply(next, source, error = 'geoError') {
+  let model;
+  try {
+    model = build(next,current);
+  } catch(e) {
+    setText(error,e.message);
+    return false;
+  }
+  part = next;
+  current = model;
+  viewer?.update(model, part);
+  if (part.color) swatch=part.color;
+  const write = (id, value) => {
+    const field = $(id);
+    if (source !== field && field.value !== String(value)) field.value=value;
+  };
+  for (const id of ['geoError','colorError','idError','iorError']) setText(id,'');
+  write('x',part.studsX);
+  write('z',part.studsZ);
+  for (const el of all('[data-step]')) {
+    const n=el.parentElement.querySelector('input').valueAsNumber;
+    el.disabled=+el.dataset.step===1?n>=32:n<=1;
+  }
+  for(const el of all('[data-height]')) pressed(el,part.height===el.dataset.height);
+  for(const el of all('[data-preset]')) {
+    const p=preset(el.dataset.preset);
+    pressed(el,part.color===p.color && Object.keys(materialFields).every(k=>part[k]===p[k]) &&
+      !Object.keys(part.overrides).length);
+  }
+  customIOR.hidden = !Object.hasOwn(part.overrides,'ior');
+  setText('iorNote',customIOR.hidden ? '' : 'Save this custom index as JSON or choose an IOR preset for the brick ID.');
+  write('iorCode',customIOR.hidden ? part.iorCode : 'custom');
+  write('ior',rounded(model.material.ior));
+  setRange('ior',model.material.ior,iorMin,iorMax,.01);
+  $('ior').closest('.property').classList.toggle('changed',!customIOR.hidden);
+  $('noColor').checked=part.color===null;
+  $('hex').disabled=$('picker').disabled=part.color===null;
+  write('picker',part.color??'#D92323');
+  write('hex',part.color??'Default');
+  for (const [field, key] of sliders) {
+    const input=$(field+'Code'), output=$(field+'Value');
+    const custom=Object.hasOwn(part.overrides,key);
+    const value=model.material[key];
+    const display=['opacity','transmission','metalness'].includes(field)
+      ? Math.round(value*100)+'%' : value.toFixed(2);
+    // A custom value can lie between two stops. Only approximate the thumb position.
+    let stop=part[field];
+    if (custom) {
+      const values=MATERIAL_VALUES[key];
+      stop=values.reduce((best,n,i)=>Math.abs(n-value)<Math.abs(values[best]-value) ? i : best,0);
+    }
+    write(input.id,stop);
+    track(input);
+    output.value=display;
+    output.classList.toggle('changed',custom);
+    input.title=output.title=custom ? 'Custom value · slide to use an ID value' : 'Level '+part[field]+' of 15';
+    input.setAttribute('aria-valuetext',display+' · '+input.title);
+  }
+  const g=part.geometry;
+  const ranges=geometryRanges(g,part.height);
+  for (const [key,[,step]] of Object.entries(profiles)) {
+    write(key,g[key]);
+    const [min,max]=ranges[key];
+    setRange(key,g[key],(Math.floor(min/step+1e-8)+1)*step,(Math.ceil(max/step-1e-8)-1)*step,step);
+  }
+  $('pockets').checked=g.includeBottomPockets;
+  $('pocketBaseSize').disabled=$('pocketBaseSizeRange').disabled=!g.includeBottomPockets;
+  $('tips').textContent='Stud top '+model.tip.toFixed(2)+' mm'+(g.includeBottomPockets?' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm':' · Flat bottom');
+  $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full');
+  $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
+  $('dimensions').title='Width × length × overall height. Body height '+model.body.toFixed(2)+' mm.';
+  write('id',model.id??'');
+  $('id').placeholder='Paste a standard ID';
+  $('copy').disabled=!model.id;
+  $('custom').hidden=$('customNote').hidden=!!model.id;
+  if(viewer) setText('notice',model.material.opacity===0?'Invisible at opacity 0':'');
+  return true;
+}
+
+for(const [id,key] of [['x','studsX'],['z','studsZ']]) {
+  const field=$(id);
+  field.addEventListener('input',()=>apply({...part,[key]:field.valueAsNumber},field));
+  field.addEventListener('blur',()=>{field.value=part[key];setText('geoError','');});
+  for (const button of field.parentElement.querySelectorAll('button')) {
+    button.onclick=()=>apply({...part,[key]:part[key]+Number(button.dataset.step)});
+  }
+}
+for (const el of all('[data-height]')) el.onclick=()=>apply({...part,height:el.dataset.height});
+function editGeometry() {
+  const geometry=Object.fromEntries(Object.keys(profiles).map(k=>[k,$(k).valueAsNumber]));
+  geometry.includeBottomPockets=$('pockets').checked;
+  if(!geometry.includeBottomPockets) geometry.pocketBaseSize=part.geometry.pocketBaseSize;
+  return apply({...part,geometry},document.activeElement);
+}
+for (const key of Object.keys(profiles)) {
+  listen(key,'input',editGeometry);
+  listen(key,'blur',()=>{ $(key).value=part.geometry[key];setText('geoError',''); });
+}
+listen('pockets','change',()=>{if(!editGeometry()) $('pockets').checked=part.geometry.includeBottomPockets;});
+listen('geometryReset','click',()=>apply({...part,geometry:{...defaults}}));
+listen('iorCode','change',()=>apply(withCode(part,'iorCode',Number($('iorCode').value))));
+// During typing, an intermediate digit can itself be a valid ID value.
+let beforeIndexEdit;
+listen('ior','focus',()=>{beforeIndexEdit=part;});
+listen('ior','input',()=>{
+  const field=$('ior');
+  if (!Number.isFinite(field.valueAsNumber)) return setText('iorError','Enter a number.');
+  apply(withPhysical(beforeIndexEdit??part,'ior',field.valueAsNumber),field,'iorError');
+});
+listen('ior','blur',()=>{
+  beforeIndexEdit=undefined;
+  $('ior').value=rounded(current.material.ior);
+  setText('iorError','');
+});
+listen('picker','input',()=>apply({...part,color:$('picker').value.toUpperCase()},$('picker')));
+listen('noColor','change',()=>apply({...part,color:$('noColor').checked?null:swatch}));
+listen('hex','input',()=>{
+  const text=$('hex').value.trim().toUpperCase().replace(/^#/,'');
+  if (!/^[0-9A-F]{6}$/.test(text)) return setText('colorError','Enter a six-digit hex color.');
+  apply({...part,color:'#'+text},$('hex'));
+});
+listen('hex','blur',()=>{ $('hex').value=part.color??'Default';setText('colorError',''); });
+function loadID() {
+  try {
+    const next=readID($('id').value);
+    apply(next);
+    return true;
+  } catch(e) {
+    setText('idError',e.message);
+    return false;
+  }
+}
+listen('id','focus',()=>$('id').select());
+listen('id','input',()=>{
+  if ($('id').value.trim().length===18) loadID();
+  else setText('idError','Use 0x and 16 hexadecimal digits.');
+});
+listen('id','blur',()=>{
+  if($('id').value!==current.id) $('id').value=current.id??'';
+  setText('idError','');
+});
+listen('id','keydown',e=>{
+  if(e.key==='Enter'&&loadID())$('id').blur();
+  if(e.key==='Escape')$('id').blur();
+});
+listen('copy','click',async()=>{
+  try { await navigator.clipboard.writeText(current.id); }
+  catch {
+    $('id').focus();$('id').select();
+    if(!document.execCommand('copy'))return notify('Select and copy the ID from the field.');
+  }
+  notify('Brick ID copied');
+});
+
+function closeMenus() {
+  for(const el of all('[data-toggle]')) {
+    $(el.dataset.toggle).hidden=true;el.setAttribute('aria-expanded','false');
+  }
+}
+for(const btn of all('[data-toggle]')) btn.onclick=()=>{
+  const menu=$(btn.dataset.toggle), opening=menu.hidden;
+  closeMenus();
+  if(opening){menu.hidden=false;btn.setAttribute('aria-expanded','true');}
+};
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('.dropdown'))closeMenus();});
+document.addEventListener('focusin',e=>{if(!e.target.closest('.dropdown'))closeMenus();});
+
+function labelView(name) {
+  $('camera').querySelector('span').textContent=name;
+  for (const el of all('[data-view]')) el.setAttribute('aria-current',String(el.dataset.view===name));
+}
+function action(name,forced) {
+  const btn=actionButton(name);
+  const on=forced??(btn.getAttribute('aria-pressed')!=='true');
+  if(btn.hasAttribute('aria-pressed'))pressed(btn,on);
+  if(name==='focus'){
+    document.body.classList.toggle('focus',on);
+    document.querySelector('aside').inert=on;
+    document.querySelector('header').inert=on;
+    btn.querySelector('i').dataset.icon=on?'shrink':'expand';
+    btn.title=on?'Exit expanded view (Esc)':'Expand preview';
+    btn.setAttribute('aria-label',btn.title);
+    mountIcons(btn);
+  }
+  if(name==='rotate'){
+    btn.querySelector('i').dataset.icon=on?'pause':'orbit';
+    btn.title=on?'Pause rotation (R)':'Auto-rotate (R)';
+    mountIcons(btn);
+    if(on)labelView('Perspective');
+  }
+  viewer?.action(name,on);
+}
+for (const el of all('[data-action]')) el.onclick=()=>action(el.dataset.action);
+function chooseView(name) {
+  closeMenus();
+  action('rotate',false);
+  labelView(name);
+  viewer?.fit(name);
+}
+for(const btn of all('[data-view]')) btn.onclick=()=>chooseView(btn.dataset.view);
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    if(document.querySelector('.menu:not([hidden])'))closeMenus();
+    else if(document.body.classList.contains('focus'))action('focus',false);
+    return;
+  }
+  if(e.metaKey||e.ctrlKey||e.altKey||e.target.matches('input,select,textarea'))return;
+  const name={f:'fit',g:'grid',r:'rotate','+':'in','=':'in','-':'out'}[e.key.toLowerCase()];
+  if(name){e.preventDefault();action(name);}
+});
+function lighting() {
+  track($('ev'));track($('turn'));
+  $('evText').textContent=(+$('ev').value).toFixed(2);
+  $('turnText').textContent=$('turn').value+'°';
+  document.querySelector('.stage').classList.toggle('light',$('backdrop').value==='Light');
+  viewer?.lighting(+$('turn').value,+$('ev').value,$('backdrop').value);
+}
+for(const name of ['ev','turn','backdrop']) listen(name,'input',lighting);
+listen('reset','click',()=>{
+  closeMenus();
+  apply(standard());
+  $('ev').value=1;$('turn').value=0;$('backdrop').value='Slate';lighting();
+  action('grid',true);chooseView('Perspective');
+  $('controls').scrollTop=0;
+  $('dimensionsPanel').open=false;
+  notify('Reset to the gold 2 × 4');
+});
+
+function saveJSON(settings) {
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(settings,null,2)],{type:'application/json'}));
+  a.download='Frustum-'+part.studsX+'x'+part.studsZ+'-'+part.height+'.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+for(const el of all('[data-export]')) el.onclick=async()=>{
+  closeMenus();
+  const kind=el.dataset.export;
+  const settings={...part,id:current.id};
+  if(kind==='json')return saveJSON(settings);
+  try{
+    if(kind==='png')viewer.draw();
+    await downloadBrick(kind,viewer.brick,settings,viewer.canvas);
+  } catch(e) {notify('Export failed. '+e.message);}
+};
+listen('import','click',()=>{closeMenus();$('settingsFile').click();});
+listen('settingsFile','change',async()=>{
+  const file=$('settingsFile').files[0];
+  if(!file)return;
+  try{
+    if(file.size>65536)throw new Error('Choose a Frustum JSON file smaller than 64 KB.');
+    const next=fromFile(JSON.parse(await file.text()));
+    if(apply(next)){chooseView('Perspective');notify('Settings loaded');}
+  }catch(e){notify('Could not load settings. '+e.message);}
+  $('settingsFile').value='';
+});
+
+try{
+  viewer=viewport($('scene'),$('axes'),()=>{
+    if(actionButton('rotate').getAttribute('aria-pressed')==='true')action('rotate',false);
+    labelView('Perspective');
+  });
+}catch(e){
+  console.error(e);
+  setText('notice','3D preview needs WebGL 2. Enable hardware acceleration and reload.');
+  for(const el of all('[data-export]:not([data-export=json])'))el.disabled=true;
+}
+apply(part);
+labelView('Perspective');
+lighting();
