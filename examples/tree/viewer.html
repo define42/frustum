@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SEASON maple · Frustum</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+:root{color:#20382d;font:15px system-ui,sans-serif;--pine:#20533b;--muted:#596960}
+body{margin:0;height:100dvh;overflow:hidden;background:radial-gradient(ellipse at 50% 40%,#fffef9,#f4f2e9 73%,#eae8df)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+header,footer{position:absolute;left:0;right:0;display:flex;align-items:center;pointer-events:none}
+header{top:0;padding:clamp(20px,3.3vw,54px);align-items:flex-start;justify-content:space-between}
+.brand,a,button,.bar,output{display:flex;align-items:center;justify-content:center;gap:9px}
+.brand{justify-content:flex-start;font-weight:650;font-size:17px;letter-spacing:-.7px}
+.brand svg{height:26px;width:26px;color:var(--pine)}
+h1{font:normal clamp(32px,3.6vw,58px)/1.07 Georgia,serif;letter-spacing:-.05em;margin:28px 0 10px}
+p{margin:0;color:var(--muted);font-size:14px}
+small{display:block;margin-top:8px;color:var(--muted)}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+a,button,input,.bar{pointer-events:auto}
+a{background:var(--pine);color:white;font-size:14px;font-weight:600;padding:13px 20px;border-radius:28px;text-decoration:none}
+a:hover{background:#123d29}
+footer{bottom:23px;flex-direction:column;gap:13px}
+footer p{font-size:12px}footer[hidden]{display:none}
+.bar{margin:auto;gap:4px;padding:8px;border:1px solid #2535181a;border-radius:18px;background:#fffeFaf5;box-shadow:0 6px 26px #14260c0d}
+button{color:inherit;background:none;border:0;border-radius:10px;width:40px;height:40px;cursor:pointer}
+button:hover{background:#edefe7}
+button[aria-pressed=true]{color:white;background:var(--pine)}
+input{width:clamp(85px,15vw,210px);accent-color:var(--pine);cursor:pointer}
+output{font-size:13px;font-weight:600;width:93px;font-variant-numeric:tabular-nums}
+.divider{width:1px;height:20px;margin:0 6px;background:#283f251f}
+#notice{position:absolute;inset:40% 15% auto;text-align:center;line-height:1.65}
+@media(max-width:730px),(max-height:620px){
+  header{padding:18px}h1{font-size:30px;margin:12px 0 5px}
+  p,small{font-size:12px}small{margin-top:4px}.brand{font-size:15px}
+  footer{bottom:14px}.bar{padding:5px;gap:0}button{width:34px;height:36px}
+  .divider{margin:0 4px}output{font-size:12px;width:78px}a{font-size:12px;padding:11px 14px}
+  footer p{display:none}
+}
+@media(max-width:380px){button{width:30px}input{width:70px}output{width:71px;font-size:11px}}
+@media(max-height:500px){.brand,small{display:none}h1{margin-top:0;font-size:24px}}
+</style>
+<canvas aria-label="Interactive brick-built maple tree"></canvas>
+<header>
+ <div>
+  <div class="brand"><svg viewBox="0 0 28 28"><path d="M14 2 26 8.5v11L14 26 2 19.5v-11zM2 8.5 14 15 26 8.5M14 15v11M8 5.25l12 6.5"/></svg>Frustum</div>
+  <h1>SEASON maple</h1>
+  <p id="stats"></p><small>Seed SEED_VALUE</small>
+ </div>
+ <a id="download" download="maple-SEED_VALUE.glb" title="Save the complete model"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Save GLB</a>
+</header>
+<footer>
+ <div class="bar">
+  <button id="spin" aria-label="Auto rotate" aria-pressed="false" title="Auto rotate"><svg viewBox="0 0 24 24"><path d="M16 17c3.5-.8 6-2.7 6-5 0-3-4.5-5.5-10-5.5S2 9 2 12s4.5 5.5 10 5.5m-3-3 3 3-3 3"/></svg></button>
+  <div class="divider"></div>
+  <output for="layer"></output>
+  <input id="layer" aria-label="Show build layers" type="range" min="1" step="1">
+  <div class="divider"></div>
+  <button id="minus" aria-label="Zoom out" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <button id="plus" aria-label="Zoom in" title="Zoom in"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+  <button id="reset" aria-label="Reset view" title="Reset view"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+ </div>
+ <p>Drag to orbit &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Slide to build</p>
+</footer>
+<p id="notice"></p>
+<script type="module">
+const $ = selector => document.querySelector(selector);
+const bytes = Uint8Array.from(atob('TREE_DATA'), c => c.charCodeAt(0));
+$('#download').href = URL.createObjectURL(new Blob([bytes], {type:'model/gltf-binary'}));
+
+// Read only the fixed GLB layout written by this example. No uploads or network requests.
+const jsonEnd = 20 + new DataView(bytes.buffer).getUint32(12, true);
+const model = JSON.parse(new TextDecoder().decode(bytes.subarray(20, jsonEnd)));
+function attribute(index) {
+  const {bufferView, count} = model.accessors[index];
+  return new Float32Array(bytes.buffer, jsonEnd + 8 + model.bufferViews[bufferView].byteOffset, count*3);
+}
+// Batch the triangles in build order so each layer is one draw range.
+const layers = [], data = [];
+for (const node of model.nodes) {
+  const {attributes, material} = model.meshes[node.mesh].primitives[0];
+  const [r,g,b] = model.materials[material].pbrMetallicRoughness.baseColorFactor;
+  const p = attribute(attributes.POSITION), n = attribute(attributes.NORMAL);
+  const [x,y,z] = node.translation;
+  for (let i=0; i<p.length; i+=3)
+    data.push(p[i]+x, p[i+1]+y, p[i+2]+z, n[i], n[i+1], n[i+2], r,g,b);
+  if (layers.at(-1)?.y !== y) layers.push({y, count:0});
+  layers.at(-1).vertices = data.length/9;
+  layers.at(-1).count++;
+}
+for (let i=1;i<layers.length;i++) layers[i].count+=layers[i-1].count;
+const floor = data.length/9;
+for (const [x,z] of [[-1,-1],[-1,1],[1,1],[-1,-1],[1,1],[1,-1]]) data.push(x,0,z,0,1,0,-1,0,0);
+
+const canvas = $('canvas'), gl = canvas.getContext('webgl2',{antialias:true,premultipliedAlpha:false});
+if (!gl) {
+  $('#notice').textContent = 'This preview needs WebGL 2. Save the GLB to open the model in a 3D viewer.';
+  $('footer').hidden = true;
+  throw Error('WebGL 2 unavailable');
+}
+function program(vertex, fragment) {
+  const p = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s,'#version 300 es\nprecision highp float;\n'+source);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p,s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  return p;
+}
+const scene = `
+layout(location=0) in vec3 position;
+uniform mat3 light;
+vec3 centered(){ return position - vec3(.005,.135,.005); }
+vec3 shadowClip(vec3 offset){ return light * (centered()+offset) * vec3(5.,5.,-4.); }
+`;
+const depth = program(scene+'void main(){gl_Position=vec4(shadowClip(vec3(0)),1.);}', 'void main(){}');
+const draw = program(scene+`
+layout(location=1) in vec3 normal;
+layout(location=2) in vec3 color;
+uniform mat3 view;
+uniform vec2 scale;
+uniform float lift;
+out vec3 N,C,P,S;
+void main(){
+  vec3 v = view * centered();
+  gl_Position = vec4(v.xy*scale + vec2(0,lift), -v.z*3., 1.);
+  N=normal; C=color; P=position;
+  S = shadowClip(normal*.00032)*.5+.5;
+}`, `
+in vec3 N,C,P,S;
+uniform highp sampler2DShadow shadow;
+uniform mat3 view, light;
+out vec4 pixel;
+float visibility(float spread) {
+  float sum=0.;
+  for(int x=-1; x<=1; ++x) for(int y=-1; y<=1; ++y)
+    sum += texture(shadow, S+vec3(vec2(x,y)*spread,0));
+  return sum/9.;
+}
+void main() {
+  vec3 n=normalize(N), l=transpose(light)[2], v=transpose(view)[2];
+  if(C.r<0.) {
+    vec2 d=abs(P.xz-vec2(.005));
+    float ao=1.-smoothstep(.0,.038,length(max(d-vec2(.066,.056),vec2(0))));
+    float shade=(1.-visibility(.006))*(1.-smoothstep(.11,.23,length(d)));
+    pixel=vec4(.15,.16,.09,.22*ao+.11*shade);
+    return;
+  }
+  float lit=visibility(.00066);
+  float key=max(0.,dot(n,l)) * lit;
+  float bounce=max(0.,dot(n,normalize(vec3(.8,.3,-.4))));
+  float shine=pow(max(0.,dot(n,normalize(l+v))),42.);
+  float rim=pow(1.-max(0.,dot(n,v)),4.);
+  vec3 rgb=C*(.40+.16*n.y+.13*lit+.56*key+.21*bounce);
+  rgb+=vec3(.11*shine*lit+.04*rim+.005);
+  pixel=vec4(pow(rgb,vec3(1./2.2)),1.);
+}`);
+gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);
+data.length=0;
+for(let i=0;i<3;i++) {
+  gl.enableVertexAttribArray(i);
+  gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12);
+}
+gl.enable(gl.DEPTH_TEST);
+gl.enable(gl.CULL_FACE);
+const shadow = gl.createTexture(), buffer = gl.createFramebuffer(), size = 2048;
+gl.bindTexture(gl.TEXTURE_2D,shadow);
+gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,size,size);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
+gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadow,0);
+gl.drawBuffers([gl.NONE]);
+gl.readBuffer(gl.NONE);
+
+function basis(yaw,pitch) {
+  const c=Math.cos(yaw), s=Math.sin(yaw), h=Math.cos(pitch), v=Math.sin(pitch);
+  return [c,-s*v,s*h, 0,h,v, -s,-c*v,c*h];
+}
+const light = basis(-.88,1.02);
+for(const shader of [depth,draw]) {
+  gl.useProgram(shader);
+  gl.uniformMatrix3fv(gl.getUniformLocation(shader,'light'),false,light);
+}
+const slider=$('#layer'), spin=$('#spin');
+let vertices, yaw, pitch, zoom, auto=false, frame, last;
+function redraw() {
+  if(!frame) frame=requestAnimationFrame(render);
+}
+function render(now) {
+  frame=0;
+  if(auto) { yaw+=Math.min(.07,(now-last)/1000)*.43; redraw(); }
+  last=now;
+  const w=canvas.clientWidth, h=canvas.clientHeight, ratio=Math.min(devicePixelRatio,2);
+  if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)) {
+    canvas.width=Math.round(w*ratio); canvas.height=Math.round(h*ratio);
+  }
+  const compact=w<740 && h>500;
+  const span=Math.min((w-24)/.28,(h-(compact?215:h>620?145:90))/.33) * zoom;
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix3fv(gl.getUniformLocation(draw,'view'),false,basis(yaw,pitch));
+  gl.uniform2f(gl.getUniformLocation(draw,'scale'),2*span/w,2*span/h);
+  gl.uniform1f(gl.getUniformLocation(draw,'lift'),(compact?-55:h>620?96:40)/h);
+  gl.drawArrays(gl.TRIANGLES,0,vertices);
+  gl.drawArrays(gl.TRIANGLES,floor,6);
+}
+slider.max=layers.length;
+slider.oninput=()=>{
+  const level=layers[slider.value-1];
+  vertices=level.vertices;
+  $('output').textContent='Layer '+slider.value+' / '+slider.max;
+  $('#stats').textContent=level.count+' bricks · '+(vertices/3).toLocaleString('en-US')+' triangles';
+  gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
+  gl.viewport(0,0,size,size);
+  gl.useProgram(depth);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES,0,vertices);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.useProgram(draw);
+  redraw();
+};
+function rotate(on) {
+  auto=on; last=performance.now();
+  spin.setAttribute('aria-pressed',String(on));
+  redraw();
+}
+function reset() {
+  yaw=.50; pitch=.355; zoom=1;
+  rotate(false); slider.value=slider.max; slider.oninput();
+}
+function magnify(factor) {
+  zoom=Math.max(.55,Math.min(3,zoom*factor)); redraw();
+}
+$('#plus').onclick=()=>magnify(1.18);
+$('#minus').onclick=()=>magnify(1/1.18);
+$('#reset').onclick=reset;
+spin.onclick=()=>rotate(!auto);
+const touches=new Map();
+const distance=()=>{const [a,b]=touches.values();return Math.hypot(a.x-b.x,a.y-b.y)};
+canvas.onpointerdown=e=>{
+  rotate(false);
+  canvas.setPointerCapture(e.pointerId);
+  touches.set(e.pointerId,e);
+};
+canvas.onpointermove=e=>{
+  const before=touches.get(e.pointerId);
+  if(!before) return;
+  if(touches.size===2) {
+    const old=distance();
+    touches.set(e.pointerId,e);
+    if(old) magnify(distance()/old);
+  } else {
+    yaw-=(e.x-before.x)*.008;
+    pitch=Math.max(-1.48,Math.min(1.48,pitch+(e.y-before.y)*.008));
+    touches.set(e.pointerId,e);
+    redraw();
+  }
+};
+canvas.onlostpointercapture=e=>touches.delete(e.pointerId);
+canvas.onwheel=e=>{e.preventDefault();magnify(Math.exp(-e.deltaY*.001))};
+window.addEventListener('resize',redraw);
+reset();
+</script>
+</html>

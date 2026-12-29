@@ -25,6 +25,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Tree demo
+
+From the crate directory, run `cargo run --example tree` to assemble a maple
+from individual bricks and export it to `target/tree.glb`. Open the accompanying
+`target/tree.html` in a WebGL 2 browser to explore the model layer by layer.
+The viewer works offline. Run `cargo run --example tree -- --help` for seed,
+season and output options.
+
 ## Meshes
 
 - `Brick::new(x, z)` selects a Full brick with pockets. Each local side accepts 1 through 32 cells. Use `Brick::default()` for a 2 × 4.

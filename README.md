@@ -22,6 +22,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 In this repository, run `cargo test` to check the library or `cargo run --example export -- target/slope.stl` to write a printable 4 × 3 Slope. After `npm ci`, run `cargo test --test studio -- --ignored` to compare Rust vertex buffers with the JavaScript generator.
 
+### Generate a maple tree
+
+<img src="docs/maple-demo.jpg" alt="The default summer maple with eight clusters of green leaves above a studded base" width="360">
+
+The [Rust tree demo](examples/tree/main.rs) builds a maple from individual Frustum parts. Inverted slopes carry the branches out from the trunk, and convex corners taper the clusters of leaves.
+
+```sh
+cargo run --example tree
+```
+
+Open `target/tree.html` in a WebGL 2 browser. Drag to orbit, scroll or pinch to zoom, and move the layer slider to see how the tree fits together. The viewer works offline. The default summer maple has 415 bricks across 50 layers.
+
+The demo also writes `target/tree.glb` in metres with Y up. Each brick has its own node with a Studio ID in `extras.brickId`. Repeated parts share geometry.
+
+Change the seed to vary the foliage or choose a palette with `--season summer`, `--season autumn` or `--season spring`. The output path names the GLB and its matching HTML file. For example, this writes `target/autumn.glb` and `target/autumn.html` while keeping the summer tree.
+
+```sh
+cargo run --example tree -- --season autumn --seed 7 --out target/autumn.glb
+```
+
+To view the tree on the Brick Studio server, run `cargo run --example tree -- --out web/tree.glb` and open [the tree viewer](http://127.0.0.1:4173/web/tree.html) after starting the server below.
+
+Run `cargo test --example tree` to check the exported geometry, colours, reproducibility and stud connections across several seeds.
+
 ## Run Brick Studio
 
 Use Node.js 22 or newer and a browser with WebGL 2. Run these commands in the directory containing `server.mjs`.

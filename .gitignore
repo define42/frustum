@@ -1,2 +1,4 @@
 node_modules/
 /target/
+/web/tree.html
+/web/tree.glb
