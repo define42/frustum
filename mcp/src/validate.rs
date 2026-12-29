@@ -1,6 +1,6 @@
 //! Grid occupancy and stud connections for standard Frustum placements.
 
-use crate::blueprint::{Model, Part};
+use crate::blueprint::Model;
 use frustum_brick::{Brick, Height, Shape, Slope};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -42,6 +42,58 @@ fn clears_stud(upper: Brick, slope: Option<Slope>, x: i32, z: i32) -> bool {
     let dx =
         s.x.map_or(0.0, |a| a.grade * (a.ridge - edge(x, upper.studs_x)));
     dz.max(dx) >= d.stud_height
+}
+
+/// One local cell after rotation, relative to the minimum world corner.
+pub(crate) struct Cell {
+    pub dx: i32,
+    pub dz: i32,
+    pub stud: bool,
+    pub pocket: bool,
+    pub blocks_stud: bool,
+}
+
+pub(crate) fn layers(b: Brick) -> i32 {
+    if b.height == Height::Full {
+        4
+    } else {
+        1
+    }
+}
+
+/// Share the exact same contact and overhang rules for queries and validation.
+pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
+    let (w, l) = (i32::from(b.studs_x), i32::from(b.studs_z));
+    if !(1..=32).contains(&w) || !(1..=32).contains(&l) || b.direction > 3 {
+        return Err("Use dimensions from 1 to 32 and a direction from 0 to 3".into());
+    }
+    let underside = match b.shape {
+        Shape::InvertedSlope | Shape::ConvexInvertedSlope => {
+            b.mesh().map_err(|e| e.to_string())?.slope
+        }
+        _ => None,
+    };
+    let mut result = Vec::with_capacity((w * l) as usize);
+    for x in 0..w {
+        for z in 0..l {
+            let (dx, dz) = match b.direction {
+                0 => (x, z),
+                1 => (l - 1 - z, x),
+                2 => (w - 1 - x, l - 1 - z),
+                _ => (z, w - 1 - x),
+            };
+            let (stud, pocket) = connectors(b, x, z);
+            let blocks_stud = !pocket && !clears_stud(b, underside, x, z);
+            result.push(Cell {
+                dx,
+                dz,
+                stud,
+                pocket,
+                blocks_stud,
+            });
+        }
+    }
+    Ok(result)
 }
 
 // Report components relative to the largest one, breaking ties in model order.
@@ -93,61 +145,41 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
     let mut collisions = BTreeMap::new();
     let mut neighbors = vec![Vec::new(); ids.len()];
     for i in order {
-        let Part { brick: b, pos, .. } = &model.parts[i];
-        let b = *b;
-        let [x0, layer, z0] = pos.map(i64::from);
-        let top = layer + if b.height == Height::Full { 4 } else { 1 };
-        let (w, l) = (i32::from(b.studs_x), i32::from(b.studs_z));
-        if !(1..=32).contains(&w) || !(1..=32).contains(&l) || b.direction > 3 {
-            return Err(format!("Invalid size or direction for instance {}", ids[i]));
-        }
-        let underside = match b.shape {
-            Shape::InvertedSlope | Shape::ConvexInvertedSlope => {
-                b.mesh().map_err(|e| e.to_string())?.slope
+        let part = &model.parts[i];
+        let [x0, layer, z0] = part.pos.map(i64::from);
+        let top = layer + i64::from(layers(part.brick));
+        let layout = cells(part.brick).map_err(|e| format!("Instance {}: {e}", ids[i]))?;
+        for cell in layout {
+            let (u, v) = (x0 + i64::from(cell.dx), z0 + i64::from(cell.dz));
+            let at = [u, layer, v];
+            if collisions.len() <= MAX_COLLISIONS {
+                let active = columns.entry((u, v)).or_default();
+                active.retain(|&(end, _)| end > layer);
+                for &(_, j) in active.iter() {
+                    collisions
+                        .entry((ids[j], ids[i]))
+                        .or_insert(("bodyOverlap", at));
+                }
+                active.push((top, i));
             }
-            _ => None,
-        };
-        for x in 0..w {
-            for z in 0..l {
-                let (dx, dz) = match b.direction {
-                    0 => (x, z),
-                    1 => (l - 1 - z, x),
-                    2 => (w - 1 - x, l - 1 - z),
-                    _ => (z, w - 1 - x),
-                };
-                let (u, v) = (x0 + i64::from(dx), z0 + i64::from(dz));
-                let at = [u, layer, v];
-                if collisions.len() <= MAX_COLLISIONS {
-                    let active = columns.entry((u, v)).or_default();
-                    active.retain(|&(end, _)| end > layer);
-                    for &(_, j) in active.iter() {
+            if let Some(joint) = joints.get_mut(&at) {
+                if cell.pocket {
+                    let n = if joint.joined { 1 } else { joint.studs.len() };
+                    for &j in &joint.studs[..n] {
+                        neighbors[i].push(j);
+                        neighbors[j].push(i);
+                    }
+                    joint.joined = true;
+                } else if collisions.len() <= MAX_COLLISIONS && cell.blocks_stud {
+                    for &j in joint.studs.iter().take(MAX_COLLISIONS + 1) {
                         collisions
                             .entry((ids[j], ids[i]))
-                            .or_insert(("bodyOverlap", at));
-                    }
-                    active.push((top, i));
-                }
-                let (stud, pocket) = connectors(b, x, z);
-                if let Some(joint) = joints.get_mut(&at) {
-                    if pocket {
-                        let n = if joint.joined { 1 } else { joint.studs.len() };
-                        for &j in &joint.studs[..n] {
-                            neighbors[i].push(j);
-                            neighbors[j].push(i);
-                        }
-                        joint.joined = true;
-                    } else if collisions.len() <= MAX_COLLISIONS && !clears_stud(b, underside, x, z)
-                    {
-                        for &j in joint.studs.iter().take(MAX_COLLISIONS + 1) {
-                            collisions
-                                .entry((ids[j], ids[i]))
-                                .or_insert(("studInterference", at));
-                        }
+                            .or_insert(("studInterference", at));
                     }
                 }
-                if stud {
-                    joints.entry([u, top, v]).or_default().studs.push(i);
-                }
+            }
+            if cell.stud {
+                joints.entry([u, top, v]).or_default().studs.push(i);
             }
         }
     }
@@ -175,6 +207,7 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blueprint::Part;
 
     fn part(pos: [i32; 3], brick: Brick) -> Part {
         Part {

@@ -1,0 +1,208 @@
+//! Vertical settling on the Quad grid, without changing the model.
+
+use crate::{
+    blueprint::Model,
+    validate::{cells, layers},
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Gravity {
+    /// Ground in Quad layers, at or below the lowest part. Defaults to that layer.
+    #[schemars(range(min = -32800, max = 32800))]
+    pub ground_layer: Option<i32>,
+}
+
+pub fn simulate(model: &Model, args: Gravity) -> Result<Value, String> {
+    let parts = &model.parts;
+    let mut order: Vec<_> = (0..parts.len()).collect();
+    order.sort_unstable_by_key(|&i| (parts[i].pos[1], parts[i].instance_id));
+    let lowest = order.first().map(|&i| parts[i].pos[1]);
+    let ground = args.ground_layer.or(lowest).unwrap_or(0);
+    if !(-32800..=32800).contains(&ground) || lowest.is_some_and(|y| ground > y) {
+        return Err("Use a groundLayer from -32800 to 32800 at or below the lowest part".into());
+    }
+
+    // Only the nearest preceding body in a column can constrain a fall.
+    // An edge j -> i requires drop[i] <= drop[j] + gap.
+    let mut columns = HashMap::<_, (usize, i32, bool)>::new();
+    let mut edges = vec![Vec::new(); parts.len()];
+    for &i in &order {
+        let p = &parts[i];
+        let id = p.instance_id.ok_or("Missing instanceId")?;
+        let [x, y, z] = p.pos;
+        let top = y + layers(p.brick);
+        for cell in cells(p.brick)? {
+            let at = (x + cell.dx, z + cell.dz);
+            let Some((j, below, stud)) = columns.insert(at, (i, top, cell.stud)) else {
+                continue;
+            };
+            let gap = y - below - i32::from(stud && cell.blocks_stud);
+            if gap < 0 {
+                return Err(format!(
+                    "Instances {} and {id} intersect. Resolve collisions before simulating gravity.",
+                    parts[j].instance_id.unwrap()
+                ));
+            }
+            edges[j].push((i, gap));
+            if gap == 0 && stud && cell.pocket {
+                // A seated pair moves together, including hanging parts.
+                edges[i].push((j, 0));
+            }
+        }
+    }
+
+    // Ground gives each part an initial upper bound. The shortest paths from
+    // these bounds give the greatest simultaneous drops satisfying all edges.
+    let mut drops: Vec<_> = parts.iter().map(|p| p.pos[1] - ground).collect();
+    let mut queue: BinaryHeap<_> = drops
+        .iter()
+        .enumerate()
+        .map(|(i, &d)| Reverse((d, i)))
+        .collect();
+    while let Some(Reverse((distance, i))) = queue.pop() {
+        if distance != drops[i] {
+            continue;
+        }
+        for &(j, gap) in &edges[i] {
+            let next = distance + gap;
+            if next < drops[j] {
+                drops[j] = next;
+                queue.push(Reverse((next, j)));
+            }
+        }
+    }
+    let changes: Vec<_> = order
+        .into_iter()
+        .filter(|&i| drops[i] > 0)
+        .map(|i| {
+            let [x, y, z] = parts[i].pos;
+            json!({"instanceId": parts[i].instance_id, "at": [x, y - drops[i], z]})
+        })
+        .collect();
+    Ok(json!({
+        "groundLayer": ground, "moveCount": changes.len(), "changes": changes,
+        "limitations": "Vertical Quad-grid motion only. Treats seated connections as rigid and inclined bodies as full grid boxes. Ignores rotation, mass, friction and tipping. No changes applied."
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        blueprint::Part,
+        editor::{Create, Editor},
+    };
+    use frustum_brick::{Brick, Height, Shape};
+    use serde_json::from_value;
+
+    fn model(parts: Vec<Part>) -> Model {
+        let mut m = Create::default().model().unwrap();
+        m.palette.push(("red".into(), 0xff0000));
+        m.parts = parts;
+        m
+    }
+
+    fn part(id: u64, x: i32, y: i32, brick: Brick) -> Part {
+        Part {
+            brick,
+            color: 0,
+            pos: [x, y, -1],
+            instance_id: Some(id),
+        }
+    }
+
+    fn run(m: &Model) -> Result<Value, String> {
+        simulate(m, from_value(json!({})).unwrap())
+    }
+
+    #[test]
+    fn bridge_carries_a_hanging_brick_while_a_loose_tile_falls() {
+        let one = Brick::new(1, 1);
+        let tile = Brick {
+            shape: Shape::Tile,
+            ..one
+        };
+        let m = model(vec![
+            part(5, 0, 11, Brick::new(3, 1)),
+            part(2, 0, 7, one),
+            part(3, 1, 7, tile),
+            part(4, 2, 7, one),
+            part(1, 0, 0, one),
+        ]);
+        let original = m.clone();
+        let result = run(&m).unwrap();
+        assert_eq!(m, original);
+        assert_eq!(result["groundLayer"], 0);
+        assert_eq!(result["moveCount"], 4);
+        assert_eq!(
+            result["changes"],
+            json!([
+                {"instanceId":2,"at":[0,4,-1]}, {"instanceId":3,"at":[1,0,-1]},
+                {"instanceId":4,"at":[2,4,-1]}, {"instanceId":5,"at":[0,8,-1]}
+            ])
+        );
+        let mut editor = Editor::new(m).unwrap();
+        editor
+            .update(from_value(json!({"changes":result["changes"]})).unwrap())
+            .unwrap();
+        assert_eq!(run(&editor.model).unwrap()["changes"], json!([]));
+    }
+
+    #[test]
+    fn rotated_incline_reserves_one_extra_layer_only_where_a_stud_is_blocked() {
+        let upper = Brick {
+            shape: Shape::InvertedSlope,
+            direction: 1,
+            ..Brick::new(1, 3)
+        };
+        let mut m = model(vec![part(1, 0, 0, Brick::new(1, 1)), part(2, 0, 9, upper)]);
+        for (x, y) in [(0, 4), (2, 4), (1, 5)] {
+            m.parts[0].pos[0] = x;
+            assert_eq!(run(&m).unwrap()["changes"][0]["at"], json!([0, y, -1]));
+        }
+        m.parts[1].pos[1] = 4;
+        assert!(run(&m).is_err()); // stud interference
+        m.parts[1].pos[1] = 3;
+        assert!(run(&m).is_err()); // body overlap
+    }
+
+    #[test]
+    fn negative_ground_and_mixed_heights_propagate_through_a_stack() {
+        let one = Brick::new(1, 1);
+        let quad = Brick {
+            height: Height::Quad,
+            ..one
+        };
+        let m = model(vec![
+            part(1, -32800, 10, quad),
+            part(2, -32800, 25, one),
+            part(3, -32800, 32800, one),
+        ]);
+        let args = |y| from_value(json!({"groundLayer":y})).unwrap();
+        let result = simulate(&m, args(-32800)).unwrap();
+        assert_eq!(
+            result["changes"],
+            json!([
+                {"instanceId":1,"at":[-32800,-32800,-1]},
+                {"instanceId":2,"at":[-32800,-32799,-1]},
+                {"instanceId":3,"at":[-32800,-32795,-1]}
+            ])
+        );
+        let mut editor = Editor::new(m.clone()).unwrap();
+        editor
+            .update(from_value(json!({"changes":result["changes"]})).unwrap())
+            .unwrap();
+        assert!(simulate(&m, args(-32801)).is_err());
+        assert!(simulate(&m, args(11)).is_err());
+        assert!(from_value::<Gravity>(json!({"apply":true})).is_err());
+        assert_eq!(run(&model(vec![])).unwrap()["moveCount"], 0);
+    }
+}

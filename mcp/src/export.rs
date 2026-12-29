@@ -40,16 +40,6 @@ pub fn export(editor: &mut Editor, dir: &Path, args: Export) -> Result<CallToolR
     let stem = args
         .name
         .unwrap_or_else(|| format!("frustum-r{}", editor.revision));
-    if stem.is_empty()
-        || stem.len() > 100
-        || !stem
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
-        return Err(
-            "Use a 1–100 character file stem with letters, digits, hyphens or underscores".into(),
-        );
-    }
     let (ext, mime, bytes) = match args.format {
         Format::Json => (
             "json",
@@ -59,26 +49,7 @@ pub fn export(editor: &mut Editor, dir: &Path, args: Export) -> Result<CallToolR
         Format::Glb => ("glb", "model/gltf-binary", editor.glb()?),
         Format::Stl => ("stl", "model/stl", Bytes::from(stl(&editor.model)?)),
     };
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    // create_new never replaces an existing export or follows a file symlink.
-    let mut name = format!("{stem}.{ext}");
-    let mut suffix = 1;
-    let (path, mut file) = loop {
-        let path = dir.join(&name);
-        match fs::File::create_new(&path) {
-            Ok(f) => break (path, f),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && suffix < 10000 => {
-                suffix += 1;
-                name = format!("{stem}-{suffix}.{ext}");
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    if let Err(e) = file.write_all(&bytes) {
-        drop(file);
-        let _ = fs::remove_file(&path);
-        return Err(e.to_string());
-    }
+    let (path, name) = write_file(dir, &stem, ext, &bytes)?;
     let mut result = CallToolResult::structured(json!({
         "path":path, "byteLength":bytes.len(),"format":ext,"revision":editor.revision,
         "brickCount":editor.model.parts.len()
@@ -94,6 +65,45 @@ pub fn export(editor: &mut Editor, dir: &Path, args: Export) -> Result<CallToolR
             .push(ContentBlock::resource(resource.with_mime_type(mime)));
     }
     Ok(result)
+}
+
+pub(crate) fn write_file(
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<(std::path::PathBuf, String), String> {
+    if stem.is_empty()
+        || stem.len() > 100
+        || !stem
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return Err(
+            "Use a 1–100 character file stem with letters, digits, hyphens or underscores".into(),
+        );
+    }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // create_new never replaces an existing export or follows a file symlink.
+    let mut name = format!("{stem}.{ext}");
+    let mut suffix = 1;
+    let (path, mut file) = loop {
+        let path = dir.join(&name);
+        match fs::File::create_new(&path) {
+            Ok(f) => break (path, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && suffix < 10000 => {
+                suffix += 1;
+                name = format!("{stem}-{suffix}.{ext}");
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    if let Err(e) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(e.to_string());
+    }
+    Ok((path, name))
 }
 
 // STL represents the individual closed shells at their assembled positions.
