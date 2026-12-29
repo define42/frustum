@@ -1,4 +1,4 @@
-import { IOR_VALUES, packRGB666 } from '../src/brick-id.mjs';
+import { BRICK_ID_VERSION, IOR_VALUES, packRGB666 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { defaults, standard, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, build } from './parameters.mjs';
 import { viewport } from './viewport.mjs';
@@ -12,7 +12,7 @@ const actionButton = name => document.querySelector('[data-action="' + name + '"
 const pressed = (button, state) => button.setAttribute('aria-pressed', String(state));
 const setText = (id, text) => { $(id).textContent = text; $(id).hidden = !text; };
 const rounded = n => +n.toFixed(5);
-let part = standard(), current, viewer, timeout, swatch = part.color;
+let part = standard(), current, viewer, timeout;
 const track = el => el.style.setProperty('--track', (el.valueAsNumber - el.min) * 100 / (el.max - el.min) + '%');
 function notify(text) {
   setText('toast', text);
@@ -21,6 +21,7 @@ function notify(text) {
 }
 
 mountIcons();
+setText('idVersion', 'v' + BRICK_ID_VERSION);
 for (const [code,value] of IOR_VALUES.entries()) {
   const hex = '0x' + code.toString(16).toUpperCase();
   const label = value === null ? 'Default (1.50)' : value.toFixed(2) + ' · ' + hex;
@@ -124,7 +125,6 @@ function apply(next, source, error = 'geoError') {
   part = next;
   current = model;
   viewer?.update(model, part);
-  if (part.color) swatch=part.color;
   const write = (id, value) => {
     const field = $(id);
     if (source !== field && field.value !== String(value)) field.value=value;
@@ -155,13 +155,10 @@ function apply(next, source, error = 'geoError') {
   write('ior',rounded(model.material.ior));
   setRange('ior',model.material.ior,iorMin,iorMax,.01);
   $('ior').closest('.property').classList.toggle('changed',!customIOR.hidden);
-  $('noColor').checked=part.color===null;
-  $('hex').disabled=$('picker').disabled=part.color===null;
-  write('picker',part.color??'#D92323');
-  write('hex',part.color??'Default');
-  const rgb=part.color===null ? null : packRGB666(part.color);
-  setText('rgb666',!model.id ? '' : rgb===null ? 'Default color' :
-    'RGB666 · '+[rgb>>12, (rgb>>6)&63, rgb&63].join(' / '));
+  write('picker',part.color);
+  write('hex',part.color);
+  const rgb=packRGB666(part.color);
+  setText('rgb666',model.id ? 'RGB666 · '+[rgb>>12, (rgb>>6)&63, rgb&63].join(' / ') : '');
   for (const [field, key] of sliders) {
     const input=$(field+'Code'), output=$(field+'Value');
     const custom=Object.hasOwn(part.overrides,key);
@@ -238,15 +235,14 @@ listen('ior','blur',()=>{
   setText('iorError','');
 });
 listen('picker','input',()=>apply({...part,color:studioColor($('picker').value)},$('picker')));
-listen('picker','change',()=>{ $('picker').value=part.color??'#D92323'; });
-listen('noColor','change',()=>apply({...part,color:$('noColor').checked?null:swatch}));
+listen('picker','change',()=>{ $('picker').value=part.color; });
 listen('hex','input',()=>{
   const text=$('hex').value.trim().toUpperCase().replace(/^#/,'');
   if (!/^[0-9A-F]{6}$/.test(text)) return setText('colorError','Enter a six-digit hex color.');
   apply({...part,color:studioColor('#'+text)},$('hex'));
 });
 listen('hex','keydown',e=>{if(e.key==='Enter')$('hex').blur();});
-listen('hex','blur',()=>{ $('hex').value=part.color??'Default';setText('colorError',''); });
+listen('hex','blur',()=>{ $('hex').value=part.color;setText('colorError',''); });
 function loadID() {
   try {
     const next=readID($('id').value);

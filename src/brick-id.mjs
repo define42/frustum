@@ -1,6 +1,6 @@
-// Format 7 uses all 64 bits. Keep the integer as BigInt through serialization.
-const FORMAT = 7n;
-const NO_COLOR = 1n << 11n;
+// This layout is the version 1 baseline. Keep IDs as unsigned 64-bit values or BigInt.
+export const BRICK_ID_VERSION = 1n;
+const RESERVED_BIT = 1n << 11n;
 const QUAD = 1n << 10n;
 const RGB_MASK = 0x3ffffn << 16n;
 const SHAPE_SHIFT = 34n;
@@ -51,7 +51,7 @@ export function unpackRGB666(packed) {
   return (channel(12) << 16) | (channel(6) << 8) | channel(0);
 }
 
-/** Options contain shapeType and six independent material codes. See docs/brick-id.md. */
+/** Color is required. Options contain shapeType and six independent material codes. */
 export function encodeBrickId(studsX, studsZ, height = 'full', color, options = {}) {
   if (![studsX, studsZ].every(n => Number.isInteger(n) && n >= 1 && n <= 32)) {
     throw new RangeError('Each side must be an integer from 1 to 32 studs.');
@@ -68,8 +68,8 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
     throw new RangeError('Shape type must be an integer from 0 to 63.');
   }
   const dimensions = (height === 'quad' ? QUAD : 0n) | (BigInt(studsZ - 1) << 5n) | BigInt(studsX - 1);
-  const colorBits = color === undefined ? NO_COLOR : BigInt(packRGB666(color)) << 16n;
-  let id = (FORMAT << 60n) | (BigInt(shapeType) << SHAPE_SHIFT) | colorBits | dimensions;
+  const colorBits = BigInt(packRGB666(color)) << 16n;
+  let id = (BRICK_ID_VERSION << 60n) | (BigInt(shapeType) << SHAPE_SHIFT) | colorBits | dimensions;
   for (const field of fields) {
     const value = options[field] === undefined ? MATERIAL_DEFAULTS[field] : options[field];
     const max = field === 'iorCode' ? IOR_VALUES.length - 1 : 15;
@@ -84,9 +84,11 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
 function validateId(id) {
   if (typeof id !== 'bigint') throw new TypeError('A brick ID must be a BigInt.');
   if (id < 0n || id >= (1n << 64n)) throw new RangeError('Expected an unsigned 64-bit ID.');
-  if ((id >> 60n) !== FORMAT) throw new RangeError('Only format 0x7 is supported.');
+  if ((id >> 60n) !== BRICK_ID_VERSION) {
+    throw new RangeError('Only format 0x' + BRICK_ID_VERSION.toString(16) + ' is supported.');
+  }
+  if (id & RESERVED_BIT) throw new RangeError('Reserved bit 11 must be zero.');
   if (Number((id >> SHIFTS.iorCode) & 15n) >= IOR_VALUES.length) throw new RangeError('Reserved IOR code.');
-  if ((id & NO_COLOR) && (id & RGB_MASK)) throw new RangeError('Unspecified color requires zero RGB bits.');
 }
 
 export function decodeBrickId(id) {
@@ -96,9 +98,9 @@ export function decodeBrickId(id) {
     studsZ: Number((id >> 5n) & SIDE_MASK) + 1,
     height: (id & QUAD) === 0n ? 'full' : 'quad',
     shapeType: Number((id >> SHAPE_SHIFT) & 63n),
+    color: unpackRGB666(Number((id & RGB_MASK) >> 16n)),
   };
   for (const field of fields) part[field] = Number((id >> SHIFTS[field]) & 15n);
-  if (!(id & NO_COLOR)) part.color = unpackRGB666(Number((id & RGB_MASK) >> 16n));
   return part;
 }
 

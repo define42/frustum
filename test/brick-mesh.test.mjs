@@ -40,10 +40,12 @@ test('each code independently controls the corresponding Three.js property', () 
 test('gold, aluminium, glass and crystal share the same 2×4 Full geometry', () => {
   const reference = createFrustumBrickGeometry(2, 4, { height: 'full' });
   for (const [id, color, roughness, metalness, transmission, ior] of [
-    [0x7F40F003FD407061n, 0xffd700, 0.20, 1, 0, 1.50],
-    [0x7F40F002FBEFA061n, 0xbebebe, 0.35, 1, 0, 1.50],
-    [0x7F400F03FFFF5061n, 0xffffff, 0.12, 0, 1, 1.50],
-    [0x7F700F03FFFF2061n, 0xffffff, 0.02, 0, 1, 1.65],
+    [0x1F40F003FD407061n, 0xffd700, 0.20, 1, 0, 1.50],
+    [0x1F40F002FBEFA061n, 0xbebebe, 0.35, 1, 0, 1.50],
+    [0x1F400F03FFFF5061n, 0xffffff, 0.12, 0, 1, 1.50],
+    [0x1F700F03FFFF2061n, 0xffffff, 0.02, 0, 1, 1.65],
+    [0x1F700F00083F2061n, 0x0082ff, 0.02, 0, 1, 1.65],
+    [0x1F700F0000002061n, 0x000000, 0.02, 0, 1, 1.65],
   ]) {
     const { geometry, material } = createBrickMesh(id);
     assert.deepEqual(geometry.attributes.position.array, reference.attributes.position.array);
@@ -60,19 +62,19 @@ test('gold, aluminium, glass and crystal share the same 2×4 Full geometry', () 
 });
 
 test('a rotated footprint and Quad height reach the mesh even with all material codes set', () => {
-  const { geometry } = createBrickMesh(0x7FAFFF03F000F423n);
+  const { geometry } = createBrickMesh(0x1FAFFF03F000F423n);
   const reference = createFrustumBrickGeometry(4, 2, { height: 'quad' });
   assert.deepEqual(geometry.attributes.position.array, reference.attributes.position.array);
 });
 
-test('emission uses the expanded RGB666 color or the unmodified fallback', () => {
-  for (const [color, expanded] of [[undefined, undefined], [0, 0], [0x123456, 0x103555]]) {
+test('emission uses the expanded RGB666 color including explicit black', () => {
+  for (const [color, expanded] of [[0, 0], ['#000000', 0], [0x123456, 0x103555], [0xffffff, 0xffffff]]) {
     const id = encodeBrickId(1, 1, 'quad', color, { emission: 15 });
-    const { material } = createBrickMesh(id, 0xabcdef);
-    assert.equal(material.color.getHex(), expanded ?? 0xabcdef);
-    assert.equal(material.emissive.getHex(), expanded ?? 0xabcdef);
+    const { material } = createBrickMesh(id);
+    assert.equal(material.color.getHex(), expanded);
+    assert.equal(material.emissive.getHex(), expanded);
     assert.equal(material.emissiveIntensity, 2);
-    assert.equal(createBrickMaterial(id).emissive.getHex(), expanded ?? 0xd92323);
+    assert.equal(createBrickMaterial(id).emissive.getHex(), expanded);
   }
 });
 
@@ -87,8 +89,9 @@ test('unassigned shape types support materials but cannot silently generate rect
   }
 });
 
-test('both rendering helpers reject old IDs and reserved IOR codes', () => {
-  for (const id of [0x5F701FFFFFFF0061n, 0x6F700FFFFFFF2061n, 0x7FB00F03FFFF2061n]) {
+test('both rendering helpers reject old IDs, bit 11 and reserved IOR codes', () => {
+  for (const id of [0x5F701FFFFFFF0061n, 0x6F700FFFFFFF2061n, 0x7F700F03FFFF2061n, 0x8F700F03FFFF2061n,
+    0x1F40000000008800n, 0x1FB00F03FFFF2061n]) {
     assert.throws(() => createBrickMaterial(id), RangeError);
     assert.throws(() => createBrickMesh(id), RangeError);
   }

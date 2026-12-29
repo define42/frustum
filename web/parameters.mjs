@@ -1,5 +1,5 @@
 import {
-  MATERIAL_DEFAULTS, RECTANGULAR, packRGB666, unpackRGB666,
+  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
@@ -34,7 +34,7 @@ const hexColor = color => '#' + color.toString(16).padStart(6, '0').toUpperCase(
 
 // Keep the picker, saved JSON, preset matching and rendered appearance in sync.
 export function studioColor(color) {
-  return color === null ? null : hexColor(unpackRGB666(packRGB666(color)));
+  return hexColor(unpackRGB666(packRGB666(color)));
 }
 
 export const presets = {
@@ -88,8 +88,7 @@ export const standard = () => ({
 
 export function readID(text) {
   const part = decodeBrickId(parseBrickId(text.trim()));
-  const color = part.color === undefined ? null : hexColor(part.color);
-  return { ...part, color, geometry: { ...defaults }, overrides: {} };
+  return { ...part, color: hexColor(part.color), geometry: { ...defaults }, overrides: {} };
 }
 
 // A settings file is data only. Reconstruct the shape and validate each field before use.
@@ -99,12 +98,12 @@ export function fromFile(data) {
       !overrides || typeof overrides !== 'object' || Array.isArray(overrides) ||
       !['full', 'quad'].includes(height) || !Number.isInteger(shapeType) || !fields.every(k => Number.isInteger(data[k])) ||
       Object.hasOwn(data, 'finish') || Object.hasOwn(data, 'surfaceModifier') ||
-      (color !== null && (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color))) ||
+      typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color) ||
       Object.keys(geometry).some(k => !Object.hasOwn(defaults, k))) {
-    throw new Error('Choose a Frustum v7 settings file.');
+    throw new Error('Choose a Frustum v' + BRICK_ID_VERSION + ' settings file with an explicit color.');
   }
   const codes = codesFor(data);
-  encodeBrickId(studsX, studsZ, height, color ?? undefined, { shapeType, ...codes });
+  encodeBrickId(studsX, studsZ, height, color, { shapeType, ...codes });
   let part = { studsX, studsZ, height, shapeType, color: studioColor(color), ...codes, geometry, overrides: {} };
   for (const [key, value] of Object.entries(overrides)) part = withPhysical(part, key, value);
   return part;
@@ -112,7 +111,7 @@ export function fromFile(data) {
 
 export function build(part, previous) {
   const { studsX, studsZ, height, shapeType = RECTANGULAR, color, geometry: g, overrides } = part;
-  const encoded = encodeBrickId(studsX, studsZ, height, color ?? undefined, { shapeType, ...codesFor(part) });
+  const encoded = encodeBrickId(studsX, studsZ, height, color, { shapeType, ...codesFor(part) });
   for (const [k, value] of Object.entries(overrides)) {
     if (!Object.hasOwn(properties, k)) throw new Error('Unknown material override.');
     const [label, min, max] = properties[k];

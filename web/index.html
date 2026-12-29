@@ -116,10 +116,7 @@
           <div id="presets" role="group" aria-label="Material presets"></div>
           <div class="pair materials">
             <div>
-              <div class="color-head">
-                <label for="hex">Color</label>
-                <label class="default-color" title="Leave the color unspecified in the brick ID"><input type="checkbox" id="noColor" aria-label="Default color">Default</label>
-              </div>
+              <label for="hex">Color</label>
               <div class="color" title="Colors round to the nearest RGB666 value"><input type="color" aria-label="Pick color" id="picker" value="#ffd700"><input maxlength="7" id="hex" value="#FFD700" spellcheck="false" autocomplete="off" aria-describedby="rgb666"></div>
             </div>
             <label for="iorCode">IOR preset<select id="iorCode" title="Refractive indices by 64-bit ID code"></select></label>
@@ -134,7 +131,7 @@
       </div>
       <section id="identity">
         <div class="id-head">
-          <label for="id">64-bit brick ID <small>v7</small></label>
+          <label for="id">64-bit brick ID <small id="idVersion"></small></label>
           <small id="rgb666" title="Stored red, green and blue values from 0 to 63"></small>
           <small id="custom" hidden>Custom settings</small>
         </div>

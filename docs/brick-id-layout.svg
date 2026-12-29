@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="660" viewBox="0 0 1040 660" role="img" aria-labelledby="title description">
-  <title id="title">Frustum 64-bit brick ID layout, format 7</title>
-  <desc id="description">A clear 2 × 4 Full brick in crystal glass. Read bits 63 through 0 from left to right across the rows 7F70, 0F03, FFFF and 2061. Bits 63–60 select format 7. Opacity code 15 gives full surface alpha. Refractive index (IOR) code 7 selects 1.65. Emission and metalness are both zero. Transmission code 15 gives full transmission. Bits 39–34 store shape type 0 for a rectangular brick. Values 1 to 63 are unassigned. Red, green and blue each equal 63 in RGB666. Red spans bits 33–28 across two rows. Green occupies bits 27–22 and blue occupies bits 21–16. Roughness code 2 selects 0.02. Bit 11 is zero for an explicit color. Bit 10 is zero for Full height. The stored Z and X counts are 3 and 1, so the brick has four studs along Z and two along X.</desc>
+  <title id="title">Frustum 64-bit brick ID layout, format 1</title>
+  <desc id="description">A clear 2 × 4 Full brick in crystal glass. Read bits 63 through 0 from left to right across the rows 1F70, 0F03, FFFF and 2061. Bits 63–60 select format 1. The high bit is clear. Read the value as an unsigned 64-bit integer. Opacity code 15 gives full surface alpha. Refractive index (IOR) code 7 selects 1.65. Emission and metalness are both zero. Transmission code 15 gives full transmission. Bits 39–34 store shape type 0 for a rectangular brick. Values 1 to 63 are unassigned. RGB666 color is required. Zero means black. Red, green and blue each equal 63 for white. Red spans bits 33–28 across two rows. Green occupies bits 27–22 and blue occupies bits 21–16. Roughness code 2 selects 0.02. Bit 11 is reserved and must be zero. Bit 10 is zero for Full height. The stored Z and X counts are 3 and 1, so the brick has four studs along Z and two along X.</desc>
   <style>
     text { font-family: system-ui, sans-serif; fill: #243444; font-size: 20px }
     .mono, .bits, .hex { font-family: ui-monospace, 'DejaVu Sans Mono', monospace }
@@ -15,6 +15,7 @@
     .ior { fill: #d6efe9 }
     .emission { fill: #ffecd2 }
     .roughness { fill: #e6e8f4 }
+    .reserved { fill: #e4e9ef }
     .flag { fill: #ffebbc }
     .metalness { fill: #e4e0fa }
     .transmission { fill: #f1eafa }
@@ -28,8 +29,8 @@
     .rule { stroke: #cdd5de; stroke-width: 1.3 }
   </style>
   <rect width="1040" height="660" fill="#ffffff"/>
-  <text class="heading" x="32" y="46">Frustum 64-bit brick ID</text>
-  <text class="mono id" x="1008" y="46" text-anchor="end">0x7F700F03FFFF2061</text>
+  <text class="heading" x="32" y="46">Frustum unsigned 64-bit brick ID</text>
+  <text class="mono id" x="1008" y="46" text-anchor="end">0x1F700F03FFFF2061</text>
   <text x="32" y="84">2 × 4 Full · Crystal glass · Refractive index 1.65 · Roughness 0.02</text>
   <text x="870" y="84" text-anchor="end">RGB666 → sRGB</text>
   <rect x="888" y="66" width="21" height="21" rx="3" stroke="#71879b" stroke-width="1.25" fill="#ffffff"/>
@@ -38,7 +39,7 @@
   <!-- The label under each bit index spans the exact width of its field. -->
   <g transform="translate(0 144)">
     <text class="position" x="32" y="-11">Bits 63–48</text>
-    <text class="hex" x="32" y="44">0x7F70</text>
+    <text class="hex" x="32" y="44">0x1F70</text>
     <g class="position" text-anchor="middle">
       <text x="171" y="-11">63</text>
       <text x="225" y="-11">62</text>
@@ -58,7 +59,7 @@
       <text x="981" y="-11">48</text>
     </g>
     <rect class="format" x="144" width="216" height="72"/>
-    <text class="field" x="252" y="26" text-anchor="middle">Format · 7</text>
+    <text class="field" x="252" y="26" text-anchor="middle">Format · 1</text>
     <rect class="opacity" x="360" width="216" height="72"/>
     <text class="field" x="468" y="26" text-anchor="middle">Opacity · 15</text>
     <rect class="ior" x="576" width="216" height="72"/>
@@ -66,7 +67,7 @@
     <rect class="emission" x="792" width="216" height="72"/>
     <text class="field" x="900" y="26" text-anchor="middle">Emission · 0</text>
     <path class="grid" d="M144 0H1008V72H144ZM360 0V72M576 0V72M792 0V72"/>
-    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0111111101110000</text>
+    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0001111101110000</text>
   </g>
   <g transform="translate(0 256)">
     <text class="position" x="32" y="-11">Bits 47–32</text>
@@ -153,8 +154,8 @@
     </g>
     <rect class="roughness" x="144" width="216" height="72"/>
     <text class="field" x="252" y="26" text-anchor="middle">Roughness · 2</text>
-    <rect class="flag" x="360" width="54" height="72"/>
-    <text class="field" x="387" y="26" text-anchor="middle">U</text>
+    <rect class="reserved" x="360" width="54" height="72"/>
+    <text class="field" x="387" y="26" text-anchor="middle">R</text>
     <rect class="flag" x="414" width="54" height="72"/>
     <text class="field" x="441" y="26" text-anchor="middle">H</text>
     <rect class="length" x="468" width="270" height="72"/>
@@ -165,10 +166,10 @@
     <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0010000001100001</text>
   </g>
   <path class="rule" d="M32 575H1008"/>
-  <rect class="flag" x="32" y="592" width="36" height="46" rx="3"/>
-  <text class="field" x="50" y="622" text-anchor="middle">U</text>
-  <text class="field" x="82" y="608">Unspecified color · bit 11</text>
-  <text x="82" y="636">0 = RGB supplied · 1 = color omitted</text>
+  <rect class="reserved" x="32" y="592" width="36" height="46" rx="3"/>
+  <text class="field" x="50" y="622" text-anchor="middle">R</text>
+  <text class="field" x="82" y="608">Reserved · bit 11</text>
+  <text x="82" y="636">Always 0 · Reject IDs with this bit set</text>
   <rect class="flag" x="560" y="592" width="36" height="46" rx="3"/>
   <text class="field" x="578" y="622" text-anchor="middle">H</text>
   <text class="field" x="610" y="608">Body height · bit 10</text>

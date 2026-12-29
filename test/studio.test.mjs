@@ -5,10 +5,10 @@ import {
   build, defaults, fromFile, preset, properties, readID, standard, withCode, withPhysical,
 } from '../web/parameters.mjs';
 
-const crystalID = '0x7F700F03FFFF2061';
-const goldID = '0x7F40F003FD407061';
-const glassID = '0x7F400F03FFFF5061';
-const aluminiumID = '0x7F40F002FBEFA061';
+const crystalID = '0x1F700F03FFFF2061';
+const goldID = '0x1F40F003FD407061';
+const glassID = '0x1F400F03FFFF5061';
+const aluminiumID = '0x1F40F002FBEFA061';
 const levels = Array.from({ length: 16 }, (_, i) => i / 15);
 const codes = [
   ['iorCode', 'ior', IOR_VALUES], ['roughness', 'roughness', ROUGHNESS_VALUES],
@@ -60,11 +60,11 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
     assert.deepEqual(readID(model.id), part);
     assert.deepEqual(fromFile(JSON.parse(JSON.stringify(part))), part);
   }
-  const quad = { ...source, height: 'quad', color: null, shapeType: 63 };
+  const quad = { ...source, height: 'quad', color: '#000000', shapeType: 63 };
   const model = build(quad);
   assert.equal(model.placeholder, true);
   assert.deepEqual(readID(model.id), quad);
-  assert.equal(model.material.color.getHex(), 0xd92323);
+  assert.equal(model.material.color.getHex(), 0);
   assert.equal(build({ ...quad, shapeType: 0 }, model).placeholder, false);
 });
 
@@ -79,19 +79,37 @@ test('imported colors use canonical expanded RGB666 values across settings, IDs 
   }
 });
 
-test('ID input preserves both axes, heights, color presence and all six codes', () => {
+test('glass keeps its explicit color in the preview, settings and recomputed ID', () => {
+  for (const [input, color, id] of [
+    ['#000000', '#000000', '0x1F700F0000002061'],
+    ['#ffffff', '#FFFFFF', crystalID],
+    ['#0080ff', '#0082FF', '0x1F700F00083F2061'],
+  ]) {
+    const data = { ...readID(crystalID), color: input, id: goldID };
+    const restored = fromFile(JSON.parse(JSON.stringify(data)));
+    assert.equal(restored.color, color);
+    assert.deepEqual(restored, readID(id));
+    const model = build(restored);
+    assert.equal(model.id, id);
+    assert.equal(model.material.color.getHex(), parseInt(color.slice(1), 16));
+    assert.equal(model.material.transmission, 1);
+    assert.equal(model.material.ior, 1.65);
+  }
+});
+
+test('ID input preserves both axes, heights, explicit color and all six codes', () => {
   for (let i = 0; i < 16; i++) {
     const studsX = i + 1, studsZ = 32 - i;
     const height = i % 2 ? 'full' : 'quad';
-    const color = [null, '#000000', '#00AACE'][i % 3];
+    const color = ['#FFFFFF', '#000000', '#00AACE'][i % 3];
     const appearance = { roughness: 15 - i, metalness: (i + 2) % 16, transmission: (i + 4) % 16,
       opacity: i, iorCode: i % 11, emission: (i + 6) % 16 };
-    const id = formatBrickId(encodeBrickId(studsX, studsZ, height, color ?? undefined, appearance));
+    const id = formatBrickId(encodeBrickId(studsX, studsZ, height, color, appearance));
     const part = readID(' ' + id.toLowerCase() + ' ');
     assert.deepEqual(part, { studsX, studsZ, height, shapeType: 0, color, ...appearance, geometry: defaults, overrides: {} });
     const model = build(part);
     assert.equal(model.id, id);
-    assert.equal(model.material.color.getHex(), color ? parseInt(color.slice(1), 16) : 0xd92323);
+    assert.equal(model.material.color.getHex(), parseInt(color.slice(1), 16));
     assert.equal(model.material.opacity, appearance.opacity / 15);
     assert.equal(model.material.visible, appearance.opacity !== 0);
   }
@@ -168,7 +186,7 @@ test('each custom geometry field invalidates the standard ID and rebuilds the sh
 });
 
 test('settings preserve custom geometry and optics, recomputing the ID independently of camera data', () => {
-  const custom = { ...standard(), studsX: 4, studsZ: 2, height: 'quad', color: null,
+  const custom = { ...standard(), studsX: 4, studsZ: 2, height: 'quad', color: '#0082FF',
     geometry: { ...defaults, pitch: 12 }, iorCode: 7, overrides: { transmission: 0.81, thickness: 4 } };
   for (const part of [standard(), custom]) {
     const saved = JSON.stringify({ ...part, id: glassID, camera: 'Bottom' });
@@ -183,6 +201,9 @@ test('settings preserve custom geometry and optics, recomputing the ID independe
 });
 
 test('settings require a complete shape, color, geometry and six numeric codes', () => {
+  for (const color of [null, undefined, 0, 0xffffff, false, '000000', '#fff', 'Default']) {
+    assert.throws(() => fromFile({ ...standard(), color, id: goldID }));
+  }
   for (const shapeType of [null, false, '1', 0.1, -1, 64, Infinity, NaN, undefined]) {
     assert.throws(() => fromFile({ ...standard(), shapeType }));
   }
@@ -208,7 +229,8 @@ test('invalid IDs, malformed settings and impossible geometry are rejected', () 
   assert.throws(() => withCode(standard(), 'finish', 0));
   assert.throws(() => withPhysical(standard(), 'sheen', 0.3));
   assert.throws(() => withPhysical(standard(), 'ior', null));
-  for (const id of ['0x123', '0x5F701FFFFFFF0061', '0x6F700FFFFFFF2061', '0x7FB00F03FFFF2061', '0x7F700F03FFFF2861']) {
+  for (const id of ['0x123', '0x5F701FFFFFFF0061', '0x6F700FFFFFFF2061', '0x7F700F03FFFF2061', '0x8F700F03FFFF2061',
+    '0x1FB00F03FFFF2061', '0x1F700F03FFFF2861', '0x1F40000000008800']) {
     assert.throws(() => readID(id));
   }
   for (const change of [

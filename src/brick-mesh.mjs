@@ -13,8 +13,8 @@ export const MATERIAL_VALUES = Object.freeze({
   ior: IOR_VALUES,
 });
 
-function materialFor(part, fallbackColor) {
-  const { color = fallbackColor, roughness, metalness, transmission, opacity, iorCode, emission } = part;
+function materialFor(part) {
+  const { color, roughness, metalness, transmission, opacity, iorCode, emission } = part;
   return new MeshPhysicalMaterial({
     color,
     roughness: ROUGHNESS_VALUES[roughness],
@@ -31,16 +31,16 @@ function materialFor(part, fallbackColor) {
 }
 
 /** Build only the material when editing an existing part. */
-export function createBrickMaterial(id, fallbackColor = 0xd92323) {
-  return materialFor(decodeBrickId(id), fallbackColor);
+export function createBrickMaterial(id) {
+  return materialFor(decodeBrickId(id));
 }
 
 /** Build standard geometry in millimetres with the ID's six optical properties. */
-export function createBrickMesh(id, fallbackColor = 0xd92323) {
+export function createBrickMesh(id) {
   const part = decodeBrickId(id);
   if (part.shapeType !== RECTANGULAR) {
     throw new RangeError('No geometry is defined for shape type ' + part.shapeType + '.');
   }
   const geometry = createFrustumBrickGeometry(part.studsX, part.studsZ, { height: part.height });
-  return new Mesh(geometry, materialFor(part, fallbackColor));
+  return new Mesh(geometry, materialFor(part));
 }

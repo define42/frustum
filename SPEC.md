@@ -85,7 +85,7 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 
 | Bits | Width | Field | Stored value |
 | --- | ---: | --- | --- |
-| 63–60 | 4 | Format tag | `0x7` |
+| 63–60 | 4 | Format tag | `0x1` |
 | 59–56 | 4 | Opacity | 0–15 |
 | 55–52 | 4 | Refractive index code | `0x0`–`0xA` |
 | 51–48 | 4 | Emission | 0–15 |
@@ -96,18 +96,18 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 | 27–22 | 6 | Green | 0–63 |
 | 21–16 | 6 | Blue | 0–63 |
 | 15–12 | 4 | Roughness | 0–15 |
-| 11 | 1 | Unspecified color | 0 = explicit, 1 = omitted |
+| 11 | 1 | Reserved for future use | 0 |
 | 10 | 1 | Body height | 0 = Full, 1 = Quad |
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
-All 64 bits are assigned. Reject other format tags, IOR codes `0xB`–`0xF` and any ID with bit 11 set and nonzero bits in 33–16. For explicit black, clear both bit 11 and bits 33–16.
+Writers must clear bit 11. Reject any ID with bit 11 set, a format tag other than `0x1` or an IOR code in `0xB`–`0xF`. Historical layouts that used `0x1` are unsupported. The tag alone cannot distinguish them from this layout.
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. Codes 1–63 are unassigned. Preserve every type on read and write, even if the color is omitted. The [mesh helper](src/brick-mesh.mjs) supports only type 0 and throws `RangeError` for unassigned types. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. Codes 1–63 are unassigned. Preserve every type on read and write. The [mesh helper](src/brick-mesh.mjs) supports only type 0 and throws `RangeError` for unassigned types. Materials work for all types.
 
-[RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
+Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 
 ### Material properties
 
@@ -130,14 +130,14 @@ These 2 × 4 type 0 bricks use full opacity and zero emission. The table shows e
 
 | Example | Decoded sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| Red plastic | `#DB2424` | 8 | 0 | 0 | 4 | `0x7F40000362498061` | `0x7F40000362498461` |
-| Gold | `#FFD700` | 7 | 15 | 0 | 4 | `0x7F40F003FD407061` | `0x7F40F003FD407461` |
-| Aluminium | `#BEBEBE` | 10 | 15 | 0 | 4 | `0x7F40F002FBEFA061` | `0x7F40F002FBEFA461` |
-| Chrome | `#F7F7FF` | 3 | 15 | 0 | 4 | `0x7F40F003DF7F3061` | `0x7F40F003DF7F3461` |
-| Clear glass | `#FFFFFF` | 5 | 0 | 15 | 4 | `0x7F400F03FFFF5061` | `0x7F400F03FFFF5461` |
-| Crystal glass | `#FFFFFF` | 2 | 0 | 15 | 7 | `0x7F700F03FFFF2061` | `0x7F700F03FFFF2461` |
+| Red plastic | `#DB2424` | 8 | 0 | 0 | 4 | `0x1F40000362498061` | `0x1F40000362498461` |
+| Gold | `#FFD700` | 7 | 15 | 0 | 4 | `0x1F40F003FD407061` | `0x1F40F003FD407461` |
+| Aluminium | `#BEBEBE` | 10 | 15 | 0 | 4 | `0x1F40F002FBEFA061` | `0x1F40F002FBEFA461` |
+| Chrome | `#F7F7FF` | 3 | 15 | 0 | 4 | `0x1F40F003DF7F3061` | `0x1F40F003DF7F3461` |
+| Clear glass | `#FFFFFF` | 5 | 0 | 15 | 4 | `0x1F400F03FFFF5061` | `0x1F400F03FFFF5461` |
+| Crystal glass | `#FFFFFF` | 2 | 0 | 15 | 7 | `0x1F700F03FFFF2061` | `0x1F700F03FFFF2461` |
 
-Store IDs as eight bytes, most significant byte first. In JSON, use a string with `0x` followed by 16 hexadecimal digits. Use `BigInt` for JavaScript arithmetic to preserve all 64 bits.
+The format tag leaves bit 63 clear. Use unsigned 64-bit storage and write eight bytes, most significant byte first. In JSON, use a string with `0x` followed by 16 hexadecimal digits. Use `BigInt` for JavaScript arithmetic to preserve all 64 bits.
 
 ## Fit and prototype testing
 
