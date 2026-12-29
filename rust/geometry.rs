@@ -78,8 +78,12 @@ impl Axis {
         }
     }
 
-    fn incline(self, drop: f64) -> Incline {
-        let ridge = self.edge((self.count - 1).max(1));
+    fn incline(self, drop: f64, centered: bool) -> Incline {
+        let ridge = if centered {
+            0.0
+        } else {
+            self.edge((self.count - 1).max(1))
+        };
         let run = ridge + self.half;
         Incline {
             ridge,
@@ -92,6 +96,7 @@ impl Axis {
 struct Builder {
     x: Axis,
     z: Axis,
+    shape: Shape,
     height: f64,
     d: Dimensions,
     inset: f64,
@@ -142,7 +147,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     let arms = grid - (x.count - 1).max(1) * (z.count - 1).max(1);
     let (stud_count, seats) = match brick.shape {
         Brick => (grid, grid),
-        Tile => (0, grid),
+        Tile | RidgeTile => (0, grid),
         Slope => (row, grid),
         InnerCorner => (arms, grid),
         ConvexCorner => (corner, grid),
@@ -187,9 +192,9 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         }
         Some(crate::Slope {
             toe,
-            z: z.incline(height - toe),
+            z: z.incline(height - toe, brick.shape == RidgeTile),
             x: (convex || matches!(brick.shape, InnerCorner | InvertedInnerCorner))
-                .then(|| x.incline(height - toe)),
+                .then(|| x.incline(height - toe, false)),
             inverted,
             convex,
         })
@@ -208,6 +213,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     let mut builder = Builder {
         x,
         z,
+        shape: brick.shape,
         height,
         d,
         inset,
@@ -320,11 +326,19 @@ impl Builder {
             // A straight slope spans the whole width.
             self.surface(down, a, b, right);
             self.surface(down, a, right, left);
-            if nz > 1 {
-                bends[1] = Some(right);
-                bends[3] = Some(left);
+            if self.shape == Shape::RidgeTile {
+                // The second plane descends from the centre to the opposite eave.
+                face[2].y = toe;
+                face[3].y = toe;
+                self.surface(down, left, right, face[2]);
+                self.surface(down, left, face[2], face[3]);
+            } else if nz > 1 {
                 self.flat_deck(down, 0, nz - 1);
+            } else {
+                return;
             }
+            bends[1] = Some(right);
+            bends[3] = Some(left);
             return;
         };
 

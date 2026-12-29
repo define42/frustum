@@ -1,6 +1,6 @@
 import {
   BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, packRGB666, unpackRGB666,
+  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
@@ -11,6 +11,7 @@ export const shapeNames = Object.freeze({
   [SLOPE]: 'Slope', [INNER_CORNER]: 'Inner Corner', [TILE]: 'Tile', [CONVEX_CORNER]: 'Convex Corner',
   [INVERTED_SLOPE]: 'Inverted Slope', [CONVEX_INVERTED_SLOPE]: 'Convex Inverted Slope',
   [INVERTED_INNER_CORNER]: 'Inverted Inner Corner',
+  [RIDGE_TILE]: 'Ridge Tile',
 });
 
 export const defaults = Object.freeze({
@@ -132,7 +133,7 @@ export function build(part, previous) {
     throw new TypeError('Enter all geometry values.');
   }
   const body = g.pitch * (height === 'quad' ? 1 : 4) / 3;
-  const tile = shapeType === TILE;
+  const tile = shapeType === TILE || shapeType === RIDGE_TILE;
   const inset = 2 * g.studHeight * Math.tan(g.angleDegrees * Math.PI / 180);
   const tip = g.baseSize - inset, ceiling = g.pocketBaseSize - inset;
   if (g.pitch <= 0 || g.pitch > 10000 || g.studHeight <= 0 || g.studHeight > 10000) throw new RangeError('Pitch and stud height must be positive and at most 10,000 mm.');

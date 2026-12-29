@@ -192,10 +192,11 @@ export function viewport(canvas, axes, onManual) {
   controls.addEventListener('change', request);
   function fit(view) {
     if (!state || !height || !width) return;
-    // See the low end and stud row together in the default slope view.
+    // See both roof faces or the low end and stud row in the default slope view.
     let preset = directions[view];
     if (view === 'Perspective' && state.slope) {
-      if (state.slope.inverted) preset = u.innerBase.value ? [-1,.62,-.74] : [1,.94,.74];
+      if (state.slope.ridgeTile) preset = [-1,.81,-.48];
+      else if (state.slope.inverted) preset = u.innerBase.value ? [-1,.62,-.74] : [1,.94,.74];
       else if (state.slope.convex) preset = [-1,1.1,-.74];
       else preset = state.slope.gradeX !== undefined ? [-.22,1.04,-1] : [-.87,.88,-1];
     }

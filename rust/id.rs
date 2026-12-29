@@ -214,7 +214,16 @@ mod tests {
         let id = BrickId::encode(p).unwrap();
         assert_eq!(id.raw(), 0x1730_001c_08d3_8021);
         assert_eq!(id.brick().unwrap().shape, Shape::InvertedInnerCorner);
-        assert_eq!(Shape::try_from(8), Err(Error::UnsupportedShape(8)));
+    }
+
+    #[test]
+    fn ridge_tile_id() {
+        let mut p = Parameters::new(3, 3, 0xc45a2a);
+        p.shape_type = Shape::RidgeTile as u8;
+        let id = BrickId::encode(p).unwrap();
+        assert_eq!(id.raw(), 0x1730_0023_058a_8042);
+        assert_eq!(id.brick().unwrap().shape, Shape::RidgeTile);
+        assert_eq!(Shape::try_from(9), Err(Error::UnsupportedShape(9)));
     }
 
     #[test]

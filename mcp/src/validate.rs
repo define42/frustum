@@ -21,7 +21,7 @@ fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
     let side = b.studs_x > 1 && x == i32::from(b.studs_x) - 1;
     let (stud, seat) = match b.shape {
         Shape::Brick => (true, true),
-        Shape::Tile => (false, true),
+        Shape::Tile | Shape::RidgeTile => (false, true),
         Shape::Slope => (rear, true),
         Shape::InnerCorner => (rear || side, true),
         Shape::ConvexCorner => (rear && side, true),

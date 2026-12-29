@@ -116,7 +116,10 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
     const level = inverted ? 0 : model.body;
     roof.set(-Math.sin(model.yaw) * grade, vertical, -Math.cos(model.yaw) * grade, ridgeZ * grade - level)
       .divideScalar(Math.hypot(1, grade));
-    if (gradeX !== undefined) {
+    if (model.slope.ridgeTile) {
+      // The second face mirrors the first about the centre of the tile.
+      crossRoof.set(-roof.x, roof.y, -roof.z, roof.w);
+    } else if (gradeX !== undefined) {
       crossRoof.set(-Math.cos(model.yaw) * gradeX, vertical, Math.sin(model.yaw) * gradeX, ridgeX * gradeX - level)
         .divideScalar(Math.hypot(1, gradeX));
     }
@@ -127,7 +130,7 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
       studPitch: { value: pitch },
       roofPlane: { value: roof },
       crossPlane: { value: crossRoof },
-      convexCorner: { value: !!model.slope?.convex },
+      convexCorner: { value: !!(model.slope?.convex || model.slope?.ridgeTile) },
       studioTurn: rotation,
       trim: { value: clearance / 2 },
       studRise: { value: studHeight },

@@ -104,7 +104,7 @@ fn reflect(part: &mut Part, axis: Axis, plane: i16) {
     // At turn zero ramps have a +Z ridge and corners point to (+X,+Z).
     // Reflecting a corner swaps the local axes even for rectangular pieces.
     let turns = match part.brick.shape {
-        Shape::Brick | Shape::Tile => return,
+        Shape::Brick | Shape::Tile | Shape::RidgeTile => return,
         Shape::Slope | Shape::InvertedSlope => 0,
         Shape::InnerCorner
         | Shape::ConvexCorner
@@ -295,6 +295,7 @@ mod tests {
         for shape in [
             Shape::Brick,
             Shape::Tile,
+            Shape::RidgeTile,
             Shape::Slope,
             Shape::InvertedSlope,
             Shape::ConvexCorner,
@@ -319,6 +320,9 @@ mod tests {
                     let mut p = original.clone();
                     reflect(&mut p, axis, 3);
                     assert_eq!(footprint(p.brick), footprint(brick));
+                    if shape == Shape::RidgeTile {
+                        assert_eq!(p.brick, brick);
+                    }
                     let expected = match axis {
                         Axis::X => [6 + 8 - w, 11, 4],
                         Axis::Z => [-8, 11, 6 - 4 - d],

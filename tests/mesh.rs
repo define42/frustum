@@ -86,6 +86,7 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
         (Shape::InvertedSlope, 8, 2, 148, 176),
         (Shape::ConvexInvertedSlope, 8, 1, 138, 162),
         (Shape::InvertedInnerCorner, 8, 5, 188, 226),
+        (Shape::RidgeTile, 0, 8, 120, 144),
     ] {
         for height in [Height::Full, Height::Quad] {
             let brick = Brick {
@@ -119,6 +120,44 @@ fn narrow_corners_and_grid_limits() {
     };
     check_modes(&corner(1), 1, 0, 28, 28);
     check_modes(&corner(32), 1024, 63, 13196, 17410);
+    let ridge = |n| Brick {
+        shape: Shape::RidgeTile,
+        ..Brick::new(n, n)
+    };
+    check_modes(&ridge(1), 0, 1, 32, 32);
+    check_modes(&ridge(32), 0, 1024, 12432, 16400);
+}
+
+#[test]
+fn ridge_tile_has_a_centred_peak_and_matching_eaves() {
+    let drop = 19.9 * 25_f64.to_radians().tan();
+    for (height, h, toe) in [
+        (Height::Full, 40.0 / 3.0, 40.0 / 3.0 - drop),
+        (Height::Quad, 10.0 / 3.0, 2.6),
+    ] {
+        let mut part = Brick {
+            shape: Shape::RidgeTile,
+            height,
+            ..Brick::new(3, 3)
+        };
+        check_modes(&part, 0, 9, 136, 160);
+        let mesh = part.mesh().unwrap();
+        let slope = mesh.slope.unwrap();
+        assert!(slope.x.is_none() && !slope.inverted && !slope.convex);
+        assert_eq!((slope.z.ridge, slope.z.run), (0.0, 14.9));
+        assert!((slope.toe - toe).abs() < 1e-10);
+        assert!((slope.z.grade - (h - toe) / 14.9).abs() < 1e-10);
+        for x in [-14.9, 14.9] {
+            assert!(mesh.positions.contains(&[x, h as f32, 0.0]));
+            for z in [-14.9, 14.9] {
+                assert!(mesh.positions.contains(&[x, toe as f32, z]));
+            }
+        }
+        part.dimensions.include_bottom_pockets = false;
+        check_modes(&part, 0, 0, 16, 16);
+        let plain = part.mesh().unwrap().slope.unwrap();
+        assert!((plain.toe - (h - drop * h / (40.0 / 3.0))).abs() < 1e-10);
+    }
 }
 
 #[test]

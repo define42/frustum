@@ -199,6 +199,36 @@ fn inverted_inner_corner_seats_on_a_matching_corner_and_supports_the_lifted_cell
 }
 
 #[test]
+fn adjacent_ridge_tiles_seat_on_every_cell_and_keep_their_separate_peaks() {
+    let mut server = Server::start(false);
+    initialize(&mut server);
+    let stats = server.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[0,0,0],"size":[5,3],"color":"#ff0000"},
+            {"at":[0,4,0],"size":[2,3],"shape":"ridgeTile","direction":1,"color":"#ff0000"},
+            {"at":[2,4,0],"size":[2,3],"shape":"ridgeTile","direction":1,"color":"#ff0000"},
+            {"at":[4,4,0],"size":[1,3],"shape":"tile","color":"#ff0000"}
+        ]}),
+    );
+    assert_eq!(stats["byShape"]["ridgeTile"], 2);
+    for i in [1, 2] {
+        let links = server.run(
+            "get_neighbors",
+            json!({"instanceId":stats["instanceIds"][i]}),
+        );
+        assert_eq!(links["below"][0]["studCount"], 6);
+    }
+    assert_eq!(server.run("get_available_studs", json!({}))["total"], 0);
+    assert_eq!(server.run("validate_model", json!({}))["valid"], true);
+    let plan = server.run("optimize_bricks", json!({"apply":true}));
+    assert_eq!(plan["savedCount"], 0);
+    let model = server.run("get_model", json!({"details":true}));
+    assert_eq!(model["details"][1]["shape"], "ridgeTile");
+    check_outputs(&mut server, &model["blueprint"]["parts"]);
+}
+
+#[test]
 fn edit_validate_render_and_export_over_stdio() {
     let mut server = Server::start(false);
     initialize(&mut server);

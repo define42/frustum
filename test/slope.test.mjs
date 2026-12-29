@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
 import {
   CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER, INVERTED_SLOPE,
-  RECTANGULAR, SLOPE, TILE, encodeBrickId,
+  RECTANGULAR, RIDGE_TILE, SLOPE, TILE, encodeBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
@@ -16,6 +16,7 @@ const convex = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...opt
 const convexInverted = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: CONVEX_INVERTED_SLOPE });
 const invertedInner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INVERTED_INNER_CORNER });
 const tile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: TILE });
+const ridgeTile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: RIDGE_TILE });
 
 function close(actual, expected, tolerance = 0.00005) {
   assert.ok(Math.abs(actual - expected) < tolerance, `${actual} ≠ ${expected}`);
@@ -221,7 +222,22 @@ function checkSlopeCounts(geometry, make, x, z, requireClosed) {
   // Only walls crossing a bend need a third triangle. Convex faces extend
   // into the last strip along the perpendicular axis when it exists.
   const bendX = x > 1 ? 1 : 0, bendZ = z > 1 ? 1 : 0;
-  if (make === slope || make === inverted) {
+  if (make === ridgeTile) {
+    assert.deepEqual(walls, [3, 3, 2, 2]);
+    // Both planes run across the whole width, with no triangle crossing the crest.
+    const halves = [0, 0];
+    for (let i = 0; i < position.count; i += 3) {
+      if (normal.getY(i) <= 0) continue;
+      const sign = Math.sign(normal.getZ(i));
+      close(normal.getZ(i) / normal.getY(i), sign * grade);
+      for (let j = i; j < i + 3; j++) {
+        assert.ok(sign * position.getZ(j) >= 0);
+        close(position.getY(j), max.y - grade * Math.abs(position.getZ(j)));
+      }
+      halves[sign < 0 ? 0 : 1]++;
+    }
+    assert.deepEqual(halves, [2, 2]);
+  } else if (make === slope || make === inverted) {
     assert.deepEqual(walls, [2 + bendZ, 2 + bendZ, 2, 2]);
     assert.deepEqual(inclines, [0, 2]);
   } else if (make === corner || make === invertedInner) {
@@ -716,6 +732,65 @@ test('Inverted Inner Corner shape 7 rotates the lifted corner and all three seat
     const mesh = createBrickMesh(id);
     for (const [i, [x, z]] of corners.entries()) {
       close(probe(mesh, x, z, true).point.y, i === direction ? 19.9 * Math.tan(25 * radians) * 5 / 9.9 : 2.2);
+    }
+  }
+});
+
+test('Ridge Tile has two equal studless slopes and a pocket under every cell', () => {
+  for (const [x, z] of [[1, 1], [1, 32], [32, 1], [2, 4], [3, 3], [32, 32]]) {
+    for (const height of ['full', 'quad']) {
+      const geometry = checkSlopedMeshes(ridgeTile, x, z, { height });
+      const profile = geometry.userData.slope;
+      const body = height === 'full' ? 40 / 3 : 10 / 3;
+      const toe = height === 'full' ? body - 19.9 * Math.tan(25 * radians) : 2.6;
+      const run = 5 * z - 0.1;
+      assert.equal(profile.ridgeTile, true);
+      assert.equal(profile.hasStuds, false);
+      assert.equal(geometry.userData.studCount, 0);
+      assert.equal(profile.pocketCount, x * z);
+      close(profile.ridgeZ, 0);
+      close(profile.run, run);
+      close(profile.toe, toe);
+      close(profile.angleDegrees, Math.atan((body - toe) / run) / radians);
+      close(geometry.boundingBox.max.y, body);
+      if (x * z > 32) continue;
+      const mesh = new Mesh(geometry);
+      for (const t of [-0.999, -0.5, 0, 0.5, 0.999]) {
+        close(probe(mesh, 0.31, run * t).point.y, body - Math.abs(t) * (body - toe));
+      }
+      for (let i = 0; i < x; i++) for (let j = 0; j < z; j++) {
+        const cx = 10 * (i + 0.5 - x / 2), cz = 10 * (j + 0.5 - z / 2);
+        close(probe(mesh, cx, cz, true).point.y, 2.2);
+        close(probe(mesh, cx + 4, cz, true).point.y, 0);
+      }
+    }
+  }
+});
+
+test('Ridge Tile clears deep pockets and uses the full drop with a flat underside', () => {
+  const options = { height: 'quad', pitch: 12, clearance: 0.4, studHeight: 3.8, baseSize: 1 };
+  const deep = checkSlopedMeshes(ridgeTile, 2, 3, options);
+  close(deep.userData.slope.toe, 3.9);
+  close(deep.userData.slope.run, 17.8);
+  assert.throws(() => ridgeTile(2, 3, { ...options, studHeight: 4 }), RangeError);
+  // The ceiling still fits, but the eave would round up to the ridge in Float32.
+  assert.throws(() => ridgeTile(2, 3, { height: 'quad', studHeight: 3.3333331 }), /Reduce pocket depth/);
+  const flat = checkSlopedMeshes(ridgeTile, 2, 3, { ...options, includeBottomPockets: false });
+  close(flat.userData.slope.toe, 4 - 23.8 * Math.tan(25 * radians) / 4);
+  assert.equal(flat.userData.slope.pocketCount, 0);
+  assert.equal(flat.attributes.position.count / 3, 16);
+  close(probe(new Mesh(flat), 6, 12, true).point.y, 0);
+});
+
+test('Ridge Tile turns the crest and both eaves together through all four directions', () => {
+  for (let direction = 0; direction < 4; direction++) {
+    const id = encodeBrickId(2, 4, 'full', '#C45A2A', { shapeType: RIDGE_TILE, direction });
+    const mesh = createBrickMesh(id);
+    assert.equal(mesh.material.color.getHex(), 0xc25928);
+    const heightAt = (x, z) => (direction % 2 ? probe(mesh, z, x) : probe(mesh, x, z)).point.y;
+    for (const sign of [-1, 1]) {
+      close(heightAt(sign * 9, 0), 40 / 3);
+      close(heightAt(0, sign * 18), 40 / 3 - 18 * Math.tan(25 * radians));
     }
   }
 });

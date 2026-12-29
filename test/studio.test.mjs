@@ -4,7 +4,7 @@ import { Mesh } from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import {
   CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER, INVERTED_SLOPE,
-  IOR_VALUES, RECTANGULAR, ROUGHNESS_VALUES, SLOPE, TILE,
+  IOR_VALUES, RECTANGULAR, RIDGE_TILE, ROUGHNESS_VALUES, SLOPE, TILE,
   encodeBrickId, formatBrickId,
 } from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
@@ -93,8 +93,8 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   for (let shapeType = 0; shapeType < 64; shapeType++) {
     const part = { ...source, shapeType };
     const model = build(part, reference);
-    assert.equal(model.placeholder, shapeType >= 8);
-    const expected = shapeType >= 8 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
+    assert.equal(model.placeholder, shapeType >= 9);
+    const expected = shapeType >= 9 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
     assert.deepEqual(model.geometry.attributes.position.array, expected.attributes.position.array);
     assert.equal(model.id, formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
     assert.deepEqual(readID(model.id), part);
@@ -121,7 +121,7 @@ test('Studio counts mesh triangles through rotation and pocket edits and omits p
 
   const brick = build({ ...part, shapeType: 0 });
   assert.equal(brick.triangleCount, 124);
-  const placeholder = build({ ...part, shapeType: 8 }, brick);
+  const placeholder = build({ ...part, shapeType: 9 }, brick);
   assert.equal(placeholder.geometry, brick.geometry);
   assert.equal(placeholder.triangleCount, null);
 
@@ -140,7 +140,7 @@ test('every shape exports the rotated print mesh and leaves its compact preview 
   const part = { ...standard(), direction: 1, height: 'quad', geometry };
   // Expected preview and STL triangle counts for this 2 × 4 footprint.
   const counts = {
-    [RECTANGULAR]: [220, 268], [TILE]: [116, 140],
+    [RECTANGULAR]: [220, 268], [TILE]: [116, 140], [RIDGE_TILE]: [120, 144],
     [INNER_CORNER]: [188, 226], [INVERTED_INNER_CORNER]: [188, 226],
     [SLOPE]: [148, 176], [INVERTED_SLOPE]: [148, 176],
     [CONVEX_CORNER]: [138, 162], [CONVEX_INVERTED_SLOPE]: [138, 162],
@@ -250,6 +250,42 @@ test('Studio switches to a studless Tile and preserves its dimensions and settin
   const flat = build(restored, brick);
   assert.equal(flat.id, null);
   assert.deepEqual(flat.size, [11.8, 23.8, 8]);
+});
+
+test('Ridge Tile rotates its studless roof and preserves the pocket grid in settings', () => {
+  const tile = readID('0x17300023058A8042');
+  assert.equal(tile.shapeType, RIDGE_TILE);
+  assert.equal(shapeNames[tile.shapeType], 'Ridge Tile');
+  assert.equal(tile.color, '#C25928');
+  assert.equal(build(tile).triangleCount, 136);
+  for (const height of ['full', 'quad']) {
+    const body = height === 'full' ? 40 / 3 : 10 / 3;
+    for (const [studsX, studsZ] of [[1, 1], [3, 3], [2, 4]]) {
+      const part = { ...tile, height, studsX, studsZ };
+      const flat = build({ ...part, shapeType: TILE });
+      const model = build(part, flat);
+      assert.notEqual(model.geometry, flat.geometry);
+      assert.equal(model.hasStuds, false);
+      assert.equal(model.slope.ridgeTile, true);
+      assert.equal(model.slope.run, (10 * studsZ - 0.2) / 2);
+      assert.equal(model.slope.pocketCount, studsX * studsZ);
+      const turned = { ...part, direction: 1 };
+      const rotated = build(fromFile(JSON.parse(JSON.stringify(turned))), model);
+      assert.equal(rotated.geometry, model.geometry);
+      assert.deepEqual(readID(rotated.id), turned);
+      assert.deepEqual(rotated.size, [studsZ * 10 - 0.2, studsX * 10 - 0.2, body]);
+    }
+  }
+});
+
+test('Ridge Tile validates pocket depth only when the pockets are enabled', () => {
+  const part = { ...readID('0x17300023058A8442'), geometry: { ...defaults, studHeight: 4 } };
+  assert.throws(() => build(part), /pocket depth/);
+  const solid = build({ ...part, geometry: { ...part.geometry, includeBottomPockets: false } });
+  assert.equal(solid.id, null);
+  assert.equal(solid.slope.pocketCount, 0);
+  assert.equal(solid.triangleCount, 16);
+  assert.deepEqual(solid.size, [29.8, 29.8, 10 / 3]);
 });
 
 test('Studio switches from Inner to Convex Corner and preserves the ridge and stud count on rotation', () => {

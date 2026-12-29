@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BRICK_ID_VERSION, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER, INVERTED_SLOPE, TILE,
+  BRICK_ID_VERSION, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER,
+  INVERTED_SLOPE, RIDGE_TILE, TILE,
   decodeBrickId, encodeBrickId, formatBrickId, packRGB666, parseBrickId, unpackRGB666,
 } from '../src/brick-id.mjs';
 
@@ -132,6 +133,17 @@ test('the green 2×2 Inverted Inner Corner encodes shape 7 at both heights', () 
     assert.equal(formatBrickId(id), text);
     assert.deepEqual(decodeBrickId(id), {
       studsX: 2, studsZ: 2, height, shapeType: 7, direction: 0, color: 0x008e4d, ...defaults,
+    });
+  }
+});
+
+test('the terracotta 3×3 Ridge Tile encodes shape 8 at both heights', () => {
+  assert.equal(RIDGE_TILE, 8);
+  for (const [height, text] of [['full', '0x17300023058A8042'], ['quad', '0x17300023058A8442']]) {
+    const id = encodeBrickId(3, 3, height, '#C45A2A', { shapeType: RIDGE_TILE });
+    assert.equal(formatBrickId(id), text);
+    assert.deepEqual(decodeBrickId(id), {
+      studsX: 3, studsZ: 3, height, shapeType: 8, direction: 0, color: 0xc25928, ...defaults,
     });
   }
 });

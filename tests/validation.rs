@@ -41,12 +41,14 @@ fn checks_features_only_where_they_exist() {
     part.dimensions.angle_degrees = 45.0;
     part.dimensions.base_size = 4.4; // Top would collapse after f32 rounding.
     rejects(part, Error::StudFit);
-    part.shape = Shape::Tile;
-    assert!(part.mesh().is_ok());
-    part.dimensions.pocket_base_size = 9.8;
-    rejects(part, Error::PocketFit);
-    part.dimensions.include_bottom_pockets = false;
-    assert!(part.mesh().is_ok());
+    for shape in [Shape::Tile, Shape::RidgeTile] {
+        let mut tile = Brick { shape, ..part };
+        assert!(tile.mesh().is_ok());
+        tile.dimensions.pocket_base_size = 9.8;
+        rejects(tile, Error::PocketFit);
+        tile.dimensions.include_bottom_pockets = false;
+        assert!(tile.mesh().is_ok());
+    }
 
     let mut narrow = Brick {
         shape: Shape::InvertedSlope,

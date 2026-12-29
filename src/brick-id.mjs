@@ -14,6 +14,7 @@ export const CONVEX_CORNER = 4;
 export const INVERTED_SLOPE = 5;
 export const CONVEX_INVERTED_SLOPE = 6;
 export const INVERTED_INNER_CORNER = 7;
+export const RIDGE_TILE = 8;
 const MATERIAL_FIELDS = Object.freeze({
   opacity:      { shift: 56n, mask: 7n },
   iorCode:      { shift: 52n, mask: 7n },

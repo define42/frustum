@@ -90,6 +90,7 @@ pub(crate) enum Kind {
     InvertedSlope,
     ConvexInvertedSlope,
     InvertedInnerCorner,
+    RidgeTile,
 }
 
 impl From<Kind> for Shape {
@@ -103,6 +104,7 @@ impl From<Kind> for Shape {
             Kind::InvertedSlope => Shape::InvertedSlope,
             Kind::ConvexInvertedSlope => Shape::ConvexInvertedSlope,
             Kind::InvertedInnerCorner => Shape::InvertedInnerCorner,
+            Kind::RidgeTile => Shape::RidgeTile,
         }
     }
 }
@@ -300,7 +302,7 @@ fn stats(model: &Model) -> Result<Value, String> {
     )
 }
 
-const SHAPES: [&str; 8] = [
+const SHAPES: [&str; 9] = [
     "brick",
     "slope",
     "innerCorner",
@@ -309,6 +311,7 @@ const SHAPES: [&str; 8] = [
     "invertedSlope",
     "convexInvertedSlope",
     "invertedInnerCorner",
+    "ridgeTile",
 ];
 
 pub struct Editor {

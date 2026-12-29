@@ -1,6 +1,6 @@
 # Frustum brick specification
 
-The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)**, **[Convex Inverted Slope](#convex-inverted-slope)** and **[Inverted Inner Corner](#inverted-inner-corner)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick.
+The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)**, **[Convex Inverted Slope](#convex-inverted-slope)**, **[Inverted Inner Corner](#inverted-inner-corner)** and **[Ridge Tile](#ridge-tile)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick.
 
 All dimensions are nominal and in millimetres. Use the exact fractions in models and round only for display. Manufacturing tolerances and pull-off force remain open.
 
@@ -11,7 +11,7 @@ All dimensions are nominal and in millimetres. Use the exact fractions in models
 | [Full brick](docs/brick-2x4.svg) | 40/3 = 13⅓ | 4:3 | ≈ 15.53 | 1 |
 | [Quad brick](docs/quad-2x4.svg) | 10/3 = 3⅓ | 1:3 | ≈ 5.53 | 4 |
 
-Measure the body from the underside seating face to the top face, excluding any studs. For the Slope, Inner Corner and Convex Corner, use the high end of the body. For all three inverted shapes, measure from Y = 0 to the flat top face. Both heights use the same stud and pocket dimensions.
+Measure the body from the underside seating face to the top face, excluding any studs. For the Slope, Inner Corner and Convex Corner, use the high end of the body. Measure a Ridge Tile to its crest. For all three inverted shapes, measure from Y = 0 to the flat top face. Both heights use the same stud and pocket dimensions.
 
 ## Full brick
 
@@ -42,7 +42,7 @@ Four Quad bodies add up to `4 × (10/3) = 40/3` mm. When all three joints seat f
 
 ![One Full brick beside four fully seated Quad bricks with aligned top faces and stud tips](docs/layer-heights.svg)
 
-For a fully seated stack of rectangular bricks, count each Full as four layers and each Quad as one. Multiply the layer count by `10/3` mm and add 2.20 mm once for the exposed studs. If a Tile caps the stack, count its layers and omit the extra 2.20 mm. Three Quad bodies span one horizontal pitch, and three Full bodies span four pitches.
+For a fully seated stack of rectangular bricks, count each Full as four layers and each Quad as one. Multiply the layer count by `10/3` mm and add 2.20 mm once for the exposed studs. If a Tile or Ridge Tile caps the stack, count its layers and omit the extra 2.20 mm. Three Quad bodies span one horizontal pitch, and three Full bodies span four pitches.
 
 ## Stud and pocket profiles
 
@@ -99,6 +99,7 @@ The same strip layout applies to rectangular stud and pocket grids on slopes. On
 Both versions use two triangles per four-sided wall. Where the incline meets a level section, the wall has five corners and uses three triangles. Both inner corners have a special case for printing when only one axis spans a single cell. The valley ends on a straight wall edge, so the STL adds one triangle there to match that vertex.
 
 - A Slope or Inverted Slope uses two triangles for the entire incline.
+- A Ridge Tile uses two triangles on each roof face and three on each pentagonal end wall.
 - An Inner Corner or Inverted Inner Corner uses one triangle on each side of the diagonal.
 - A Convex Corner or Convex Inverted Slope uses one triangle on each side of the ridge and one more per plane that extends past the end of the ridge.
 
@@ -314,9 +315,36 @@ undersideY = max(0, min(gradeX × (ridgeX − x), grade × (ridgeZ − z)))
 
 The JavaScript generator stores the [Inverted Slope fields](#underside-calculation) and `runX`, `ridgeX`, `gradeX` and `angleXDegrees` in `geometry.userData.slope`. The `convex` flag is absent.
 
+## Ridge Tile
+
+The **Ridge Tile** (shape type 8) has two smooth roof faces meeting at body height `H` along the centre line `z = 0`. The crest spans the full width along local X. The two eaves at −Z and +Z have the same height. There are no studs or level strips, even on a 1 × 1. The standard underside has a pocket in every cell. Disabling pockets leaves a flat base.
+
+### Reference 3 × 3 Ridge Tile
+
+The base measures 29.80 × 29.80 mm. Each face runs 14.90 mm from the eave to the ridge. Measure the angle from horizontal. The nine pockets are 2.20 mm deep.
+
+| Height | Ridge (mm) | Eaves (mm) | Each face | Terracotta Ridge Tile ID |
+| --- | ---: | ---: | ---: | --- |
+| Full | 13⅓ | ≈ 4.054 | ≈ 31.91° | `0x17300023058A8042` |
+| Quad | 3⅓ | 2.60 | ≈ 2.82° | `0x17300023058A8442` |
+
+### Ridge Tile calculation
+
+Use the [Slope calculation](#slope-calculation) for `toe`, including the minimum height above the pocket ceilings. The run is half the complete body length, so the crest stays centred for odd and even row counts.
+
+```text
+ridgeZ = 0
+run    = (Nz × p − c) / 2
+grade  = (H − toe) / run
+y      = H − abs(z) × grade
+angle  = atan(grade)
+```
+
+The JavaScript generator stores `ridgeTile: true`, `ridgeZ`, `run`, `toe`, `grade`, `angleDegrees`, `hasStuds: false`, `studCount: 0` and `pocketCount` in `geometry.userData.slope`.
+
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. The eight defined shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5), Convex Inverted Slope (6) and Inverted Inner Corner (7). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. The nine defined shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5), Convex Inverted Slope (6), Inverted Inner Corner (7) and Ridge Tile (8). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -352,11 +380,11 @@ Writers must clear all six reserved bits (59, 55, 51, 47, 43 and 11). Reject any
 
 Read `direction` as clockwise quarter turns around the vertical axis through the brick centre. Look down from +Y with −Z up and +X right. For codes 0, 1, 2 and 3, the local −Z axis points toward −Z, +X, +Z and −X respectively. The default is 0.
 
-A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and grid counts stay unchanged. A 180° turn can look identical on a Brick or Tile. Preserve all [four direction codes](docs/brick-id.md#direction).
+A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and grid counts stay unchanged. A 180° turn can look identical on a Brick, Tile or Ridge Tile. Preserve all [four direction codes](docs/brick-id.md#direction).
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–7. Codes 8–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–8. Codes 9–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 
