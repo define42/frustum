@@ -46,6 +46,8 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 
 ## Tool reference
 
+[Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+
 | Tool | Example arguments |
 | --- | --- |
 | `create_model` | `{"template":"maple","season":"autumn","seed":42}` |
@@ -80,13 +82,78 @@ To make a two-piece stack, first call `create_model` with `{"name":"Stack"}`, th
 }
 ```
 
-- `at` is the minimum corner `[x,y,z]`. X and Z count 10 mm cells. Y counts Quad layers of 10/3 mm. A `full` body adds four layers and a `quad` adds one.
+- `at` is the minimum corner `[x,y,z]`. Each coordinate ranges from −32800 to 32800. X and Z count 10 mm cells. Y counts Quad layers of 10/3 mm. A `full` body adds four layers and a `quad` adds one.
 - `size` is the world footprint after rotation, 1–32 cells on each axis. `direction` counts clockwise quarter-turns from above, 0–3. A turn alone keeps the local dimensions and the minimum corner.
 - `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope` and `invertedInnerCorner`. New parts default to `brick`, `full` and direction 0.
 - `color` accepts a palette name or a six-digit sRGB value such as `#2461DB`. The ID stores the nearest RGB666 colour. The server uses the blueprint format's standard nonmetallic finish.
 - A batch either succeeds completely or leaves the model and undo history unchanged. Each success advances the revision. The last 32 edits are undoable. The editor supports up to 10,000 parts and 1,000,000 display triangles.
 
 To build a corner overhang, place a 2 × 2 `invertedInnerCorner` on a 2 × 2 `innerCorner` with the same direction. Three pockets seat on the lower part’s L-shaped stud pattern. The top has all four studs.
+
+### Pick a brick and inspect a connection
+
+The following example works in a fresh session. First call `add_bricks` with `{"bricks":[{"at":[-4,0,-1],"size":[8,2],"color":"#0077CC"}]}`. The example assumes the base gets instance ID 1 and the render returns revision 1. In a running session use the values the server returns.
+
+| Tool | Example arguments |
+| --- | --- |
+| `render_model` | `{"width":400,"height":300,"pitch":90,"yaw":0}` |
+| `pick_brick` | `{"width":400,"height":300,"pitch":90,"yaw":0,"x":200,"y":150,"revision":1}` |
+| `highlight_bricks` | `{"instanceIds":[1],"pitch":30}` |
+| `get_available_studs` | `{"instanceIds":[1],"layer":4}` |
+| `find_placements` | `{"at":[-4,4,-1],"size":[2,2],"shape":"slope","direction":1}` |
+| `add_bricks` | `{"bricks":[{"at":[-4,4,-1],"size":[2,2],"shape":"slope","direction":1,"color":"#CC0011"}]}` |
+| `get_neighbors` | `{"instanceId":2}` |
+| `measure` | `{"from":1,"to":2}` |
+
+`pick_brick` reads zero-based pixels from the top left of the original `render_model` PNG. Reuse its width, height, yaw and pitch. Supply the returned `revision` to reject a stale pick. The result gives `instanceId`, `brickId`, the minimum grid corner `at` and the visible surface point `pointMm`. Background returns nulls. Highlighting mutes the rest of the model and leaves the palette unchanged.
+
+An available stud's `at` is the cell on the seating layer. Pass it to `find_placements` to seat a pocket there. Copy the chosen result's **origin** `at` to `add_bricks`, along with the same shape, size, direction and height. These coordinates can differ, particularly for inverted slopes. The search checks body occupancy and stud clearance above and below. It ranks candidates by seated stud counts below, then above. It requires support from below and returns up to 20 results by default, or 100 with `limit`. If `searchComplete` is false, narrow the search using a stud, layer or supporting IDs. `truncated` also covers results omitted by the output limit.
+
+`get_neighbors` separates stud connections above and below from side adjacency. It and `get_available_studs` accept `offset` and `limit` (default 100, maximum 256). Continue from `nextOffset`. `measure` reports the grid offset between minimum corners, distance between base centres in millimetres and gaps between axis-aligned mesh bounds. The bounds include studs and can overlap even when surfaces clear.
+
+### Reuse assemblies
+
+Continue with the slope from the previous example. Each copy tool leaves the original in place, returns fresh IDs and accepts a new group `name` for the copies.
+
+| Tool | Example arguments |
+| --- | --- |
+| `create_group` | `{"name":"left","instanceIds":[2]}` |
+| `mirror_group` | `{"group":"left","axis":"x","plane":0,"name":"right"}` |
+| `repeat_group` | `{"group":"left","step":[2,0,0],"count":2,"name":"middle"}` |
+| `get_model` | `{"group":"middle","details":true}` |
+| `save_prefab` | `{"group":"middle","name":"roof"}` |
+| `fill_region` | `{"at":[-4,8,-1],"size":[8,2],"brickSize":[4,2],"height":"quad","color":"#0077CC"}` |
+| `duplicate_group` | `{"group":"middle","offset":[0,5,0],"name":"secondRow"}` |
+
+`get_model` lists the session's named selections in `groups`. Select one using `group` or filter by `instanceIds`. Removing a placement also removes its memberships. Empty groups disappear. Undo restores both geometry and membership. Names are unique within the model and may use up to 64 bytes. The session supports 40,000 total memberships across all groups.
+
+`mirror_group` reflects the footprint and slope orientation across the specified X or Z grid line. A brick covering X from −4 to −2 moves to X from 2 to 4 when mirrored about zero. `repeat_group` adds `count` copies at successive multiples of `step`. Like ordinary additions, copies may overlap or float while editing. Check them with `validate_model`. `fill_region` fills a single course, trims end pieces and rejects any result with collisions.
+
+Group names and checkpoints live in the current process. The v1 model export retains all placements and IDs. To reuse a group across sessions, `save_prefab` writes and returns a standalone JSON blueprint with its minimum corner at the origin, only the colours it needs and no placement IDs. Call **`insert_prefab`** with that returned `blueprint` object, an `at` corner and a fresh group `name`. It reconciles colours by RGB and assigns new IDs. You can also load the saved file with `--input`.
+
+### Inspect the interior and try changes
+
+| Tool | Example arguments |
+| --- | --- |
+| `render_views` | `{"views":["front","right","top","isometric"],"width":512,"height":512}` |
+| `render_section` | `{"axis":"z","at":0.5,"keep":"lower","yaw":0,"pitch":15}` |
+| `render_layers` | `{"minLayer":4,"maxLayer":7}` |
+| `preview_edits` | `{"update":{"changes":[{"instanceId":2,"color":"#339933"}]},"camera":{"width":400,"height":300}}` |
+| `save_checkpoint` | `{"name":"before-roof"}` |
+| `restore_checkpoint` | `{"name":"before-roof"}` |
+| `get_inventory` | `{}` |
+| `analyze_support` | `{}` |
+| `simulate_gravity` | `{"groundLayer":0}` |
+| `optimize_bricks` | `{"apply":false}` |
+
+`render_views` labels each PNG in the requested order. It also supports `back`, `left` and `bottom`. Dimensions range from 64 to 800 pixels per view. A section clips the mesh at an X, Y or Z grid coordinate and tints cut surfaces amber. Keep `lower` or `upper` coordinates and look from the removed side. For a horizontal cut from above, use `axis:"y"`, `keep:"lower"` and `pitch:90`. Layers show whole bricks whose base Y falls between inclusive bounds. At least one bound is required.
+
+`preview_edits` takes any combination of `remove`, `update` and `add` with the corresponding tool arguments, in that order. It returns counts, validation and a PNG for nonempty results. Preview IDs are provisional. The model, revision and undo history stay unchanged. Save up to eight named checkpoints per process. Use `replace:true` to reuse a checkpoint name. Restoring one is undoable, even after `create_model`.
+
+- `get_inventory` counts exact design IDs, including colour and orientation.
+- `analyze_support` treats the lowest occupied layer as the base and follows seated studs downward. It flags unsupported pieces and overhangs beyond the outer rows and columns carrying each part. Internal gaps and loads are outside this check.
+- `simulate_gravity` suggests downward grid moves for a collision-free assembly. Seated connections stay rigid. The floor defaults to the lowest occupied layer. Inspect the returned `changes` with `preview_edits` or pass them to `update_bricks`. This calculation ignores rotation, friction and tipping.
+- `optimize_bricks` proposes full-edge merges of standard bricks or tiles at the same layer with matching colour, height and shape. It preserves studs and pockets, skips named groups and keeps the lowest ID per merge. Supply `instanceIds` to limit the search. Review `replacements` before using `apply:true` to commit one undoable edit. The greedy search can leave further possible savings.
 
 ### Check the result and save
 

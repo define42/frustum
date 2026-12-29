@@ -12,6 +12,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
+pub mod groups;
+pub mod tools;
+
+type Groups = BTreeMap<String, Vec<u64>>;
+type Snapshot = (Model, Groups);
 const HISTORY: usize = 32;
 const MAX_PARTS: usize = 10_000;
 const MAX_TRIANGLES: usize = 1_000_000;
@@ -76,7 +81,7 @@ impl Create {
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-enum Kind {
+pub(crate) enum Kind {
     Brick,
     Slope,
     InnerCorner,
@@ -104,7 +109,7 @@ impl From<Kind> for Shape {
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-enum Body {
+pub(crate) enum Body {
     Full,
     Quad,
 }
@@ -129,7 +134,8 @@ pub struct Add {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NewBrick {
     /// Minimum corner [x, y, z]. X/Z count studs and Y counts Quad layers.
-    at: [i16; 3],
+    #[schemars(inner(range(min = -32800, max = 32800)))]
+    at: [i32; 3],
     /// World footprint [width, depth] after rotation, 1–32 cells per side.
     #[schemars(inner(range(min = 1, max = 32)))]
     size: [u8; 2],
@@ -156,7 +162,8 @@ pub struct Update {
 struct Change {
     instance_id: u64,
     /// New minimum [x, layer, z] corner.
-    at: Option<[i16; 3]>,
+    #[schemars(inner(range(min = -32800, max = 32800)))]
+    at: Option<[i32; 3]>,
     /// World footprint after the new rotation.
     size: Option<[u8; 2]>,
     /// Use #RRGGBB or palette name.
@@ -179,6 +186,8 @@ pub struct Remove {
 pub struct Inspect {
     /// Restrict results to these placements. Omit to read the whole model.
     instance_ids: Option<Vec<u64>>,
+    /// Restrict results to one named group instead of supplying instanceIds.
+    group: Option<String>,
     /// Include decoded size, shape, colour, height and direction in a separate array.
     details: Option<bool>,
     /// Zero-based index within the selection, in layer order.
@@ -210,11 +219,11 @@ fn color_index(palette: &mut Vec<(String, u32)>, name: &str) -> Result<usize, St
     Ok(palette.len() - 1)
 }
 
-fn resize(b: &mut Brick, [w, d]: [u8; 2]) {
+pub(crate) fn resize(b: &mut Brick, [w, d]: [u8; 2]) {
     (b.studs_x, b.studs_z) = if b.direction % 2 == 0 { (w, d) } else { (d, w) };
 }
 
-fn footprint(b: Brick) -> [u8; 2] {
+pub(crate) fn footprint(b: Brick) -> [u8; 2] {
     if b.direction % 2 == 0 {
         [b.studs_x, b.studs_z]
     } else {
@@ -226,6 +235,19 @@ pub fn origin_mm(p: &Part) -> [f64; 3] {
     let [x, y, z] = p.pos.map(f64::from);
     let [w, d] = footprint(p.brick).map(f64::from);
     [(x + w / 2.) * 10., y * 10. / 3., (z + d / 2.) * 10.]
+}
+
+fn mesh_stats(b: Brick) -> Result<(usize, [f64; 3], [f64; 3]), String> {
+    let mesh = b.mesh().map_err(|e| e.to_string())?;
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for v in &mesh.positions {
+        for i in 0..3 {
+            min[i] = min[i].min(v[i].into());
+            max[i] = max[i].max(v[i].into());
+        }
+    }
+    Ok((mesh.triangle_count(), min, max))
 }
 
 fn stats(model: &Model) -> Result<Value, String> {
@@ -253,16 +275,7 @@ fn stats(model: &Model) -> Result<Value, String> {
         let (count, min, max) = if let Some(&v) = cache.get(&key) {
             v
         } else {
-            let mesh = b.mesh().map_err(|e| e.to_string())?;
-            let mut min = [f64::INFINITY; 3];
-            let mut max = [f64::NEG_INFINITY; 3];
-            for v in &mesh.positions {
-                for i in 0..3 {
-                    min[i] = min[i].min(v[i].into());
-                    max[i] = max[i].max(v[i].into());
-                }
-            }
-            let v = (mesh.triangle_count(), min, max);
+            let v = mesh_stats(b)?;
             cache.insert(key, v);
             v
         };
@@ -302,7 +315,9 @@ pub struct Editor {
     pub model: Model,
     pub revision: u64,
     next_id: u64,
-    history: VecDeque<Model>,
+    groups: Groups,
+    history: VecDeque<Snapshot>,
+    checkpoints: BTreeMap<String, Snapshot>,
     summary: Value,
     cached_glb: Option<Bytes>,
 }
@@ -316,7 +331,9 @@ impl Editor {
             model,
             revision: 0,
             next_id: next,
+            groups: Groups::new(),
             history: VecDeque::new(),
+            checkpoints: BTreeMap::new(),
             summary,
             cached_glb: None,
         })
@@ -327,13 +344,20 @@ impl Editor {
         result["name"] = json!(self.model.name);
         result["revision"] = json!(self.revision);
         result["undoDepth"] = json!(self.history.len());
+        result["groupCount"] = json!(self.groups.len());
+        result["checkpoints"] = json!(self.checkpoints.keys().collect::<Vec<_>>());
         result
     }
 
     pub fn inspect(&self, request: Inspect) -> Result<Value, String> {
         let mut model = self.model.clone();
-        if let Some(ids) = request.instance_ids {
-            let ids = unique_ids(&ids)?;
+        let selection = match (request.group, &request.instance_ids) {
+            (Some(_), Some(_)) => return Err("Supply only one of group or instanceIds".into()),
+            (Some(name), None) => Some(self.group_ids(&name)?),
+            (None, ids) => ids.as_deref(),
+        };
+        if let Some(ids) = selection {
+            let ids = unique_ids(ids)?;
             model
                 .parts
                 .retain(|p| ids.contains(&p.instance_id.unwrap()));
@@ -355,6 +379,7 @@ impl Editor {
             "brickCount": self.model.parts.len(),
             "nextOffset": (end < count).then_some(end),
             "blueprint": null,
+            "groups": self.groups,
         });
         if !model.parts.is_empty() {
             result["blueprint"] = json!(model.resolved());
@@ -382,15 +407,30 @@ impl Editor {
         Ok(result)
     }
 
-    fn commit(&mut self, mut draft: Model) -> Result<Value, String> {
+    fn commit(&mut self, draft: Model) -> Result<Value, String> {
+        self.commit_grouped(draft, self.groups.clone())
+    }
+
+    fn commit_grouped(&mut self, mut draft: Model, mut groups: Groups) -> Result<Value, String> {
         let mut next = self.next_id;
         prepare(&mut draft, &mut next)?;
         let summary = stats(&draft)?;
+        if !groups.is_empty() {
+            let live: HashSet<_> = draft.parts.iter().filter_map(|p| p.instance_id).collect();
+            groups.retain(|_, ids| {
+                ids.retain(|id| live.contains(id));
+                !ids.is_empty()
+            });
+            if groups.values().map(Vec::len).sum::<usize>() > 4 * MAX_PARTS {
+                return Err("Too many group memberships".into());
+            }
+        }
         let old = std::mem::replace(&mut self.model, draft);
+        let old_groups = std::mem::replace(&mut self.groups, groups);
         if self.history.len() == HISTORY {
             self.history.pop_front();
         }
-        self.history.push_back(old);
+        self.history.push_back((old, old_groups));
         self.next_id = next;
         self.summary = summary;
         self.revision += 1;
@@ -399,7 +439,7 @@ impl Editor {
     }
 
     pub fn create(&mut self, request: Create) -> Result<Value, String> {
-        self.commit(request.model()?)
+        self.commit_grouped(request.model()?, Groups::new())
     }
 
     pub fn add(&mut self, request: Add) -> Result<Value, String> {
@@ -424,7 +464,7 @@ impl Editor {
             draft.parts.push(Part {
                 brick,
                 color,
-                pos: spec.at.map(i32::from),
+                pos: spec.at,
                 instance_id: Some(id),
             });
         }
@@ -451,7 +491,7 @@ impl Editor {
                 .remove(&c.instance_id)
                 .ok_or_else(|| format!("Unknown instanceId {}", c.instance_id))?;
             if let Some(at) = c.at {
-                p.pos = at.map(i32::from);
+                p.pos = at;
             }
             if let Some(v) = c.direction {
                 p.brick.direction = v;
@@ -488,9 +528,10 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> Result<Value, String> {
-        let restored = self.history.pop_back().ok_or("Nothing to undo")?;
+        let (restored, groups) = self.history.pop_back().ok_or("Nothing to undo")?;
         self.summary = stats(&restored)?;
         self.model = restored;
+        self.groups = groups;
         self.revision += 1;
         self.cached_glb = None;
         Ok(self.statistics())
@@ -511,10 +552,18 @@ impl Editor {
     }
 }
 
+pub(crate) fn in_grid(pos: [i32; 3]) -> bool {
+    pos.iter().all(|v| (-32800..=32800).contains(v))
+}
+
 fn prepare(model: &mut Model, next: &mut u64) -> Result<(), String> {
     // Imported instance IDs survive round trips. Newly created IDs never
     // recycle a deleted placement, even after undo.
-    for id in model.parts.iter().filter_map(|p| p.instance_id) {
+    for part in &model.parts {
+        if !in_grid(part.pos) {
+            return Err("Placement outside blueprint grid".into());
+        }
+        let Some(id) = part.instance_id else { continue };
         if id > MAX_ID {
             return Err("Instance ID space exhausted".into());
         }
@@ -533,7 +582,7 @@ fn prepare(model: &mut Model, next: &mut u64) -> Result<(), String> {
     Ok(())
 }
 
-fn unique_ids(values: &[u64]) -> Result<HashSet<u64>, String> {
+pub(crate) fn unique_ids(values: &[u64]) -> Result<HashSet<u64>, String> {
     let set = values.iter().copied().collect::<HashSet<_>>();
     if set.is_empty() || set.len() != values.len() {
         return Err("Provide a nonempty list of distinct instance IDs".into());

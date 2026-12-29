@@ -115,10 +115,42 @@ fn initialize(server: &mut Server) {
     names.sort_unstable();
     assert_eq!(
         names.join(" "),
-        concat!(
-            "add_bricks create_model export_model get_model get_statistics ",
-            "remove_bricks render_model undo update_bricks validate_model"
-        )
+        [
+            "add_bricks",
+            "analyze_support",
+            "create_group",
+            "create_model",
+            "duplicate_group",
+            "export_model",
+            "fill_region",
+            "find_placements",
+            "get_available_studs",
+            "get_inventory",
+            "get_model",
+            "get_neighbors",
+            "get_statistics",
+            "highlight_bricks",
+            "insert_prefab",
+            "measure",
+            "mirror_group",
+            "optimize_bricks",
+            "pick_brick",
+            "preview_edits",
+            "remove_bricks",
+            "render_layers",
+            "render_model",
+            "render_section",
+            "render_views",
+            "repeat_group",
+            "restore_checkpoint",
+            "save_checkpoint",
+            "save_prefab",
+            "simulate_gravity",
+            "undo",
+            "update_bricks",
+            "validate_model",
+        ]
+        .join(" ")
     );
 }
 
@@ -126,15 +158,40 @@ fn initialize(server: &mut Server) {
 fn inverted_inner_corner_seats_on_a_matching_corner_and_supports_the_lifted_cell() {
     let mut server = Server::start(false);
     initialize(&mut server);
-    let stats = server.run(
+    server.run(
         "add_bricks",
         json!({"bricks":[
             {"at":[0,0,0],"size":[2,2],"shape":"innerCorner","color":"#ff0000"},
-            {"at":[0,4,0],"size":[2,2],"shape":"invertedInnerCorner","color":"#ff0000"},
             {"at":[0,8,0],"size":[1,1],"color":"#ff0000"}
         ]}),
     );
+    let matches = server.run(
+        "find_placements",
+        json!({"size":[2,2],"shape":"invertedInnerCorner","layer":4,"limit":1}),
+    );
+    assert_eq!(
+        matches["placements"],
+        json!([{"at":[0,4,0],"supportCount":3,"aboveCount":1}])
+    );
+    let stats = server.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[0,4,0],"size":[2,2],"shape":"invertedInnerCorner","color":"#ff0000"}
+        ]}),
+    );
     assert_eq!(stats["byShape"]["invertedInnerCorner"], 1);
+    let links = server.run(
+        "get_neighbors",
+        json!({"instanceId":stats["instanceIds"][0]}),
+    );
+    assert_eq!(links["below"][0]["studCount"], 3);
+    assert_eq!(links["above"][0]["studCount"], 1);
+    let free = server.run("get_available_studs", json!({"layer":8}));
+    assert_eq!(free["total"], 3);
+    assert_eq!(
+        server.run("analyze_support", json!({}))["supportedCount"],
+        3
+    );
     let model = server.run("get_model", json!({"details":true}));
     assert_eq!(model["details"][1]["shape"], "invertedInnerCorner");
     assert_eq!(server.run("validate_model", json!({}))["valid"], true);
@@ -299,4 +356,182 @@ fn preview_and_exports_follow_the_same_revision() {
     assert_eq!(fs::read(saved["path"].as_str().unwrap()).unwrap(), data);
     let another = s.run("export_model", json!({"format":"glb","name":"maple"}));
     assert_ne!(saved["path"], another["path"]);
+}
+
+#[test]
+fn build_from_a_pixel_and_reuse_a_prefab() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let base = s.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[-4,0,-1],"size":[8,2],"color":"#0077CC"}
+        ]}),
+    );
+    let image = s.call(
+        "render_model",
+        json!({"width":128,"height":96,"pitch":90,"yaw":0}),
+    );
+    let pick = json!({"width":128,"height":96,"pitch":90,"yaw":0,"x":64,"y":48,
+        "revision":image["structuredContent"]["revision"]});
+    let picked = s.run("pick_brick", pick.clone());
+    assert_eq!(picked["instanceId"], base["instanceIds"][0]);
+    let available = s.run(
+        "get_available_studs",
+        json!({"instanceIds":[picked["instanceId"]]}),
+    );
+    assert_eq!(available["total"], 16);
+    let options = s.run(
+        "find_placements",
+        json!({"at":available["studs"][0]["at"],"size":[2,2]}),
+    );
+    let best = &options["placements"][0];
+    assert_eq!(best["supportCount"], 4);
+    let add = json!({"bricks":[{"at":best["at"],"size":[2,2],"color":"#cc0011","shape":"slope","direction":1}]});
+    let preview = s.call(
+        "preview_edits",
+        json!({"add":add,"camera":{"width":128,"height":96}}),
+    );
+    assert_eq!(preview["content"][1]["type"], "image");
+    assert_eq!(preview["structuredContent"]["validation"]["valid"], true);
+    assert_eq!(
+        s.run("get_statistics", json!({}))["revision"],
+        base["revision"]
+    );
+    let ids = s.run("add_bricks", add)["instanceIds"].take();
+    assert_eq!(preview["structuredContent"]["addedInstanceIds"], ids);
+    assert_eq!(s.call("pick_brick", pick)["isError"], true);
+    let near = s.run("get_neighbors", json!({"instanceId":ids[0]}));
+    assert_eq!(near["below"][0]["studCount"], 4);
+    s.run("create_group", json!({"name":"left","instanceIds":ids}));
+    let right = s.run(
+        "mirror_group",
+        json!({"group":"left","name":"right","axis":"x","plane":0}),
+    );
+    let right_id = &right["instanceIds"][0];
+    let mirrored = s.run("get_model", json!({"group":"right","details":true}));
+    assert_eq!(mirrored["details"][0]["direction"], 3);
+    assert_eq!(mirrored["details"][0]["at"], json!([2, 4, -1]));
+    let distance = s.run("measure", json!({"from":ids[0],"to":right_id}));
+    assert_eq!(distance["baseCenterDistanceMm"], 60.);
+    let shot = s.call(
+        "highlight_bricks",
+        json!({"width":128,"height":96,"instanceIds":[right_id]}),
+    );
+    assert_eq!(shot["content"][0]["type"], "image");
+    let views = s.call(
+        "render_views",
+        json!({"width":96,"height":96,"views":["top","front"]}),
+    );
+    assert_eq!(views["content"][0]["text"], "top");
+    assert_eq!(views["content"][3]["type"], "image");
+    for (name, args) in [
+        (
+            "render_section",
+            json!({"axis":"z","at":0,"width":128,"height":96}),
+        ),
+        (
+            "render_layers",
+            json!({"minLayer":4,"width":128,"height":96}),
+        ),
+    ] {
+        assert_eq!(s.call(name, args)["content"][0]["type"], "image");
+    }
+    assert_eq!(s.run("analyze_support", json!({}))["unsupportedCount"], 0);
+    assert_eq!(s.run("validate_model", json!({}))["valid"], true);
+    let prefab = s.run("save_prefab", json!({"name":"part","group":"right"}));
+    let file: Value =
+        serde_json::from_slice(&fs::read(prefab["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(prefab["blueprint"], file);
+    assert!(file["parts"][0].get("instanceId").is_none());
+    assert_eq!(file["parts"][0]["at"], json!([0, 0, 0]));
+    assert_eq!(file["palette"].as_array().unwrap().len(), 1);
+    s.run("save_checkpoint", json!({"name":"arch"}));
+    s.run("create_model", json!({}));
+    let inserted = s.run(
+        "insert_prefab",
+        json!({"blueprint":file,"name":"start","at":[5,0,-8]}),
+    );
+    assert_ne!(&inserted["instanceIds"][0], right_id);
+    s.run(
+        "duplicate_group",
+        json!({"group":"start","offset":[2,0,0],"name":"second"}),
+    );
+    s.run(
+        "repeat_group",
+        json!({"group":"second","step":[2,0,0],"count":3,"name":"row"}),
+    );
+    assert_eq!(s.run("get_inventory", json!({}))["brickCount"], 5);
+    s.run("restore_checkpoint", json!({"name":"arch"}));
+    let restored = s.run("get_model", json!({}));
+    assert_eq!(restored["groups"], mirrored["groups"]);
+    assert_eq!(restored["brickCount"], 3);
+    s.run("undo", json!({}));
+    assert_eq!(
+        s.run("get_model", json!({"group":"row"}))["groups"]["row"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn fill_and_optimize_are_atomic_and_undoable() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let fill =
+        json!({"at":[-1,0,1],"size":[5,3],"brickSize":[2,2],"color":"#FFFF00","height":"quad"});
+    let filled = s.run("fill_region", fill.clone());
+    assert_eq!(filled["brickCount"], 6);
+    let original = s.run("get_model", json!({}));
+    assert_eq!(s.call("fill_region", fill)["isError"], true);
+    let plan = s.run("optimize_bricks", json!({}));
+    assert_eq!(plan["savedCount"], 5);
+    assert_eq!(plan["applied"], false);
+    assert_eq!(s.run("get_model", json!({})), original);
+    let applied = s.run("optimize_bricks", json!({"apply":true}));
+    assert_eq!(applied["replacements"], plan["replacements"]);
+    assert_eq!(s.run("get_statistics", json!({}))["brickCount"], 1);
+    s.run("undo", json!({}));
+    assert_eq!(
+        s.run("get_model", json!({}))["blueprint"],
+        original["blueprint"]
+    );
+    s.run(
+        "create_group",
+        json!({"name":"protected","instanceIds":filled["instanceIds"]}),
+    );
+    let protected = s.run("optimize_bricks", json!({"apply":true}));
+    assert_eq!(protected["skippedGroupedCount"], 6);
+    assert_eq!(protected["applied"], false);
+}
+
+#[test]
+fn settling_a_floating_stack_is_read_only_until_applied() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let initial = s.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[32800,-32800,1],"size":[2,1],"color":"#0077CC"},
+            {"at":[32800,5,1],"size":[2,1],"color":"#0077CC"},
+            {"at":[32800,9,1],"size":[2,1],"color":"#0077CC"}
+        ]}),
+    );
+    assert_eq!(s.run("analyze_support", json!({}))["unsupportedCount"], 2);
+    let proposed = s.run("simulate_gravity", json!({}));
+    assert_eq!(initial["revision"], proposed["revision"]);
+    assert_eq!(proposed["moveCount"], 2);
+    assert_eq!(s.run("validate_model", json!({}))["connectedComponents"], 2);
+    s.run("update_bricks", json!({"changes":proposed["changes"]}));
+    assert_eq!(s.run("validate_model", json!({}))["valid"], true);
+    assert_eq!(s.run("simulate_gravity", json!({}))["moveCount"], 0);
+    assert_eq!(
+        s.call(
+            "update_bricks",
+            json!({"changes":[{"instanceId":1,"at":[32801,0,0]}]})
+        )["isError"],
+        true
+    );
 }

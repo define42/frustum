@@ -1,29 +1,30 @@
 #![forbid(unsafe_code)]
 
+mod analysis;
 // Share the tree example's blueprint loader, generator, and GLB writer.
 #[path = "../../examples/tree/blueprint.rs"]
 mod blueprint;
 #[path = "../../examples/tree/builder.rs"]
 mod builder;
+mod connect;
 mod editor;
 mod export;
 #[path = "../../examples/tree/glb.rs"]
 mod glb;
+mod gravity;
 mod preview;
 mod render;
 mod validate;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use blueprint::Model;
-use editor::{Add, Create, Editor, Inspect, Remove, Update};
+use editor::{groups, tools, Add, Create, Editor, Inspect, Remove, Update};
 use export::Export;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router, ServerHandler, ServiceExt,
 };
-use schemars::JsonSchema;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
@@ -38,20 +39,8 @@ struct Frustum {
     tool_router: ToolRouter<Self>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Camera {
-    /// Pixels, 64 to 1600. Default 800.
-    #[schemars(range(min = 64, max = 1600))]
-    width: Option<u32>,
-    /// Pixels, 64 to 1600. Default 800.
-    #[schemars(range(min = 64, max = 1600))]
-    height: Option<u32>,
-    /// Degrees around Y, from +Z towards +X. Default 29.
-    yaw: Option<f64>,
-    /// Elevation in degrees. 90 is top, -90 underside. Default 20.
-    #[schemars(range(min=-90, max=90))]
-    pitch: Option<f64>,
+fn image(png: Vec<u8>) -> ContentBlock {
+    ContentBlock::image(STANDARD.encode(png), "image/png")
 }
 
 impl Frustum {
@@ -71,6 +60,18 @@ impl Frustum {
                 CallToolResult::error(vec![ContentBlock::text(format!("Worker failed: {error}"))])
             }
         }
+    }
+
+    async fn png(
+        &self,
+        action: impl FnOnce(&Model) -> Result<Vec<u8>, String> + Send + 'static,
+    ) -> CallToolResult {
+        self.run(move |e| {
+            let mut result = CallToolResult::success(vec![image(action(&e.model)?)]);
+            result.structured_content = Some(json!({"revision": e.revision}));
+            Ok(result)
+        })
+        .await
     }
 
     async fn json(
@@ -101,7 +102,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Read the resolved blueprint with placement instanceIds, brickIds and grid positions. Use limit and offset for large models. Request details for dimensions, turns and colours. An empty model has a null blueprint.",
+        description = "Read named groups and the resolved blueprint with placement instanceIds, brickIds and grid positions. Use limit and offset for large models. Request details for dimensions, turns and colours. An empty model has a null blueprint.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_model(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
@@ -133,26 +134,71 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Return a fitted PNG of the current model directly as MCP image content. Angles are in degrees.",
+        description = "Return a fitted PNG and revision. Use the same dimensions, angles and revision with pick_brick.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn render_model(&self, Parameters(c): Parameters<Camera>) -> CallToolResult {
-        self.run(move |e| {
-            let pitch = c.pitch.unwrap_or(20.);
-            if !(-90.0..=90.0).contains(&pitch) {
-                return Err("Use a pitch between -90 and 90 degrees".into());
+    async fn render_model(&self, Parameters(args): Parameters<render::Camera>) -> CallToolResult {
+        self.png(move |model| render::camera(model, args)).await
+    }
+
+    #[tool(
+        description = "Show selected instanceIds in orange on a muted PNG without changing the model.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn highlight_bricks(
+        &self,
+        Parameters(args): Parameters<render::Highlight>,
+    ) -> CallToolResult {
+        self.png(move |model| render::highlight(model, args)).await
+    }
+
+    #[tool(
+        description = "Cut through the geometry at a grid coordinate. Show the lower or upper half with exposed material tinted amber.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn render_section(
+        &self,
+        Parameters(args): Parameters<render::Section>,
+    ) -> CallToolResult {
+        self.png(move |model| render::section(model, args)).await
+    }
+
+    #[tool(
+        description = "Show whole bricks whose base layer lies within the inclusive range. Supply minLayer or maxLayer or both.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn render_layers(&self, Parameters(args): Parameters<render::Layers>) -> CallToolResult {
+        self.png(move |model| render::layers(model, args)).await
+    }
+
+    #[tool(
+        description = "Identify the nearest visible placement at a pixel from render_model. Pass the original camera arguments. Background gives null IDs.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn pick_brick(&self, Parameters(args): Parameters<render::Pick>) -> CallToolResult {
+        self.json(move |e| {
+            if args.revision.is_some_and(|r| r != e.revision) {
+                return Err("Model has changed. Render again before picking".into());
             }
-            let png = render::render(
-                &e.model,
-                c.width.unwrap_or(800),
-                c.height.unwrap_or(800),
-                c.yaw.unwrap_or(29.),
-                pitch,
-            )?;
-            Ok(CallToolResult::success(vec![ContentBlock::image(
-                STANDARD.encode(png),
-                "image/png",
-            )]))
+            render::pick(&e.model, args)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Return labelled PNGs of one revision from several standard angles.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn render_views(&self, Parameters(args): Parameters<render::Views>) -> CallToolResult {
+        self.run(move |e| {
+            let mut content = Vec::new();
+            for (name, png) in render::views(&e.model, args)? {
+                content.push(ContentBlock::text(name));
+                content.push(image(png));
+            }
+            let mut result = CallToolResult::success(content);
+            result.structured_content = Some(json!({"revision":e.revision}));
+            Ok(result)
         })
         .await
     }
@@ -162,16 +208,190 @@ impl Frustum {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_model(&self) -> CallToolResult {
-        self.json(|e| {
-            let ids = e
-                .model
-                .parts
-                .iter()
-                .map(|p| p.instance_id.unwrap())
-                .collect::<Vec<_>>();
-            validate::validate(&e.model, &ids)
+        self.json(|e| e.validate()).await
+    }
+
+    #[tool(
+        description = "List unoccupied studs by grid position and placement ID. Optionally filter by layer or instanceIds.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_available_studs(
+        &self,
+        Parameters(args): Parameters<connect::Available>,
+    ) -> CallToolResult {
+        self.json(move |e| connect::available(&e.model, args)).await
+    }
+
+    #[tool(
+        description = "Rank collision-free grid origins with seated studs for a proposed brick. Input at targets a stud. Output at is the minimum corner for add_bricks.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn find_placements(&self, Parameters(args): Parameters<connect::Find>) -> CallToolResult {
+        self.json(move |e| connect::find(&e.model, args)).await
+    }
+
+    #[tool(
+        description = "Find direct stud connections above and below a placement and side-adjacent occupied cells.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_neighbors(
+        &self,
+        Parameters(args): Parameters<connect::Neighbors>,
+    ) -> CallToolResult {
+        self.json(move |e| connect::neighbors(&e.model, args)).await
+    }
+
+    #[tool(
+        description = "Trace seated studs down to the lowest occupied layer. Flag unsupported parts and overhangs. This is a static grid check.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analyze_support(&self) -> CallToolResult {
+        self.json(|e| analysis::support(&e.model)).await
+    }
+
+    #[tool(
+        description = "Suggest downward grid moves for free assemblies, keeping seated bricks together. Pass returned changes to preview_edits or update_bricks. Ignores tipping and friction.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn simulate_gravity(
+        &self,
+        Parameters(args): Parameters<gravity::Gravity>,
+    ) -> CallToolResult {
+        self.json(move |e| gravity::simulate(&e.model, args)).await
+    }
+
+    #[tool(
+        description = "Measure minimum-corner grid offset, base-centre distance and axis-aligned mesh bounding-box clearance between two instance IDs.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn measure(&self, Parameters(args): Parameters<tools::Measure>) -> CallToolResult {
+        self.json(move |e| e.measure(args)).await
+    }
+
+    #[tool(
+        description = "Count placements by exact brickId, including colour, dimensions and orientation.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_inventory(&self) -> CallToolResult {
+        self.json(|e| Ok(e.inventory())).await
+    }
+
+    #[tool(
+        description = "Propose rectangular brick and tile merges. Grouped placements are protected. Supply apply=true to commit as one undoable edit.",
+        annotations(open_world_hint = false)
+    )]
+    async fn optimize_bricks(
+        &self,
+        Parameters(args): Parameters<analysis::Optimize>,
+    ) -> CallToolResult {
+        self.json(move |e| e.optimize(args)).await
+    }
+
+    #[tool(
+        description = "Save a named selection of placement IDs for this session. get_model lists group membership.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn create_group(
+        &self,
+        Parameters(args): Parameters<groups::CreateGroup>,
+    ) -> CallToolResult {
+        self.json(move |e| e.create_group(args)).await
+    }
+
+    #[tool(
+        description = "Copy a group by a grid offset, optionally naming the copy.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn duplicate_group(
+        &self,
+        Parameters(args): Parameters<groups::Duplicate>,
+    ) -> CallToolResult {
+        self.json(move |e| e.duplicate(args)).await
+    }
+
+    #[tool(
+        description = "Add count copies at successive multiples of step. Optionally name all copies as one group.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn repeat_group(&self, Parameters(args): Parameters<groups::Repeat>) -> CallToolResult {
+        self.json(move |e| e.repeat(args)).await
+    }
+
+    #[tool(
+        description = "Add a mirror copy across a vertical grid plane, reflecting footprints and slopes.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn mirror_group(&self, Parameters(args): Parameters<groups::Mirror>) -> CallToolResult {
+        self.json(move |e| e.mirror(args)).await
+    }
+
+    #[tool(
+        description = "Insert a blueprint at a minimum grid corner with fresh IDs and a new group name.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn insert_prefab(
+        &self,
+        Parameters(args): Parameters<groups::InsertPrefab>,
+    ) -> CallToolResult {
+        self.json(move |e| e.insert_prefab(args)).await
+    }
+
+    #[tool(
+        description = "Fill a rectangular area with one course of bricks. Trim end pieces to fit and reject collisions.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn fill_region(&self, Parameters(args): Parameters<tools::Fill>) -> CallToolResult {
+        self.json(move |e| e.fill(args)).await
+    }
+
+    #[tool(
+        description = "Export a named group to a fresh JSON file. Return the portable blueprint with local coordinates for insert_prefab.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn save_prefab(
+        &self,
+        Parameters(args): Parameters<groups::SavePrefab>,
+    ) -> CallToolResult {
+        let dir = self.output_dir.clone();
+        self.json(move |e| e.save_prefab(args, &dir)).await
+    }
+
+    #[tool(
+        description = "Try batch removals, updates and additions on a temporary copy. Return validation, counts and a PNG for nonempty results. Leaves the model and undo history unchanged.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn preview_edits(&self, Parameters(args): Parameters<tools::Preview>) -> CallToolResult {
+        self.run(move |e| {
+            let (report, png) = e.preview(args)?;
+            let mut result = CallToolResult::structured(report);
+            if let Some(png) = png {
+                result.content.push(image(png));
+            }
+            Ok(result)
         })
         .await
+    }
+
+    #[tool(
+        description = "Save the active model and groups under a session name. List up to eight checkpoints with get_statistics.",
+        annotations(open_world_hint = false)
+    )]
+    async fn save_checkpoint(
+        &self,
+        Parameters(args): Parameters<tools::SaveCheckpoint>,
+    ) -> CallToolResult {
+        self.json(move |e| e.save_checkpoint(args)).await
+    }
+
+    #[tool(
+        description = "Restore a session checkpoint including groups as one undoable edit.",
+        annotations(open_world_hint = false)
+    )]
+    async fn restore_checkpoint(
+        &self,
+        Parameters(args): Parameters<tools::Checkpoint>,
+    ) -> CallToolResult {
+        self.json(move |e| e.restore_checkpoint(args)).await
     }
 
     #[tool(

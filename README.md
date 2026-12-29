@@ -57,7 +57,7 @@ Run `cargo test --example tree` to check the exported geometry, colours, reprodu
 
 ## Edit models through MCP
 
-The [Frustum MCP server](mcp/README.md) lets a connected assistant create, inspect and edit individual bricks. It returns PNGs directly to the client and updates a read-only browser preview as edits arrive. You can validate connections, undo edits and export JSON, GLB or STL.
+The [Frustum MCP server](mcp/README.md) lets a connected assistant create, inspect and edit individual bricks. It returns PNGs directly to the client and updates a read-only browser preview as edits arrive. Pick a brick from a PNG, find free studs, mirror a named group or reuse it as a JSON prefab. Inspect sections, preview changes, check support and review proposed brick merges before exporting JSON, GLB or STL.
 
 Build it with `cargo build --release --locked --manifest-path mcp/Cargo.toml`. Follow the [client setup and tool examples](mcp/README.md#connect-a-client) to start with an empty model, a saved blueprint or the built-in maple.
 
