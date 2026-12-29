@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="868" viewBox="0 0 960 868" role="img" aria-labelledby="title description">
+  <title id="title">Frustum 2 × 4 brick dimensions</title>
+  <desc id="description">A top view and section through four studs. The body is 39.8 by 19.8 by 10 mm. Studs are spaced 10 mm apart and rise 2.2 mm. Pockets are 2.2 mm deep. Both taper 20 degrees from vertical.</desc>
+  <defs>
+    <style>
+      text { font-family: system-ui, sans-serif; font-size: 19px; fill: #243444 }
+      .heading { font-size: 22px; font-weight: 650 }
+      .dim { fill: none; stroke: #46596c; stroke-width: 1.35 }
+      .axis { fill: none; stroke: #52657a; stroke-width: 1.1; stroke-dasharray: 14 5 3 5 }
+      .shape { stroke: #892b26; stroke-width: 1.65; stroke-linejoin: round }
+      .cut { fill: #8d2923; font-weight: 600 }
+      .mark { stroke: #8d2923; fill: none; stroke-width: 1.8 }
+    </style>
+    <pattern id="section" width="12" height="12" patternUnits="userSpaceOnUse">
+      <rect width="12" height="12" fill="#fff1ee"/>
+      <path d="M-1 1L1 -1M-1 13L13 -1M11 13L13 11" stroke="#dc9990" stroke-width="1.2"/>
+    </pattern>
+    <g id="stud">
+      <rect class="shape" x="-61.2" y="-61.2" width="122.4" height="122.4" fill="#efb2a7"/>
+      <path d="M-61.2 -61.2H61.2L46.7868 -46.7868H-46.7868Z" fill="#fad6cd"/>
+      <path d="M-61.2 61.2H61.2L46.7868 46.7868H-46.7868Z" fill="#df877d"/>
+      <path d="M61.2 -61.2V61.2L46.7868 46.7868V-46.7868Z" fill="#ea9a8f"/>
+      <path d="M-61.2 -61.2L61.2 61.2M-61.2 61.2L61.2 -61.2" stroke="#af5148" fill="none"/>
+      <rect class="shape" x="-46.7868" y="-46.7868" width="93.5736" height="93.5736" fill="#fff6f3"/>
+      <path class="dim" d="M-9 0H9M0 -9V9"/>
+    </g>
+    <g id="row">
+      <use xlink:href="#stud" x="210"/>
+      <use xlink:href="#stud" x="390"/>
+      <use xlink:href="#stud" x="570"/>
+      <use xlink:href="#stud" x="750"/>
+    </g>
+  </defs>
+  <rect width="960" height="868" fill="#ffffff"/>
+  <text class="heading" x="38" y="40">Top view</text>
+  <text x="922" y="39" text-anchor="end">Dimensions in mm</text>
+  <rect x="121.8" y="105.8" width="716.4" height="356.4" class="shape" fill="#fff1ee"/>
+  <use xlink:href="#row" y="194"/>
+  <use xlink:href="#row" y="374"/>
+  <path class="dim" d="M121.8 98V67M838.2 98V67M121.8 75H838.2M115.8 81l12 -12M832.2 81l12 -12
+                       M846 105.8H897M846 462.2H897M888 105.8V462.2M882 111.8l12 -12M882 468.2l12 -12"/>
+  <text x="480" y="63" text-anchor="middle">39.80</text>
+  <text transform="translate(912 284) rotate(-90)" text-anchor="middle">19.80</text>
+  <path class="axis" d="M210 390V488M390 390V488"/>
+  <path class="dim" d="M121.8 470V506M210 488V506M390 488V506M121.8 498H390M115.8 504l12 -12M204 504l12 -12M384 504l12 -12"/>
+  <g text-anchor="middle">
+    <text x="165.9" y="490">4.90</text>
+    <text x="300" y="490">10.00</text>
+  </g>
+  <path class="mark" stroke-dasharray="21 6 3 6" d="M88 374H872"/>
+  <path class="mark" d="M88 374v35M872 374v35"/>
+  <path fill="#8d2923" d="M88 374l-6 15h12ZM872 374l-6 15h12Z"/>
+  <text class="cut" x="81" y="431">A</text>
+  <text class="cut" x="865" y="431">A</text>
+  <text class="heading" x="38" y="556">Section A–A</text>
+  <path class="shape" fill="url(#section)" d="M121.8 612H148.8L163.2132 572.4H256.7868L271.2 612
+    H328.8L343.2132 572.4H436.7868L451.2 612
+    H508.8L523.2132 572.4H616.7868L631.2 612
+    H688.8L703.2132 572.4H796.7868L811.2 612H838.2V792
+    H810.75L796.3368 752.4H703.6632L689.25 792
+    H630.75L616.3368 752.4H523.6632L509.25 792
+    H450.75L436.3368 752.4H343.6632L329.25 792
+    H270.75L256.3368 752.4H163.6632L149.25 792H121.8Z"/>
+  <path class="dim" d="M114 612H65M114 792H65M155 572.4H65M74 572.4V792
+                        M68 578.4l12 -12M68 618l12 -12M68 798l12 -12
+                        M805 572.4H897M846 792H897M888 572.4V792M882 578.4l12 -12M882 798l12 -12
+                        M149.25 800V838M270.75 800V838M149.25 829H270.75M143.25 835l12 -12M264.75 835l12 -12
+                        M688.8 605V525M811.2 605V525M688.8 534H811.2M682.8 540l12 -12M805.2 540l12 -12
+                        M390 752.4V821M384 798l12 -12M384 758.4l12 -12M381 792H445"/>
+  <g text-anchor="middle">
+    <text transform="translate(55 702) rotate(-90)">10.00</text>
+    <text x="40" y="599">2.20</text>
+    <text transform="translate(912 682.2) rotate(-90)">12.20</text>
+    <text x="210" y="855">6.75</text>
+    <text x="390" y="845">2.20</text>
+    <text x="750" y="522">6.80</text>
+  </g>
+  <path class="dim" stroke-dasharray="5 4" d="M508.8 612V499"/>
+  <path class="dim" d="M523.2132 572.4L549.15 501.14M508.8 522A90 90 0 0 1 539.5818 527.4277"/>
+  <text x="528" y="492" text-anchor="middle">20°</text>
+</svg>
