@@ -1,6 +1,6 @@
-import { IOR_VALUES } from '../src/brick-id.mjs';
+import { IOR_VALUES, packRGB666 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
-import { defaults, standard, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, build } from './parameters.mjs';
+import { defaults, standard, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, build } from './parameters.mjs';
 import { viewport } from './viewport.mjs';
 import { downloadBrick } from './export.mjs';
 import { mountIcons } from './icons.mjs';
@@ -132,9 +132,16 @@ function apply(next, source, error = 'geoError') {
   for (const id of ['geoError','colorError','idError','iorError']) setText(id,'');
   write('x',part.studsX);
   write('z',part.studsZ);
+  write('shapeType',part.shapeType);
+  setText('shapeName',model.placeholder ? 'Unassigned' : 'Rectangular');
+  setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or use type 0 for model exports.' : '');
+  setText('placeholder',model.placeholder ? 'Type '+part.shapeType+' · Rectangular placeholder' : '');
+  for (const button of all('[data-export]:not([data-export=json])')) {
+    button.disabled=!viewer || model.placeholder;
+  }
   for (const el of all('[data-step]')) {
-    const n=el.parentElement.querySelector('input').valueAsNumber;
-    el.disabled=+el.dataset.step===1?n>=32:n<=1;
+    const field=el.parentElement.querySelector('input');
+    el.disabled=+el.dataset.step===1 ? field.valueAsNumber>=+field.max : field.valueAsNumber<=+field.min;
   }
   for(const el of all('[data-height]')) pressed(el,part.height===el.dataset.height);
   for(const el of all('[data-preset]')) {
@@ -152,6 +159,9 @@ function apply(next, source, error = 'geoError') {
   $('hex').disabled=$('picker').disabled=part.color===null;
   write('picker',part.color??'#D92323');
   write('hex',part.color??'Default');
+  const rgb=part.color===null ? null : packRGB666(part.color);
+  setText('rgb666',!model.id ? '' : rgb===null ? 'Default color' :
+    'RGB666 · '+[rgb>>12, (rgb>>6)&63, rgb&63].join(' / '));
   for (const [field, key] of sliders) {
     const input=$(field+'Code'), output=$(field+'Value');
     const custom=Object.hasOwn(part.overrides,key);
@@ -192,7 +202,7 @@ function apply(next, source, error = 'geoError') {
   return true;
 }
 
-for(const [id,key] of [['x','studsX'],['z','studsZ']]) {
+for(const [id,key] of [['x','studsX'],['z','studsZ'],['shapeType','shapeType']]) {
   const field=$(id);
   field.addEventListener('input',()=>apply({...part,[key]:field.valueAsNumber},field));
   field.addEventListener('blur',()=>{field.value=part[key];setText('geoError','');});
@@ -227,13 +237,15 @@ listen('ior','blur',()=>{
   $('ior').value=rounded(current.material.ior);
   setText('iorError','');
 });
-listen('picker','input',()=>apply({...part,color:$('picker').value.toUpperCase()},$('picker')));
+listen('picker','input',()=>apply({...part,color:studioColor($('picker').value)},$('picker')));
+listen('picker','change',()=>{ $('picker').value=part.color??'#D92323'; });
 listen('noColor','change',()=>apply({...part,color:$('noColor').checked?null:swatch}));
 listen('hex','input',()=>{
   const text=$('hex').value.trim().toUpperCase().replace(/^#/,'');
   if (!/^[0-9A-F]{6}$/.test(text)) return setText('colorError','Enter a six-digit hex color.');
-  apply({...part,color:'#'+text},$('hex'));
+  apply({...part,color:studioColor('#'+text)},$('hex'));
 });
+listen('hex','keydown',e=>{if(e.key==='Enter')$('hex').blur();});
 listen('hex','blur',()=>{ $('hex').value=part.color??'Default';setText('colorError',''); });
 function loadID() {
   try {
@@ -344,7 +356,7 @@ listen('reset','click',()=>{
 function saveJSON(settings) {
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([JSON.stringify(settings,null,2)],{type:'application/json'}));
-  a.download='Frustum-'+part.studsX+'x'+part.studsZ+'-'+part.height+'.json';
+  a.download='Frustum-'+part.studsX+'x'+part.studsZ+'-'+part.height+'-shape'+part.shapeType+'.json';
   a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }
@@ -378,7 +390,6 @@ try{
 }catch(e){
   console.error(e);
   setText('notice','3D preview needs WebGL 2. Enable hardware acceleration and reload.');
-  for(const el of all('[data-export]:not([data-export=json])'))el.disabled=true;
 }
 apply(part);
 labelView('Perspective');

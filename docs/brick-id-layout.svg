@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="660" viewBox="0 0 1040 660" role="img" aria-labelledby="title description">
-  <title id="title">Frustum 64-bit brick ID layout, format 6</title>
-  <desc id="description">A clear 2 × 4 Full brick in crystal glass. Read bits 63 through 0 from left to right across the rows 6F70, 0FFF, FFFF and 2061. Bits 63–60 select format 6. Opacity code 15 gives full surface alpha. Refractive index (IOR) code 7 selects 1.65. Emission and metalness are both zero. Transmission code 15 gives full transmission. Red, green and blue each equal 255. Roughness code 2 selects 0.02. Bit 11 is zero for an explicit color. Bit 10 is zero for Full height. The stored Z and X counts are 3 and 1, so the brick has four studs along Z and two along X.</desc>
+  <title id="title">Frustum 64-bit brick ID layout, format 7</title>
+  <desc id="description">A clear 2 × 4 Full brick in crystal glass. Read bits 63 through 0 from left to right across the rows 7F70, 0F03, FFFF and 2061. Bits 63–60 select format 7. Opacity code 15 gives full surface alpha. Refractive index (IOR) code 7 selects 1.65. Emission and metalness are both zero. Transmission code 15 gives full transmission. Bits 39–34 store shape type 0 for a rectangular brick. Values 1 to 63 are unassigned. Red, green and blue each equal 63 in RGB666. Red spans bits 33–28 across two rows. Green occupies bits 27–22 and blue occupies bits 21–16. Roughness code 2 selects 0.02. Bit 11 is zero for an explicit color. Bit 10 is zero for Full height. The stored Z and X counts are 3 and 1, so the brick has four studs along Z and two along X.</desc>
   <style>
     text { font-family: system-ui, sans-serif; fill: #243444; font-size: 20px }
     .mono, .bits, .hex { font-family: ui-monospace, 'DejaVu Sans Mono', monospace }
@@ -18,6 +18,7 @@
     .flag { fill: #ffebbc }
     .metalness { fill: #e4e0fa }
     .transmission { fill: #f1eafa }
+    .shape { fill: #f9f1c9 }
     .red { fill: #ffdfd9 }
     .green { fill: #daf4e9 }
     .blue { fill: #dbeafb }
@@ -28,15 +29,16 @@
   </style>
   <rect width="1040" height="660" fill="#ffffff"/>
   <text class="heading" x="32" y="46">Frustum 64-bit brick ID</text>
-  <text class="mono id" x="1008" y="46" text-anchor="end">0x6F700FFFFFFF2061</text>
+  <text class="mono id" x="1008" y="46" text-anchor="end">0x7F700F03FFFF2061</text>
   <text x="32" y="84">2 × 4 Full · Crystal glass · Refractive index 1.65 · Roughness 0.02</text>
+  <text x="870" y="84" text-anchor="end">RGB666 → sRGB</text>
   <rect x="888" y="66" width="21" height="21" rx="3" stroke="#71879b" stroke-width="1.25" fill="#ffffff"/>
   <text class="mono" x="1008" y="84" text-anchor="end">#FFFFFF</text>
   <path class="rule" d="M32 105H1008"/>
   <!-- The label under each bit index spans the exact width of its field. -->
   <g transform="translate(0 144)">
     <text class="position" x="32" y="-11">Bits 63–48</text>
-    <text class="hex" x="32" y="44">0x6F70</text>
+    <text class="hex" x="32" y="44">0x7F70</text>
     <g class="position" text-anchor="middle">
       <text x="171" y="-11">63</text>
       <text x="225" y="-11">62</text>
@@ -56,7 +58,7 @@
       <text x="981" y="-11">48</text>
     </g>
     <rect class="format" x="144" width="216" height="72"/>
-    <text class="field" x="252" y="26" text-anchor="middle">Format · 6</text>
+    <text class="field" x="252" y="26" text-anchor="middle">Format · 7</text>
     <rect class="opacity" x="360" width="216" height="72"/>
     <text class="field" x="468" y="26" text-anchor="middle">Opacity · 15</text>
     <rect class="ior" x="576" width="216" height="72"/>
@@ -64,11 +66,11 @@
     <rect class="emission" x="792" width="216" height="72"/>
     <text class="field" x="900" y="26" text-anchor="middle">Emission · 0</text>
     <path class="grid" d="M144 0H1008V72H144ZM360 0V72M576 0V72M792 0V72"/>
-    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0110111101110000</text>
+    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0111111101110000</text>
   </g>
   <g transform="translate(0 256)">
     <text class="position" x="32" y="-11">Bits 47–32</text>
-    <text class="hex" x="32" y="44">0x0FFF</text>
+    <text class="hex" x="32" y="44">0x0F03</text>
     <g class="position" text-anchor="middle">
       <text x="171" y="-11">47</text>
       <text x="225" y="-11">46</text>
@@ -91,10 +93,12 @@
     <text class="field" x="252" y="26" text-anchor="middle">Metalness · 0</text>
     <rect class="transmission" x="360" width="216" height="72"/>
     <text class="field" x="468" y="26" text-anchor="middle">Transmission · 15</text>
-    <rect class="red" x="576" width="432" height="72"/>
-    <text class="field" x="792" y="26" text-anchor="middle">Red · 255</text>
-    <path class="grid" d="M144 0H1008V72H144ZM360 0V72M576 0V72"/>
-    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0000111111111111</text>
+    <rect class="shape" x="576" width="324" height="72"/>
+    <text class="field" x="738" y="26" text-anchor="middle">Shape type · 0 (rectangular)</text>
+    <rect class="red" x="900" width="108" height="72"/>
+    <text class="field" x="954" y="26" text-anchor="middle">Red · 63</text>
+    <path class="grid" d="M144 0H1008V72H144ZM360 0V72M576 0V72M900 0V72"/>
+    <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">0000111100000011</text>
   </g>
   <g transform="translate(0 368)">
     <text class="position" x="32" y="-11">Bits 31–16</text>
@@ -117,11 +121,13 @@
       <text x="927" y="-11">17</text>
       <text x="981" y="-11">16</text>
     </g>
-    <rect class="green" x="144" width="432" height="72"/>
-    <text class="field" x="360" y="26" text-anchor="middle">Green · 255</text>
-    <rect class="blue" x="576" width="432" height="72"/>
-    <text class="field" x="792" y="26" text-anchor="middle">Blue · 255</text>
-    <path class="grid" d="M144 0H1008V72H144ZM576 0V72"/>
+    <rect class="red" x="144" width="216" height="72"/>
+    <text class="field" x="252" y="26" text-anchor="middle">Red (continued)</text>
+    <rect class="green" x="360" width="324" height="72"/>
+    <text class="field" x="522" y="26" text-anchor="middle">Green · 63</text>
+    <rect class="blue" x="684" width="324" height="72"/>
+    <text class="field" x="846" y="26" text-anchor="middle">Blue · 63</text>
+    <path class="grid" d="M144 0H1008V72H144ZM360 0V72M684 0V72"/>
     <text class="bits" x="171 225 279 333 387 441 495 549 603 657 711 765 819 873 927 981" y="58" text-anchor="middle">1111111111111111</text>
   </g>
   <g transform="translate(0 480)">

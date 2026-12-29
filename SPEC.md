@@ -77,7 +77,7 @@ Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90
 
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a standard part. Each axis supports 1–32 studs at either height, giving 2,048 ordered shapes. A 2 × 4 and a 4 × 2 have different IDs. Rotating a brick in a scene leaves its ID unchanged. Identical parts share an ID. Store placement and individual copy identity separately.
+An unsigned 64-bit ID describes a part. Shape type 0 is the rectangular brick defined above. Each axis supports 1–32 studs at either height, giving 2,048 rectangular designs. A 2 × 4 and a 4 × 2 have different IDs. Rotating a brick in a scene leaves its ID unchanged. Identical parts share an ID. Store placement and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -85,20 +85,29 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 
 | Bits | Width | Field | Stored value |
 | --- | ---: | --- | --- |
-| 63–60 | 4 | Format tag | `0x6` |
+| 63–60 | 4 | Format tag | `0x7` |
 | 59–56 | 4 | Opacity | 0–15 |
 | 55–52 | 4 | Refractive index code | `0x0`–`0xA` |
 | 51–48 | 4 | Emission | 0–15 |
 | 47–44 | 4 | Metalness | 0–15 |
 | 43–40 | 4 | Transmission | 0–15 |
-| 39–16 | 24 | sRGB color | `0xRRGGBB` |
+| 39–34 | 6 | Shape type | 0–63 |
+| 33–28 | 6 | Red | 0–63 |
+| 27–22 | 6 | Green | 0–63 |
+| 21–16 | 6 | Blue | 0–63 |
 | 15–12 | 4 | Roughness | 0–15 |
 | 11 | 1 | Unspecified color | 0 = explicit, 1 = omitted |
 | 10 | 1 | Body height | 0 = Full, 1 = Quad |
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
-All 64 bits are assigned. Reject other format tags, IOR codes `0xB`–`0xF` and any ID with bit 11 set and nonzero RGB. For explicit black, clear both bit 11 and the RGB bits.
+All 64 bits are assigned. Reject other format tags, IOR codes `0xB`–`0xF` and any ID with bit 11 set and nonzero bits in 33–16. For explicit black, clear both bit 11 and bits 33–16.
+
+### Shape type and color
+
+The [shape type](docs/brick-id.md#shape) defaults to 0. Codes 1–63 are unassigned. Preserve every type on read and write, even if the color is omitted. The [mesh helper](src/brick-mesh.mjs) supports only type 0 and throws `RangeError` for unassigned types. Materials work for all types.
+
+[RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 
 ### Material properties
 
@@ -117,15 +126,16 @@ Code 0 for IOR leaves the index unspecified and renders at 1.50. Code 4 explicit
 
 ### Example IDs
 
-These 2 × 4 bricks use full opacity and zero emission. The names describe the resulting appearance. Only the color and numeric properties are stored alongside the shape and tag.
+These 2 × 4 type 0 bricks use full opacity and zero emission. The table shows each color after RGB666 conversion.
 
-| Example | sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
+| Example | Decoded sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| Red plastic | `#D92323` | 8 | 0 | 0 | 4 | `0x6F4000D923238061` | `0x6F4000D923238461` |
-| Gold | `#FFD700` | 7 | 15 | 0 | 4 | `0x6F40F0FFD7007061` | `0x6F40F0FFD7007461` |
-| Aluminium | `#C0C0C0` | 10 | 15 | 0 | 4 | `0x6F40F0C0C0C0A061` | `0x6F40F0C0C0C0A461` |
-| Clear glass | `#FFFFFF` | 5 | 0 | 15 | 4 | `0x6F400FFFFFFF5061` | `0x6F400FFFFFFF5461` |
-| Crystal glass | `#FFFFFF` | 2 | 0 | 15 | 7 | `0x6F700FFFFFFF2061` | `0x6F700FFFFFFF2461` |
+| Red plastic | `#DB2424` | 8 | 0 | 0 | 4 | `0x7F40000362498061` | `0x7F40000362498461` |
+| Gold | `#FFD700` | 7 | 15 | 0 | 4 | `0x7F40F003FD407061` | `0x7F40F003FD407461` |
+| Aluminium | `#BEBEBE` | 10 | 15 | 0 | 4 | `0x7F40F002FBEFA061` | `0x7F40F002FBEFA461` |
+| Chrome | `#F7F7FF` | 3 | 15 | 0 | 4 | `0x7F40F003DF7F3061` | `0x7F40F003DF7F3461` |
+| Clear glass | `#FFFFFF` | 5 | 0 | 15 | 4 | `0x7F400F03FFFF5061` | `0x7F400F03FFFF5461` |
+| Crystal glass | `#FFFFFF` | 2 | 0 | 15 | 7 | `0x7F700F03FFFF2061` | `0x7F700F03FFFF2461` |
 
 Store IDs as eight bytes, most significant byte first. In JSON, use a string with `0x` followed by 16 hexadecimal digits. Use `BigInt` for JavaScript arithmetic to preserve all 64 bits.
 

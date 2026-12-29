@@ -1,44 +1,82 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decodeBrickId, encodeBrickId, formatBrickId, parseBrickId } from '../src/brick-id.mjs';
+import { decodeBrickId, encodeBrickId, formatBrickId, packRGB666, parseBrickId, unpackRGB666 } from '../src/brick-id.mjs';
 
 const defaults = { roughness: 8, metalness: 0, transmission: 0, iorCode: 4, opacity: 15, emission: 0 };
 const shifts = { opacity: 56n, iorCode: 52n, emission: 48n, metalness: 44n, transmission: 40n, roughness: 12n };
 
-test('v6 default material and color flag distinguish omitted color from explicit black', () => {
-  assert.equal(encodeBrickId(1, 1), 0x6F40000000008800n);
-  assert.equal(encodeBrickId(1, 1, 'full', 0), 0x6F40000000008000n);
-  assert.equal(encodeBrickId(2, 4, 'quad', undefined), 0x6F40000000008C61n);
-  assert.equal(encodeBrickId(2, 4, 'quad', '#0080ff'), 0x6F40000080FF8461n);
-  assert.equal(encodeBrickId(4, 2, 'full', 0x0080ff), 0x6F40000080FF8023n);
-  assert.deepEqual(decodeBrickId(0x6F40000000008000n), {
-    studsX: 1, studsZ: 1, height: 'full', color: 0, ...defaults,
+test('v7 default material and color flag distinguish omitted color from explicit black', () => {
+  assert.equal(encodeBrickId(1, 1), 0x7F40000000008800n);
+  assert.equal(encodeBrickId(1, 1, 'full', 0), 0x7F40000000008000n);
+  assert.equal(encodeBrickId(2, 4, 'quad', undefined), 0x7F40000000008C61n);
+  assert.equal(encodeBrickId(2, 4, 'quad', '#0080ff'), 0x7F400000083F8461n);
+  assert.equal(encodeBrickId(4, 2, 'full', 0x0080ff), 0x7F400000083F8023n);
+  assert.deepEqual(decodeBrickId(0x7F40000000008000n), {
+    studsX: 1, studsZ: 1, height: 'full', shapeType: 0, color: 0, ...defaults,
   });
 });
 
-test('all 2,048 ordered shapes use the low eleven bits and survive JSON round trips', () => {
+test('RGB666 rounds each channel independently and preserves black and white', () => {
+  assert.equal(packRGB666('#000000'), 0);
+  assert.equal(packRGB666('#FFFFFF'), 0x3ffff);
+  assert.equal(unpackRGB666(0), 0);
+  assert.equal(unpackRGB666(0x3ffff), 0xffffff);
+  assert.equal(packRGB666('#D92323'), 0x36249);
+  assert.equal(unpackRGB666(0x36249), 0xdb2424);
+  for (let byte = 0; byte <= 255; byte++) {
+    const level = Math.round(byte * 63 / 255);
+    const expanded = Math.round(level * 255 / 63);
+    for (const [inputShift, packedShift] of [[16, 12], [8, 6], [0, 0]]) {
+      const packed = packRGB666(byte << inputShift);
+      assert.equal(packed, level << packedShift);
+      assert.equal(unpackRGB666(packed), expanded << inputShift);
+    }
+  }
+});
+
+test('all 262,144 RGB666 codes survive expansion and repacking', () => {
+  for (let packed = 0; packed <= 0x3ffff; packed++) {
+    assert.equal(packRGB666(unpackRGB666(packed)), packed);
+  }
+});
+
+test('all 64 shape types occupy bits 39–34 with or without a color', () => {
+  for (let shapeType = 0; shapeType < 64; shapeType++) {
+    for (const [color, bits] of [[undefined, 0x800n], [0, 0n], [0xffffff, 0x3ffff0000n]]) {
+      const id = encodeBrickId(2, 4, 'quad', color, { shapeType });
+      assert.equal(id, 0x7F40000000008461n | (BigInt(shapeType) << 34n) | bits);
+      const part = decodeBrickId(parseBrickId(formatBrickId(id)));
+      assert.deepEqual(part, {
+        studsX: 2, studsZ: 4, height: 'quad', shapeType, ...defaults,
+        ...(color === undefined ? {} : { color }),
+      });
+    }
+  }
+});
+
+test('all 2,048 ordered dimensions and heights use the low eleven bits and survive JSON round trips', () => {
   for (let shape = 0; shape < 2048; shape++) {
     const studsX = (shape & 31) + 1;
     const studsZ = ((shape >> 5) & 31) + 1;
     const height = shape & 1024 ? 'quad' : 'full';
     const id = encodeBrickId(studsX, studsZ, height);
-    assert.equal(id, 0x6F40000000008800n | BigInt(shape));
+    assert.equal(id, 0x7F40000000008800n | BigInt(shape));
     const text = JSON.parse(JSON.stringify(formatBrickId(id)));
-    assert.deepEqual(decodeBrickId(parseBrickId(text)), { studsX, studsZ, height, ...defaults });
+    assert.deepEqual(decodeBrickId(parseBrickId(text)), { studsX, studsZ, height, shapeType: 0, ...defaults });
   }
 });
 
 test('the material examples use six numeric codes without storing a preset name', () => {
-  for (const [text, color, options] of [
-    ['0x6F40F0FFD7007061', 0xffd700, { metalness: 15, roughness: 7 }],
-    ['0x6F40F0C0C0C0A061', 0xc0c0c0, { metalness: 15, roughness: 10 }],
-    ['0x6F400FFFFFFF5061', 0xffffff, { transmission: 15, roughness: 5 }],
-    ['0x6F700FFFFFFF2061', 0xffffff, { transmission: 15, roughness: 2, iorCode: 7 }],
+  for (const [text, input, color, options] of [
+    ['0x7F40F003FD407061', 0xffd700, 0xffd700, { metalness: 15, roughness: 7 }],
+    ['0x7F40F002FBEFA061', 0xc0c0c0, 0xbebebe, { metalness: 15, roughness: 10 }],
+    ['0x7F400F03FFFF5061', 0xffffff, 0xffffff, { transmission: 15, roughness: 5 }],
+    ['0x7F700F03FFFF2061', 0xffffff, 0xffffff, { transmission: 15, roughness: 2, iorCode: 7 }],
   ]) {
-    const id = encodeBrickId(2, 4, 'full', color, options);
+    const id = encodeBrickId(2, 4, 'full', input, options);
     assert.equal(formatBrickId(id), text);
     assert.deepEqual(decodeBrickId(parseBrickId(text.toLowerCase())), {
-      studsX: 2, studsZ: 4, height: 'full', color, ...defaults, ...options,
+      studsX: 2, studsZ: 4, height: 'full', shapeType: 0, color, ...defaults, ...options,
     });
   }
 });
@@ -47,7 +85,7 @@ test('every pair of material fields varies independently across all legal levels
   const fields = Object.keys(shifts);
   const levels = name => name === 'iorCode' ? 11 : 16;
   const baseline = { opacity: 9, iorCode: 2, emission: 12, metalness: 15, transmission: 8, roughness: 10 };
-  const id = 0x692CF8D92323A461n;
+  const id = 0x792CF8036249A461n;
   assert.equal(encodeBrickId(2, 4, 'quad', '#D92323', baseline), id);
   for (const [i, a] of fields.entries()) {
     for (const b of fields.slice(i + 1)) {
@@ -58,7 +96,7 @@ test('every pair of material fields varies independently across all legal levels
           const changed = (BigInt(x ^ baseline[a]) << shifts[a]) | (BigInt(y ^ baseline[b]) << shifts[b]);
           assert.equal(actual ^ id, changed);
           assert.deepEqual(decodeBrickId(actual), {
-            studsX: 2, studsZ: 4, height: 'quad', color: 0xd92323, ...options,
+            studsX: 2, studsZ: 4, height: 'quad', shapeType: 0, color: 0xdb2424, ...options,
           });
         }
       }
@@ -68,10 +106,10 @@ test('every pair of material fields varies independently across all legal levels
 
 test('all-zero and maximum legal codes leave the color and shape bits untouched', () => {
   const low = { roughness: 0, metalness: 0, transmission: 0, iorCode: 0, opacity: 0, emission: 0 };
-  const high = { roughness: 15, metalness: 15, transmission: 15, iorCode: 10, opacity: 15, emission: 15 };
-  assert.equal(encodeBrickId(1, 1, 'full', 0, low), 0x6000000000000000n);
-  assert.equal(encodeBrickId(32, 32, 'quad', 0xffffff, high), 0x6FAFFFFFFFFFF7FFn);
-  assert.equal(encodeBrickId(32, 32, 'quad', undefined, high), 0x6FAFFF000000FFFFn);
+  const high = { shapeType: 63, roughness: 15, metalness: 15, transmission: 15, iorCode: 10, opacity: 15, emission: 15 };
+  assert.equal(encodeBrickId(1, 1, 'full', 0, low), 0x7000000000000000n);
+  assert.equal(encodeBrickId(32, 32, 'quad', 0xffffff, high), 0x7FAFFFFFFFFFF7FFn);
+  assert.equal(encodeBrickId(32, 32, 'quad', undefined, high), 0x7FAFFFFC0000FFFFn);
 });
 
 test('the encoder rejects invalid geometry, colors, levels and removed fields', () => {
@@ -84,6 +122,13 @@ test('the encoder rejects invalid geometry, colors, levels and removed fields', 
   }
   for (const color of [-1, 0x1000000, 0.5, NaN, Infinity, null, false, '#fff', '#GG1122', '#112233FF', 'red']) {
     assert.throws(() => encodeBrickId(2, 4, 'full', color), RangeError);
+    assert.throws(() => packRGB666(color), RangeError);
+  }
+  for (const packed of [-1, 0x40000, 0.5, NaN, Infinity, null, false, '123', undefined]) {
+    assert.throws(() => unpackRGB666(packed), RangeError);
+  }
+  for (const shapeType of [-1, 64, 1.5, NaN, Infinity, null, false, '1']) {
+    assert.throws(() => encodeBrickId(2, 4, 'full', 0, { shapeType }), RangeError);
   }
   for (const name of Object.keys(shifts)) {
     for (const value of [-1, 16, 0.5, NaN, Infinity, '1', false, null]) {
@@ -102,22 +147,22 @@ test('all read paths reject other versions, reserved IOR codes and inconsistent 
     assert.throws(() => formatBrickId(id), RangeError);
   }
   for (let version = 0n; version <= 15n; version++) {
-    if (version !== 6n) reject((version << 60n) | 0x0F701FFFFFFF0061n);
+    if (version !== 7n) reject((version << 60n) | 0x0F700F03FFFF2061n);
   }
   for (let iorCode = 11; iorCode <= 15; iorCode++) {
     assert.throws(() => encodeBrickId(2, 4, 'full', 0, { iorCode }), RangeError);
-    reject(0x6F000FFFFFFF0061n | (BigInt(iorCode) << 52n));
+    reject(0x7F000F03FFFF0061n | (BigInt(iorCode) << 52n));
   }
-  for (let bit = 16n; bit <= 39n; bit++) reject(0x6F40000000008800n | (1n << bit));
+  for (let bit = 16n; bit <= 33n; bit++) reject(0x7F4000FC00008800n | (1n << bit));
 });
 
 test('text IDs have exactly sixteen hex digits and numeric IDs require unsigned 64-bit BigInts', () => {
-  for (const value of [-1n, 1n << 64n, 0x16F700FFFFFFF2061n]) {
+  for (const value of [-1n, 1n << 64n, 0x17F700F03FFFF2061n]) {
     assert.throws(() => decodeBrickId(value), RangeError);
     assert.throws(() => formatBrickId(value), RangeError);
   }
-  assert.throws(() => decodeBrickId(Number(0x6F700FFFFFFF2061n)), TypeError);
-  for (const text of ['0x61', '0x60000000000000000', '0x600000000000000G', '6F700FFFFFFF2061', 0x6F700FFFFFFF2061n]) {
+  assert.throws(() => decodeBrickId(Number(0x7F700F03FFFF2061n)), TypeError);
+  for (const text of ['0x61', '0x70000000000000000', '0x700000000000000G', '7F700F03FFFF2061', 0x7F700F03FFFF2061n]) {
     assert.throws(() => parseBrickId(text), TypeError);
   }
 });

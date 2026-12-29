@@ -1,5 +1,5 @@
 import { Mesh, MeshPhysicalMaterial } from 'three';
-import { decodeBrickId, IOR_VALUES, ROUGHNESS_VALUES } from './brick-id.mjs';
+import { decodeBrickId, IOR_VALUES, ROUGHNESS_VALUES, RECTANGULAR } from './brick-id.mjs';
 import { createFrustumBrickGeometry } from './frustum-brick.mjs';
 
 // These values drive both the renderer and the Studio controls.
@@ -38,6 +38,9 @@ export function createBrickMaterial(id, fallbackColor = 0xd92323) {
 /** Build standard geometry in millimetres with the ID's six optical properties. */
 export function createBrickMesh(id, fallbackColor = 0xd92323) {
   const part = decodeBrickId(id);
+  if (part.shapeType !== RECTANGULAR) {
+    throw new RangeError('No geometry is defined for shape type ' + part.shapeType + '.');
+  }
   const geometry = createFrustumBrickGeometry(part.studsX, part.studsZ, { height: part.height });
   return new Mesh(geometry, materialFor(part, fallbackColor));
 }

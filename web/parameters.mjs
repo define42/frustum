@@ -1,4 +1,7 @@
-import { MATERIAL_DEFAULTS, encodeBrickId, decodeBrickId, formatBrickId, parseBrickId } from '../src/brick-id.mjs';
+import {
+  MATERIAL_DEFAULTS, RECTANGULAR, packRGB666, unpackRGB666,
+  encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
+} from '../src/brick-id.mjs';
 import { createBrickMaterial, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
@@ -27,13 +30,20 @@ export const properties = {
   specularIntensity: ['Specular intensity', 0, 1],
 };
 
+const hexColor = color => '#' + color.toString(16).padStart(6, '0').toUpperCase();
+
+// Keep the picker, saved JSON, preset matching and rendered appearance in sync.
+export function studioColor(color) {
+  return color === null ? null : hexColor(unpackRGB666(packRGB666(color)));
+}
+
 export const presets = {
-  Plastic: { color: '#D92323' },
-  Gold: { color: '#FFD700', metalness: 15, roughness: 7 },
-  Aluminium: { color: '#C0C0C0', metalness: 15, roughness: 10 },
-  Chrome: { color: '#F5F7FF', metalness: 15, roughness: 3 },
-  Glass: { color: '#FFFFFF', transmission: 15, roughness: 5 },
-  Crystal: { color: '#FFFFFF', transmission: 15, roughness: 2, iorCode: 7 },
+  Plastic: { color: studioColor('#D92323') },
+  Gold: { color: studioColor('#FFD700'), metalness: 15, roughness: 7 },
+  Aluminium: { color: studioColor('#C0C0C0'), metalness: 15, roughness: 10 },
+  Chrome: { color: studioColor('#F5F7FF'), metalness: 15, roughness: 3 },
+  Glass: { color: studioColor('#FFFFFF'), transmission: 15, roughness: 5 },
+  Crystal: { color: studioColor('#FFFFFF'), transmission: 15, roughness: 2, iorCode: 7 },
 };
 
 export function preset(name) {
@@ -73,36 +83,36 @@ export function withPhysical(part, property, value) {
 }
 
 export const standard = () => ({
-  studsX: 2, studsZ: 4, height: 'full', geometry: { ...defaults }, ...preset('Gold'),
+  studsX: 2, studsZ: 4, height: 'full', shapeType: RECTANGULAR, geometry: { ...defaults }, ...preset('Gold'),
 });
 
 export function readID(text) {
   const part = decodeBrickId(parseBrickId(text.trim()));
-  const color = part.color === undefined ? null : '#' + part.color.toString(16).padStart(6, '0').toUpperCase();
+  const color = part.color === undefined ? null : hexColor(part.color);
   return { ...part, color, geometry: { ...defaults }, overrides: {} };
 }
 
 // A settings file is data only. Reconstruct the shape and validate each field before use.
 export function fromFile(data) {
-  const { studsX, studsZ, height, color, geometry, overrides } = data;
+  const { studsX, studsZ, height, shapeType, color, geometry, overrides } = data;
   if (!geometry || typeof geometry !== 'object' || Array.isArray(geometry) ||
       !overrides || typeof overrides !== 'object' || Array.isArray(overrides) ||
-      !['full', 'quad'].includes(height) || !fields.every(k => Number.isInteger(data[k])) ||
+      !['full', 'quad'].includes(height) || !Number.isInteger(shapeType) || !fields.every(k => Number.isInteger(data[k])) ||
       Object.hasOwn(data, 'finish') || Object.hasOwn(data, 'surfaceModifier') ||
       (color !== null && (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color))) ||
       Object.keys(geometry).some(k => !Object.hasOwn(defaults, k))) {
-    throw new Error('Choose a Frustum v6 settings file.');
+    throw new Error('Choose a Frustum v7 settings file.');
   }
   const codes = codesFor(data);
-  encodeBrickId(studsX, studsZ, height, color ?? undefined, codes);
-  let part = { studsX, studsZ, height, color: color?.toUpperCase() ?? null, ...codes, geometry, overrides: {} };
+  encodeBrickId(studsX, studsZ, height, color ?? undefined, { shapeType, ...codes });
+  let part = { studsX, studsZ, height, shapeType, color: studioColor(color), ...codes, geometry, overrides: {} };
   for (const [key, value] of Object.entries(overrides)) part = withPhysical(part, key, value);
   return part;
 }
 
 export function build(part, previous) {
-  const { studsX, studsZ, height, color, geometry: g, overrides } = part;
-  const encoded = encodeBrickId(studsX, studsZ, height, color ?? undefined, codesFor(part));
+  const { studsX, studsZ, height, shapeType = RECTANGULAR, color, geometry: g, overrides } = part;
+  const encoded = encodeBrickId(studsX, studsZ, height, color ?? undefined, { shapeType, ...codesFor(part) });
   for (const [k, value] of Object.entries(overrides)) {
     if (!Object.hasOwn(properties, k)) throw new Error('Unknown material override.');
     const [label, min, max] = properties[k];
@@ -123,6 +133,8 @@ export function build(part, previous) {
     if (g.studHeight >= body) throw new RangeError('A pocket must be shallower than the body. Reduce stud height below ' + body.toFixed(3) + ' mm.');
     if (g.pocketBaseSize >= g.pitch - g.clearance || ceiling <= 0) throw new RangeError('Pocket width must exceed ' + inset.toFixed(3) + ' mm and stay below ' + (g.pitch - g.clearance).toFixed(3) + ' mm.');
   }
+  // Future shape codes round-trip as data. Only a rectangle has defined geometry.
+  const placeholder = shapeType !== RECTANGULAR;
   const key = JSON.stringify([studsX, studsZ, height, g]);
   const geometry = key === previous?.key ? previous.geometry : createFrustumBrickGeometry(studsX, studsZ, { ...g, height });
   const material = createBrickMaterial(encoded);
@@ -135,5 +147,5 @@ export function build(part, previous) {
   material.visible = material.opacity > 0;
   const custom = Object.keys(defaults).some(k => defaults[k] !== g[k]) || Object.keys(overrides).length > 0;
   const id = custom ? null : formatBrickId(encoded);
-  return { key, id, material, base, geometry, tip, ceiling, body, size: [studsX * g.pitch - g.clearance, studsZ * g.pitch - g.clearance, body + g.studHeight] };
+  return { key, id, placeholder, material, base, geometry, tip, ceiling, body, size: [studsX * g.pitch - g.clearance, studsZ * g.pitch - g.clearance, body + g.studHeight] };
 }

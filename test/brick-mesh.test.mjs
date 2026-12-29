@@ -22,13 +22,13 @@ test('each code independently controls the corresponding Three.js property', () 
       const id = encodeBrickId(2, 4, 'quad', '#0080FF', options);
       const material = createBrickMaterial(id);
       assert.ok(material.isMeshPhysicalMaterial);
-      assert.equal(material.color.getHex(), 0x0080ff);
+      assert.equal(material.color.getHex(), 0x0082ff);
       assert.equal(material.roughness, ROUGHNESS_VALUES[options.roughness]);
       assert.equal(material.metalness, options.metalness / 15);
       assert.equal(material.transmission, options.transmission / 15);
       assert.equal(material.ior, IOR_VALUES[options.iorCode] ?? 1.5);
       assert.equal(material.emissiveIntensity, 2 * options.emission / 15);
-      assert.equal(material.emissive.getHex(), options.emission ? 0x0080ff : 0);
+      assert.equal(material.emissive.getHex(), options.emission ? 0x0082ff : 0);
       assert.equal(material.opacity, options.opacity / 15);
       assert.equal(material.transparent, options.opacity < 15);
       assert.equal(material.depthWrite, options.opacity === 15);
@@ -40,10 +40,10 @@ test('each code independently controls the corresponding Three.js property', () 
 test('gold, aluminium, glass and crystal share the same 2×4 Full geometry', () => {
   const reference = createFrustumBrickGeometry(2, 4, { height: 'full' });
   for (const [id, color, roughness, metalness, transmission, ior] of [
-    [0x6F40F0FFD7007061n, 0xffd700, 0.20, 1, 0, 1.50],
-    [0x6F40F0C0C0C0A061n, 0xc0c0c0, 0.35, 1, 0, 1.50],
-    [0x6F400FFFFFFF5061n, 0xffffff, 0.12, 0, 1, 1.50],
-    [0x6F700FFFFFFF2061n, 0xffffff, 0.02, 0, 1, 1.65],
+    [0x7F40F003FD407061n, 0xffd700, 0.20, 1, 0, 1.50],
+    [0x7F40F002FBEFA061n, 0xbebebe, 0.35, 1, 0, 1.50],
+    [0x7F400F03FFFF5061n, 0xffffff, 0.12, 0, 1, 1.50],
+    [0x7F700F03FFFF2061n, 0xffffff, 0.02, 0, 1, 1.65],
   ]) {
     const { geometry, material } = createBrickMesh(id);
     assert.deepEqual(geometry.attributes.position.array, reference.attributes.position.array);
@@ -60,24 +60,35 @@ test('gold, aluminium, glass and crystal share the same 2×4 Full geometry', () 
 });
 
 test('a rotated footprint and Quad height reach the mesh even with all material codes set', () => {
-  const { geometry } = createBrickMesh(0x6FAFFFFF0000F423n);
+  const { geometry } = createBrickMesh(0x7FAFFF03F000F423n);
   const reference = createFrustumBrickGeometry(4, 2, { height: 'quad' });
   assert.deepEqual(geometry.attributes.position.array, reference.attributes.position.array);
 });
 
-test('emission follows the base color, including explicit black and omitted color', () => {
-  for (const color of [undefined, 0, 0x123456]) {
+test('emission uses the expanded RGB666 color or the unmodified fallback', () => {
+  for (const [color, expanded] of [[undefined, undefined], [0, 0], [0x123456, 0x103555]]) {
     const id = encodeBrickId(1, 1, 'quad', color, { emission: 15 });
     const { material } = createBrickMesh(id, 0xabcdef);
-    assert.equal(material.color.getHex(), color ?? 0xabcdef);
-    assert.equal(material.emissive.getHex(), color ?? 0xabcdef);
+    assert.equal(material.color.getHex(), expanded ?? 0xabcdef);
+    assert.equal(material.emissive.getHex(), expanded ?? 0xabcdef);
     assert.equal(material.emissiveIntensity, 2);
-    assert.equal(createBrickMaterial(id).emissive.getHex(), color ?? 0xd92323);
+    assert.equal(createBrickMaterial(id).emissive.getHex(), expanded ?? 0xd92323);
+  }
+});
+
+test('unassigned shape types support materials but cannot silently generate rectangular meshes', () => {
+  for (let shapeType = 1; shapeType <= 63; shapeType++) {
+    const height = shapeType % 2 ? 'full' : 'quad';
+    const id = encodeBrickId(2, 4, height, '#D92323', { shapeType, metalness: 12 });
+    const material = createBrickMaterial(id);
+    assert.equal(material.color.getHex(), 0xdb2424);
+    assert.equal(material.metalness, 12 / 15);
+    assert.throws(() => createBrickMesh(id), RangeError);
   }
 });
 
 test('both rendering helpers reject old IDs and reserved IOR codes', () => {
-  for (const id of [0x5F701FFFFFFF0061n, 0x6FB00FFFFFFF2061n]) {
+  for (const id of [0x5F701FFFFFFF0061n, 0x6F700FFFFFFF2061n, 0x7FB00F03FFFF2061n]) {
     assert.throws(() => createBrickMaterial(id), RangeError);
     assert.throws(() => createBrickMesh(id), RangeError);
   }

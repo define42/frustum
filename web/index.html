@@ -36,6 +36,7 @@
       <div class="stage-title">
         <h1 id="name">2 × 4 Full</h1>
         <div id="dimensions"></div>
+        <div id="placeholder" role="status" hidden></div>
       </div>
       <div class="dropdown camera">
         <button id="camera" data-toggle="views" aria-expanded="false" aria-label="Camera view"><i data-icon="cube"></i><span>Perspective</span><i data-icon="down"></i></button>
@@ -91,6 +92,16 @@
               <button data-height="quad" aria-pressed="false"><i data-icon="quad"></i>Quad</button>
             </div>
           </div>
+          <div class="shape-row">
+            <label for="shapeType">Shape type</label>
+            <small id="shapeName">Rectangular</small>
+            <span class="stepper">
+              <button data-step="-1" aria-label="Decrease shape type"><i data-icon="minus"></i></button>
+              <input id="shapeType" type="number" value="0" min="0" max="63" step="1" aria-describedby="shapeName shapeNote">
+              <button data-step="1" aria-label="Increase shape type"><i data-icon="plus"></i></button>
+            </span>
+          </div>
+          <small id="shapeNote" role="status" hidden></small>
           <details id="dimensionsPanel">
             <summary><i data-icon="right"></i>Stud &amp; pocket geometry</summary>
             <div id="geometry"></div>
@@ -109,7 +120,7 @@
                 <label for="hex">Color</label>
                 <label class="default-color" title="Leave the color unspecified in the brick ID"><input type="checkbox" id="noColor" aria-label="Default color">Default</label>
               </div>
-              <div class="color"><input type="color" aria-label="Pick color" id="picker" value="#ffd700"><input maxlength="7" id="hex" value="#FFD700" spellcheck="false" autocomplete="off"></div>
+              <div class="color" title="Colors round to the nearest RGB666 value"><input type="color" aria-label="Pick color" id="picker" value="#ffd700"><input maxlength="7" id="hex" value="#FFD700" spellcheck="false" autocomplete="off" aria-describedby="rgb666"></div>
             </div>
             <label for="iorCode">IOR preset<select id="iorCode" title="Refractive indices by 64-bit ID code"></select></label>
           </div>
@@ -122,7 +133,11 @@
         </section>
       </div>
       <section id="identity">
-        <div class="id-head"><label for="id">64-bit brick ID <small>v6</small></label><small id="custom" hidden>Custom settings</small></div>
+        <div class="id-head">
+          <label for="id">64-bit brick ID <small>v7</small></label>
+          <small id="rgb666" title="Stored red, green and blue values from 0 to 63"></small>
+          <small id="custom" hidden>Custom settings</small>
+        </div>
         <div class="id-input"><input type="text" id="id" spellcheck="false" autocomplete="off" aria-label="64-bit brick ID"><button id="copy" aria-label="Copy ID" title="Copy ID"><i data-icon="copy"></i></button></div>
         <div class="error" id="idError" role="alert" hidden></div>
         <small id="customNote" hidden>Use JSON to keep custom values. Loading an ID restores defaults.</small>
