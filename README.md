@@ -32,9 +32,13 @@ Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accep
 
 **[Complete ID format reference](docs/brick-id.md)** · [Bit diagram](docs/brick-id-layout.svg) · [Test vectors](docs/brick-id.md#test-vectors)
 
-Each ID stores local X and Z stud counts (1–32 each), height, optional sRGB color, [finish](docs/brick-id.md#finish-codes) and a [surface modifier](docs/brick-id.md#surface-modifier). Only format `0x4` is accepted.
+A format `0x5` ID stores local X and Z stud counts (1–32 each), height, optional sRGB color and three independent four-bit fields for appearance.
 
-The modifier ranges from **0 to 15**. It controls **luminance** for Glow, **fleck density** for Glitter and **roughness** for Satin, with 15 producing a matte surface. Solid, Transparent, Chrome, Pearl, Metallic and Rubber use fixed presets. The defaults are Solid and level 0.
+- **[Finish](docs/brick-id.md#finish-codes)** selects one of 14 materials. The default is Solid.
+- **[Surface modifier](docs/brick-id.md#surface-modifier)** controls a property of that finish, such as fleck density for Glitter or luminance for Glow. It ranges from 0 to 15 and defaults to 0.
+- **[Opacity](docs/brick-id.md#opacity)** fades any finish from invisible (0) to full surface alpha (15, the default). A clear material can still transmit light at 15.
+
+The example below makes a red 2 × 4 Quad with 12% glitter coverage and two-thirds opacity. Change `opacity` to 15 to keep the same glitter pattern at full opacity.
 
 The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt`. Use the hexadecimal string for JSON. The [Three.js mesh helper](src/brick-mesh.mjs) applies the selected material.
 
@@ -43,13 +47,14 @@ import { Finish, encodeBrickId, formatBrickId, parseBrickId } from './src/brick-
 import { createBrickMesh } from './src/brick-mesh.mjs';
 
 const id = encodeBrickId(2, 4, 'quad', '#D92323', {
-  finish: Finish.Glow,
+  finish: Finish.Glitter,
   surfaceModifier: 12,
+  opacity: 10,
 });
-const text = formatBrickId(id); // '0x40007CD923230461'
+const text = formatBrickId(id); // '0x5A006CD923230461'
 const brick = createBrickMesh(parseBrickId(text));
 ```
 
 Pass a color as a 24-bit sRGB integer such as `0xd92323` or a string such as `'#D92323'`. Use `undefined` to leave the color unspecified. The mesh helper uses red by default and accepts a fallback color as its second argument. Black (`0`) is valid. For reflective finishes, give the scene an environment map or suitable lighting.
 
-Run `node --test` to check all 144 finish and modifier combinations, ID validation, material settings and brick heights.
+Only format `0x5` is accepted. Run `node --test` to check all 3,584 finish, modifier and opacity combinations, ID validation, material settings and brick heights.
