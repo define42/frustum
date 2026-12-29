@@ -102,10 +102,13 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   }
 
   const positions = [], normals = [], uvs = [];
+  const normal = new THREE.Vector3(), side = new THREE.Vector3();
+  function faceNormal(a, b, c) {
+    return normal.subVectors(b, a).cross(side.subVectors(c, a)).normalize();
+  }
+
   function addQuad(p0, p1, p2, p3) {
-    const e1 = new THREE.Vector3().subVectors(p1, p0);
-    const e2 = new THREE.Vector3().subVectors(p2, p0);
-    const n = new THREE.Vector3().crossVectors(e1, e2).normalize();
+    const n = faceNormal(p0, p1, p2);
     for (const p of [p0, p1, p2, p0, p2, p3]) {
       positions.push(p.x, p.y, p.z);
       normals.push(n.x, n.y, n.z);
@@ -120,26 +123,97 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     ];
   }
 
-  // Border and side quads use opposite winding on the underside.
-  function addCell(cell, cx, cz, y, width, tipWidth, pocket) {
-    const a = width / 2, b = tipWidth / 2;
+  // Studs and pockets have opposite winding. On a slope, each feature
+  // also needs a rim matching the adjacent cells of the sloped body.
+  function addFeature(ix, iz, pocket, cell) {
+    const cx = (ix + 0.5 - studsX / 2) * pitch;
+    const cz = (iz + 0.5 - studsZ / 2) * pitch;
+    const y = pocket ? 0 : height;
+    const a = (pocket ? pocketBaseSize : baseSize) / 2;
+    const b = (pocket ? pocketTopSize : topSize) / 2;
     const base = corners(cx - a, cx + a, cz - a, cz + a, y);
     const tip = corners(cx - b, cx + b, cz - b, cz + b, y + studHeight);
-    for (const [outer, inner] of [[cell, base], [base, tip]]) {
+    function ring(outer, inner) {
       for (let i = 0; i < 4; i++) {
         const j = (i + 1) % 4;
         if (pocket) addQuad(outer[i], outer[j], inner[j], inner[i]);
         else addQuad(outer[i], inner[i], inner[j], outer[j]);
       }
     }
+    if (cell) ring(cell, base);
+    ring(base, tip);
     if (pocket) addQuad(...tip);
     else addQuad(tip[0], tip[3], tip[2], tip[1]);
+    return base;
   }
 
   // Trim only the outer edges. Studs and pockets stay on the original grid.
   function edge(i, count) {
     const trim = i === 0 ? clearance / 2 : i === count ? -clearance / 2 : 0;
     return (i - count / 2) * pitch + trim;
+  }
+
+  const xMin = edge(0, studsX), zMin = edge(0, studsZ);
+  const xMax = edge(studsX, studsX), zMax = edge(studsZ, studsZ);
+
+  function addProjectedTriangle(a, b, c, spanX, spanZ) {
+    const n = faceNormal(a, b, c);
+    for (const p of [a, b, c]) {
+      positions.push(p.x, p.y, p.z);
+      normals.push(n.x, n.y, n.z);
+      uvs.push((p.x - xMin) / spanX, (p.z - zMin) / spanZ);
+    }
+  }
+
+  // A rectangular deck needs only the four body corners and the corners
+  // of its studs or pockets. Never split the edge shared with a wall.
+  function addFlatDeck(rim, underside) {
+    const withFeatures = underside ? pockets : !tile;
+    if (!withFeatures) {
+      if (underside) addQuad(...rim);
+      else addQuad(rim[0], rim[3], rim[2], rim[1]);
+      return;
+    }
+    function triangle(a, b, c) {
+      if (underside) addProjectedTriangle(a, b, c, xMax - xMin, zMax - zMin);
+      else addProjectedTriangle(a, c, b, xMax - xMin, zMax - zMin);
+    }
+    const rows = [];
+    for (let iz = 0; iz < studsZ; iz++) {
+      const near = [], far = [];
+      for (let ix = 0; ix < studsX; ix++) {
+        const [a, b, c, d] = addFeature(ix, iz, underside);
+        near.push(a, b);
+        far.push(d, c);
+      }
+      rows.push(near, far);
+    }
+
+    // Alternate feature footprints and gaps on each axis. Cover only the
+    // gaps, including the small rectangle between four neighboring features.
+    for (let z = 0; z < rows.length - 1; z++) {
+      const a = rows[z], b = rows[z + 1];
+      for (let x = 0; x < a.length - 1; x++) {
+        if (x % 2 === 0 && z % 2 === 0) continue;
+        triangle(a[x], a[x + 1], b[x + 1]);
+        triangle(a[x], b[x + 1], b[x]);
+      }
+    }
+
+    // Each border strip has a single outer edge. Fan from its nearer end
+    // to keep the diagonals short, meeting at the middle inner vertex.
+    const borders = [
+      rows[0], rows.map(row => row.at(-1)),
+      rows.at(-1).slice().reverse(), rows.map(row => row[0]).reverse(),
+    ];
+    for (const [side, border] of borders.entries()) {
+      const a = rim[side], b = rim[(side + 1) % 4];
+      const mid = border.length / 2;
+      triangle(a, b, border[mid]);
+      for (let i = 0; i < border.length - 1; i++) {
+        triangle(i < mid ? a : b, border[i + 1], border[i]);
+      }
+    }
   }
 
   // Keep the end heights fixed as the footprint changes. A three-row Full
@@ -181,15 +255,9 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   }
 
   if (corner) {
-    const xMin = edge(0, studsX), zMin = edge(0, studsZ);
     const point = (x, z) => new THREE.Vector3(x, slopeY(x, z), z);
     function triangle(a, b, c) {
-      const normal = new THREE.Vector3().crossVectors(b.clone().sub(a), c.clone().sub(a)).normalize();
-      for (const p of [a, b, c]) {
-        positions.push(p.x, p.y, p.z);
-        normals.push(normal.x, normal.y, normal.z);
-        uvs.push((p.x - xMin) / slope.runX, (p.z - zMin) / slope.run);
-      }
+      addProjectedTriangle(a, b, c, slope.runX, slope.run);
     }
     // Triangulate each entire face, not individual cells. Its two legs must
     // match the grid vertices of the wall and deck. The diagonal stays one
@@ -205,12 +273,23 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     face(zs.map(z => point(xMin, z)), xs.map(x => point(x, slope.ridgeZ)).reverse(), true);
   }
 
-  for (let ix = 0; ix < studsX; ix++) {
+  if (!slope) {
+    const deck = corners(xMin, xMax, zMin, zMax, height);
+    const bottom = corners(xMin, xMax, zMin, zMax, 0);
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      addQuad(bottom[i], deck[i], deck[j], bottom[j]);
+    }
+    addFlatDeck(deck, false);
+    addFlatDeck(bottom, true);
+  } else {
+    for (let ix = 0; ix < studsX; ix++) addSlopedColumn(ix);
+  }
+
+  function addSlopedColumn(ix) {
     const x0 = edge(ix, studsX), x1 = edge(ix + 1, studsX);
-    const cx = (ix + 0.5 - studsX / 2) * pitch;
     for (let iz = 0; iz < studsZ; iz++) {
       const z0 = edge(iz, studsZ), z1 = edge(iz + 1, studsZ);
-      const cz = (iz + 0.5 - studsZ / 2) * pitch;
       const deck = corners(x0, x1, z0, z1, height);
       // On a convex corner each incline continues across the outer strip
       // beyond the triangulated diagonal region, up to the single high cell.
@@ -229,9 +308,9 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
       }
       // The two corner faces already cover the diagonal region on one side.
       const triangulated = corner && inBoth;
-      if (!tile && (inverted || !inclined)) addCell(deck, cx, cz, height, baseSize, topSize, false);
+      if (inverted || !inclined) addFeature(ix, iz, false, deck);
       else if (!triangulated) addQuad(deck[0], deck[3], deck[2], deck[1]);
-      if (pockets && (!inverted || !inclined)) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
+      if (pockets && (!inverted || !inclined)) addFeature(ix, iz, true, bottom);
       else if (!(inverted && triangulated)) addQuad(...bottom);
     }
   }

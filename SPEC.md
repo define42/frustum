@@ -75,6 +75,19 @@ z(j) = 10 × (j + 0.5 − Nz / 2)     j = 0 … Nz − 1
 
 Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90 mm from the wall. Adjacent bodies have a 0.20 mm gap side by side. For either 2 × 4 brick, the eight centres combine X = −5, +5 with Z = −15, −5, +5, +15. On a rectangular Brick of body height `H`, the pocket ceilings lie at Y = 2.20, the top face at Y = H and the stud tops at Y = H + 2.20.
 
+### Brick and Tile triangulation
+
+Each outer wall of a Brick or Tile consists of two triangles. The top and underside share the four wall corners on their respective planes. Their flat regions connect directly to the corners of the stud bases and pocket openings, so no additional vertices divide the wall edges.
+
+On a face with `N` studs or pockets, the flat region uses `2 + 6 × N` triangles. Each stud or pocket adds eight triangles for its tapered walls and two for its cap or ceiling. The total for the closed mesh is `12 + 16 × (stud count + pocket count)` at either height.
+
+| 2 × 4 model | Top | Underside | Outer walls | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Brick | 130 | 130 | 8 | 268 |
+| Brick without pockets | 130 | 2 | 8 | 140 |
+| Tile | 2 | 130 | 8 | 140 |
+| Tile without pockets | 2 | 2 | 8 | 12 |
+
 ## Slope
 
 The **Slope** (shape type 1) has a smooth top rising from the low edge, or **toe**, at local −Z to the high end at +Z. These axes refer to the unturned part. At direction 1 the toe points toward +X. Both Full and Quad support any footprint from 1 × 1 through 32 × 32.

@@ -71,6 +71,68 @@ function checkSolid(geometry) {
   assert.ok(volume > 0, 'outward-facing shell');
 }
 
+function checkFlatFaces(geometry, body, studs, pockets) {
+  checkSolid(geometry);
+  const { position, normal } = geometry.attributes;
+  const deck = Math.fround(body);
+  let top = 0, bottom = 0;
+  const walls = {};
+  for (let i = 0; i < position.count; i += 3) {
+    const ys = [position.getY(i), position.getY(i + 1), position.getY(i + 2)];
+    if (Math.min(...ys) >= deck) {
+      assert.ok(normal.getY(i) >= 0);
+      top++;
+    } else if (Math.max(...ys) < deck) {
+      assert.ok(normal.getY(i) <= 0);
+      bottom++;
+    } else {
+      const direction = [normal.getX(i), normal.getZ(i)].join(',');
+      walls[direction] = (walls[direction] ?? 0) + 1;
+      for (let j = i; j < i + 3; j++) {
+        assert.equal(Math.abs(position.getX(j)), geometry.boundingBox.max.x);
+        assert.equal(Math.abs(position.getZ(j)), geometry.boundingBox.max.z);
+        assert.ok(position.getY(j) === 0 || position.getY(j) === deck);
+      }
+    }
+  }
+  assert.deepEqual(walls, { '-1,0': 2, '1,0': 2, '0,-1': 2, '0,1': 2 });
+  assert.equal(top, 2 + 16 * studs);
+  assert.equal(bottom, 2 + 16 * pockets);
+}
+
+test('Brick uses two triangles per wall and retains its full tapered stud and pocket grid', () => {
+  const inset = 1.1 * Math.tan(20 * radians);
+  for (const [x, z] of [[1, 1], [1, 5], [5, 1], [2, 4], [3, 3], [32, 32]]) {
+    for (const height of ['full', 'quad']) {
+      const body = height === 'full' ? 40 / 3 : 10 / 3;
+      const geometry = createFrustumBrickGeometry(x, z, { height });
+      checkFlatFaces(geometry, body, x * z, x * z);
+      if (x * z > 32) continue;
+      const mesh = new Mesh(geometry);
+      for (let i = 0; i < x; i++) for (let j = 0; j < z; j++) {
+        const cx = 10 * (i + 0.5 - x / 2), cz = 10 * (j + 0.5 - z / 2);
+        close(probe(mesh, cx, cz).point.y, body + 2.2);
+        close(probe(mesh, cx + 3.4 - inset, cz).point.y, body + 1.1);
+        close(probe(mesh, cx + 4, cz).point.y, body);
+        close(probe(mesh, cx, cz, true).point.y, 2.2);
+        close(probe(mesh, cx, cz + 6.75 / 2 - inset, true).point.y, 1.1);
+        close(probe(mesh, cx, cz + 4, true).point.y, 0);
+      }
+    }
+  }
+});
+
+test('a custom Brick without pockets has a single rectangular underside', () => {
+  const geometry = createFrustumBrickGeometry(4, 3, {
+    pitch: 12, clearance: 0.4, height: 'quad', baseSize: 8, angleDegrees: 0, studHeight: 3, includeBottomPockets: false,
+  });
+  checkFlatFaces(geometry, 4, 12, 0);
+  const mesh = new Mesh(geometry);
+  close(probe(mesh, 18, -12, true).point.y, 0);
+  close(probe(mesh, 21.9, -12).point.y, 7);
+  close(probe(mesh, 22.1, -12).point.y, 4);
+});
+
 test('Slope is a closed solid with consistent normals at minimum, ordinary and maximum sizes', () => {
   for (const [x, z] of [[1, 1], [4, 1], [1, 2], [4, 3], [1, 32], [32, 32]]) {
     for (const height of ['full', 'quad']) {
@@ -500,7 +562,7 @@ test('Tile has a closed shell with a level, studless top across the whole footpr
     for (const height of ['full', 'quad']) {
       const body = height === 'full' ? 40 / 3 : 10 / 3;
       const geometry = tile(x, z, { height });
-      checkSolid(geometry);
+      checkFlatFaces(geometry, body, 0, x * z);
       assert.equal(geometry.userData.studCount, 0);
       assert.equal(geometry.userData.slope, undefined);
       const { min, max } = geometry.boundingBox;
@@ -535,14 +597,14 @@ test('Tile accepts custom pocket depth and pitch or a completely flat underside'
   // The stud base width is irrelevant to a Tile, even if its taper would leave no tip.
   const options = { pitch: 12, clearance: 0.4, height: 4, studHeight: 3, baseSize: 1 };
   const mesh = new Mesh(tile(3, 2, options));
-  checkSolid(mesh.geometry);
+  checkFlatFaces(mesh.geometry, 4, 0, 6);
   close(mesh.geometry.boundingBox.max.x, 17.8);
   close(mesh.geometry.boundingBox.max.z, 11.8);
   close(probe(mesh, 12, 6).point.y, 4);
   close(probe(mesh, 12, 6, true).point.y, 3);
   assert.throws(() => tile(3, 2, { ...options, studHeight: 4 }), RangeError);
   const flat = tile(3, 2, { ...options, includeBottomPockets: false });
-  checkSolid(flat);
+  checkFlatFaces(flat, 4, 0, 0);
   const { position } = flat.attributes;
   for (let i = 0; i < position.count; i++) {
     assert.ok(position.getY(i) === 0 || position.getY(i) === 4);

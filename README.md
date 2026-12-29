@@ -51,6 +51,8 @@ Choose a shape, set the width and length in grid cells, then choose Full or Quad
 
 Both bricks measure 19.80 × 39.80 mm across the base. Their square studs and pockets taper 20° from vertical. The fit and [stack alignment](SPEC.md#stack-alignment) still need physical testing.
 
+Each [2 × 4 brick mesh](SPEC.md#brick-and-tile-triangulation) has **268 triangles**. The four outer walls use two triangles each. The top and underside use 130 each, including the eight studs and eight pockets. Turning off pockets reduces the total to 140.
+
 GLB files use metres with Y up. STL files use millimetres with Z up.
 
 ## Reference 4 × 3 Slope

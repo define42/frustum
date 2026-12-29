@@ -116,10 +116,18 @@ test('Studio counts mesh triangles through rotation and pocket edits and omits p
   assert.equal(solid.triangleCount, 96);
 
   const brick = build({ ...part, shapeType: 0 });
-  assert.equal(brick.triangleCount, 160);
+  assert.equal(brick.triangleCount, 140);
   const placeholder = build({ ...part, shapeType: 7 }, brick);
   assert.equal(placeholder.geometry, brick.geometry);
   assert.equal(placeholder.triangleCount, null);
+
+  const full = standard();
+  const tile = { ...full, shapeType: TILE };
+  const flat = { ...defaults, includeBottomPockets: false };
+  assert.equal(build(full).triangleCount, 268);
+  assert.equal(build({ ...full, geometry: flat }).triangleCount, 140);
+  assert.equal(build(tile).triangleCount, 140);
+  assert.equal(build({ ...tile, geometry: flat }).triangleCount, 12);
 });
 
 test('the triangle overlay receives consecutive vertex triples for every supported shape', () => {
