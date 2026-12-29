@@ -37,7 +37,7 @@ export class PocketFitError extends RangeError {}
  * rises toward −Z, leaving only the rear row for pockets at lengths ≥ 2.
  * The Convex Inverted Slope (shapeType 6) also rises toward −X underneath,
  * leaving one pocket at +X,+Z when both dimensions exceed one cell.
- * Brick and Tile decks allow T-junctions by default. For a print mesh
+ * Level faces allow T-junctions by default. For a print mesh
  * whose triangles share complete edges, set allowTJunctions to false.
  */
 export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
@@ -126,9 +126,8 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     ];
   }
 
-  // Studs and pockets have opposite winding. On a slope, each feature
-  // also needs a rim matching the adjacent cells of the sloped body.
-  function addFeature(ix, iz, pocket, cell) {
+  // Studs and pockets have opposite winding.
+  function addFeature(ix, iz, pocket) {
     const cx = (ix + 0.5 - studsX / 2) * pitch;
     const cz = (iz + 0.5 - studsZ / 2) * pitch;
     const y = pocket ? 0 : height;
@@ -136,15 +135,11 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     const b = (pocket ? pocketTopSize : topSize) / 2;
     const base = corners(cx - a, cx + a, cz - a, cz + a, y);
     const tip = corners(cx - b, cx + b, cz - b, cz + b, y + studHeight);
-    function ring(outer, inner) {
-      for (let i = 0; i < 4; i++) {
-        const j = (i + 1) % 4;
-        if (pocket) addQuad(outer[i], outer[j], inner[j], inner[i]);
-        else addQuad(outer[i], inner[i], inner[j], outer[j]);
-      }
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      if (pocket) addQuad(base[i], base[j], tip[j], tip[i]);
+      else addQuad(base[i], tip[i], tip[j], base[j]);
     }
-    if (cell) ring(cell, base);
-    ring(base, tip);
     if (pocket) addQuad(...tip);
     else addQuad(tip[0], tip[3], tip[2], tip[1]);
     return base;
@@ -159,31 +154,56 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   const xMin = edge(0, studsX), zMin = edge(0, studsZ);
   const xMax = edge(studsX, studsX), zMax = edge(studsZ, studsZ);
 
-  function addProjectedTriangle(a, b, c, spanX, spanZ) {
+  // Project level and inclined faces onto the full footprint. A wall uses
+  // its horizontal span and height so its texture continues past a bend.
+  function addTriangle(a, b, c, wall = false) {
     const n = faceNormal(a, b, c);
     for (const p of [a, b, c]) {
       positions.push(p.x, p.y, p.z);
       normals.push(n.x, n.y, n.z);
-      uvs.push((p.x - xMin) / spanX, (p.z - zMin) / spanZ);
+      const u = (p.x - xMin) / (xMax - xMin), v = (p.z - zMin) / (zMax - zMin);
+      if (wall) uvs.push(p.y / height, n.x ? v : u);
+      else uvs.push(u, v);
     }
   }
 
-  // Both triangulations use the same stud bases and pocket openings.
-  function addFlatDeck(rim, underside) {
-    const withFeatures = underside ? pockets : !tile;
-    if (!withFeatures) {
+  // Follow the same XZ perimeter on either face, reversing the top winding.
+  function surfaceTriangle(underside) {
+    return underside ? addTriangle : (a, b, c) => addTriangle(a, c, b);
+  }
+
+  function rectangle(triangle, x0, x1, z0, z1, y) {
+    const [a, b, c, d] = corners(x0, x1, z0, z1, y);
+    triangle(a, b, c);
+    triangle(a, c, d);
+  }
+
+  // Each print border has a single outer edge. Fan from its nearer end
+  // to keep the diagonals short, meeting at the middle inner vertex.
+  function border(triangle, a, b, inner) {
+    const mid = Math.floor(inner.length / 2);
+    triangle(a, b, inner[mid]);
+    for (let i = 0; i < inner.length - 1; i++) {
+      triangle(i < mid ? a : b, inner[i + 1], inner[i]);
+    }
+  }
+
+  // The full footprint, a rear row, a side column or a single seating cell.
+  // The feature centres always stay on the original grid.
+  function addFlatDeck(underside, startX = 0, startZ = 0) {
+    const left = edge(startX, studsX), front = edge(startZ, studsZ);
+    const y = underside ? 0 : height;
+    const rim = corners(left, xMax, front, zMax, y);
+    if (underside ? !pockets : tile) {
       if (underside) addQuad(...rim);
       else addQuad(rim[0], rim[3], rim[2], rim[1]);
       return;
     }
-    function triangle(a, b, c) {
-      if (underside) addProjectedTriangle(a, b, c, xMax - xMin, zMax - zMin);
-      else addProjectedTriangle(a, c, b, xMax - xMin, zMax - zMin);
-    }
+    const triangle = surfaceTriangle(underside);
     const rows = [];
-    for (let iz = 0; iz < studsZ; iz++) {
+    for (let iz = startZ; iz < studsZ; iz++) {
       const near = [], far = [];
-      for (let ix = 0; ix < studsX; ix++) {
+      for (let ix = startX; ix < studsX; ix++) {
         const [a, b, c, d] = addFeature(ix, iz, underside);
         near.push(a, b);
         far.push(d, c);
@@ -192,13 +212,13 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
 
     // Run continuous strips along the longer axis. In each intervening
-    // column, fill just the gaps between openings. Read the bounds from the
-    // feature vertices so custom tapers and clearances meet the strips exactly.
-    // A single cell saves no triangles, so keep its edges fully matched.
-    if (allowTJunctions && studsX * studsZ > 1) {
-      const xs = [xMin, ...rows[0].map(p => p.x), xMax];
-      const zs = [zMin, ...rows.map(row => row[0].z), zMax];
-      const alongZ = studsZ >= studsX;
+    // column, fill just the gaps between openings. A single cell saves
+    // no triangles, so keep its edges fully matched.
+    const width = studsX - startX, length = studsZ - startZ;
+    if (allowTJunctions && width * length > 1) {
+      const xs = [left, ...rows[0].map(p => p.x), xMax];
+      const zs = [front, ...rows.map(row => row[0].z), zMax];
+      const alongZ = length >= width;
       const [across, along] = alongZ ? [xs, zs] : [zs, xs];
       const full = [along[0], along.at(-1)];
       for (let i = 0; i < across.length - 1; i++) {
@@ -206,9 +226,8 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
         const gaps = i % 2 === 0 ? full : along;
         for (let j = 0; j < gaps.length; j += 2) {
           const v0 = gaps[j], v1 = gaps[j + 1];
-          const [a, b, c, d] = alongZ ? corners(u0, u1, v0, v1, rim[0].y) : corners(v0, v1, u0, u1, rim[0].y);
-          triangle(a, b, c);
-          triangle(a, c, d);
+          if (alongZ) rectangle(triangle, u0, u1, v0, v1, y);
+          else rectangle(triangle, v0, v1, u0, u1, y);
         }
       }
       return;
@@ -225,19 +244,12 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
       }
     }
 
-    // Each border strip has a single outer edge. Fan from its nearer end
-    // to keep the diagonals short, meeting at the middle inner vertex.
     const borders = [
       rows[0], rows.map(row => row.at(-1)),
       rows.at(-1).slice().reverse(), rows.map(row => row[0]).reverse(),
     ];
-    for (const [side, border] of borders.entries()) {
-      const a = rim[side], b = rim[(side + 1) % 4];
-      const mid = border.length / 2;
-      triangle(a, b, border[mid]);
-      for (let i = 0; i < border.length - 1; i++) {
-        triangle(i < mid ? a : b, border[i + 1], border[i]);
-      }
+    for (const [i, inner] of borders.entries()) {
+      border(triangle, rim[i], rim[(i + 1) % 4], inner);
     }
   }
 
@@ -267,77 +279,126 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
   }
 
-  // Measure displacement from the level face. Inverting reflects the same
-  // profile onto the underside, including the whole diagonal ridge.
-  function slopeY(x, z) {
-    let drop = slope.grade * (slope.ridgeZ - z);
-    if (corner) {
-      const dropX = slope.gradeX * (slope.ridgeX - x);
-      drop = convex ? Math.max(drop, dropX) : Math.min(drop, dropX);
+  // On an L-shaped Inner Corner the two arms share the last stud.
+  function addInnerDeck(front, joint, left) {
+    const rear = Array.from({ length: studsX }, (_, x) => addFeature(x, studsZ - 1, false));
+    const right = Array.from({ length: studsZ - 1 }, (_, z) => addFeature(studsX - 1, z, false));
+    const [a, b, c] = rear.at(-1);
+    const triangle = surfaceTriangle(false);
+    const fill = (x0, x1, z0, z1) => rectangle(triangle, x0, x1, z0, z1, height);
+    if (allowTJunctions) {
+      // Extend the outermost strip past the shared stud. The two rear
+      // strips stop at its edge, so no extra patch is needed at the turn.
+      fill(b.x, xMax, zMin, zMax);
+      fill(xMin, b.x, c.z, zMax);
+      fill(xMin, b.x, joint.z, a.z);
+      fill(joint.x, a.x, zMin, joint.z);
+      let x = xMin, z = zMin;
+      for (const [start, end] of rear) {
+        fill(x, start.x, a.z, c.z);
+        x = end.x;
+      }
+      for (const [start, , end] of right) {
+        fill(a.x, b.x, z, start.z);
+        z = end.z;
+      }
+      fill(a.x, b.x, z, joint.z);
+      return;
     }
-    drop = Math.max(0, drop);
-    return inverted ? drop : height - drop;
+
+    // Match all six outer edges of the L to the feature perimeter.
+    // The two inner borders both terminate at the shared stud's near corner.
+    right.push(rear.at(-1));
+    for (let i = 1; i < rear.length; i++) fill(rear[i - 1][1].x, rear[i][0].x, a.z, c.z);
+    for (let i = 1; i < right.length; i++) fill(a.x, b.x, right[i - 1][3].z, right[i][0].z);
+    const [, frontRight, rearRight, rearLeft] = deck;
+    border(triangle, left, joint, rear.flatMap(([p, q]) => [p, q]).slice(0, -1));
+    border(triangle, joint, front, right.flatMap(([p, , , s]) => [p, s]).slice(0, -1).reverse());
+    border(triangle, front, frontRight, [right[0][0], right[0][1]]);
+    border(triangle, frontRight, rearRight, right.flatMap(([, q, r]) => [q, r]));
+    border(triangle, rearRight, rearLeft, rear.flatMap(([, , r, s]) => [s, r]).reverse());
+    border(triangle, rearLeft, left, [rear[0][3], rear[0][0]]);
   }
 
-  if (corner) {
-    const point = (x, z) => new THREE.Vector3(x, slopeY(x, z), z);
-    function triangle(a, b, c) {
-      addProjectedTriangle(a, b, c, slope.runX, slope.run);
+  const deck = corners(xMin, xMax, zMin, zMax, height);
+  const bottom = corners(xMin, xMax, zMin, zMax, 0);
+  const bends = []; // Wall order follows corners() around −Z, +X, +Z, −X.
+  if (slope) {
+    // The only non-level vertices are the toe corners. Each incline is
+    // bounded by those corners and the ends of the ridge or valley.
+    const [a, b, , d] = inverted ? bottom : deck;
+    const toe = inverted ? height - slope.toe : slope.toe;
+    a.y = toe;
+    if (!corner || convex) b.y = toe;
+    if (convex) d.y = toe;
+    const level = (x, z) => new THREE.Vector3(x, inverted ? 0 : height, z);
+    const left = level(xMin, slope.ridgeZ), right = level(xMax, slope.ridgeZ);
+    const hasRow = slopedRows < studsZ, hasColumn = slopedColumns < studsX;
+    const triangle = surfaceTriangle(inverted);
+
+    // Every shape has a complete grid opposite the inclined face.
+    addFlatDeck(!inverted);
+    if (!corner) {
+      triangle(a, b, right);
+      triangle(a, right, left);
+      if (hasRow) {
+        bends[1] = right;
+        bends[3] = left;
+        addFlatDeck(inverted, 0, slopedRows);
+      }
+    } else {
+      const joint = level(slope.ridgeX, slope.ridgeZ);
+      if (convex) {
+        // Extend each plane out to the wall with at most one more triangle.
+        triangle(a, b, joint);
+        triangle(a, joint, d);
+        const rear = level(slope.ridgeX, zMax);
+        if (hasColumn) {
+          triangle(b, right, joint);
+          bends[2] = rear;
+        }
+        if (hasRow) {
+          triangle(d, joint, rear);
+          bends[1] = right;
+        }
+        if (hasColumn && hasRow) addFlatDeck(inverted, slopedColumns, slopedRows);
+      } else {
+        const front = level(slope.ridgeX, zMin);
+        triangle(a, front, joint);
+        triangle(a, joint, left);
+        if (hasColumn) bends[0] = front;
+        if (hasRow) bends[3] = left;
+        if (hasColumn && hasRow) addInnerDeck(front, joint, left);
+        else if (hasColumn || hasRow) {
+          // A narrow valley ends on a straight wall edge. Match that vertex
+          // for printing, even though the wall stays rectangular.
+          if (!allowTJunctions) bends[hasColumn ? 2 : 1] = joint;
+          addFlatDeck(false, hasColumn ? slopedColumns : 0, hasRow ? slopedRows : 0);
+        }
+      }
     }
-    // Triangulate each entire face, not individual cells. Its two legs must
-    // match the grid vertices of the wall and deck. The diagonal stays one
-    // straight shared edge even when it cuts across a non-square grid.
-    function face(wall, ridge, reverse) {
-      const emit = reverse !== inverted ? (a, b, c) => triangle(a, c, b) : triangle;
-      for (let i = 0; i < wall.length - 2; i++) emit(wall[i], ridge[0], wall[i + 1]);
-      for (let i = 0; i < ridge.length - 1; i++) emit(wall.at(-2), ridge[i], ridge[i + 1]);
+  }
+
+  // Keep the opposite edge whole even when the profile bends. Fan the
+  // five-sided wall from that bend with the same winding on inverted parts.
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    const bend = bends[i];
+    if (!bend) {
+      addQuad(bottom[i], deck[i], deck[j], bottom[j]);
+      continue;
     }
-    const xs = Array.from({ length: slopedColumns + 1 }, (_, i) => edge(i, studsX));
-    const zs = Array.from({ length: slopedRows + 1 }, (_, i) => edge(i, studsZ));
-    face(xs.map(x => point(x, zMin)), zs.map(z => point(slope.ridgeX, z)).reverse(), false);
-    face(zs.map(z => point(xMin, z)), xs.map(x => point(x, slope.ridgeZ)).reverse(), true);
+    const [a, b, c, d] = inverted
+      ? [deck[j], bottom[j], bottom[i], deck[i]]
+      : [bottom[i], deck[i], deck[j], bottom[j]];
+    addTriangle(a, b, bend, true);
+    addTriangle(a, bend, d, true);
+    addTriangle(d, bend, c, true);
   }
 
   if (!slope) {
-    const deck = corners(xMin, xMax, zMin, zMax, height);
-    const bottom = corners(xMin, xMax, zMin, zMax, 0);
-    for (let i = 0; i < 4; i++) {
-      const j = (i + 1) % 4;
-      addQuad(bottom[i], deck[i], deck[j], bottom[j]);
-    }
-    addFlatDeck(deck, false);
-    addFlatDeck(bottom, true);
-  } else {
-    for (let ix = 0; ix < studsX; ix++) addSlopedColumn(ix);
-  }
-
-  function addSlopedColumn(ix) {
-    const x0 = edge(ix, studsX), x1 = edge(ix + 1, studsX);
-    for (let iz = 0; iz < studsZ; iz++) {
-      const z0 = edge(iz, studsZ), z1 = edge(iz + 1, studsZ);
-      const deck = corners(x0, x1, z0, z1, height);
-      // On a convex corner each incline continues across the outer strip
-      // beyond the triangulated diagonal region, up to the single high cell.
-      const inBoth = iz < slopedRows && ix < slopedColumns;
-      const inclined = convex ? iz < slopedRows || ix < slopedColumns : inBoth;
-      const bottom = corners(x0, x1, z0, z1, 0);
-      if (inclined) {
-        for (const p of inverted ? bottom : deck) p.y = slopeY(p.x, p.z);
-      }
-
-      // Segment each outside wall at grid boundaries to match both decks.
-      const outside = [iz === 0, ix === studsX - 1, iz === studsZ - 1, ix === 0];
-      for (let i = 0; i < 4; i++) {
-        const j = (i + 1) % 4;
-        if (outside[i]) addQuad(bottom[i], deck[i], deck[j], bottom[j]);
-      }
-      // The two corner faces already cover the diagonal region on one side.
-      const triangulated = corner && inBoth;
-      if (inverted || !inclined) addFeature(ix, iz, false, deck);
-      else if (!triangulated) addQuad(deck[0], deck[3], deck[2], deck[1]);
-      if (pockets && (!inverted || !inclined)) addFeature(ix, iz, true, bottom);
-      else if (!(inverted && triangulated)) addQuad(...bottom);
-    }
+    addFlatDeck(false);
+    addFlatDeck(true);
   }
 
   const geometry = new THREE.BufferGeometry();

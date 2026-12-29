@@ -55,6 +55,18 @@ Each [2 × 4 brick](SPEC.md#brick-and-tile-triangulation) has **220 triangles** 
 
 GLB files use metres with Y up. STL files use millimetres with Z up.
 
+## Slope and corner triangle counts
+
+The [inclined faces](SPEC.md#slope-and-corner-triangulation) span the full run of the slope. Press **T** in Studio to see the two triangles on the 4 × 3 Slope’s incline or the single diagonal that forms the Inner Corner’s valley.
+
+| Example | Preview and GLB | STL |
+| --- | ---: | ---: |
+| 4 × 3 Slope | 224 | 272 |
+| 2 × 2 Inner Corner | 116 | 130 |
+| 2 × 2 Convex Corner | 90 | 98 |
+| 2 × 2 Inverted Slope | 100 | 112 |
+| 2 × 2 Convex Inverted Slope | 90 | 98 |
+
 ## Reference 4 × 3 Slope
 
 The [Full Slope](SPEC.md#slope) measures 39.80 × 29.80 mm at the base. Its smooth top rises 25° from horizontal to one level row of four studs. The underside has twelve pockets. The low edge points toward −Z at direction 0.
@@ -135,7 +147,7 @@ convexInverted.userData.slope.pocketCount; // 1
 
 Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
 
-Brick and Tile use [T-junctions](SPEC.md#brick-and-tile-triangulation) by default. Set `allowTJunctions: false` for the same fully matched edges as Studio’s STL export.
+All shapes allow [T-junctions](SPEC.md#brick-and-tile-triangulation) by default. Set `allowTJunctions: false` for the same fully matched edges as Studio’s STL export.
 
 ## 64-bit brick IDs
 

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Mesh } from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import {
-  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE,
+  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, RECTANGULAR, ROUGHNESS_VALUES, SLOPE, TILE,
   encodeBrickId, formatBrickId,
 } from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
@@ -111,12 +111,12 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
 test('Studio counts mesh triangles through rotation and pocket edits and omits placeholder counts', () => {
   const part = readID('0x1730001BFFFF8021');
   const corner = build(part);
-  assert.equal(corner.triangleCount, 112);
+  assert.equal(corner.triangleCount, 90);
   const turned = build({ ...part, direction: 1 }, corner);
   assert.equal(turned.geometry, corner.geometry);
-  assert.equal(turned.triangleCount, 112);
+  assert.equal(turned.triangleCount, 90);
   const solid = build({ ...part, geometry: { ...defaults, includeBottomPockets: false } }, turned);
-  assert.equal(solid.triangleCount, 96);
+  assert.equal(solid.triangleCount, 74);
 
   const brick = build({ ...part, shapeType: 0 });
   assert.equal(brick.triangleCount, 124);
@@ -134,10 +134,16 @@ test('Studio counts mesh triangles through rotation and pocket edits and omits p
   assert.equal(build({ ...tile, geometry: flat }).triangleCount, 12);
 });
 
-test('STL uses the rotated print mesh and leaves the compact preview intact', async () => {
+test('every shape exports the rotated print mesh and leaves its compact preview intact', async () => {
   const geometry = { ...defaults, pitch: 12, clearance: 0.4, studHeight: 3 };
   const part = { ...standard(), direction: 1, height: 'quad', geometry };
-  for (const shapeType of [part.shapeType, TILE, INVERTED_SLOPE]) {
+  // Expected preview and STL triangle counts for this 2 × 4 footprint.
+  const counts = {
+    [RECTANGULAR]: [220, 268], [TILE]: [116, 140], [INNER_CORNER]: [188, 226],
+    [SLOPE]: [148, 176], [INVERTED_SLOPE]: [148, 176],
+    [CONVEX_CORNER]: [138, 162], [CONVEX_INVERTED_SLOPE]: [138, 162],
+  };
+  for (const shapeType of SUPPORTED_SHAPES) {
     const settings = { ...part, shapeType };
     const model = build(settings);
     const mesh = new Mesh(model.geometry, model.material);
@@ -150,6 +156,7 @@ test('STL uses the rotated print mesh and leaves the compact preview intact', as
 
     const file = await encodeBrick('stl', mesh, settings);
     const actual = new STLLoader().parse(await file.arrayBuffer()).attributes.position;
+    assert.deepEqual([model.triangleCount, actual.count / 3], counts[shapeType], shapeNames[shapeType]);
     assert.equal(actual.count, print.count);
     // Direction 1 followed by conversion to Z up maps (x, y, z) to (-z, -x, y).
     for (let i = 0; i < print.count; i++) {

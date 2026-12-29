@@ -30,6 +30,10 @@ function probe(mesh, x, z, underside = false) {
 }
 
 function checkSolid(geometry) {
+  return checkTriangles(geometry, true);
+}
+
+function checkTriangles(geometry, requireClosed) {
   const { position, normal, uv } = geometry.attributes;
   assert.equal(position.count % 3, 0);
   assert.equal(normal.count, position.count);
@@ -40,13 +44,7 @@ function checkSolid(geometry) {
   const face = new Vector3(), side = new Vector3(), storedNormal = new Vector3();
   let volume = 0;
   for (let i = 0; i < position.count; i += 3) {
-    // Weld identical coordinates. Matching exact Float32 values catches cracks.
-    const ids = points.map((p, j) => {
-      p.fromBufferAttribute(position, i + j);
-      const key = p.toArray().join(',');
-      if (!vertices.has(key)) vertices.set(key, vertices.size);
-      return vertices.get(key);
-    });
+    points.forEach((p, j) => p.fromBufferAttribute(position, i + j));
     const [a, b, c] = points;
     face.subVectors(b, a).cross(side.subVectors(c, a));
     assert.ok(face.lengthSq() > 0, 'degenerate triangle');
@@ -55,6 +53,15 @@ function checkSolid(geometry) {
     for (let j = 0; j < 3; j++) {
       storedNormal.fromBufferAttribute(normal, i + j);
       close(face.distanceTo(storedNormal), 0);
+    }
+    if (!requireClosed) continue;
+    // Weld identical coordinates. Matching exact Float32 values catches cracks.
+    const ids = points.map(p => {
+      const key = p.toArray().join(',');
+      if (!vertices.has(key)) vertices.set(key, vertices.size);
+      return vertices.get(key);
+    });
+    for (let j = 0; j < 3; j++) {
       const from = ids[j], to = ids[(j + 1) % 3];
       const key = Math.min(from, to) * position.count + Math.max(from, to);
       const edge = edges.get(key) ?? { count: 0, winding: 0 };
@@ -67,8 +74,9 @@ function checkSolid(geometry) {
     assert.equal(edge.count, 2, 'each edge has exactly two incident faces');
     assert.equal(edge.winding, 0, 'neighbors traverse their common edge in opposite directions');
   }
-  assert.equal(vertices.size - edges.size + position.count / 3, 2);
+  if (requireClosed) assert.equal(vertices.size - edges.size + position.count / 3, 2);
   assert.ok(volume > 0, 'outward-facing shell');
+  return volume;
 }
 
 function checkFlatFaces(geometry, body, studs, pockets) {
@@ -183,11 +191,53 @@ test('a custom Brick without pockets has a single rectangular underside', () => 
   close(probe(mesh, 22.1, -12).point.y, 4);
 });
 
-test('Slope is a closed solid with consistent normals at minimum, ordinary and maximum sizes', () => {
+// Compare the optimized surfaces with the watertight mesh used for printing.
+function checkSlopedMeshes(make, x, z, options = {}) {
+  const geometry = make(x, z, options);
+  const solid = make(x, z, { ...options, allowTJunctions: false });
+  close(checkTriangles(geometry, false) / checkSolid(solid), 1);
+  assert.deepEqual(geometry.boundingBox, solid.boundingBox);
+  assert.deepEqual(geometry.userData, solid.userData);
+  checkSlopeCounts(geometry, make, x, z, false);
+  checkSlopeCounts(solid, make, x, z, true);
+  return geometry;
+}
+
+function checkSlopeCounts(geometry, make, x, z, requireClosed) {
+  const { position, normal } = geometry.attributes;
+  const { grade, gradeX } = geometry.userData.slope;
+  const { max } = geometry.boundingBox;
+  const walls = [0, 0, 0, 0]; // −X, +X, −Z, +Z
+  const inclines = [0, 0]; // rising along X and Z
+  for (let i = 0; i < position.count; i += 3) {
+    const nx = normal.getX(i), ny = Math.abs(normal.getY(i)), nz = normal.getZ(i);
+    if (Math.abs(nx) === 1 && position.getX(i) === nx * max.x) walls[nx < 0 ? 0 : 1]++;
+    if (Math.abs(nz) === 1 && position.getZ(i) === nz * max.z) walls[nz < 0 ? 2 : 3]++;
+    if (nx < 0 && gradeX && Math.abs(nx + ny * gradeX) < 1e-5) inclines[0]++;
+    if (nz < 0 && Math.abs(nz + ny * grade) < 1e-5) inclines[1]++;
+  }
+  // Only walls crossing a bend need a third triangle. Convex faces extend
+  // into the last strip along the perpendicular axis when it exists.
+  const bendX = x > 1 ? 1 : 0, bendZ = z > 1 ? 1 : 0;
+  if (make === slope || make === inverted) {
+    assert.deepEqual(walls, [2 + bendZ, 2 + bendZ, 2, 2]);
+    assert.deepEqual(inclines, [0, 2]);
+  } else if (make === corner) {
+    // On a one-cell-wide print the valley ends on a straight wall edge.
+    const splitX = requireClosed && x === 1 ? bendZ : 0;
+    const splitZ = requireClosed && z === 1 ? bendX : 0;
+    assert.deepEqual(walls, [2 + bendZ, 2 + splitX, 2 + bendX, 2 + splitZ]);
+    assert.deepEqual(inclines, [1, 1]);
+  } else {
+    assert.deepEqual(walls, [2, 2 + bendZ, 2, 2 + bendX]);
+    assert.deepEqual(inclines, [1 + bendZ, 1 + bendX]);
+  }
+}
+
+test('Slope has minimal walls and a single inclined quad at minimum, ordinary and maximum sizes', () => {
   for (const [x, z] of [[1, 1], [4, 1], [1, 2], [4, 3], [1, 32], [32, 32]]) {
     for (const height of ['full', 'quad']) {
-      const geometry = slope(x, z, { height });
-      checkSolid(geometry);
+      const geometry = checkSlopedMeshes(slope, x, z, { height });
       const { min, max } = geometry.boundingBox;
       close(min.x, -5 * x + 0.1);
       close(max.x, 5 * x - 0.1);
@@ -197,8 +247,8 @@ test('Slope is a closed solid with consistent normals at minimum, ordinary and m
       close(max.y, (height === 'quad' ? 10 / 3 : 40 / 3) + (z > 1 ? 2.2 : 0));
     }
   }
-  checkSolid(slope(4, 3, { includeBottomPockets: false }));
-  checkSolid(slope(1, 1, { height: 'quad', includeBottomPockets: false }));
+  checkSlopedMeshes(slope, 4, 3, { includeBottomPockets: false });
+  checkSlopedMeshes(slope, 1, 1, { height: 'quad', includeBottomPockets: false });
 });
 
 test('the 25° Full reference slope keeps both end heights while its run changes', () => {
@@ -228,8 +278,7 @@ test('the 25° Full reference slope keeps both end heights while its run changes
 
 test('changing pitch, clearance and taper preserves the Full reference slope angle', () => {
   const options = { pitch: 12, clearance: 0.4, angleDegrees: 15 };
-  const mesh = new Mesh(slope(3, 3, options));
-  checkSolid(mesh.geometry);
+  const mesh = new Mesh(checkSlopedMeshes(slope, 3, 3, options));
   close(mesh.geometry.userData.slope.run, 23.8);
   close(mesh.geometry.userData.slope.angleDegrees, 25);
   close(probe(mesh, 0, 0).point.y, 16 - 6 * Math.tan(25 * radians));
@@ -262,8 +311,7 @@ test('only the high row carries tapered studs and every row has matching tapered
 test('the toe clears deep pockets and the flat-bottom option removes pockets', () => {
   const body = 10 / 3;
   for (const studHeight of [2.2, 3.1]) {
-    const geometry = slope(2, 3, { height: 'quad', studHeight });
-    checkSolid(geometry);
+    const geometry = checkSlopedMeshes(slope, 2, 3, { height: 'quad', studHeight });
     const mesh = new Mesh(geometry);
     const gap = Math.min(0.4, (body - studHeight) / 2);
     const toe = probe(mesh, 1.2, -14.9 + 0.0001).point.y;
@@ -296,8 +344,7 @@ test('Slope shape 1 places the low end at −Z, +X, +Z and −X for successive q
 test('Inverted Slope is closed and the underside rises to the full target drop at both heights', () => {
   for (const [x, z] of [[1, 1], [4, 1], [1, 2], [4, 3], [1, 32], [32, 32]]) {
     for (const height of ['full', 'quad']) {
-      const geometry = inverted(x, z, { height });
-      checkSolid(geometry);
+      const geometry = checkSlopedMeshes(inverted, x, z, { height });
       const mesh = new Mesh(geometry);
       const body = height === 'full' ? 40 / 3 : 10 / 3;
       const drop = 19.9 * Math.tan(25 * radians) * (height === 'full' ? 1 : 0.25);
@@ -358,8 +405,7 @@ test('Inverted Slope preserves the incline and stud profiles when rear pockets a
   const options = { pitch: 12, clearance: 0.4, angleDegrees: 15, baseSize: 8, studHeight: 3, height: 'quad' };
   const halfway = 4 - 1.5 * Math.tan(15 * radians);
   for (const includeBottomPockets of [true, false]) {
-    const mesh = new Mesh(inverted(3, 3, { ...options, includeBottomPockets }));
-    checkSolid(mesh.geometry);
+    const mesh = new Mesh(checkSlopedMeshes(inverted, 3, 3, { ...options, includeBottomPockets }));
     const profile = mesh.geometry.userData.slope;
     assert.equal(profile.pocketCount, includeBottomPockets ? 3 : 0);
     close(profile.run, 23.8);
@@ -447,8 +493,7 @@ function checkCornerPlanes(geometry, x, z, height, shapeType) {
 test('Inner Corner has two planar faces meeting in a concave valley on a closed solid', () => {
   for (const [x, z] of cornerSizes) {
     for (const height of ['full', 'quad']) {
-      const geometry = corner(x, z, { height });
-      checkSolid(geometry);
+      const geometry = checkSlopedMeshes(corner, x, z, { height });
       checkCornerPlanes(geometry, x, z, height, INNER_CORNER);
       const { min, max } = geometry.boundingBox;
       close(min.x, -5 * x + 0.1);
@@ -482,12 +527,26 @@ test('Inner Corner has one stud on each raised cell and a pocket beneath every c
     }
     assert.equal(studs, count);
   }
-  const flat = new Mesh(corner(4, 3, { includeBottomPockets: false }));
-  checkSolid(flat.geometry);
+  const flat = new Mesh(checkSlopedMeshes(corner, 4, 3, { includeBottomPockets: false }));
   close(probe(flat, -15, -10, true).point.y, 0);
-  const deep = corner(3, 4, { height: 'quad', studHeight: 3.1 });
-  checkSolid(deep);
+  const deep = checkSlopedMeshes(corner, 3, 4, { height: 'quad', studHeight: 3.1 });
   close(deep.userData.slope.toe, (10 / 3 + 3.1) / 2);
+});
+
+test('both Inner Corner deck layouts cover the turn around the shared stud once', () => {
+  const options = { pitch: 12, clearance: 0.4, baseSize: 8, height: 'quad' };
+  for (const allowTJunctions of [true, false]) {
+    const geometry = corner(5, 3, { ...options, allowTJunctions });
+    const { runX, run, ridgeX, ridgeZ } = geometry.userData.slope;
+    const area = 59.6 * 35.6 - runX * run - 7 * options.baseSize ** 2;
+    close(flatArea(geometry, 4) / area, 1);
+    const mesh = new Mesh(geometry);
+    // Sample both arms, the inside turn and the two outer strips.
+    for (const [dx, dz] of [[-1, 1], [1, -1], [1, 1], [6, 1], [1, 6], [11, 6], [6, 11], [11, 11]]) {
+      close(probe(mesh, ridgeX + dx, ridgeZ + dz).point.y, 4);
+    }
+    close(probe(mesh, ridgeX + 6, ridgeZ + 6).point.y, 6.2);
+  }
 });
 
 test('the 2×2 blue Inner Corner rotates the low corner clockwise from −X, −Z', () => {
@@ -509,8 +568,7 @@ test('the 2×2 blue Inner Corner rotates the low corner clockwise from −X, −
 test('Convex Corner forms a closed solid with two planes meeting at a diagonal ridge', () => {
   for (const [x, z] of cornerSizes) {
     for (const height of ['full', 'quad']) {
-      const geometry = convex(x, z, { height });
-      checkSolid(geometry);
+      const geometry = checkSlopedMeshes(convex, x, z, { height });
       checkCornerPlanes(geometry, x, z, height, CONVEX_CORNER);
       const count = x > 1 && z > 1 ? 1 : 0;
       assert.equal(geometry.userData.studCount, count);
@@ -535,8 +593,7 @@ test('Convex Corner only studs the high corner and keeps every pocket below the 
       close(probe(mesh, cx, cz, true).point.y, 3.1);
     }
   }
-  const flat = new Mesh(convex(3, 4, { height: 'quad', includeBottomPockets: false, pitch: 12, clearance: 0.4 }));
-  checkSolid(flat.geometry);
+  const flat = new Mesh(checkSlopedMeshes(convex, 3, 4, { height: 'quad', includeBottomPockets: false, pitch: 12, clearance: 0.4 }));
   close(flat.geometry.userData.slope.toe, 4 - 23.8 * Math.tan(25 * radians) / 4);
   close(probe(flat, 12, 18, true).point.y, 0);
 });
@@ -555,8 +612,7 @@ test('Convex Corner shape 4 rotates its high stud clockwise through all four dir
 test('Convex Inverted Slope is closed with a diagonal underside and a solid stud in every cell', () => {
   for (const [x, z] of cornerSizes) {
     for (const height of ['full', 'quad']) {
-      const geometry = convexInverted(x, z, { height });
-      checkSolid(geometry);
+      const geometry = checkSlopedMeshes(convexInverted, x, z, { height });
       checkCornerPlanes(geometry, x, z, height, CONVEX_INVERTED_SLOPE);
       const profile = geometry.userData.slope;
       assert.equal(profile.inverted, true);
@@ -583,8 +639,7 @@ test('Convex Inverted Slope has a single optional pocket at +X,+Z and keeps both
   const options = { height: 'quad', pitch: 12, clearance: 0.4, studHeight: 3, angleDegrees: 15 };
   const drop = 23.8 * Math.tan(25 * radians) / 4;
   for (const includeBottomPockets of [true, false]) {
-    const mesh = new Mesh(convexInverted(4, 3, { ...options, includeBottomPockets }));
-    checkSolid(mesh.geometry);
+    const mesh = new Mesh(checkSlopedMeshes(convexInverted, 4, 3, { ...options, includeBottomPockets }));
     assert.equal(mesh.geometry.userData.slope.pocketCount, includeBottomPockets ? 1 : 0);
     close(probe(mesh, 18, 12, true).point.y, includeBottomPockets ? 3 : 0);
     const halfway = 6.75 / 2 - 1.5 * Math.tan(15 * radians);

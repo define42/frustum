@@ -92,6 +92,18 @@ These counts apply to both Full and Quad heights. The face counts refer to the p
 | Tile | 2 | 106 | 8 | 116 | 140 |
 | Tile without pockets | 2 | 2 | 8 | 12 | 12 |
 
+### Slope and corner triangulation
+
+The same strip layout applies to rectangular stud and pocket grids on slopes. On an Inner Corner with both dimensions greater than one, the outermost strip extends past the shared corner stud. The L-shaped deck around `N` studs uses `N + 5` rectangles in the preview and GLB. The STL joins the stud bases to all six edges of the L using `4 + 6 × N` triangles.
+
+Both versions use two triangles per four-sided wall. Where the incline meets a level section, the wall has five corners and uses three triangles. A one-cell-wide Inner Corner has a special case for printing. The valley ends on a straight wall edge, so the STL adds one triangle there to match that vertex.
+
+- A Slope or Inverted Slope uses two triangles for the entire incline.
+- An Inner Corner uses one triangle on each side of the diagonal valley.
+- A Convex Corner or Convex Inverted Slope uses one triangle on each side of the ridge and one more per plane that extends past the end of the ridge.
+
+For example, the 4 × 3 Slope uses 10 wall triangles and two incline triangles. The row of four studs and its surrounding deck use 54 triangles, and the twelve pockets and surrounding underside use 158. The result is 224 triangles in the preview and GLB. The fully matched STL uses 66 for the stud row and 194 for the underside, giving 272 in total.
+
 ## Slope
 
 The **Slope** (shape type 1) has a smooth top rising from the low edge, or **toe**, at local −Z to the high end at +Z. These axes refer to the unturned part. At direction 1 the toe points toward +X. Both Full and Quad support any footprint from 1 × 1 through 32 × 32.

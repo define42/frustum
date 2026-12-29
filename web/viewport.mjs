@@ -2,10 +2,8 @@ import { lightReflective, lightPlastic } from "./studio-material.mjs";
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-function highlightEdges({ geometry, slope }) {
-  if (slope) return new T.EdgesGeometry(geometry, 8);
-
-  // The walls already trace every rim. Including flat strips would make
+function highlightEdges({ geometry }) {
+  // The walls and inclines trace every rim. Including flat strips would make
   // EdgesGeometry highlight their unmatched T-junctions as well.
   const { position, normal } = geometry.attributes;
   const walls = new T.BufferGeometry().setAttribute('position', position);
