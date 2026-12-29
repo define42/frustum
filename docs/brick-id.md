@@ -79,7 +79,7 @@ The six-bit `shapeType` field is independent of the footprint, height and materi
 | 2 (`INNER_CORNER`) | [Inner Corner](../SPEC.md#inner-corner), two faces meeting in a concave valley | `createBrickMesh` builds the corner. |
 | 3 (`TILE`) | [Tile](../SPEC.md#tile), flat top without studs | `createBrickMesh` builds the tile. |
 | 4 (`CONVEX_CORNER`) | [Convex Corner](../SPEC.md#convex-corner), two faces meeting along a diagonal ridge | `createBrickMesh` builds the corner. |
-| 5 (`INVERTED_SLOPE`) | [Inverted Slope](../SPEC.md#inverted-slope), sloping underside and a stud in every cell | `createBrickMesh` builds the inverted slope. |
+| 5 (`INVERTED_SLOPE`) | [Inverted Slope](../SPEC.md#inverted-slope), sloping underside and solid studs on a flat top | `createBrickMesh` builds the inverted slope. |
 | 6–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
 
 Brick Studio renders and exports all six shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
@@ -101,7 +101,7 @@ The grey **2 × 4 Quad Tile** (`0x1730000E8A6A8461`) has a flat top at 3⅓ mm a
 
 The dark grey **2 × 2 Full Convex Corner** (`0x17300011861A8021`) has a diagonal ridge, one stud and four underside pockets. The Quad ID is `0x17300011861A8421`. A [Convex Corner](../SPEC.md#convex-corner) carries a single stud at (+X, +Z) when both axes exceed one cell. A one-cell-wide or one-cell-long part has no studs.
 
-The red **2 × 2 Full Inverted Slope** (`0x1730001762498021`) has two hollow studs over the incline and two solid studs above the two rear pockets. Its Quad ID is `0x1730001762498421`. Every [Inverted Slope](../SPEC.md#inverted-slope) has `studsX × studsZ` studs. Only the flat rear row has pockets. With `studsZ = 1` all studs are hollow and there are no pockets.
+The red **2 × 2 Full Inverted Slope** (`0x1730001762498021`) has four solid studs and two rear pockets. Its Quad ID is `0x1730001762498421`. Every [Inverted Slope](../SPEC.md#inverted-slope) has the same flat top and `studsX × studsZ` solid studs as a Brick. Only the flat rear row has pockets. With `studsZ = 1` the incline spans the entire underside and there are no pockets.
 
 Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID. X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Store quantity, position, additional scene transforms and individual copy identity separately.
 

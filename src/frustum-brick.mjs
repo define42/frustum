@@ -28,7 +28,7 @@ export class PocketFitError extends RangeError {}
  * Its studHeight sets pocket depth only.
  * The Convex Corner (shapeType 4) has a diagonal ridge rising toward +X,+Z.
  * A single stud sits at the high corner when both counts exceed one.
- * The Inverted Slope (shapeType 5) has a level stud grid. The underside
+ * The Inverted Slope (shapeType 5) has a flat deck with solid studs. The underside
  * rises toward −Z, leaving only the rear row for pockets at lengths ≥ 2.
  */
 export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
@@ -113,22 +113,18 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     ];
   }
 
-  // Link two square outlines. Reverse the winding for underside pockets.
-  function ring(outer, inner, reverse = false, sides) {
-    for (let i = 0; i < 4; i++) {
-      if (sides && !sides[i]) continue;
-      const j = (i + 1) % 4;
-      if (reverse) addQuad(outer[i], outer[j], inner[j], inner[i]);
-      else addQuad(outer[i], inner[i], inner[j], outer[j]);
-    }
-  }
-
+  // Border and side quads use opposite winding on the underside.
   function addCell(cell, cx, cz, y, width, tipWidth, pocket) {
     const a = width / 2, b = tipWidth / 2;
     const base = corners(cx - a, cx + a, cz - a, cz + a, y);
     const tip = corners(cx - b, cx + b, cz - b, cz + b, y + studHeight);
-    ring(cell, base, pocket);
-    ring(base, tip, pocket);
+    for (const [outer, inner] of [[cell, base], [base, tip]]) {
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        if (pocket) addQuad(outer[i], outer[j], inner[j], inner[i]);
+        else addQuad(outer[i], inner[i], inner[j], outer[j]);
+      }
+    }
     if (pocket) addQuad(...tip);
     else addQuad(tip[0], tip[3], tip[2], tip[1]);
   }
@@ -155,14 +151,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
     const grade = (height - toe) / run;
     slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studCount > 0, studCount };
-    if (inverted) {
-      const rim = Math.min(.08 * pitch, (pitch - clearance - baseSize) / 4);
-      if (rim <= resolution || .2 * topSize <= resolution) {
-        throw new StudFitError('Leave room for the tray rim and hollow stud walls.');
-      }
-      Object.assign(slope, { inverted: true, pocketCount: pockets ? studsX : 0,
-        rim, floorThickness: Math.min(.12 * pitch, toe / 2), opening: .6 * topSize });
-    }
+    if (inverted) Object.assign(slope, { inverted: true, pocketCount: pockets ? studsX : 0 });
     if (corner) {
       const ridgeX = edge(slopedColumns, studsX);
       const runX = ridgeX - edge(0, studsX);
@@ -174,34 +163,6 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
 
   function undersideY(z) {
     return slope.grade * (slope.ridgeZ - z);
-  }
-
-  // The overhang forms one open tray. Only its perimeter gets a rim and
-  // walls. Adjacent cells share floor edges, including across grid rows.
-  function addOverhang(deck, cx, cz, sides) {
-    const [front, right, back, left] = sides;
-    const { rim, opening, floorThickness } = slope;
-    const lip = corners(deck[0].x + (left ? rim : 0), deck[2].x - (right ? rim : 0),
-      deck[0].z + (front ? rim : 0), deck[2].z - (back ? rim : 0), height);
-    const onFloor = p => new THREE.Vector3(p.x, undersideY(p.z) + floorThickness, p.z);
-    const floor = lip.map(onFloor);
-    ring(deck, lip, false, sides);
-    ring(lip, floor, false, sides);
-
-    // Continue the post down to the floor, retaining the standard external
-    // taper above seating height. The square recess stops at that height.
-    const square = (w, y) => corners(cx - w / 2, cx + w / 2, cz - w / 2, cz + w / 2, y);
-    const base = square(baseSize, height);
-    const foot = base.map(onFloor);
-    const tip = square(topSize, height + studHeight);
-    const mouth = square(opening, height + studHeight);
-    const end = square(opening, height);
-    ring(floor, foot);
-    ring(foot, base);
-    ring(base, tip);
-    ring(tip, mouth);
-    ring(mouth, end);
-    addQuad(end[0], end[3], end[2], end[1]);
   }
 
   // The higher plane forms a valley. The lower plane forms a convex ridge.
@@ -249,9 +210,9 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
       // On a convex corner each incline continues across the outer strip
       // beyond the triangulated diagonal region, up to the single high cell.
       const inBoth = iz < slopedRows && ix < slopedColumns;
-      const inclined = convex ? iz < slopedRows || ix < slopedColumns : inBoth;
+      const inclined = !inverted && (convex ? iz < slopedRows || ix < slopedColumns : inBoth);
       const bottom = corners(x0, x1, z0, z1, 0);
-      const overhang = inverted && inclined;
+      const overhang = inverted && iz < slopedRows;
       if (overhang) for (const p of bottom) p.y = undersideY(p.z);
       else if (inclined) for (const p of deck) p.y = deckY(p.x, p.z);
 
@@ -261,8 +222,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
         const j = (i + 1) % 4;
         if (outside[i]) addQuad(bottom[i], deck[i], deck[j], bottom[j]);
       }
-      if (overhang) addOverhang(deck, cx, cz, [iz === 0, ix === studsX - 1, iz === slopedRows - 1, ix === 0]);
-      else if (!tile && !inclined) addCell(deck, cx, cz, height, baseSize, topSize, false);
+      if (!tile && !inclined) addCell(deck, cx, cz, height, baseSize, topSize, false);
       else if (!corner || !inBoth) addQuad(deck[0], deck[3], deck[2], deck[1]);
       if (pockets && !overhang) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
       else addQuad(...bottom);

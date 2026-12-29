@@ -85,11 +85,11 @@ Resizing keeps the end heights fixed. The high corner carries one stud whenever 
 
 ## Reference 2 × 2 Inverted Slope
 
-The red [Full Inverted Slope](SPEC.md#inverted-slope) spans 19.80 × 19.80 mm. Its underside rises toward −Z at direction 0. The flat rear row has two pockets below and two solid studs above. A recessed tray surrounds the two hollow studs over the incline.
+The red [Full Inverted Slope](SPEC.md#inverted-slope) spans 19.80 × 19.80 mm. Its flat top has the same four solid studs as a 2 × 2 Brick. At direction 0, the underside rises toward −Z from a flat rear row with two pockets.
 
 [GLB model](models/inverted-slope-2x2.glb) · [STL print model](models/inverted-slope-2x2.stl) · [Dimensions and underside calculation](SPEC.md#inverted-slope)
 
-Choose **2 × 2 Inverted** in Studio, then **Underside** to see the ramp. Clear **Base pockets** to fill the rear pockets. At length 1 the incline spans the entire underside, all studs are hollow and Studio hides the pocket controls.
+Choose **2 × 2 Inverted** in Studio, then **Underside** to see the ramp. Clear **Base pockets** to fill the rear pockets. At length 1 the incline spans the entire underside, so there are no pockets and Studio hides the pocket controls.
 
 ## Generate a brick
 

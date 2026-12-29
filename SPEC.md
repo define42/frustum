@@ -11,7 +11,7 @@ All dimensions are nominal and in millimetres. Use the exact fractions in models
 | [Full brick](docs/brick-2x4.svg) | 40/3 = 13⅓ | 4:3 | ≈ 15.53 | 1 |
 | [Quad brick](docs/quad-2x4.svg) | 10/3 = 3⅓ | 1:3 | ≈ 5.53 | 4 |
 
-Measure the body from the underside seating face to the top face, excluding any studs. For the Slope and both corner shapes, use the high end of the body. For the Inverted Slope, measure from Y = 0 to the top rim. Both heights use the same stud and pocket dimensions.
+Measure the body from the underside seating face to the top face, excluding any studs. For the Slope and both corner shapes, use the high end of the body. For the Inverted Slope, measure from Y = 0 to the flat top face. Both heights use the same stud and pocket dimensions.
 
 ## Full brick
 
@@ -191,15 +191,14 @@ The ridge follows `u = v` from 0 to 1. Both low edges stay at `toe`. Lengthening
 
 ## Inverted Slope
 
-The **Inverted Slope** (shape type 5) has a sloping underside and a stud in every cell. At direction 0 the underside rises toward −Z, leaving a thin front edge. The stud tips all reach `H + studHeight`.
+The **Inverted Slope** (shape type 5) has the same flat top at Y = H and [solid studs](#stud-and-pocket-profiles) as a rectangular Brick. All `Nx × Nz` studs reach `H + studHeight`. At direction 0 the underside rises toward −Z, leaving a thin front edge.
 
-- With two or more rows along Z, the rear row at +Z sits flat at Y = 0. It has `Nx` solid studs and, with pockets enabled, `Nx` pockets.
-- The incline spans the remaining rows. A recessed tray surrounds the hollow studs above it. The inclined underside has no pockets.
-- With one row along Z, the incline spans the entire length. All studs are hollow and there are no pockets.
+- With two or more rows along Z, the rear row at +Z sits flat at Y = 0 and carries `Nx` pockets when enabled. The incline spans the remaining rows and has no pockets.
+- With one row along Z, the incline spans the entire length and there are no pockets.
 
 ### Reference 2 × 2 Inverted Slope
 
-The 19.80 × 19.80 mm footprint has a 9.90 mm run and a 9.90 mm flat rear row. The top has two hollow studs and two solid studs. The underside has two pockets. Measure the underside angle from horizontal.
+The 19.80 × 19.80 mm footprint has a 9.90 mm run and a 9.90 mm flat rear row. The top has four solid studs and the rear row has two pockets underneath. Measure the underside angle from horizontal.
 
 | Height | Body (mm) | Thin edge (mm) | Underside rise (mm) | Angle | With studs (mm) | Red Inverted Slope ID |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -222,16 +221,6 @@ slope angle = atan(grade)
 ```
 
 The generator stores `inverted: true`, `run`, `ridgeZ`, `toe`, `grade`, `angleDegrees`, `studCount`, `hasStuds` and `pocketCount` in `geometry.userData.slope`. Here `toe` measures the thickness of the thin edge.
-
-### Tray and hollow studs
-
-The tray floor runs parallel to the incline at `undersideY + floorThickness`. A rim at Y = H surrounds the tray, including along `ridgeZ`. Each post rises vertically from the tray floor to Y = H, where the stud begins its outer taper. The square opening extends from the tip down to Y = H. At the standard dimensions the opening measures approximately 3.12 mm across and the rim is 0.75 mm wide. The generator includes the following dimensions in `geometry.userData.slope`.
-
-```text
-floorThickness = min(0.12 × p, toe / 2)
-rim            = min(0.08 × p, (p − c − baseSize) / 4)
-opening        = 0.60 × stud tip width
-```
 
 ## 64-bit brick ID
 
