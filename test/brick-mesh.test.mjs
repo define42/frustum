@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Vector3 } from 'three';
-import { CONVEX_CORNER, encodeBrickId, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, TILE } from '../src/brick-id.mjs';
+import {
+  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, encodeBrickId, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, TILE,
+} from '../src/brick-id.mjs';
 import { createBrickMaterial, createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
@@ -129,22 +131,27 @@ test('the dark grey 2×2 Full Convex Corner turns its single stud clockwise from
   }
 });
 
-test('the red 2×2 Inverted Slope IDs build the correct local mesh and plastic finish at both heights', () => {
-  for (const [height, id] of [['full', 0x1730001762498021n], ['quad', 0x1730001762498421n]]) {
+test('the 2×2 Inverted Slope and Convex Inverted Slope IDs select the local mesh and plastic finish', () => {
+  for (const [shapeType, height, id, color, pockets] of [
+    [INVERTED_SLOPE, 'full', 0x1730001762498021n, 0xdb2424, 2],
+    [INVERTED_SLOPE, 'quad', 0x1730001762498421n, 0xdb2424, 2],
+    [CONVEX_INVERTED_SLOPE, 'full', 0x1730001BFFFF8021n, 0xffffff, 1],
+    [CONVEX_INVERTED_SLOPE, 'quad', 0x1730001BFFFF8421n, 0xffffff, 1],
+  ]) {
     const mesh = createBrickMesh(id);
-    const local = createFrustumBrickGeometry(2, 2, { height, shapeType: INVERTED_SLOPE });
+    const local = createFrustumBrickGeometry(2, 2, { height, shapeType });
     assert.deepEqual(mesh.geometry.attributes.position.array, local.attributes.position.array);
     assert.equal(mesh.geometry.userData.slope.inverted, true);
-    assert.equal(mesh.geometry.userData.slope.pocketCount, 2);
+    assert.equal(mesh.geometry.userData.slope.pocketCount, pockets);
     assert.equal(mesh.geometry.userData.studCount, 4);
-    assert.equal(mesh.material.color.getHex(), 0xdb2424);
+    assert.equal(mesh.material.color.getHex(), color);
     assert.equal(mesh.material.metalness, 0);
     assert.equal(mesh.material.roughness, 0.25);
   }
 });
 
 test('unassigned shape types support materials but cannot silently generate rectangular meshes', () => {
-  for (let shapeType = 6; shapeType <= 63; shapeType++) {
+  for (let shapeType = 7; shapeType <= 63; shapeType++) {
     const height = shapeType % 2 ? 'full' : 'quad';
     const id = encodeBrickId(2, 4, height, '#D92323', { shapeType, metalness: 1 });
     const material = createBrickMaterial(id);

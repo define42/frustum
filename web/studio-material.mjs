@@ -81,11 +81,12 @@ export function lightPlastic(material, model, geometry, rotation) {
   const crossRoof = new Vector4(0, 0, 0, 0);
   if (model.slope) {
     const { grade, ridgeZ, gradeX, ridgeX, inverted } = model.slope;
-    roof.set(-Math.sin(model.yaw) * grade, inverted ? -1 : 1, -Math.cos(model.yaw) * grade,
-      ridgeZ * grade - (inverted ? 0 : model.body))
+    const vertical = inverted ? -1 : 1;
+    const level = inverted ? 0 : model.body;
+    roof.set(-Math.sin(model.yaw) * grade, vertical, -Math.cos(model.yaw) * grade, ridgeZ * grade - level)
       .divideScalar(Math.hypot(1, grade));
     if (gradeX !== undefined) {
-      crossRoof.set(-Math.cos(model.yaw) * gradeX, 1, Math.sin(model.yaw) * gradeX, ridgeX * gradeX - model.body)
+      crossRoof.set(-Math.cos(model.yaw) * gradeX, vertical, Math.sin(model.yaw) * gradeX, ridgeX * gradeX - level)
         .divideScalar(Math.hypot(1, gradeX));
     }
   }
@@ -119,8 +120,9 @@ export function lightPlastic(material, model, geometry, rotation) {
         // Combine the nearest face normals within about 0.2 mm on the standard grid.
         float radius = .021 * studPitch;
         float eps = .00001 * studPitch;
-        // On an inverted slope the underside plane lies above Y = 0 only over the incline.
-        bool overhang = roofPlane.y < 0. && dot(roofPlane.xz, p.xz) + roofPlane.w > 0.;
+        // A pocket can only sit where neither underside plane is above the base.
+        bool overhang = roofPlane.y < 0. && (dot(roofPlane.xz, p.xz) + roofPlane.w > 0. ||
+          dot(crossPlane.xz, p.xz) + crossPlane.w > 0.);
         bool stud = studHalf > 0. && p.y > body + eps;
         bool pocket = !overhang && socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
         if (stud || pocket) {
@@ -141,7 +143,7 @@ export function lightPlastic(material, model, geometry, rotation) {
           float distanceToRoof = -dot(roofPlane, vec4(p, 1.));
           vec3 roofNormal = roofPlane.xyz;
           float crease = 0.;
-          if (crossPlane.y > 0.) {
+          if (crossPlane.y != 0.) {
             float crossDistance = -dot(crossPlane, vec4(p, 1.));
             float delta = crossDistance - distanceToRoof;
             // The nearer plane forms a convex ridge, the farther one a valley.

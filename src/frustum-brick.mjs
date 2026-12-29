@@ -1,9 +1,14 @@
 import * as THREE from 'three';
-import { RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE } from './brick-id.mjs';
+import {
+  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+} from './brick-id.mjs';
 
-export const SUPPORTED_SHAPES = Object.freeze([RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE]);
+export const SUPPORTED_SHAPES = Object.freeze([
+  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+]);
 
-export function hasPocketRow(shapeType, studsZ) {
+export function hasPocketRow(shapeType, studsZ, studsX) {
+  if (shapeType === CONVEX_INVERTED_SLOPE) return studsX > 1 && studsZ > 1;
   return shapeType !== INVERTED_SLOPE || studsZ > 1;
 }
 
@@ -30,6 +35,8 @@ export class PocketFitError extends RangeError {}
  * A single stud sits at the high corner when both counts exceed one.
  * The Inverted Slope (shapeType 5) has a flat deck with solid studs. The underside
  * rises toward −Z, leaving only the rear row for pockets at lengths ≥ 2.
+ * The Convex Inverted Slope (shapeType 6) also rises toward −X underneath,
+ * leaving one pocket at +X,+Z when both dimensions exceed one cell.
  */
 export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
   const {
@@ -51,15 +58,15 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     throw new RangeError('Stud counts must be positive integers.');
   }
   const tile = shapeType === TILE;
-  const inverted = shapeType === INVERTED_SLOPE;
-  const pockets = includeBottomPockets && hasPocketRow(shapeType, studsZ);
-  const convex = shapeType === CONVEX_CORNER;
+  const inverted = shapeType === INVERTED_SLOPE || shapeType === CONVEX_INVERTED_SLOPE;
+  const pockets = includeBottomPockets && hasPocketRow(shapeType, studsZ, studsX);
+  const convex = shapeType === CONVEX_CORNER || shapeType === CONVEX_INVERTED_SLOPE;
   const corner = shapeType === INNER_CORNER || convex;
   const slopedRows = shapeType === SLOPE || inverted || corner ? Math.max(studsZ - 1, 1) : 0;
   const slopedColumns = corner ? Math.max(studsX - 1, 1) : studsX;
   let studCount = studsX * studsZ;
   if (tile) studCount = 0;
-  else if (convex) studCount = (studsX - slopedColumns) * (studsZ - slopedRows);
+  else if (shapeType === CONVEX_CORNER) studCount = (studsX - slopedColumns) * (studsZ - slopedRows);
   else if (!inverted) studCount -= slopedColumns * slopedRows;
   if (![pitch, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isFinite(clearance) || clearance < 0 || clearance >= pitch ||
@@ -151,7 +158,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
     const grade = (height - toe) / run;
     slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studCount > 0, studCount };
-    if (inverted) Object.assign(slope, { inverted: true, pocketCount: pockets ? studsX : 0 });
+    if (inverted) Object.assign(slope, { inverted: true, pocketCount: pockets ? (convex ? 1 : studsX) : 0 });
     if (corner) {
       const ridgeX = edge(slopedColumns, studsX);
       const runX = ridgeX - edge(0, studsX);
@@ -161,23 +168,21 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
   }
 
-  function undersideY(z) {
-    return slope.grade * (slope.ridgeZ - z);
-  }
-
-  // The higher plane forms a valley. The lower plane forms a convex ridge.
-  function deckY(x, z) {
+  // Measure displacement from the level face. Inverting reflects the same
+  // profile onto the underside, including the whole diagonal ridge.
+  function slopeY(x, z) {
     let drop = slope.grade * (slope.ridgeZ - z);
     if (corner) {
       const dropX = slope.gradeX * (slope.ridgeX - x);
       drop = convex ? Math.max(drop, dropX) : Math.min(drop, dropX);
     }
-    return height - Math.max(0, drop);
+    drop = Math.max(0, drop);
+    return inverted ? drop : height - drop;
   }
 
   if (corner) {
     const xMin = edge(0, studsX), zMin = edge(0, studsZ);
-    const point = (x, z) => new THREE.Vector3(x, deckY(x, z), z);
+    const point = (x, z) => new THREE.Vector3(x, slopeY(x, z), z);
     function triangle(a, b, c) {
       const normal = new THREE.Vector3().crossVectors(b.clone().sub(a), c.clone().sub(a)).normalize();
       for (const p of [a, b, c]) {
@@ -190,7 +195,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     // match the grid vertices of the wall and deck. The diagonal stays one
     // straight shared edge even when it cuts across a non-square grid.
     function face(wall, ridge, reverse) {
-      const emit = reverse ? (a, b, c) => triangle(a, c, b) : triangle;
+      const emit = reverse !== inverted ? (a, b, c) => triangle(a, c, b) : triangle;
       for (let i = 0; i < wall.length - 2; i++) emit(wall[i], ridge[0], wall[i + 1]);
       for (let i = 0; i < ridge.length - 1; i++) emit(wall.at(-2), ridge[i], ridge[i + 1]);
     }
@@ -210,11 +215,11 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
       // On a convex corner each incline continues across the outer strip
       // beyond the triangulated diagonal region, up to the single high cell.
       const inBoth = iz < slopedRows && ix < slopedColumns;
-      const inclined = !inverted && (convex ? iz < slopedRows || ix < slopedColumns : inBoth);
+      const inclined = convex ? iz < slopedRows || ix < slopedColumns : inBoth;
       const bottom = corners(x0, x1, z0, z1, 0);
-      const overhang = inverted && iz < slopedRows;
-      if (overhang) for (const p of bottom) p.y = undersideY(p.z);
-      else if (inclined) for (const p of deck) p.y = deckY(p.x, p.z);
+      if (inclined) {
+        for (const p of inverted ? bottom : deck) p.y = slopeY(p.x, p.z);
+      }
 
       // Segment each outside wall at grid boundaries to match both decks.
       const outside = [iz === 0, ix === studsX - 1, iz === studsZ - 1, ix === 0];
@@ -222,10 +227,12 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
         const j = (i + 1) % 4;
         if (outside[i]) addQuad(bottom[i], deck[i], deck[j], bottom[j]);
       }
-      if (!tile && !inclined) addCell(deck, cx, cz, height, baseSize, topSize, false);
-      else if (!corner || !inBoth) addQuad(deck[0], deck[3], deck[2], deck[1]);
-      if (pockets && !overhang) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
-      else addQuad(...bottom);
+      // The two corner faces already cover the diagonal region on one side.
+      const triangulated = corner && inBoth;
+      if (!tile && (inverted || !inclined)) addCell(deck, cx, cz, height, baseSize, topSize, false);
+      else if (!triangulated) addQuad(deck[0], deck[3], deck[2], deck[1]);
+      if (pockets && (!inverted || !inclined)) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
+      else if (!(inverted && triangulated)) addQuad(...bottom);
     }
   }
 

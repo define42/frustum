@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
-import { CONVEX_CORNER, INNER_CORNER, INVERTED_SLOPE, SLOPE, TILE, encodeBrickId } from '../src/brick-id.mjs';
+import {
+  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, SLOPE, TILE, encodeBrickId,
+} from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
@@ -10,6 +12,7 @@ const slope = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...opti
 const inverted = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INVERTED_SLOPE });
 const corner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INNER_CORNER });
 const convex = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: CONVEX_CORNER });
+const convexInverted = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: CONVEX_INVERTED_SLOPE });
 const tile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: TILE });
 
 function close(actual, expected, tolerance = 0.00005) {
@@ -272,15 +275,21 @@ test('Inverted Slope shape 5 turns the raised underside and rear pocket row toge
   }
 });
 
-// Every roof triangle must lie wholly on one plane. A triangle spanning the
+const cornerSizes = [[1, 1], [1, 32], [32, 1], [2, 2], [4, 3], [3, 4], [31, 32], [32, 32]];
+
+// Every inclined triangle must lie wholly on one plane. A triangle spanning the
 // diagonal can have correct corner heights and still bridge the intended crease.
-function checkCornerRoof(geometry, x, z, height, isConvex = false) {
+function checkCornerPlanes(geometry, x, z, height, shapeType) {
   const { position, normal } = geometry.attributes;
   const profile = geometry.userData.slope;
+  const isConvex = shapeType !== INNER_CORNER;
+  const isInverted = shapeType === CONVEX_INVERTED_SLOPE;
+  const orientation = isInverted ? -1 : 1;
   assert.equal(profile.convex, isConvex ? true : undefined);
   const surface = isConvex ? Math.min : Math.max;
   const body = height === 'full' ? 40 / 3 : 10 / 3;
-  const toe = height === 'full' ? body - 19.9 * Math.tan(25 * radians) : 2.6;
+  const drop = 19.9 * Math.tan(25 * radians) * (height === 'full' ? 1 : 0.25);
+  const toe = height === 'quad' && !isInverted ? 2.6 : body - drop;
   const runX = x === 1 ? 9.8 : 10 * (x - 1) - 0.1;
   const runZ = z === 1 ? 9.8 : 10 * (z - 1) - 0.1;
   const left = -5 * x + 0.1, front = -5 * z + 0.1;
@@ -297,20 +306,26 @@ function checkCornerRoof(geometry, x, z, height, isConvex = false) {
   const projected = [0, 0];
   const points = [new Vector3(), new Vector3(), new Vector3()];
   for (let i = 0; i < position.count; i += 3) {
-    if (normal.getY(i) <= 0) continue;
+    const ny = orientation * normal.getY(i);
+    if (ny <= 0) continue;
     points.forEach((p, j) => p.fromBufferAttribute(position, i + j));
+    if (isInverted) {
+      // Exclude the level seating cell and reflect the underside back to a roof.
+      if (points.every(p => p.x >= left + runX - 1e-5 && p.z >= front + runZ - 1e-5)) continue;
+      for (const p of points) p.y = body - p.y;
+    }
     if (points.some(p => p.y > body + 1e-5)) continue;
     if (points.every(p => p.y >= body - 1e-5)) continue;
     const alongX = Math.abs(normal.getX(i)) > Math.abs(normal.getZ(i));
-    close(-normal.getX(i) / normal.getY(i), alongX ? gradeX : 0);
-    close(-normal.getZ(i) / normal.getY(i), alongX ? 0 : gradeZ);
+    close(-normal.getX(i) / ny, alongX ? gradeX : 0);
+    close(-normal.getZ(i) / ny, alongX ? 0 : gradeZ);
     for (const p of points) {
       const u = (p.x - left) / runX, v = (p.z - front) / runZ;
       close(p.y, toe + (body - toe) * surface(u, v));
       close(p.y, toe + (body - toe) * (alongX ? u : v));
     }
     const [a, b, c] = points;
-    projected[alongX ? 0 : 1] += b.sub(a).cross(c.sub(a)).y / 2;
+    projected[alongX ? 0 : 1] += orientation * b.sub(a).cross(c.sub(a)).y / 2;
   }
   // A convex roof also covers the strips outside the diagonal region.
   close(projected[0] / (runX * runZ), 0.5 + (isConvex && z > 1 ? 9.9 / runZ : 0));
@@ -318,11 +333,11 @@ function checkCornerRoof(geometry, x, z, height, isConvex = false) {
 }
 
 test('Inner Corner has two planar faces meeting in a concave valley on a closed solid', () => {
-  for (const [x, z] of [[1, 1], [1, 32], [32, 1], [2, 2], [4, 3], [3, 4], [31, 32], [32, 32]]) {
+  for (const [x, z] of cornerSizes) {
     for (const height of ['full', 'quad']) {
       const geometry = corner(x, z, { height });
       checkSolid(geometry);
-      checkCornerRoof(geometry, x, z, height);
+      checkCornerPlanes(geometry, x, z, height, INNER_CORNER);
       const { min, max } = geometry.boundingBox;
       close(min.x, -5 * x + 0.1);
       close(min.z, -5 * z + 0.1);
@@ -380,11 +395,11 @@ test('the 2×2 blue Inner Corner rotates the low corner clockwise from −X, −
 });
 
 test('Convex Corner forms a closed solid with two planes meeting at a diagonal ridge', () => {
-  for (const [x, z] of [[1, 1], [1, 32], [32, 1], [2, 2], [4, 3], [3, 4], [31, 32], [32, 32]]) {
+  for (const [x, z] of cornerSizes) {
     for (const height of ['full', 'quad']) {
       const geometry = convex(x, z, { height });
       checkSolid(geometry);
-      checkCornerRoof(geometry, x, z, height, true);
+      checkCornerPlanes(geometry, x, z, height, CONVEX_CORNER);
       const count = x > 1 && z > 1 ? 1 : 0;
       assert.equal(geometry.userData.studCount, count);
       assert.equal(geometry.userData.slope.studCount, count);
@@ -422,6 +437,61 @@ test('Convex Corner shape 4 rotates its high stud clockwise through all four dir
     const mesh = createBrickMesh(id);
     close(probe(mesh, x, z).point.y, 40 / 3 + 2.2);
     close(probe(mesh, -x, -z).point.y, 40 / 3 - 15 * Math.tan(25 * radians));
+  }
+});
+
+test('Convex Inverted Slope is closed with a diagonal underside and a solid stud in every cell', () => {
+  for (const [x, z] of cornerSizes) {
+    for (const height of ['full', 'quad']) {
+      const geometry = convexInverted(x, z, { height });
+      checkSolid(geometry);
+      checkCornerPlanes(geometry, x, z, height, CONVEX_INVERTED_SLOPE);
+      const profile = geometry.userData.slope;
+      assert.equal(profile.inverted, true);
+      assert.equal(profile.hasStuds, true);
+      assert.equal(profile.studCount, x * z);
+      assert.equal(geometry.userData.studCount, x * z);
+      assert.equal(profile.pocketCount, x > 1 && z > 1 ? 1 : 0);
+      const body = height === 'full' ? 40 / 3 : 10 / 3;
+      close(geometry.boundingBox.min.y, 0);
+      close(geometry.boundingBox.max.y, body + 2.2);
+      // Raycasting each cell scans the whole mesh. Keep those probes on small parts.
+      if (x * z > 32) continue;
+      const mesh = new Mesh(geometry);
+      for (let i = 0; i < x; i++) for (let j = 0; j < z; j++) {
+        const cx = 10 * (i + 0.5 - x / 2), cz = 10 * (j + 0.5 - z / 2);
+        close(probe(mesh, cx, cz).point.y, body + 2.2);
+        close(probe(mesh, cx + 4, cz).point.y, body);
+      }
+    }
+  }
+});
+
+test('Convex Inverted Slope has a single optional pocket at +X,+Z and keeps both custom inclines', () => {
+  const options = { height: 'quad', pitch: 12, clearance: 0.4, studHeight: 3, angleDegrees: 15 };
+  const drop = 23.8 * Math.tan(25 * radians) / 4;
+  for (const includeBottomPockets of [true, false]) {
+    const mesh = new Mesh(convexInverted(4, 3, { ...options, includeBottomPockets }));
+    checkSolid(mesh.geometry);
+    assert.equal(mesh.geometry.userData.slope.pocketCount, includeBottomPockets ? 1 : 0);
+    close(probe(mesh, 18, 12, true).point.y, includeBottomPockets ? 3 : 0);
+    const halfway = 6.75 / 2 - 1.5 * Math.tan(15 * radians);
+    close(probe(mesh, 18 + halfway, 12, true).point.y, includeBottomPockets ? 1.5 : 0);
+    close(probe(mesh, 18 + 4, 12, true).point.y, 0);
+    close(probe(mesh, -18, 12, true).point.y, drop * 30 / 35.8);
+    close(probe(mesh, 18, -12, true).point.y, drop * 18 / 23.8);
+    close(probe(mesh, -18, -12).point.y, 7);
+  }
+});
+
+test('Convex Inverted Slope shape 6 rotates its single seating cell clockwise', () => {
+  assert.equal(CONVEX_INVERTED_SLOPE, 6);
+  const seats = [[5, 10], [-10, 5], [-5, -10], [10, -5]];
+  for (const [direction, [x, z]] of seats.entries()) {
+    const id = encodeBrickId(2, 3, 'full', '#0055BF', { shapeType: CONVEX_INVERTED_SLOPE, direction });
+    const mesh = createBrickMesh(id);
+    close(probe(mesh, x, z, true).point.y, 2.2);
+    close(probe(mesh, -x, -z, true).point.y, 15 * Math.tan(25 * radians));
   }
 });
 

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  CONVEX_CORNER, INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE, encodeBrickId, formatBrickId,
+  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE,
+  encodeBrickId, formatBrickId,
 } from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 import {
@@ -88,8 +89,8 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   for (let shapeType = 0; shapeType < 64; shapeType++) {
     const part = { ...source, shapeType };
     const model = build(part, reference);
-    assert.equal(model.placeholder, shapeType >= 6);
-    const expected = shapeType >= 6 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
+    assert.equal(model.placeholder, shapeType >= 7);
+    const expected = shapeType >= 7 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
     assert.deepEqual(model.geometry.attributes.position.array, expected.attributes.position.array);
     assert.equal(model.id, formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
     assert.deepEqual(readID(model.id), part);
@@ -259,6 +260,56 @@ test('a one-row Inverted Slope validates pocket depth only when a rear row is ad
   assert.throws(() => build({ ...part, studsZ: 2 }, single), RangeError);
   const longer = build({ ...part, studsZ: 2, geometry: { ...defaults } }, single);
   assert.equal(longer.slope.pocketCount, 2);
+});
+
+test('Studio switches to Convex Inverted Slope and preserves the two underside angles on rotation', () => {
+  const white = readID('0x1730001BFFFF8021');
+  assert.equal(white.shapeType, CONVEX_INVERTED_SLOPE);
+  assert.equal(shapeNames[white.shapeType], 'Convex Inverted Slope');
+  assert.equal(white.color, '#FFFFFF');
+  for (const height of ['full', 'quad']) {
+    const body = height === 'full' ? 40 / 3 : 10 / 3;
+    for (const [studsX, studsZ, pockets] of [[1, 1, 0], [1, 5, 0], [4, 1, 0], [2, 2, 1], [4, 3, 1]]) {
+      const part = { ...white, height, studsX, studsZ };
+      const straight = build({ ...part, shapeType: INVERTED_SLOPE });
+      const across = build({ ...part, shapeType: INVERTED_SLOPE, studsX: studsZ, studsZ: studsX });
+      const model = build(part, straight);
+      assert.equal(model.placeholder, false);
+      assert.notEqual(model.geometry, straight.geometry);
+      assert.equal(model.hasStuds, true);
+      assert.equal(model.slope.inverted, true);
+      assert.equal(model.slope.convex, true);
+      assert.equal(model.slope.studCount, studsX * studsZ);
+      assert.equal(model.slope.pocketCount, pockets);
+      assert.equal(model.slope.toe, straight.slope.toe);
+      assert.equal(model.slope.angleDegrees, straight.slope.angleDegrees);
+      assert.equal(model.slope.angleXDegrees, across.slope.angleDegrees);
+      const turned = { ...part, direction: 3 };
+      const restored = fromFile(JSON.parse(JSON.stringify(turned)));
+      assert.deepEqual(restored, turned);
+      const rotated = build(restored, model);
+      assert.deepEqual(readID(rotated.id), turned);
+      assert.equal(rotated.geometry, model.geometry);
+      assert.deepEqual(rotated.size, [studsZ * 10 - 0.2, studsX * 10 - 0.2, body + 2.2]);
+    }
+  }
+});
+
+test('Convex Inverted Slope checks pocket depth only when the corner has a pocket', () => {
+  const part = { ...readID('0x1730001BFFFF8421'), geometry: { ...defaults, studHeight: 4 } };
+  for (const edit of [{ studsX: 1 }, { studsZ: 1 }]) {
+    const narrow = build({ ...part, ...edit });
+    assert.equal(narrow.slope.pocketCount, 0);
+    assert.throws(() => build(part, narrow), RangeError);
+  }
+  const custom = { ...part, geometry: { ...part.geometry, includeBottomPockets: false } };
+  const restored = fromFile(JSON.parse(JSON.stringify(custom)));
+  assert.deepEqual(restored, custom);
+  const model = build(restored);
+  assert.equal(model.id, null);
+  assert.equal(model.slope.pocketCount, 0);
+  assert.equal(model.slope.studCount, 4);
+  assert.deepEqual(model.size, [19.8, 19.8, 10 / 3 + 4]);
 });
 
 test('studs and Tile pockets must retain a rim and a flat end at mesh precision', () => {

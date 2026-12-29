@@ -129,7 +129,7 @@ export function viewport(canvas, axes, onManual) {
   const brick = new T.Mesh();
   brick.castShadow = brick.receiveShadow = true;
   scene.add(sun, rim, shadow, brick);
-  let edge, state, width, height, angle = 0, distance = 1;
+  let edge, state, width, height, marginY, angle = 0, distance = 1;
   let plastic = false;
   let ready = false, frame, lastTime;
   const rotation = { value: 0 };
@@ -189,7 +189,7 @@ export function viewport(canvas, axes, onManual) {
     const aspect = width/height;
     const ratio = Math.tan(camera.fov*Math.PI/360);
     const spanX = ratio*aspect*(width<600?.83:.70);
-    const spanY = ratio*(height<440?.57:.61);
+    const spanY = ratio * (1 - 2 * marginY / height);
     let fitDistance = 0;
     for(const x of [-w/2,w/2]) for(const y of [-h/2,h/2]) for(const z of [-l/2,l/2]) {
       const corner = new T.Vector3(x,y,z);
@@ -209,7 +209,11 @@ export function viewport(canvas, axes, onManual) {
     width=canvas.clientWidth; height=canvas.clientHeight;
     if (!width || !height) return;
     camera.aspect=width/height;
-    camera.setViewOffset(width,height,0,height*.061,width,height);
+    // On short screens reserve room for the shape details above the brick
+    // and the toolbar below it, even when the title wraps.
+    marginY = Math.min(height * .35, Math.max(75, height * (height < 440 ? .215 : .195)));
+    const offsetY = Math.min(height * .061, marginY - Math.min(80, height * .32));
+    camera.setViewOffset(width,height,0,offsetY,width,height);
     renderer.setSize(width,height,false);
     camera.updateProjectionMatrix();
     fit();
@@ -256,8 +260,10 @@ export function viewport(canvas, axes, onManual) {
     shadow.position.y=brick.position.y-extent*.0002;
     shadow.scale.setScalar(extent*10);
     // Centre the contact shadow on the flat base, leaving the grid in place.
-    const offset = next.slope?.inverted ? next.slope.run / 2 : 0;
-    const center = u.baseCenter.value.set(Math.sin(next.yaw), Math.cos(next.yaw)).multiplyScalar(offset);
+    const underside = next.slope?.inverted ? next.slope : null;
+    const dx = (underside?.runX ?? 0) / 2, dz = (underside?.run ?? 0) / 2;
+    const cos = Math.cos(next.yaw), sin = Math.sin(next.yaw);
+    const center = u.baseCenter.value.set(dx * cos + dz * sin, dz * cos - dx * sin);
     u.halfSize.value.set(w/2 - Math.abs(center.x), l/2 - Math.abs(center.y));
     u.scale.value=extent;
     u.pitch.value=part.geometry.pitch;

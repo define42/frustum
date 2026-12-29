@@ -1,4 +1,7 @@
-import { BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, packRGB666 } from '../src/brick-id.mjs';
+import {
+  BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
+  CONVEX_INVERTED_SLOPE, packRGB666,
+} from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { StudFitError, PocketFitError, hasPocketRow } from '../src/frustum-brick.mjs';
 import { defaults, standard, shapeNames, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, build } from './parameters.mjs';
@@ -55,6 +58,7 @@ const examples = {
   invertedExample: { ...standard(), ...preset('Plastic'), shapeType: INVERTED_SLOPE, studsZ: 2 },
   cornerExample: { ...standard(), ...preset('Plastic'), color: studioColor('#0055BF'), shapeType: INNER_CORNER, studsZ: 2 },
   convexExample: { ...standard(), ...preset('Plastic'), color: studioColor('#60636A'), shapeType: CONVEX_CORNER, studsZ: 2 },
+  convexInvertedExample: { ...standard(), ...preset('Plastic'), color: '#FFFFFF', shapeType: CONVEX_INVERTED_SLOPE, studsZ: 2 },
 };
 for (const [id, example] of Object.entries(examples)) listen(id,'click',()=>{
   apply(example);
@@ -163,8 +167,8 @@ function apply(next, source, error = 'geoError') {
       $('baseSize').closest('.property').hidden=false;
       $('dimensionsPanel').open=true;
     }
-    // A longer inverted slope restores the base row and its stored pockets.
-    if (e instanceof PocketFitError && !hasPocketRow(part.shapeType, part.studsZ) && next.geometry === part.geometry) {
+    // Resizing an inverted slope can restore the base and its stored pockets.
+    if (e instanceof PocketFitError && !hasPocketRow(part.shapeType, part.studsZ, part.studsX) && next.geometry === part.geometry) {
       showPockets(true);
       pocketControls(false,part.geometry.includeBottomPockets);
       $('dimensionsPanel').open=true;
@@ -186,7 +190,7 @@ function apply(next, source, error = 'geoError') {
   write('z',part.studsZ);
   write('shapeType',part.shapeType);
   for (const button of shapeButtons) pressed(button, part.shapeType === Number(button.dataset.shape));
-  const corner = part.shapeType === INNER_CORNER || part.shapeType === CONVEX_CORNER;
+  const corner = model.slope?.gradeX !== undefined;
   const tile = part.shapeType === TILE;
   const shapeName = shapeNames[part.shapeType];
   $('shapeName').textContent=model.placeholder ? 'Unassigned' : shapeName ?? 'Rectangular';
@@ -238,8 +242,8 @@ function apply(next, source, error = 'geoError') {
   }
   const g=part.geometry;
   const studless = !model.hasStuds;
-  const inverted = part.shapeType === INVERTED_SLOPE;
-  const hasBase = hasPocketRow(part.shapeType, part.studsZ);
+  const inverted = !!model.slope?.inverted;
+  const hasBase = hasPocketRow(part.shapeType, part.studsZ, part.studsX);
   const pockets = hasBase && g.includeBottomPockets;
   const ranges=geometryRanges(g,part.height,studless,pockets);
   for (const [key,[,step]] of Object.entries(profiles)) {
@@ -250,7 +254,7 @@ function apply(next, source, error = 'geoError') {
   const editingPocket = source === $('pocketBaseSize') || source === $('pocketBaseSizeRange');
   showPockets(hasBase || editingPocket);
   $('pockets').checked=g.includeBottomPockets;
-  $('pocketLabel').textContent=inverted ? 'Base pockets' : 'Bottom pockets';
+  $('pocketLabel').textContent=inverted ? (corner ? 'Base pocket' : 'Base pockets') : 'Bottom pockets';
   $('geometryTitle').textContent=!hasBase ? 'Stud geometry' : tile ? 'Tile & pocket geometry' : studless ? 'Pocket geometry' : 'Stud & pocket geometry';
   $('baseSize').closest('.property').hidden=studless && source !== $('baseSize') && source !== $('baseSizeRange');
   const depthLabel=studless ? 'Pocket depth' : profiles.studHeight[0];
