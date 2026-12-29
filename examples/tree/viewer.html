@@ -6,6 +6,7 @@
 <link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 :root{color:#20382d;font:15px system-ui,sans-serif;--pine:#20533b;--muted:#596960}
 body{margin:0;height:100dvh;overflow:hidden;background:radial-gradient(ellipse at 50% 40%,#fffef9,#f4f2e9 73%,#eae8df)}
 canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
@@ -19,12 +20,16 @@ header>div{min-width:0}
 h1{font:normal clamp(32px,3.6vw,58px)/1.07 Georgia,serif;letter-spacing:-.05em;margin:28px 0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 p{margin:0;color:var(--muted);font-size:14px}
 small{display:block;margin-top:8px;color:var(--muted)}
+#connection{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+#connection::before{content:"";width:8px;height:8px;border-radius:50%;background:#a96a16}
+#connection.online::before{background:#318650}
+#revision:not(:empty)::before{content:"· ";color:var(--muted)}
 svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 a,button,input,.bar{pointer-events:auto}
 a{flex-shrink:0;background:var(--pine);color:white;font-size:14px;font-weight:600;padding:13px 20px;border-radius:28px;text-decoration:none}
 a:hover{background:#123d29}
 footer{bottom:23px;flex-direction:column;gap:13px}
-footer p{font-size:12px}footer[hidden]{display:none}
+footer p{font-size:12px}
 .bar{margin:auto;gap:4px;padding:8px;border:1px solid #2535181a;border-radius:18px;background:#fffeFaf5;box-shadow:0 6px 26px #14260c0d}
 button{color:inherit;background:none;border:0;border-radius:10px;width:40px;height:40px;cursor:pointer}
 button:hover{background:#edefe7}
@@ -32,7 +37,8 @@ button[aria-pressed=true]{color:white;background:var(--pine)}
 input{width:clamp(85px,15vw,210px);accent-color:var(--pine);cursor:pointer}
 output{font-size:13px;font-weight:600;width:93px;font-variant-numeric:tabular-nums}
 .divider{width:1px;height:20px;margin:0 6px;background:#283f251f}
-#notice{position:absolute;inset:40% 15% auto;text-align:center;line-height:1.65}
+#notice{position:absolute;top:51%;left:10%;right:10%;transform:translateY(-50%);text-align:center;line-height:1.6}
+#notice strong{display:block;color:var(--pine);font:normal clamp(23px,3vw,34px)/1.2 Georgia,serif;letter-spacing:-.03em;margin-bottom:8px}
 @media(max-width:730px),(max-height:620px){
   header{padding:18px}h1{font-size:30px;margin:12px 0 5px}
   p,small{font-size:12px}small{margin-top:4px}.brand{font-size:15px}
@@ -41,18 +47,19 @@ output{font-size:13px;font-weight:600;width:93px;font-variant-numeric:tabular-nu
   footer p{display:none}
 }
 @media(max-width:380px){button{width:30px}input{width:70px}output{width:71px;font-size:11px}}
-@media(max-height:500px){.brand,small{display:none}h1{margin-top:0;font-size:24px}}
+@media(max-height:500px){.brand,#seed{display:none}h1{margin-top:0;font-size:24px}}
 </style>
-<canvas aria-label="Interactive Frustum model — MODEL_TITLE"></canvas>
+<canvas aria-label="Interactive Frustum model — MODEL_TITLE" hidden></canvas>
 <header>
  <div>
   <div class="brand"><svg viewBox="0 0 28 28"><path d="M14 2 26 8.5v11L14 26 2 19.5v-11zM2 8.5 14 15 26 8.5M14 15v11M8 5.25l12 6.5"/></svg>Frustum</div>
   <h1>MODEL_TITLE</h1>
-  <p id="stats"></p><small>Seed SEED_VALUE</small>
+  <p id="stats"></p><small id="seed">Seed SEED_VALUE</small>
+  <small id="connection" role="status" hidden><span id="status"></span><span id="revision"></span></small>
  </div>
- <a id="download" download="frustum-SEED_VALUE.glb" title="Save the complete model"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Save GLB</a>
+ <a id="download" download="frustum-SEED_VALUE.glb" title="Save the complete model" hidden><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Save GLB</a>
 </header>
-<footer>
+<footer hidden>
  <div class="bar">
   <button id="spin" aria-label="Auto rotate" aria-pressed="false" title="Auto rotate"><svg viewBox="0 0 24 24"><path d="M16 17c3.5-.8 6-2.7 6-5 0-3-4.5-5.5-10-5.5S2 9 2 12s4.5 5.5 10 5.5m-3-3 3 3-3 3"/></svg></button>
   <div class="divider"></div>
@@ -65,99 +72,112 @@ output{font-size:13px;font-weight:600;width:93px;font-variant-numeric:tabular-nu
  </div>
  <p>Drag to orbit &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Slide to build</p>
 </footer>
-<p id="notice"></p>
+<p id="notice" hidden><strong></strong><span></span></p>
 <script type="module">
 const $ = selector => document.querySelector(selector);
-const bytes = Uint8Array.from(atob('TREE_DATA'), c => c.charCodeAt(0));
-$('#download').href = URL.createObjectURL(new Blob([bytes], {type:'model/gltf-binary'}));
+const embedded = 'TREE_DATA';
+const live = !embedded && (location.protocol==='http:' || location.protocol==='https:');
+const canvas = $('canvas'), download = $('#download');
+const gl = canvas.getContext('webgl2',{antialias:true,premultipliedAlpha:false});
 
-// Read only the fixed GLB layout written by this example. No uploads or network requests.
-const jsonEnd = 20 + new DataView(bytes.buffer).getUint32(12, true);
-const model = JSON.parse(new TextDecoder().decode(bytes.subarray(20, jsonEnd)));
-function attribute(index) {
-  const {bufferView, count} = model.accessors[index];
-  return new Float32Array(bytes.buffer, jsonEnd + 8 + model.bufferViews[bufferView].byteOffset, count*3);
-}
-// Fit the translated part bounds before uploading positions at GPU precision.
-const lo=[Infinity,Infinity,Infinity], hi=lo.map(()=>-Infinity);
-const baseLo=lo.slice(), baseHi=hi.slice();
-let floor=0, baseArea=0;
-const boxes=model.nodes.map(({mesh,translation})=>{
-  const {min,max,count}=model.accessors[model.meshes[mesh].primitives[0].attributes.POSITION];
-  floor+=count;
-  const a=min.map((v,i)=>v+translation[i]), b=max.map((v,i)=>v+translation[i]);
-  const firstLayer=translation[1]===model.nodes[0].translation[1];
-  if(firstLayer) baseArea+=(b[0]-a[0])*(b[2]-a[2]);
-  for(let i=0;i<3;i++) {
-    lo[i]=Math.min(lo[i],a[i]);
-    hi[i]=Math.max(hi[i],b[i]);
-    if(firstLayer) {
-      baseLo[i]=Math.min(baseLo[i],a[i]);
-      baseHi[i]=Math.max(baseHi[i],b[i]);
+// Read only the fixed GLB layout written by Frustum. Finish decoding before
+// replacing the visible model so a failed update leaves the last one usable.
+function prepare(bytes, expected) {
+  const jsonEnd = 20 + new DataView(bytes.buffer).getUint32(12, true);
+  const model = JSON.parse(new TextDecoder().decode(bytes.subarray(20, jsonEnd)));
+  if (!model.nodes.length || (expected !== undefined && model.nodes.length !== expected)) {
+    throw Error('Incomplete model');
+  }
+  // A live model can receive parts in any order.
+  model.nodes.sort((a,b)=>a.translation[1]-b.translation[1]);
+  function attribute(index) {
+    const {bufferView, count} = model.accessors[index];
+    return new Float32Array(bytes.buffer, jsonEnd + 8 + model.bufferViews[bufferView].byteOffset, count*3);
+  }
+  // Fit the translated part bounds before uploading positions at GPU precision.
+  const lo=[Infinity,Infinity,Infinity], hi=lo.map(()=>-Infinity);
+  const baseLo=lo.slice(), baseHi=hi.slice();
+  let floor=0, baseArea=0;
+  const boxes=model.nodes.map(({mesh,translation})=>{
+    const {min,max,count}=model.accessors[model.meshes[mesh].primitives[0].attributes.POSITION];
+    floor+=count;
+    const a=min.map((v,i)=>v+translation[i]), b=max.map((v,i)=>v+translation[i]);
+    const firstLayer=translation[1]===model.nodes[0].translation[1];
+    if(firstLayer) baseArea+=(b[0]-a[0])*(b[2]-a[2]);
+    for(let i=0;i<3;i++) {
+      lo[i]=Math.min(lo[i],a[i]);
+      hi[i]=Math.max(hi[i],b[i]);
+      if(firstLayer) {
+        baseLo[i]=Math.min(baseLo[i],a[i]);
+        baseHi[i]=Math.max(baseHi[i],b[i]);
+      }
     }
+    return [a,b];
+  });
+  const center=lo.map((v,i)=>(v+hi[i])/2);
+  let radius=0, horizontal=0;
+  for(const [a,b] of boxes) {
+    const [x,y,z]=center.map((v,i)=>Math.max(v-a[i],b[i]-v));
+    radius=Math.max(radius,Math.hypot(x,y,z));
+    horizontal=Math.max(horizontal,Math.hypot(x,z));
   }
-  return [a,b];
-});
-const center=lo.map((v,i)=>(v+hi[i])/2);
-let radius=0, horizontal=0;
-for(const [a,b] of boxes) {
-  const [x,y,z]=center.map((v,i)=>Math.max(v-a[i],b[i]-v));
-  radius=Math.max(radius,Math.hypot(x,y,z));
-  horizontal=Math.max(horizontal,Math.hypot(x,z));
-}
-const halfY=(hi[1]-lo[1])/(2*radius), halfXZ=horizontal/radius;
+  const halfY=(hi[1]-lo[1])/(2*radius), halfXZ=horizontal/radius;
 
-// Batch the triangles in build order so each layer is one draw range.
-const layers = [];
-let data=new Float32Array((floor+6)*9), at=0;
-for (const node of model.nodes) {
-  const {attributes, material} = model.meshes[node.mesh].primitives[0];
-  const [r,g,b] = model.materials[material].pbrMetallicRoughness.baseColorFactor;
-  const p = attribute(attributes.POSITION), n = attribute(attributes.NORMAL);
-  const [x,y,z] = node.translation.map((v,i)=>v-center[i]);
-  for (let i=0; i<p.length; i+=3) {
-    data[at++]=(p[i]+x)/radius; data[at++]=(p[i+1]+y)/radius; data[at++]=(p[i+2]+z)/radius;
-    data[at++]=n[i]; data[at++]=n[i+1]; data[at++]=n[i+2];
-    data[at++]=r; data[at++]=g; data[at++]=b;
+  // Batch the triangles in build order so each layer is one draw range.
+  const layers = [];
+  const data = new Float32Array((floor+6)*9);
+  let at=0;
+  for (const node of model.nodes) {
+    const {attributes, material} = model.meshes[node.mesh].primitives[0];
+    const [r,g,b] = model.materials[material].pbrMetallicRoughness.baseColorFactor;
+    const p = attribute(attributes.POSITION), n = attribute(attributes.NORMAL);
+    const [x,y,z] = node.translation.map((v,i)=>v-center[i]);
+    for (let i=0; i<p.length; i+=3) {
+      data[at++]=(p[i]+x)/radius; data[at++]=(p[i+1]+y)/radius; data[at++]=(p[i+2]+z)/radius;
+      data[at++]=n[i]; data[at++]=n[i+1]; data[at++]=n[i+2];
+      data[at++]=r; data[at++]=g; data[at++]=b;
+    }
+    if (layers.at(-1)?.y !== y) layers.push({y, count:0});
+    layers.at(-1).vertices = at/9;
+    layers.at(-1).count++;
   }
-  if (layers.at(-1)?.y !== y) layers.push({y, count:0});
-  layers.at(-1).vertices = at/9;
-  layers.at(-1).count++;
-}
-for (let i=1;i<layers.length;i++) layers[i].count+=layers[i-1].count;
-// Fade the contact shadow when the first layer has wide gaps.
-const coverage=Math.min(1,baseArea/((baseHi[0]-baseLo[0])*(baseHi[2]-baseLo[2])));
-for (const [x,z] of [[-2,-2],[-2,2],[2,2],[-2,-2],[2,2],[2,-2]]) {
-  data.set([x,-halfY-.0001,z,0,1,0,-1,coverage,0],at);
-  at+=9;
+  for (let i=1;i<layers.length;i++) layers[i].count+=layers[i-1].count;
+  // Fade the contact shadow when the first layer has wide gaps.
+  const coverage=Math.min(1,baseArea/((baseHi[0]-baseLo[0])*(baseHi[2]-baseLo[2])));
+  for (const [x,z] of [[-2,-2],[-2,2],[2,2],[-2,-2],[2,2],[2,-2]]) {
+    data.set([x,-halfY-.0001,z,0,1,0,-1,coverage,0],at);
+    at+=9;
+  }
+
+  const base = [
+    ((baseLo[0]+baseHi[0])/2-center[0])/radius, ((baseLo[2]+baseHi[2])/2-center[2])/radius,
+    (baseHi[0]-baseLo[0])/(2*radius), (baseHi[2]-baseLo[2])/(2*radius)
+  ];
+  const initialYaw = hi[2]-lo[2]>1.6*(hi[0]-lo[0]) ? -1.07 : .50;
+  return {data,base,floor,layers,halfY,halfXZ,initialYaw};
 }
 
-const canvas = $('canvas'), gl = canvas.getContext('webgl2',{antialias:true,premultipliedAlpha:false});
-if (!gl) {
-  $('#notice').textContent = 'This preview needs WebGL 2. Save the GLB to open the model in a 3D viewer.';
-  $('footer').hidden = true;
-  throw Error('WebGL 2 unavailable');
-}
-function program(vertex, fragment) {
-  const p = gl.createProgram();
-  for (const [type, source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
-    const s = gl.createShader(type);
-    gl.shaderSource(s,'#version 300 es\nprecision highp float;\n'+source);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
-    gl.attachShader(p,s);
+function renderer() {
+  function program(vertex, fragment) {
+    const p = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s,'#version 300 es\nprecision highp float;\n'+source);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p,s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+    return p;
   }
-  gl.linkProgram(p);
-  if (!gl.getProgramParameter(p,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
-  return p;
-}
-const scene = `
+  const scene = `
 layout(location=0) in vec3 position;
 uniform mat3 light;
 vec3 shadowClip(vec3 offset){ return light * (position+offset) * vec3(.8,.8,-.64); }
 `;
-const depth = program(scene+'void main(){gl_Position=vec4(shadowClip(vec3(0)),1.);}', 'void main(){}');
-const draw = program(scene+`
+  const depth = program(scene+'void main(){gl_Position=vec4(shadowClip(vec3(0)),1.);}', 'void main(){}');
+  const draw = program(scene+`
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 color;
 uniform mat3 view;
@@ -200,131 +220,236 @@ void main() {
   rgb+=vec3(.11*shine*lit+.04*rim+.005);
   pixel=vec4(pow(rgb,vec3(1./2.2)),1.);
 }`);
-gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
-gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
-data=null;
-for(let i=0;i<3;i++) {
-  gl.enableVertexAttribArray(i);
-  gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12);
-}
-gl.enable(gl.DEPTH_TEST);
-gl.enable(gl.CULL_FACE);
-const shadow = gl.createTexture(), buffer = gl.createFramebuffer(), size = 2048;
-gl.bindTexture(gl.TEXTURE_2D,shadow);
-gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,size,size);
-gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
-gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
-gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadow,0);
-gl.drawBuffers([gl.NONE]);
-gl.readBuffer(gl.NONE);
-
-function basis(yaw,pitch) {
-  const c=Math.cos(yaw), s=Math.sin(yaw), h=Math.cos(pitch), v=Math.sin(pitch);
-  return [c,-s*v,s*h, 0,h,v, -s,-c*v,c*h];
-}
-const light = basis(-.88,1.02);
-for(const shader of [depth,draw]) {
-  gl.useProgram(shader);
-  gl.uniformMatrix3fv(gl.getUniformLocation(shader,'light'),false,light);
-}
-gl.uniform4f(gl.getUniformLocation(draw,'base'),
-  ((baseLo[0]+baseHi[0])/2-center[0])/radius, ((baseLo[2]+baseHi[2])/2-center[2])/radius,
-  (baseHi[0]-baseLo[0])/(2*radius), (baseHi[2]-baseLo[2])/(2*radius));
-const slider=$('#layer'), spin=$('#spin');
-const initialPitch=.355;
-let vertices, yaw, pitch, zoom, auto=false, frame, last, above, below;
-// Fit every yaw without changing scale as the model spins.
-function viewHeight(angle) {
-  return 2.1*Math.min(1,halfY+halfXZ*Math.abs(Math.sin(angle)));
-}
-function layout() {
-  const heading=$('header>div').getBoundingClientRect();
-  below=canvas.clientHeight-$('footer').getBoundingClientRect().top+12;
-  const side=(canvas.clientHeight-below-24)*halfXZ/viewHeight(initialPitch);
-  above=canvas.clientWidth/2-side<heading.right+12 ? heading.bottom+8 : 24;
-  redraw();
-}
-function redraw() {
-  if(!frame) frame=requestAnimationFrame(render);
-}
-function render(now) {
-  frame=0;
-  if(auto) { yaw+=Math.min(.07,(now-last)/1000)*.43; redraw(); }
-  last=now;
-  const w=canvas.clientWidth, h=canvas.clientHeight, ratio=Math.min(devicePixelRatio,2);
-  if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)) {
-    canvas.width=Math.round(w*ratio); canvas.height=Math.round(h*ratio);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  for(let i=0;i<3;i++) {
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12);
   }
-  const span=Math.min((w-24)/(2.14*halfXZ),Math.max(1,h-above-below)/viewHeight(pitch)) * zoom;
-  gl.viewport(0,0,canvas.width,canvas.height);
-  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-  gl.uniformMatrix3fv(gl.getUniformLocation(draw,'view'),false,basis(yaw,pitch));
-  gl.uniform2f(gl.getUniformLocation(draw,'scale'),2*span/w,2*span/h);
-  gl.uniform1f(gl.getUniformLocation(draw,'lift'),(below-above)/h);
-  gl.drawArrays(gl.TRIANGLES,0,vertices);
-  gl.drawArrays(gl.TRIANGLES,floor,6);
-}
-slider.max=layers.length;
-slider.oninput=()=>{
-  const level=layers[slider.value-1];
-  vertices=level.vertices;
-  $('output').textContent='Layer '+slider.value+' / '+slider.max;
-  $('#stats').textContent=level.count+(level.count===1?' brick · ':' bricks · ')+(vertices/3).toLocaleString('en-US')+' triangles';
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.CULL_FACE);
+  const shadow = gl.createTexture(), buffer = gl.createFramebuffer(), size = 2048;
+  gl.bindTexture(gl.TEXTURE_2D,shadow);
+  gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,size,size);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
   gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
-  gl.viewport(0,0,size,size);
-  gl.useProgram(depth);
-  gl.clear(gl.DEPTH_BUFFER_BIT);
-  gl.drawArrays(gl.TRIANGLES,0,vertices);
-  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-  gl.useProgram(draw);
-  redraw();
-};
-function rotate(on) {
-  auto=on; last=performance.now();
-  spin.setAttribute('aria-pressed',String(on));
-  redraw();
-}
-function reset() {
-  yaw=hi[2]-lo[2]>1.6*(hi[0]-lo[0]) ? -1.07 : .50;
-  pitch=initialPitch; zoom=1;
-  rotate(false); slider.value=slider.max; slider.oninput();
-}
-function magnify(factor) {
-  zoom=Math.max(.55,Math.min(3,zoom*factor)); redraw();
-}
-$('#plus').onclick=()=>magnify(1.18);
-$('#minus').onclick=()=>magnify(1/1.18);
-$('#reset').onclick=reset;
-spin.onclick=()=>rotate(!auto);
-const touches=new Map();
-const distance=()=>{const [a,b]=touches.values();return Math.hypot(a.x-b.x,a.y-b.y)};
-canvas.onpointerdown=e=>{
-  rotate(false);
-  canvas.setPointerCapture(e.pointerId);
-  touches.set(e.pointerId,e);
-};
-canvas.onpointermove=e=>{
-  const before=touches.get(e.pointerId);
-  if(!before) return;
-  if(touches.size===2) {
-    const old=distance();
-    touches.set(e.pointerId,e);
-    if(old) magnify(distance()/old);
-  } else {
-    yaw-=(e.x-before.x)*.008;
-    pitch=Math.max(-1.48,Math.min(1.48,pitch+(e.y-before.y)*.008));
-    touches.set(e.pointerId,e);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadow,0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+
+  function basis(yaw,pitch) {
+    const c=Math.cos(yaw), s=Math.sin(yaw), h=Math.cos(pitch), v=Math.sin(pitch);
+    return [c,-s*v,s*h, 0,h,v, -s,-c*v,c*h];
+  }
+  const light = basis(-.88,1.02);
+  for(const shader of [depth,draw]) {
+    gl.useProgram(shader);
+    gl.uniformMatrix3fv(gl.getUniformLocation(shader,'light'),false,light);
+  }
+  const slider=$('#layer'), spin=$('#spin');
+  const initialPitch=.355;
+  let layers=[], floor, halfY, halfXZ, initialYaw;
+  let vertices, yaw, pitch, zoom, auto=false, frame, last, above, below;
+  // Fit every yaw without changing scale as the model spins.
+  function viewHeight(angle) {
+    return 2.1*Math.min(1,halfY+halfXZ*Math.abs(Math.sin(angle)));
+  }
+  function layout() {
+    if(!layers.length) return;
+    const heading=$('header>div').getBoundingClientRect();
+    below=canvas.clientHeight-$('footer').getBoundingClientRect().top+12;
+    const side=(canvas.clientHeight-below-24)*halfXZ/viewHeight(initialPitch);
+    above=canvas.clientWidth/2-side<heading.right+12 ? heading.bottom+8 : 24;
     redraw();
   }
-};
-canvas.onlostpointercapture=e=>touches.delete(e.pointerId);
-canvas.onwheel=e=>{e.preventDefault();magnify(Math.exp(-e.deltaY*.001))};
-window.addEventListener('resize',layout);
-reset();
-layout();
+  function redraw() {
+    if(!frame) frame=requestAnimationFrame(render);
+  }
+  function render(now) {
+    frame=0;
+    if(!layers.length) return;
+    if(auto) { yaw+=Math.min(.07,(now-last)/1000)*.43; redraw(); }
+    last=now;
+    const w=canvas.clientWidth, h=canvas.clientHeight, ratio=Math.min(devicePixelRatio,2);
+    if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)) {
+      canvas.width=Math.round(w*ratio); canvas.height=Math.round(h*ratio);
+    }
+    const span=Math.min((w-24)/(2.14*halfXZ),Math.max(1,h-above-below)/viewHeight(pitch)) * zoom;
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix3fv(gl.getUniformLocation(draw,'view'),false,basis(yaw,pitch));
+    gl.uniform2f(gl.getUniformLocation(draw,'scale'),2*span/w,2*span/h);
+    gl.uniform1f(gl.getUniformLocation(draw,'lift'),(below-above)/h);
+    gl.drawArrays(gl.TRIANGLES,0,vertices);
+    gl.drawArrays(gl.TRIANGLES,floor,6);
+  }
+  slider.oninput=()=>{
+    const level=layers[slider.value-1];
+    vertices=level.vertices;
+    $('output').textContent='Layer '+slider.value+' / '+slider.max;
+    const total=layers.at(-1).count;
+    const count=live && level.count!==total ? level.count+' / '+total : level.count;
+    $('#stats').textContent=count+(count===1?' brick · ':' bricks · ')+(vertices/3).toLocaleString('en-US')+' triangles';
+    gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
+    gl.viewport(0,0,size,size);
+    gl.useProgram(depth);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES,0,vertices);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.useProgram(draw);
+    redraw();
+  };
+  function rotate(on) {
+    auto=on; last=performance.now();
+    spin.setAttribute('aria-pressed',String(on));
+    redraw();
+  }
+  function reset() {
+    yaw=initialYaw;
+    pitch=initialPitch; zoom=1;
+    rotate(false); slider.value=slider.max; slider.oninput();
+  }
+  function magnify(factor) {
+    zoom=Math.max(.55,Math.min(3,zoom*factor)); redraw();
+  }
+  $('#plus').onclick=()=>magnify(1.18);
+  $('#minus').onclick=()=>magnify(1/1.18);
+  $('#reset').onclick=reset;
+  spin.onclick=()=>rotate(!auto);
+  const touches=new Map();
+  const distance=()=>{const [a,b]=touches.values();return Math.hypot(a.x-b.x,a.y-b.y)};
+  canvas.onpointerdown=e=>{
+    rotate(false);
+    canvas.setPointerCapture(e.pointerId);
+    touches.set(e.pointerId,e);
+  };
+  canvas.onpointermove=e=>{
+    const before=touches.get(e.pointerId);
+    if(!before) return;
+    if(touches.size===2) {
+      const old=distance();
+      touches.set(e.pointerId,e);
+      if(old) magnify(distance()/old);
+    } else {
+      yaw-=(e.x-before.x)*.008;
+      pitch=Math.max(-1.48,Math.min(1.48,pitch+(e.y-before.y)*.008));
+      touches.set(e.pointerId,e);
+      redraw();
+    }
+  };
+  canvas.onlostpointercapture=e=>touches.delete(e.pointerId);
+  canvas.onwheel=e=>{e.preventDefault();magnify(Math.exp(-e.deltaY*.001))};
+
+  window.addEventListener('resize',layout);
+  return model=>{
+    if(!model) {
+      layers=[];
+      rotate(false);
+      gl.bufferData(gl.ARRAY_BUFFER,0,gl.STATIC_DRAW);
+      return;
+    }
+    // Reuse the programs, shadow map, controls and camera across revisions.
+    const first=!layers.length;
+    const throughEnd=slider.value===slider.max;
+    const level=slider.valueAsNumber;
+    ({layers,floor,halfY,halfXZ,initialYaw}=model);
+    gl.bufferData(gl.ARRAY_BUFFER,model.data,gl.STATIC_DRAW);
+    gl.useProgram(draw);
+    gl.uniform4fv(gl.getUniformLocation(draw,'base'),model.base);
+    slider.max=layers.length;
+    if(first) reset();
+    else {
+      slider.value=throughEnd ? slider.max : Math.min(level,layers.length);
+      slider.oninput();
+    }
+    layout();
+  };
+}
+
+const display = gl && renderer();
+function notice(title, detail) {
+  $('#notice').hidden=!title;
+  $('#notice strong').textContent=title;
+  $('#notice span').textContent=detail;
+}
+function show(bytes, state) {
+  const model=bytes && gl ? prepare(bytes, state?.brickCount) : null;
+  if (state) {
+    $('h1').textContent=state.name;
+    document.title=state.name+' · Frustum';
+    canvas.setAttribute('aria-label','Interactive Frustum model — '+state.name);
+    $('#revision').textContent='Revision '+state.revision;
+    $('#stats').textContent=state.brickCount+(state.brickCount===1?' brick':' bricks');
+    download.download='frustum-r'+state.revision+'.glb';
+  }
+  if(download.hasAttribute('href')) URL.revokeObjectURL(download.href);
+  download.hidden=!bytes;
+  if(bytes) download.href=URL.createObjectURL(new Blob([bytes],{type:'model/gltf-binary'}));
+  else download.removeAttribute('href');
+  canvas.hidden=$('footer').hidden=!model;
+  if(!bytes) notice('Waiting for the first brick','New bricks will appear here automatically.');
+  else if(!gl) notice('This preview needs WebGL 2','Save the GLB to open the model in a 3D viewer.');
+  else notice('','');
+  display?.(model);
+}
+
+// Standalone files contain their entire model and never start the poller.
+if (embedded) {
+  show(Uint8Array.from(atob(embedded),c=>c.charCodeAt(0)));
+} else if (live) {
+  $('#seed').hidden=true;
+  const connection=$('#connection');
+  connection.hidden=false;
+  $('#status').textContent='Connecting';
+  let previous, stale=false;
+  async function get(path) {
+    const response=await fetch(path,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+    if(!response.ok) throw Error('Preview unavailable');
+    return response;
+  }
+  // Schedule after each response so a slow request cannot overwrite a newer one.
+  async function poll() {
+    let delay=document.hidden ? 4000 : 800;
+    try {
+      const state=await (await get('/state.json')).json();
+      if(!Number.isInteger(state.revision) || !Number.isInteger(state.brickCount) ||
+         state.brickCount<0 || typeof state.name!=='string') throw Error('Invalid preview state');
+      if(!stale && state.revision===previous?.revision) return;
+      let bytes=null;
+      if(state.brickCount) {
+        const response=await get('/model.glb');
+        // If a brick changed between requests, read the matching pair next time.
+        const revision=response.headers.get('X-Frustum-Revision');
+        if(!revision) throw Error('Missing model revision');
+        if(revision!==String(state.revision)) {
+          await response.body?.cancel();
+          $('#status').textContent='Updating';
+          delay=150;
+          return;
+        }
+        bytes=new Uint8Array(await response.arrayBuffer());
+      }
+      connection.classList.add('online');
+      $('#status').textContent='Live';
+      show(bytes,state);
+      previous=state;
+      stale=false;
+    } catch {
+      stale=true;
+      delay=2000;
+      connection.classList.remove('online');
+      $('#status').textContent='Reconnecting';
+      if(!previous?.brickCount) notice('Reconnecting to Frustum','Waiting for the local preview server.');
+    } finally {
+      setTimeout(poll,delay);
+    }
+  }
+  poll();
+} else {
+  notice('No model embedded','Open the standalone HTML file generated by Frustum.');
+}
 </script>
 </html>

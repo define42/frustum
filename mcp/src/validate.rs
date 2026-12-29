@@ -1,0 +1,299 @@
+//! Grid occupancy and stud connections for standard Frustum placements.
+
+use crate::blueprint::{Model, Part};
+use frustum_brick::{Brick, Height, Shape, Slope};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const MAX_COLLISIONS: usize = 32;
+const MAX_SEPARATED: usize = 64;
+
+// All studs at one point connect to all matching pockets. In an overlapping
+// model a spanning tree gives the same components as the full set of pairs.
+#[derive(Default)]
+struct Joint {
+    studs: Vec<usize>,
+    joined: bool,
+}
+
+fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
+    let rear = b.studs_z > 1 && z == i32::from(b.studs_z) - 1;
+    let side = b.studs_x > 1 && x == i32::from(b.studs_x) - 1;
+    let (stud, seat) = match b.shape {
+        Shape::Brick => (true, true),
+        Shape::Tile => (false, true),
+        Shape::Slope => (rear, true),
+        Shape::InnerCorner => (rear || side, true),
+        Shape::ConvexCorner => (rear && side, true),
+        Shape::InvertedSlope => (true, rear),
+        Shape::ConvexInvertedSlope => (true, rear && side),
+    };
+    (stud, seat && b.dimensions.include_bottom_pockets)
+}
+
+// With standard studs and slopes, the closest point on the stud is its
+// +X,+Z tip corner in the upper brick's local coordinates.
+fn clears_stud(upper: Brick, slope: Option<Slope>, x: i32, z: i32) -> bool {
+    let Some(s) = slope else { return false };
+    let d = upper.dimensions;
+    let tip = d.base_size / 2.0 - d.stud_height * d.angle_degrees.to_radians().tan();
+    let edge = |i: i32, n: u8| (i as f64 + 0.5 - n as f64 / 2.0) * d.pitch + tip;
+    let dz = s.z.grade * (s.z.ridge - edge(z, upper.studs_z));
+    let dx =
+        s.x.map_or(0.0, |a| a.grade * (a.ridge - edge(x, upper.studs_x)));
+    dz.max(dx) >= d.stud_height
+}
+
+// Report components relative to the largest one, breaking ties in model order.
+fn components(neighbors: &[Vec<usize>], ids: &[u64]) -> (usize, Vec<u64>) {
+    let mut group = vec![0; ids.len()];
+    let (mut count, mut largest, mut largest_size) = (0, 0, 0);
+    for start in 0..ids.len() {
+        if group[start] != 0 {
+            continue;
+        }
+        count += 1;
+        group[start] = count;
+        let mut size = 0;
+        let mut stack = vec![start];
+        while let Some(i) = stack.pop() {
+            size += 1;
+            for &j in &neighbors[i] {
+                if group[j] == 0 {
+                    group[j] = count;
+                    stack.push(j);
+                }
+            }
+        }
+        if size > largest_size {
+            largest = count;
+            largest_size = size;
+        }
+    }
+    let separated = ids
+        .iter()
+        .zip(group)
+        .filter_map(|(&id, g)| (g != largest).then_some(id))
+        .collect();
+    (count, separated)
+}
+
+/// Check full cell occupancy and whether every part belongs to one assembly.
+pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
+    if ids.len() != model.parts.len() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+        return Err("Expected one unique instance ID per part".into());
+    }
+
+    // A bottom-up sweep keeps only overlapping layer intervals per column.
+    // Stop comparing occupied cells after finding enough distinct bad pairs.
+    let mut order: Vec<_> = (0..ids.len()).collect();
+    order.sort_by_key(|&i| model.parts[i].pos[1]);
+    let mut columns = HashMap::<_, Vec<(i64, usize)>>::new();
+    let mut joints = HashMap::<_, Joint>::new();
+    let mut collisions = BTreeMap::new();
+    let mut neighbors = vec![Vec::new(); ids.len()];
+    for i in order {
+        let Part { brick: b, pos, .. } = &model.parts[i];
+        let b = *b;
+        let [x0, layer, z0] = pos.map(i64::from);
+        let top = layer + if b.height == Height::Full { 4 } else { 1 };
+        let (w, l) = (i32::from(b.studs_x), i32::from(b.studs_z));
+        if !(1..=32).contains(&w) || !(1..=32).contains(&l) || b.direction > 3 {
+            return Err(format!("Invalid size or direction for instance {}", ids[i]));
+        }
+        let underside = match b.shape {
+            Shape::InvertedSlope | Shape::ConvexInvertedSlope => {
+                b.mesh().map_err(|e| e.to_string())?.slope
+            }
+            _ => None,
+        };
+        for x in 0..w {
+            for z in 0..l {
+                let (dx, dz) = match b.direction {
+                    0 => (x, z),
+                    1 => (l - 1 - z, x),
+                    2 => (w - 1 - x, l - 1 - z),
+                    _ => (z, w - 1 - x),
+                };
+                let (u, v) = (x0 + i64::from(dx), z0 + i64::from(dz));
+                let at = [u, layer, v];
+                if collisions.len() <= MAX_COLLISIONS {
+                    let active = columns.entry((u, v)).or_default();
+                    active.retain(|&(end, _)| end > layer);
+                    for &(_, j) in active.iter() {
+                        collisions
+                            .entry((ids[j], ids[i]))
+                            .or_insert(("bodyOverlap", at));
+                    }
+                    active.push((top, i));
+                }
+                let (stud, pocket) = connectors(b, x, z);
+                if let Some(joint) = joints.get_mut(&at) {
+                    if pocket {
+                        let n = if joint.joined { 1 } else { joint.studs.len() };
+                        for &j in &joint.studs[..n] {
+                            neighbors[i].push(j);
+                            neighbors[j].push(i);
+                        }
+                        joint.joined = true;
+                    } else if collisions.len() <= MAX_COLLISIONS && !clears_stud(b, underside, x, z)
+                    {
+                        for &j in joint.studs.iter().take(MAX_COLLISIONS + 1) {
+                            collisions
+                                .entry((ids[j], ids[i]))
+                                .or_insert(("studInterference", at));
+                        }
+                    }
+                }
+                if stud {
+                    joints.entry([u, top, v]).or_default().studs.push(i);
+                }
+            }
+        }
+    }
+
+    let (count, separated) = components(&neighbors, ids);
+    let truncated = collisions.len() > MAX_COLLISIONS;
+    let reports: Vec<_> = collisions
+        .into_iter()
+        .take(MAX_COLLISIONS)
+        .map(|((a, b), (kind, at))| json!({"kind": kind, "instanceIds": [a,b], "at": at}))
+        .collect();
+    Ok(json!({
+        "valid": reports.is_empty() && count == 1,
+        "parts": ids.len(),
+        "collisions": reports,
+        "collisionsTruncated": truncated,
+        "connectedComponents": count,
+        "separated": &separated[..separated.len().min(MAX_SEPARATED)],
+        "separatedCount": separated.len(),
+        "separatedTruncated": separated.len() > MAX_SEPARATED,
+        "limitations": "Uses full grid boxes even for inclined bodies. Only seated studs connect parts. Does not assess load, balance or print tolerances."
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(pos: [i32; 3], brick: Brick) -> Part {
+        Part {
+            brick,
+            pos,
+            color: 0,
+            instance_id: None,
+        }
+    }
+
+    fn model(parts: Vec<Part>) -> Model {
+        Model {
+            name: "test".into(),
+            seed: 42,
+            season: None,
+            palette: vec![("red".into(), 0xff0000)],
+            parts,
+        }
+    }
+
+    #[test]
+    fn real_maple_forms_one_assembly() {
+        let maple = include_str!("../../examples/tree/maple.json");
+        let tree = Model::from_json(maple, None, None).unwrap();
+        let ids: Vec<_> = (1..=tree.parts.len() as u64).collect();
+        let report = validate(&tree, &ids).unwrap();
+        assert_eq!(report["valid"], true, "{report}");
+        assert_eq!(report["connectedComponents"], 1);
+        assert_eq!(report["collisions"], json!([]));
+    }
+
+    #[test]
+    fn an_empty_model_is_not_an_assembly() {
+        let empty = model(vec![]);
+        let report = validate(&empty, &[]).unwrap();
+        assert_eq!(report["valid"], false);
+        assert_eq!(report["connectedComponents"], 0);
+        assert!(validate(&empty, &[1]).is_err());
+    }
+
+    #[test]
+    fn a_bridge_connects_supports_in_either_input_order() {
+        let plate = Brick {
+            height: Height::Quad,
+            ..Brick::new(1, 1)
+        };
+        let mut stack = model(vec![
+            part([-1, 1, 0], Brick::new(3, 1)),
+            part([-1, 0, 0], plate),
+            part([1, 0, 0], plate),
+        ]);
+        assert_eq!(validate(&stack, &[71, 3, 88]).unwrap()["valid"], true);
+        stack.parts[2].brick.shape = Shape::Tile;
+        let report = validate(&stack, &[71, 3, 88]).unwrap();
+        assert_eq!(report["valid"], false);
+        assert_eq!(report["connectedComponents"], 2);
+        assert_eq!(report["separated"], json!([88]));
+        assert_eq!(report["collisions"], json!([]));
+    }
+
+    #[test]
+    fn rotated_studs_and_inverted_seats_must_match() {
+        let slope = Brick {
+            shape: Shape::Slope,
+            direction: 1,
+            ..Brick::new(1, 3)
+        };
+        let inverted = Brick {
+            shape: Shape::InvertedSlope,
+            ..slope
+        };
+        let mut stack = model(vec![part([0, 0, 0], slope), part([0, 4, 0], inverted)]);
+        assert_eq!(validate(&stack, &[52, 97]).unwrap()["valid"], true);
+        stack.parts[0].brick = Brick::new(1, 1);
+        // The rear seat is at world X=0. The next cell clips the stud,
+        // while the far end of the incline clears it without connecting.
+        for (x, connected, collision) in [(0, true, false), (1, false, true), (2, false, false)] {
+            stack.parts[0].pos[0] = x;
+            let report = validate(&stack, &[52, 97]).unwrap();
+            assert_eq!(report["valid"], connected);
+            assert_eq!(
+                report["collisions"].as_array().unwrap().len(),
+                usize::from(collision)
+            );
+            if collision {
+                assert_eq!(report["collisions"][0]["kind"], "studInterference");
+                assert_eq!(report["collisions"][0]["at"], json!([1, 4, 0]));
+            }
+        }
+    }
+
+    #[test]
+    fn overlaps_are_reported_once_per_pair_using_instance_ids() {
+        let stack = model(vec![
+            part([0, 0, 0], Brick::default()),
+            part([0, 2, 0], Brick::default()),
+        ]);
+        let report = validate(&stack, &[592, 31]).unwrap();
+        assert_eq!(report["valid"], false);
+        assert_eq!(
+            report["collisions"],
+            json!([{
+                "kind": "bodyOverlap", "instanceIds": [592, 31], "at": [0, 2, 0]
+            }])
+        );
+        assert!(validate(&stack, &[1, 1]).is_err());
+    }
+
+    #[test]
+    fn heavily_overlapping_models_have_bounded_diagnostics() {
+        let ids: Vec<_> = (1..=1000).collect();
+        let stack = model(ids.iter().map(|_| part([0; 3], Brick::new(1, 1))).collect());
+        let report = validate(&stack, &ids).unwrap();
+        assert_eq!(report["collisionsTruncated"], true);
+        assert_eq!(
+            report["collisions"].as_array().unwrap().len(),
+            MAX_COLLISIONS
+        );
+        assert_eq!(report["separatedCount"], 999);
+        assert_eq!(report["separated"].as_array().unwrap().len(), MAX_SEPARATED);
+    }
+}

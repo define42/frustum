@@ -42,7 +42,12 @@ impl Builder {
             direction,
             ..Brick::new(x, z)
         };
-        self.parts.push(Part { brick, pos, color });
+        self.parts.push(Part {
+            brick,
+            pos,
+            color,
+            instance_id: None,
+        });
     }
 
     fn block(&mut self, pos: [i32; 3], size: [u8; 2], color: usize) {

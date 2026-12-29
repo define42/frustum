@@ -1,0 +1,587 @@
+//! A tool call edits a draft. Only a completely checked draft replaces the
+//! active model, its statistics and the preview's cached GLB.
+use crate::blueprint::{Model, Part};
+use crate::glb;
+use axum::body::Bytes;
+use frustum_brick::{
+    id::{BrickId, Parameters},
+    Brick, Height, Shape,
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+const HISTORY: usize = 32;
+const MAX_PARTS: usize = 10_000;
+const MAX_TRIANGLES: usize = 1_000_000;
+const MAX_ID: u64 = (1 << 53) - 1;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Template {
+    Maple,
+    Sapling,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Create {
+    /// Display name. Defaults to the blueprint name or Untitled.
+    name: Option<String>,
+    /// Generate a built-in model instead of starting empty.
+    template: Option<Template>,
+    /// A Frustum v1 JSON object with groups or resolved parts. Omit template when supplied.
+    blueprint: Option<serde_json::Map<String, Value>>,
+    /// Optional generator override for editable groups or templates.
+    seed: Option<u32>,
+    /// summer, autumn or spring for editable groups or templates.
+    season: Option<String>,
+}
+
+impl Create {
+    pub fn model(self) -> Result<Model, String> {
+        let input = match (self.template, self.blueprint) {
+            (Some(_), Some(_)) => return Err("Supply only one of template or blueprint".into()),
+            (Some(Template::Maple), None) => {
+                Some(include_str!("../../examples/tree/maple.json").to_owned())
+            }
+            (Some(Template::Sapling), None) => {
+                Some(include_str!("../../examples/tree/sapling.json").to_owned())
+            }
+            (None, Some(obj)) => Some(Value::Object(obj).to_string()),
+            (None, None) => None,
+        };
+        let mut model = match input {
+            Some(data) => Model::from_json(&data, self.seed, self.season)?,
+            None => {
+                if self.seed.is_some() || self.season.is_some() {
+                    return Err("Supply a template or blueprint to use seed or season".into());
+                }
+                Model {
+                    name: "Untitled".into(),
+                    seed: 42,
+                    season: None,
+                    parts: Vec::new(),
+                    palette: Vec::new(),
+                }
+            }
+        };
+        if let Some(name) = self.name {
+            model.name = name;
+        }
+        Ok(model)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+enum Kind {
+    Brick,
+    Slope,
+    InnerCorner,
+    Tile,
+    ConvexCorner,
+    InvertedSlope,
+    ConvexInvertedSlope,
+}
+
+impl From<Kind> for Shape {
+    fn from(k: Kind) -> Shape {
+        match k {
+            Kind::Brick => Shape::Brick,
+            Kind::Slope => Shape::Slope,
+            Kind::InnerCorner => Shape::InnerCorner,
+            Kind::Tile => Shape::Tile,
+            Kind::ConvexCorner => Shape::ConvexCorner,
+            Kind::InvertedSlope => Shape::InvertedSlope,
+            Kind::ConvexInvertedSlope => Shape::ConvexInvertedSlope,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Body {
+    Full,
+    Quad,
+}
+
+impl From<Body> for Height {
+    fn from(h: Body) -> Height {
+        match h {
+            Body::Full => Height::Full,
+            Body::Quad => Height::Quad,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Add {
+    /// Bricks to add in one undoable operation.
+    bricks: Vec<NewBrick>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NewBrick {
+    /// Minimum corner [x, y, z]. X/Z count studs and Y counts Quad layers.
+    at: [i16; 3],
+    /// World footprint [width, depth] after rotation, 1–32 cells per side.
+    #[schemars(inner(range(min = 1, max = 32)))]
+    size: [u8; 2],
+    /// Use #RRGGBB or a name in the current palette.
+    color: String,
+    /// Defaults to brick.
+    shape: Option<Kind>,
+    /// Defaults to full (4 layers). A quad is one layer.
+    height: Option<Body>,
+    /// Clockwise quarter turns from above (0–3).
+    #[schemars(range(min = 0, max = 3))]
+    direction: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Update {
+    /// Change each instance at most once. Unspecified fields stay unchanged.
+    changes: Vec<Change>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Change {
+    instance_id: u64,
+    /// New minimum [x, layer, z] corner.
+    at: Option<[i16; 3]>,
+    /// World footprint after the new rotation.
+    size: Option<[u8; 2]>,
+    /// Use #RRGGBB or palette name.
+    color: Option<String>,
+    shape: Option<Kind>,
+    height: Option<Body>,
+    /// 0–3 clockwise turns. Turning without resizing preserves the local part.
+    #[schemars(range(min = 0, max = 3))]
+    direction: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Remove {
+    pub instance_ids: Vec<u64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Inspect {
+    /// Restrict results to these placements. Omit to read the whole model.
+    instance_ids: Option<Vec<u64>>,
+    /// Include decoded size, shape, colour, height and direction in a separate array.
+    details: Option<bool>,
+    /// Zero-based index within the selection, in layer order.
+    offset: Option<usize>,
+    /// Maximum number of placements to return. Omit for all.
+    #[schemars(range(min = 1))]
+    limit: Option<usize>,
+}
+
+fn color_index(palette: &mut Vec<(String, u32)>, name: &str) -> Result<usize, String> {
+    if let Some(i) = palette.iter().position(|(n, _)| n == name) {
+        return Ok(i);
+    }
+    let digits = name
+        .strip_prefix('#')
+        .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            format!("Unknown palette colour {name:?}. Use #RRGGBB or a palette name.")
+        })?;
+    let rgb = u32::from_str_radix(digits, 16).unwrap();
+    let canonical = BrickId::encode(Parameters::new(1, 1, rgb))
+        .unwrap()
+        .decode()
+        .color;
+    if let Some(i) = palette.iter().position(|&(_, rgb)| rgb == canonical) {
+        return Ok(i);
+    }
+    palette.push((name.to_owned(), canonical));
+    Ok(palette.len() - 1)
+}
+
+fn resize(b: &mut Brick, [w, d]: [u8; 2]) {
+    (b.studs_x, b.studs_z) = if b.direction % 2 == 0 { (w, d) } else { (d, w) };
+}
+
+fn footprint(b: Brick) -> [u8; 2] {
+    if b.direction % 2 == 0 {
+        [b.studs_x, b.studs_z]
+    } else {
+        [b.studs_z, b.studs_x]
+    }
+}
+
+pub fn origin_mm(p: &Part) -> [f64; 3] {
+    let [x, y, z] = p.pos.map(f64::from);
+    let [w, d] = footprint(p.brick).map(f64::from);
+    [(x + w / 2.) * 10., y * 10. / 3., (z + d / 2.) * 10.]
+}
+
+fn stats(model: &Model) -> Result<Value, String> {
+    if model.name.trim().is_empty() || model.name.len() > 256 {
+        return Err("Use a nonempty model name of up to 256 bytes".into());
+    }
+    if model.parts.len() > MAX_PARTS {
+        return Err(format!("Limit is {MAX_PARTS} bricks"));
+    }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut shapes = BTreeMap::new();
+    let mut designs = HashSet::new();
+    let mut cache = HashMap::new();
+    let mut triangles = 0;
+    for p in &model.parts {
+        let b = p.brick;
+        let key = (
+            b.shape as u8,
+            b.height as u8,
+            b.studs_x,
+            b.studs_z,
+            b.direction,
+        );
+        let (count, min, max) = if let Some(&v) = cache.get(&key) {
+            v
+        } else {
+            let mesh = b.mesh().map_err(|e| e.to_string())?;
+            let mut min = [f64::INFINITY; 3];
+            let mut max = [f64::NEG_INFINITY; 3];
+            for v in &mesh.positions {
+                for i in 0..3 {
+                    min[i] = min[i].min(v[i].into());
+                    max[i] = max[i].max(v[i].into());
+                }
+            }
+            let v = (mesh.triangle_count(), min, max);
+            cache.insert(key, v);
+            v
+        };
+        triangles += count;
+        if triangles > MAX_TRIANGLES {
+            return Err(format!("Preview limit is {MAX_TRIANGLES} triangles"));
+        }
+        let base = origin_mm(p);
+        for i in 0..3 {
+            lo[i] = lo[i].min(base[i] + min[i]);
+            hi[i] = hi[i].max(base[i] + max[i]);
+        }
+        designs.insert(p.id(&model.palette));
+        *shapes.entry(b.shape as usize).or_insert(0usize) += 1;
+    }
+    let by_shape: BTreeMap<_, _> = shapes.into_iter().map(|(i, n)| (SHAPES[i], n)).collect();
+    let dimensions = (!model.parts.is_empty())
+        .then(|| [0, 1, 2].map(|i| ((hi[i] - lo[i]) * 1000.).round() / 1000.));
+    Ok(
+        json!({"brickCount":model.parts.len(),"triangleCount":triangles,"uniqueDesigns":designs.len(),
+        "dimensionsMm":dimensions,"byShape":by_shape}),
+    )
+}
+
+const SHAPES: [&str; 7] = [
+    "brick",
+    "slope",
+    "innerCorner",
+    "tile",
+    "convexCorner",
+    "invertedSlope",
+    "convexInvertedSlope",
+];
+
+pub struct Editor {
+    pub model: Model,
+    pub revision: u64,
+    next_id: u64,
+    history: VecDeque<Model>,
+    summary: Value,
+    cached_glb: Option<Bytes>,
+}
+
+impl Editor {
+    pub fn new(mut model: Model) -> Result<Self, String> {
+        let mut next = 1;
+        prepare(&mut model, &mut next)?;
+        let summary = stats(&model)?;
+        Ok(Self {
+            model,
+            revision: 0,
+            next_id: next,
+            history: VecDeque::new(),
+            summary,
+            cached_glb: None,
+        })
+    }
+
+    pub fn statistics(&self) -> Value {
+        let mut result = self.summary.clone();
+        result["name"] = json!(self.model.name);
+        result["revision"] = json!(self.revision);
+        result["undoDepth"] = json!(self.history.len());
+        result
+    }
+
+    pub fn inspect(&self, request: Inspect) -> Result<Value, String> {
+        let mut model = self.model.clone();
+        if let Some(ids) = request.instance_ids {
+            let ids = unique_ids(&ids)?;
+            model
+                .parts
+                .retain(|p| ids.contains(&p.instance_id.unwrap()));
+            if model.parts.len() != ids.len() {
+                return Err("Unknown instanceId in selection".into());
+            }
+        }
+        let offset = request.offset.unwrap_or(0);
+        let limit = request.limit.unwrap_or(MAX_PARTS);
+        if limit == 0 || offset > model.parts.len() {
+            return Err("Use a positive limit and an offset within the selection".into());
+        }
+        let count = model.parts.len();
+        model.parts.drain(..offset);
+        model.parts.truncate(limit);
+        let end = offset + model.parts.len();
+        let mut result = json!({
+            "name": model.name,
+            "brickCount": self.model.parts.len(),
+            "nextOffset": (end < count).then_some(end),
+            "blueprint": null,
+        });
+        if !model.parts.is_empty() {
+            result["blueprint"] = json!(model.resolved());
+        }
+        if request.details.unwrap_or(false) {
+            result["details"] = Value::Array(
+                model
+                    .parts
+                    .iter()
+                    .map(|p| {
+                        let b = p.brick;
+                        json!({
+                            "instanceId": p.instance_id,
+                            "shape": SHAPES[b.shape as usize],
+                            "size": footprint(b),
+                            "direction": b.direction,
+                            "at": p.pos,
+                            "height": if b.height==Height::Full {"full"} else {"quad"},
+                            "color": format!("#{:06X}",model.palette[p.color].1),
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        Ok(result)
+    }
+
+    fn commit(&mut self, mut draft: Model) -> Result<Value, String> {
+        let mut next = self.next_id;
+        prepare(&mut draft, &mut next)?;
+        let summary = stats(&draft)?;
+        let old = std::mem::replace(&mut self.model, draft);
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(old);
+        self.next_id = next;
+        self.summary = summary;
+        self.revision += 1;
+        self.cached_glb = None;
+        Ok(self.statistics())
+    }
+
+    pub fn create(&mut self, request: Create) -> Result<Value, String> {
+        self.commit(request.model()?)
+    }
+
+    pub fn add(&mut self, request: Add) -> Result<Value, String> {
+        if request.bricks.is_empty() || self.model.parts.len() + request.bricks.len() > MAX_PARTS {
+            return Err(format!(
+                "Add at least one brick and stay within {MAX_PARTS} total"
+            ));
+        }
+        let mut draft = self.model.clone();
+        let mut ids = Vec::new();
+        for spec in request.bricks {
+            let mut brick = Brick {
+                shape: spec.shape.unwrap_or(Kind::Brick).into(),
+                direction: spec.direction.unwrap_or(0),
+                height: spec.height.unwrap_or(Body::Full).into(),
+                ..Brick::default()
+            };
+            resize(&mut brick, spec.size);
+            let color = color_index(&mut draft.palette, &spec.color)?;
+            let id = self.next_id + ids.len() as u64;
+            ids.push(id);
+            draft.parts.push(Part {
+                brick,
+                color,
+                pos: spec.at.map(i32::from),
+                instance_id: Some(id),
+            });
+        }
+        let mut result = self.commit(draft)?;
+        result["instanceIds"] = json!(ids);
+        Ok(result)
+    }
+
+    pub fn update(&mut self, request: Update) -> Result<Value, String> {
+        let ids = request
+            .changes
+            .iter()
+            .map(|c| c.instance_id)
+            .collect::<Vec<_>>();
+        unique_ids(&ids)?;
+        let mut draft = self.model.clone();
+        let mut index: HashMap<_, _> = draft
+            .parts
+            .iter_mut()
+            .map(|p| (p.instance_id.unwrap(), p))
+            .collect();
+        for c in request.changes {
+            let p = index
+                .remove(&c.instance_id)
+                .ok_or_else(|| format!("Unknown instanceId {}", c.instance_id))?;
+            if let Some(at) = c.at {
+                p.pos = at.map(i32::from);
+            }
+            if let Some(v) = c.direction {
+                p.brick.direction = v;
+            }
+            if let Some(size) = c.size {
+                resize(&mut p.brick, size);
+            }
+            if let Some(v) = c.height {
+                p.brick.height = v.into();
+            }
+            if let Some(v) = c.shape {
+                p.brick.shape = v.into();
+            }
+            if let Some(color) = c.color {
+                p.color = color_index(&mut draft.palette, &color)?;
+            }
+        }
+        if draft == self.model {
+            return Err("No changes supplied".into());
+        }
+        self.commit(draft)
+    }
+
+    pub fn remove(&mut self, request: Remove) -> Result<Value, String> {
+        let ids = unique_ids(&request.instance_ids)?;
+        let mut draft = self.model.clone();
+        draft
+            .parts
+            .retain(|p| !ids.contains(&p.instance_id.unwrap()));
+        if self.model.parts.len() - draft.parts.len() != ids.len() {
+            return Err("Unknown instanceId in removal".into());
+        }
+        self.commit(draft)
+    }
+
+    pub fn undo(&mut self) -> Result<Value, String> {
+        let restored = self.history.pop_back().ok_or("Nothing to undo")?;
+        self.summary = stats(&restored)?;
+        self.model = restored;
+        self.revision += 1;
+        self.cached_glb = None;
+        Ok(self.statistics())
+    }
+
+    pub fn glb(&mut self) -> Result<Bytes, String> {
+        if self.model.parts.is_empty() {
+            return Err("Model is empty".into());
+        }
+        if let Some(bytes) = &self.cached_glb {
+            return Ok(bytes.clone());
+        }
+        let (data, _) =
+            glb::encode(&self.model.parts, &self.model.palette).map_err(|e| e.to_string())?;
+        let bytes = Bytes::from(data);
+        self.cached_glb = Some(bytes.clone());
+        Ok(bytes)
+    }
+}
+
+fn prepare(model: &mut Model, next: &mut u64) -> Result<(), String> {
+    // Imported instance IDs survive round trips. Newly created IDs never
+    // recycle a deleted placement, even after undo.
+    for id in model.parts.iter().filter_map(|p| p.instance_id) {
+        if id > MAX_ID {
+            return Err("Instance ID space exhausted".into());
+        }
+        *next = (*next).max(id + 1);
+    }
+    for p in &mut model.parts {
+        if p.instance_id.is_none() {
+            if *next > MAX_ID {
+                return Err("Instance ID space exhausted".into());
+            }
+            p.instance_id = Some(*next);
+            *next += 1;
+        }
+    }
+    model.parts.sort_by_key(|p| p.pos[1]);
+    Ok(())
+}
+
+fn unique_ids(values: &[u64]) -> Result<HashSet<u64>, String> {
+    let set = values.iter().copied().collect::<HashSet<_>>();
+    if set.is_empty() || set.len() != values.len() {
+        return Err("Provide a nonempty list of distinct instance IDs".into());
+    }
+    Ok(set)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::from_value;
+
+    #[test]
+    fn undo_preserves_ids_and_failed_batches_do_not_consume_them() {
+        let mut e = Editor::new(Create::default().model().unwrap()).unwrap();
+        let add = |c: &str| {
+            from_value(json!({"bricks":[{"at":[0,0,0],"size":[1,1],"color":c}]})).unwrap()
+        };
+        assert_eq!(e.add(add("#FF0000")).unwrap()["instanceIds"], json!([1]));
+        e.undo().unwrap();
+        assert!(e.add(add("Unknown")).is_err());
+        assert_eq!(e.add(add("#FF0000")).unwrap()["instanceIds"], json!([2]));
+        for _ in 0..HISTORY + 1 {
+            e.create(Create::default()).unwrap();
+        }
+        for _ in 0..HISTORY {
+            e.undo().unwrap();
+        }
+        assert!(e.undo().is_err());
+    }
+
+    #[test]
+    fn duplicate_or_unsafe_imported_ids_do_not_replace_the_model() {
+        let mut e = Editor::new(
+            Create {
+                template: Some(Template::Sapling),
+                ..Create::default()
+            }
+            .model()
+            .unwrap(),
+        )
+        .unwrap();
+        let original = e.glb().unwrap();
+        for bad in [0, 1, MAX_ID + 1] {
+            let mut input = json!(e.model.resolved());
+            input["parts"][1]["instanceId"] = json!(bad);
+            assert!(e
+                .create(from_value(json!({"blueprint":input})).unwrap())
+                .is_err());
+            assert_eq!(e.revision, 0);
+            assert_eq!(e.glb().unwrap(), original);
+        }
+    }
+}

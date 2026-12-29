@@ -71,11 +71,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let model = Model::from_json(source.as_deref().unwrap_or(MAPLE), seed, season)?;
     let (bytes, triangles) = glb::encode(&model.parts, &model.palette)?;
-    let mut title = model.name.clone();
-    if let Some(season) = &model.season {
-        title = format!("{season} {title}");
-        title[..1].make_ascii_uppercase();
-    }
+    let title = model.title();
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }

@@ -75,4 +75,6 @@ Each 64-bit ID is a hex string to preserve all bits in JSON readers. It stores t
 cargo run --example tree -- --input target/tree.parts.json --out target/rebuilt.glb
 ```
 
+A placement can also have an `instanceId` assigned by the [MCP editor](../../mcp/README.md). This positive integer is unique in the model and preserved in JSON and GLB.
+
 A resolved file uses `parts` in place of `groups`. The loader restores the bricks directly from their IDs. It supports the demo's standard nonmetallic finish with roughness 0.4. To change the random choices or season, apply the options to the editable blueprint and generate a new parts file.

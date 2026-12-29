@@ -104,8 +104,12 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
             layer / 300.0,
             (z + f64::from(d) / 2.0) / 100.0,
         ];
+        let instance = part
+            .instance_id
+            .map(|n| format!(r#","instanceId":{n}"#))
+            .unwrap_or_default();
         nodes.push(format!(
-            r#"{{"mesh":{mesh},"translation":{translation:?},"extras":{{"brickId":"{id}"}}}}"#
+            r#"{{"mesh":{mesh},"translation":{translation:?},"extras":{{"brickId":"{id}"{instance}}}}}"#
         ));
     }
 
@@ -148,6 +152,7 @@ fn three_instances_share_geometry_across_two_materials() {
     let parts = [0, 1, 0].map(|color| Part {
         brick,
         color,
+        instance_id: None,
         pos: [0; 3],
     });
     let (glb, count) = encode(

@@ -92,6 +92,7 @@
       "additionalProperties": false,
       "required": ["brickId", "at"],
       "properties": {
+        "instanceId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Unique placement identifier assigned by the MCP editor."},
         "brickId": {"type": "string", "pattern": "^0x[0-9A-Fa-f]{16}$", "maxLength": 18},
         "at": {
           "description": "Minimum corner [x, y, z] in grid cells and Quad layers.",

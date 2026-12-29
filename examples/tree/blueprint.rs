@@ -7,12 +7,13 @@ use frustum_brick::{Brick, Height, Shape};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub brick: Brick,
     // Minimum corner. X and Z count cells, Y counts Quad layers.
     pub pos: [i32; 3],
     pub color: usize,
+    pub instance_id: Option<u64>,
 }
 
 impl Part {
@@ -29,7 +30,7 @@ impl Part {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub name: String,
     pub seed: u32,
@@ -113,6 +114,12 @@ impl Paint {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Placement {
     brick_id: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    instance_id: Option<u64>,
     at: [i32; 3],
 }
 
@@ -281,7 +288,13 @@ impl Model {
                 }
             }
             (None, Some(parts)) => {
+                let mut ids = std::collections::HashSet::new();
                 for (i, p) in parts.into_iter().enumerate() {
+                    if let Some(id) = p.instance_id {
+                        if !(1..=9_007_199_254_740_991).contains(&id) || !ids.insert(id) {
+                            return Err(format!("part {}: invalid or repeated instanceId", i + 1));
+                        }
+                    }
                     let id = p
                         .brick_id
                         .parse::<BrickId>()
@@ -292,6 +305,7 @@ impl Model {
                         .ok_or_else(|| format!("part {}: missing colour for {id}", i + 1))?;
                     let part = Part {
                         brick,
+                        instance_id: p.instance_id,
                         pos: p.at,
                         color,
                     };
@@ -323,8 +337,21 @@ impl Model {
         })
     }
 
+    pub fn title(&self) -> String {
+        let mut title = self.name.clone();
+        if let Some(season) = &self.season {
+            title = format!("{season} {title}");
+            title[..1].make_ascii_uppercase();
+        }
+        title
+    }
+
     pub fn resolved_json(&self) -> Result<String, serde_json::Error> {
-        let spec = Blueprint {
+        serde_json::to_string_pretty(&self.resolved())
+    }
+
+    pub fn resolved(&self) -> impl Serialize {
+        Blueprint {
             version: 1,
             name: self.name.clone(),
             seed: Some(self.seed),
@@ -345,11 +372,11 @@ impl Model {
                     .iter()
                     .map(|part| Placement {
                         brick_id: part.id(&self.palette).to_string(),
+                        instance_id: part.instance_id,
                         at: part.pos,
                     })
                     .collect(),
             ),
-        };
-        serde_json::to_string_pretty(&spec)
+        }
     }
 }
