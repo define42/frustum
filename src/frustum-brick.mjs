@@ -1,0 +1,113 @@
+import * as THREE from 'three';
+
+/**
+ * A flat-shaded brick centered on X and Z, with the bottom face at Y = 0.
+ * All linear dimensions are in millimetres. The angle of each face is measured
+ * from vertical in a section through the middle of the square.
+ * The body height defaults to 4/3 of the pitch, excluding studs.
+ * For a quarter plate on the 10 mm grid, pass { height: 10 / 3 }.
+ * Clearance is the total gap between adjacent bricks on the same grid.
+ * By default the pocket is 0.05 mm narrower than the stud across its
+ * full width. Use pocketBaseSize = baseSize for a nominal line-to-line fit.
+ */
+export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
+  const {
+    pitch = 10,
+    clearance = 0.2,
+    height = pitch * 4 / 3,
+    studHeight = 2.2,
+    baseSize = 6.8,
+    angleDegrees = 20,
+    pocketBaseSize = 6.75,
+    includeBottomPockets = true,
+  } = options;
+
+  if (![studsX, studsZ].every(n => Number.isSafeInteger(n) && n > 0)) {
+    throw new RangeError('Stud counts must be positive integers.');
+  }
+  if (![pitch, height, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
+      !Number.isFinite(clearance) || clearance < 0 || baseSize >= pitch - clearance ||
+      !Number.isFinite(angleDegrees) || angleDegrees < 0 || angleDegrees >= 90) {
+    throw new RangeError('Check the brick dimensions and angle. The stud base must fit within the available width after clearance.');
+  }
+  const inset = studHeight * Math.tan(THREE.MathUtils.degToRad(angleDegrees));
+  const topSize = baseSize - 2 * inset;
+  const pocketTopSize = pocketBaseSize - 2 * inset;
+  if (topSize <= 0) throw new RangeError('The taper leaves no flat stud top.');
+  if (includeBottomPockets && (!Number.isFinite(pocketBaseSize) || pocketBaseSize >= pitch - clearance ||
+      pocketTopSize <= 0 || studHeight >= height)) {
+    throw new RangeError('Check the pocket width, taper and depth.');
+  }
+
+  const positions = [], normals = [], uvs = [];
+  function addQuad(p0, p1, p2, p3) {
+    const e1 = new THREE.Vector3().subVectors(p1, p0);
+    const e2 = new THREE.Vector3().subVectors(p2, p0);
+    const n = new THREE.Vector3().crossVectors(e1, e2).normalize();
+    for (const p of [p0, p1, p2, p0, p2, p3]) {
+      positions.push(p.x, p.y, p.z);
+      normals.push(n.x, n.y, n.z);
+    }
+    uvs.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
+  }
+
+  function corners(x0, x1, z0, z1, y) {
+    return [
+      new THREE.Vector3(x0, y, z0), new THREE.Vector3(x1, y, z0),
+      new THREE.Vector3(x1, y, z1), new THREE.Vector3(x0, y, z1),
+    ];
+  }
+
+  // Border and side quads use opposite winding on the underside.
+  function addCell(cell, cx, cz, y, width, tipWidth, pocket) {
+    const a = width / 2, b = tipWidth / 2;
+    const base = corners(cx - a, cx + a, cz - a, cz + a, y);
+    const tip = corners(cx - b, cx + b, cz - b, cz + b, y + studHeight);
+    for (const [outer, inner] of [[cell, base], [base, tip]]) {
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        if (pocket) addQuad(outer[i], outer[j], inner[j], inner[i]);
+        else addQuad(outer[i], inner[i], inner[j], outer[j]);
+      }
+    }
+    if (pocket) addQuad(...tip);
+    else addQuad(tip[0], tip[3], tip[2], tip[1]);
+  }
+
+  // Trim only the outer edges. Studs and pockets stay on the original grid.
+  function edge(i, count) {
+    const trim = i === 0 ? clearance / 2 : i === count ? -clearance / 2 : 0;
+    return (i - count / 2) * pitch + trim;
+  }
+  for (let ix = 0; ix < studsX; ix++) {
+    const x0 = edge(ix, studsX), x1 = edge(ix + 1, studsX);
+    const cx = (ix + 0.5 - studsX / 2) * pitch;
+    for (let iz = 0; iz < studsZ; iz++) {
+      const z0 = edge(iz, studsZ), z1 = edge(iz + 1, studsZ);
+      const cz = (iz + 0.5 - studsZ / 2) * pitch;
+      const deck = corners(x0, x1, z0, z1, height);
+      const bottom = corners(x0, x1, z0, z1, 0);
+
+      // Segment each outside wall at grid boundaries to match both decks.
+      const outside = [iz === 0, ix === studsX - 1, iz === studsZ - 1, ix === 0];
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        if (outside[i]) addQuad(bottom[i], deck[i], deck[j], bottom[j]);
+      }
+      addCell(deck, cx, cz, height, baseSize, topSize, false);
+      if (includeBottomPockets) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
+      else addQuad(...bottom);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+// const brick = new THREE.Mesh(createFrustumBrickGeometry(),
+//   new THREE.MeshStandardMaterial({ color: 0xd92323, roughness: 0.25, metalness: 0.05 }));
