@@ -35,7 +35,10 @@
       <canvas id="scene" tabindex="0" aria-label="3D brick. Drag or use arrow keys to rotate. Scroll or pinch to zoom."></canvas>
       <div class="stage-title">
         <h1><span id="name">2 × 4 Full</span><span id="heading"><span id="degrees"></span><span id="facing"></span></span></h1>
-        <div id="dimensions"></div>
+        <div class="mesh-info">
+          <span id="dimensions"></span>
+          <span id="triangles" hidden><i data-icon="triangles"></i><span id="triangleCount"></span></span>
+        </div>
         <div id="shapeInfo" hidden></div>
         <div id="placeholder" role="status" hidden></div>
       </div>

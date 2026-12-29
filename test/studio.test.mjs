@@ -105,6 +105,23 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   assert.equal(build({ ...quad, shapeType: 0 }, model).placeholder, false);
 });
 
+test('Studio counts mesh triangles through rotation and pocket edits and omits placeholder counts', () => {
+  const part = readID('0x1730001BFFFF8021');
+  const corner = build(part);
+  assert.equal(corner.triangleCount, 112);
+  const turned = build({ ...part, direction: 1 }, corner);
+  assert.equal(turned.geometry, corner.geometry);
+  assert.equal(turned.triangleCount, 112);
+  const solid = build({ ...part, geometry: { ...defaults, includeBottomPockets: false } }, turned);
+  assert.equal(solid.triangleCount, 96);
+
+  const brick = build({ ...part, shapeType: 0 });
+  assert.equal(brick.triangleCount, 160);
+  const placeholder = build({ ...part, shapeType: 7 }, brick);
+  assert.equal(placeholder.geometry, brick.geometry);
+  assert.equal(placeholder.triangleCount, null);
+});
+
 test('Studio switches between Slope and rectangular meshes and only counts studs for a rear row', () => {
   for (const height of ['full', 'quad']) {
     const body = height === 'full' ? 40 / 3 : 10 / 3;

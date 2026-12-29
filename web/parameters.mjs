@@ -147,6 +147,7 @@ export function build(part, previous) {
   const key = JSON.stringify([renderedType, studsX, studsZ, height, g]);
   const geometry = key === previous?.key ? previous.geometry :
     createFrustumBrickGeometry(studsX, studsZ, { ...g, height, shapeType: renderedType });
+  const triangleCount = placeholder ? null : (geometry.index ?? geometry.attributes.position).count / 3;
   const slope = geometry.userData.slope;
   const hasStuds = geometry.userData.studCount > 0;
   const material = createBrickMaterial(encoded);
@@ -162,5 +163,5 @@ export function build(part, previous) {
   // Keep the mesh in local coordinates and fit the camera to its placed footprint.
   const [x, z] = direction % 2 ? [studsZ, studsX] : [studsX, studsZ];
   const size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + (hasStuds ? g.studHeight : 0)];
-  return { key, id, placeholder, material, base, geometry, slope, hasStuds, tip, ceiling, body, size, yaw: directionYaw(direction) };
+  return { key, id, placeholder, material, base, geometry, triangleCount, slope, hasStuds, tip, ceiling, body, size, yaw: directionYaw(direction) };
 }

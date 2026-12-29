@@ -5,6 +5,7 @@ const paths = {
   right: 'M9 6l6 6-6 6',
   folder: 'M2.5 7V5q0-1.5 1.5-1.5h5l3 3h8q1.5 0 1.5 1.5v10q0 2-2 2h-15q-2 0-2-2V7Zm0 3h19',
   cube: 'M12 2 21 7v10l-9 5-9-5V7Z M3 7l9 5 9-5 M12 12v10',
+  triangles: 'M12 3 22 20H2Z M7 11.5h10L12 20Z',
   layers: 'M12 2 22 7.5 12 13 2 7.5Z M2 12l10 5.5L22 12 M2 16.5 12 22l10-5.5',
   minus: 'M5 12h14',
   plus: 'M5 12h14 M12 5v14',

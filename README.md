@@ -17,6 +17,8 @@ Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fin
 
 Choose a shape, set the width and length in grid cells, then choose Full or Quad. Switching shapes keeps your size and material. Use an example button to load the complete design.
 
+The preview shows the brick’s triangle count beside its dimensions. It updates as you edit the mesh and matches the triangles in the GLB and STL exports. Placeholder shapes have no count.
+
 | Type | Shape | Example button | Height | Finish | ID |
 | ---: | --- | --- | --- | --- | --- |
 | 0 | Brick | **2 × 4 Brick** | Full | Gold | `0x17301003FD407061` |

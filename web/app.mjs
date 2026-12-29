@@ -286,6 +286,8 @@ function apply(next, source, error = 'geoError') {
   $('facing').textContent=' · '+(corner?corners:headings)[part.direction];
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
   $('dimensions').title='Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
+  $('triangles').hidden=model.placeholder;
+  $('triangleCount').textContent=model.placeholder ? '' : model.triangleCount.toLocaleString('en-US')+' triangles';
   write('id',model.id??'');
   $('id').placeholder='Paste a standard ID';
   $('copy').disabled=!model.id;
