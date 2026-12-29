@@ -1,9 +1,12 @@
 import {
-  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, packRGB666, unpackRGB666,
+  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
-import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
+import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
+
+// The rectangular brick has no suffix in the preview title or export filename.
+export const shapeNames = Object.freeze({ [SLOPE]: 'Slope', [INNER_CORNER]: 'Inner Corner', [TILE]: 'Tile' });
 
 export const defaults = Object.freeze({
   pitch: 10, clearance: 0.2, studHeight: 2.2, baseSize: 6.8, angleDegrees: 20,
@@ -11,7 +14,7 @@ export const defaults = Object.freeze({
 });
 
 export const profiles = {
-  pitch: ['Stud pitch', 0.1, 'mm'],
+  pitch: ['Grid pitch', 0.1, 'mm'],
   clearance: ['Body clearance', 0.01, 'mm'],
   studHeight: ['Stud height', 0.05, 'mm'],
   baseSize: ['Stud base width', 0.05, 'mm'],
@@ -124,24 +127,26 @@ export function build(part, previous) {
     throw new TypeError('Enter all geometry values.');
   }
   const body = g.pitch * (height === 'quad' ? 1 : 4) / 3;
+  const tile = shapeType === TILE;
   const inset = 2 * g.studHeight * Math.tan(g.angleDegrees * Math.PI / 180);
   const tip = g.baseSize - inset, ceiling = g.pocketBaseSize - inset;
   if (g.pitch <= 0 || g.pitch > 10000 || g.studHeight <= 0 || g.studHeight > 10000) throw new RangeError('Pitch and stud height must be positive and at most 10,000 mm.');
   if (g.clearance < 0 || g.clearance >= g.pitch) throw new RangeError('Clearance must be zero or more and smaller than the pitch.');
-  if (g.baseSize >= g.pitch - g.clearance) throw new RangeError('Stud width must be smaller than pitch minus clearance.');
+  if (!tile && g.baseSize >= g.pitch - g.clearance) throw new RangeError('Stud width must be smaller than pitch minus clearance.');
   if (g.angleDegrees < 0 || g.angleDegrees >= 90) throw new RangeError('Choose a taper from 0° to below 90°.');
-  if (tip <= 0) throw new RangeError('Reduce the taper or increase the stud width to keep a flat top.');
+  if (!tile && tip <= 0) throw new RangeError('Reduce the taper or increase the stud width to keep a flat top.');
   if (g.includeBottomPockets) {
-    if (g.studHeight >= body) throw new RangeError('A pocket must be shallower than the body. Reduce stud height below ' + body.toFixed(3) + ' mm.');
+    if (g.studHeight >= body) throw new RangeError('Reduce ' + (tile ? 'pocket depth' : 'stud height') + ' below the body height of ' + body.toFixed(3) + ' mm.');
     if (g.pocketBaseSize >= g.pitch - g.clearance || ceiling <= 0) throw new RangeError('Pocket width must exceed ' + inset.toFixed(3) + ' mm and stay below ' + (g.pitch - g.clearance).toFixed(3) + ' mm.');
   }
   // Unassigned shapes retain their own code but use a rectangular preview.
-  const placeholder = ![RECTANGULAR, SLOPE, INNER_CORNER].includes(shapeType);
+  const placeholder = !SUPPORTED_SHAPES.includes(shapeType);
   const renderedType = placeholder ? RECTANGULAR : shapeType;
   const key = JSON.stringify([renderedType, studsX, studsZ, height, g]);
   const geometry = key === previous?.key ? previous.geometry :
     createFrustumBrickGeometry(studsX, studsZ, { ...g, height, shapeType: renderedType });
   const slope = geometry.userData.slope;
+  const hasStuds = geometry.userData.studCount > 0;
   const material = createBrickMaterial(encoded);
   const base = Object.fromEntries(Object.keys(properties).map(k => [k, material[k]]));
   Object.assign(material, overrides);
@@ -154,6 +159,6 @@ export function build(part, previous) {
   const id = custom ? null : formatBrickId(encoded);
   // Keep the mesh in local coordinates and fit the camera to its placed footprint.
   const [x, z] = direction % 2 ? [studsZ, studsX] : [studsX, studsZ];
-  const size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + (slope && !slope.hasStuds ? 0 : g.studHeight)];
-  return { key, id, placeholder, material, base, geometry, slope, tip, ceiling, body, size, yaw: directionYaw(direction) };
+  const size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + (hasStuds ? g.studHeight : 0)];
+  return { key, id, placeholder, material, base, geometry, slope, hasStuds, tip, ceiling, body, size, yaw: directionYaw(direction) };
 }

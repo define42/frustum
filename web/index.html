@@ -36,7 +36,7 @@
       <div class="stage-title">
         <h1><span id="name">2 × 4 Full</span><span id="heading"><span id="degrees"></span><span id="facing"></span></span></h1>
         <div id="dimensions"></div>
-        <div id="slopeInfo" hidden></div>
+        <div id="shapeInfo" hidden></div>
         <div id="placeholder" role="status" hidden></div>
       </div>
       <div class="dropdown camera">
@@ -76,34 +76,35 @@
         <section>
           <div class="geometry-heading">
             <h2><i data-icon="cube"></i>Geometry</h2>
-            <div class="examples" role="group" aria-label="Load example">
-              <button id="slopeExample" title="Load the red 4 × 3 Full Slope example">4 × 3 Slope</button>
-              <button id="cornerExample" title="Load the blue 2 × 2 Full Inner Corner example">2 × 2 Corner</button>
-            </div>
-          </div>
-          <div class="shape-row">
-            <div class="segment" role="group" aria-label="Shape">
-              <button data-shape="0" aria-pressed="true" title="Shape 0 · Rectangular brick">Brick</button>
-              <button data-shape="1" aria-pressed="false" title="Shape 1 · Slope">Slope</button>
-              <button data-shape="2" aria-pressed="false" title="Shape 2 · Inner Corner">Inner Corner</button>
-            </div>
+            <label for="shapeType">Type</label>
             <span class="stepper">
               <button data-step="-1" aria-label="Decrease shape type"><i data-icon="minus"></i></button>
               <input id="shapeType" type="number" value="0" min="0" max="63" step="1" aria-label="Shape type" aria-describedby="shapeName shapeNote">
               <button data-step="1" aria-label="Increase shape type"><i data-icon="plus"></i></button>
             </span>
           </div>
+          <div class="segment shape-row" role="group" aria-label="Shape">
+            <button data-shape="0" aria-pressed="true" title="Shape 0 · Rectangular brick">Brick</button>
+            <button data-shape="1" aria-pressed="false" title="Shape 1 · Slope">Slope</button>
+            <button data-shape="2" aria-pressed="false" title="Shape 2 · Inner Corner">Inner Corner</button>
+            <button data-shape="3" aria-pressed="false" title="Shape 3 · Flat tile without top studs">Tile</button>
+          </div>
           <small id="shapeName" hidden>Rectangular</small>
           <small id="shapeNote" role="status" hidden></small>
+          <div class="examples" role="group" aria-label="Load example">
+            <button id="slopeExample" title="Load the red 4 × 3 Full Slope example">4 × 3 Slope</button>
+            <button id="cornerExample" title="Load the blue 2 × 2 Full Inner Corner example">2 × 2 Corner</button>
+            <button id="tileExample" title="Load the grey 2 × 4 Quad Tile example">2 × 4 Tile</button>
+          </div>
           <div class="pair">
             <label for="x">Width <small>(X)</small>
               <span class="stepper"><button data-step="-1" aria-label="Decrease width"><i data-icon="minus"></i></button>
-              <input id="x" type="number" value="2" min="1" max="32" aria-label="Width in studs">
+              <input id="x" type="number" value="2" min="1" max="32" aria-label="Width in grid cells">
               <button data-step="1" aria-label="Increase width"><i data-icon="plus"></i></button></span>
             </label>
             <label for="z">Length <small>(Z)</small>
               <span class="stepper"><button data-step="-1" aria-label="Decrease length"><i data-icon="minus"></i></button>
-              <input id="z" type="number" value="4" min="1" max="32" aria-label="Length in studs">
+              <input id="z" type="number" value="4" min="1" max="32" aria-label="Length in grid cells">
               <button data-step="1" aria-label="Increase length"><i data-icon="plus"></i></button></span>
             </label>
           </div>
@@ -122,7 +123,7 @@
             </div>
           </div>
           <details id="dimensionsPanel">
-            <summary><i data-icon="right"></i>Stud &amp; pocket geometry</summary>
+            <summary><i data-icon="right"></i><span id="geometryTitle">Stud &amp; pocket geometry</span></summary>
             <div id="geometry"></div>
             <label class="check"><input type="checkbox" id="pockets" checked>Bottom pockets</label>
             <div class="meta" id="tips"></div>

@@ -10,7 +10,7 @@ export function lightReflective(material, model, geometry, rotation) {
     Object.assign(shader.uniforms, {
       bodySize: { value: new Vector3(model.size[0],model.body,model.size[1]) },
       studPitch: { value: geometry.pitch },
-      studWidth: { value: geometry.baseSize },
+      studWidth: { value: model.hasStuds ? geometry.baseSize : 0 },
       studRise: { value: geometry.studHeight },
       studioTurn: rotation,
       lightTransmission: { value: material.transmission },
@@ -31,14 +31,14 @@ export function lightReflective(material, model, geometry, rotation) {
       float width = max(bodySize.x,bodySize.z);
       float y = p.y-bodySize.y;
       float elevation = clamp(p.y/bodySize.y,0.,1.);
-      float rise = clamp(y/studRise,0.,1.);
+      float rise = studWidth > 0. ? clamp(y/studRise,0.,1.) : 0.;
       vec2 gridOrigin = ceil(2.*halfSpan/studPitch-.000001)*(.5*studPitch);
       vec2 d = abs(mod(p.xz+gridOrigin,studPitch)-studPitch*.5);
       float contact = length(max(d-vec2(studWidth*.5),0.));
       float ao = 1.;
-      if(abs(y)<.00015*studPitch && abs(n.y)>.99){
+      if(studWidth>0. && abs(y)<.00015*studPitch && abs(n.y)>.99){
         ao = 1.-.55*bell(contact/(.07*studPitch))-.15*bell(contact/(.15*studPitch));
-      }else if(y>0.){
+      }else if(studWidth>0. && y>0.){
         ao = .51+.49*sqrt(rise);
       }else if(abs(n.y)<.01){
         ao = .51+.49*smoothstep(-.02,.34,elevation);
@@ -97,7 +97,7 @@ export function lightPlastic(material, model, geometry, rotation) {
       studioTurn: rotation,
       trim: { value: clearance / 2 },
       studRise: { value: studHeight },
-      studHalf: { value: baseSize / 2 },
+      studHalf: { value: model.hasStuds ? baseSize / 2 : 0 },
       socketHalf: { value: includeBottomPockets ? pocketBaseSize / 2 : 0 },
       slope: { value: new Vector3(Math.cos(angle),Math.sin(angle),Math.tan(angle)) }
     });
@@ -116,7 +116,7 @@ export function lightPlastic(material, model, geometry, rotation) {
         // Combine the nearest face normals within about 0.2 mm on the standard grid.
         float radius = .021 * studPitch;
         float eps = .00001 * studPitch;
-        bool stud = p.y > body + eps;
+        bool stud = studHalf > 0. && p.y > body + eps;
         bool pocket = socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
         if (stud || pocket) {
           float h = stud ? p.y - body : p.y;
@@ -153,7 +153,7 @@ export function lightPlastic(material, model, geometry, rotation) {
           bool deck = p.y > body - eps;
           float width = deck ? studHalf : socketHalf;
           float gap = length(max(d - width, 0.));
-          occlusion = deck ? 1. - .6 * exp(-gap / (.048 * studPitch)) : 1.;
+          occlusion = deck && width > 0. ? 1. - .6 * exp(-gap / (.048 * studPitch)) : 1.;
           if (width > 0. && gap < .58 * radius) {
             vec2 wall = sign(cell) * max(1. - abs(d - width) / (.58 * radius), 0.);
             face.xz += wall * (deck ? 1. : -1.) * slope.x / (1.54 + slope.y);

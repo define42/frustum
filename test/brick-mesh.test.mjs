@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Vector3 } from 'three';
-import { encodeBrickId, IOR_VALUES, ROUGHNESS_VALUES } from '../src/brick-id.mjs';
+import { encodeBrickId, IOR_VALUES, ROUGHNESS_VALUES, TILE } from '../src/brick-id.mjs';
 import { createBrickMaterial, createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
@@ -96,14 +96,29 @@ test('emission uses the expanded RGB666 color including explicit black', () => {
   }
 });
 
+test('the grey 2×4 Quad Tile retains its plastic finish and body height in every direction', () => {
+  for (let direction = 0; direction < 4; direction++) {
+    const id = encodeBrickId(2, 4, 'quad', '#A0A5A9', { shapeType: TILE, direction });
+    const mesh = createBrickMesh(id);
+    assert.equal(mesh.material.color.getHex(), 0xa2a6aa);
+    assert.equal(mesh.material.metalness, 0);
+    assert.equal(mesh.material.roughness, 0.25);
+    assert.ok(Math.abs(mesh.rotation.y + direction * Math.PI / 2) < 1e-12);
+    const size = new Box3().setFromObject(mesh).getSize(new Vector3());
+    const [x, z] = direction % 2 ? [39.8, 19.8] : [19.8, 39.8];
+    assert.ok(size.distanceTo(new Vector3(x, 10 / 3, z)) < 1e-5);
+  }
+});
+
 test('unassigned shape types support materials but cannot silently generate rectangular meshes', () => {
-  for (let shapeType = 3; shapeType <= 63; shapeType++) {
+  for (let shapeType = 4; shapeType <= 63; shapeType++) {
     const height = shapeType % 2 ? 'full' : 'quad';
     const id = encodeBrickId(2, 4, height, '#D92323', { shapeType, metalness: 1 });
     const material = createBrickMaterial(id);
     assert.equal(material.color.getHex(), 0xdb2424);
     assert.equal(material.metalness, 1);
     assert.throws(() => createBrickMesh(id), RangeError);
+    assert.throws(() => createFrustumBrickGeometry(2, 4, { shapeType }), RangeError);
   }
 });
 

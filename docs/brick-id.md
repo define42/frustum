@@ -77,22 +77,25 @@ The six-bit `shapeType` field is independent of the footprint, height and materi
 | 0 (`RECTANGULAR`) | Brick, flat top with studs in every cell | `createBrickMesh` builds a rectangular brick. |
 | 1 (`SLOPE`) | [Slope](../SPEC.md#slope), smooth slope toward local −Z | `createBrickMesh` builds the sloped part. |
 | 2 (`INNER_CORNER`) | [Inner Corner](../SPEC.md#inner-corner), two faces meeting in a concave valley | `createBrickMesh` builds the corner. |
-| 3–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
+| 3 (`TILE`) | [Tile](../SPEC.md#tile), flat top without studs | `createBrickMesh` builds the tile. |
+| 4–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
 
-Brick Studio renders and exports Brick, Slope and Inner Corner in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
+Brick Studio renders and exports Brick, Slope, Inner Corner and Tile in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
 
-The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells under the slope. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. All three shapes support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
+The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells without studs. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. All four shapes support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
 
 | Height | Bit 10 | Body at high end | Overall with studs | Overall without studs |
 | --- | ---: | ---: | ---: | ---: |
 | Full | 0 | 40/3 mm | ≈ 15.53 mm | 40/3 mm |
 | Quad | 1 | 10/3 mm | ≈ 5.53 mm | 10/3 mm |
 
-On the [10 mm grid](../SPEC.md#grid-and-placement), the width is `10 × studsX − 0.20` mm and the length is `10 × studsZ − 0.20` mm. All three standard shapes have a pocket beneath each cell. A Slope with at least two rows has `studsX` studs on the level rear row at +Z. With `studsZ = 1` the slope occupies the whole top, so the Slope has no studs.
+On the [10 mm grid](../SPEC.md#grid-and-placement), the width is `10 × studsX − 0.20` mm and the length is `10 × studsZ − 0.20` mm. All four standard shapes have a pocket beneath each cell. A Slope with at least two rows has `studsX` studs on the level rear row at +Z. With `studsZ = 1` the slope occupies the whole top, so the Slope has no studs.
 
 The red **4 × 3 Full Slope** (`0x1730000762498043`) has a 25° slope, four rear studs and twelve pockets. Its Quad counterpart (`0x1730000762498443`) has a shallower slope to clear the pockets. The [Slope profile](../SPEC.md#slope) follows from the size and height.
 
 The blue **2 × 2 Full Inner Corner** (`0x17300008056F8021`) has three studs in an L and four underside pockets. The Quad ID is `0x17300008056F8421`. On the [Inner Corner](../SPEC.md#inner-corner), studs occupy the +X column when `studsX > 1` and the +Z row when `studsZ > 1`. Count the shared stud once. A one-cell-wide or one-cell-long part has just one stud at the high end, except for 1 × 1, which has none.
+
+The grey **2 × 4 Quad Tile** (`0x1730000E8A6A8461`) has a flat top at 3⅓ mm and eight pockets underneath. Its Full counterpart (`0x1730000E8A6A8061`) reaches 13⅓ mm. A [Tile](../SPEC.md#tile) has no top studs at any size.
 
 Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID. X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Store quantity, position, additional scene transforms and individual copy identity separately.
 
@@ -109,7 +112,7 @@ These examples use the same local 2 × 4 Full brick in each direction. The X and
 | 2 | 180° | +Z | 19.80 × 39.80 | `0x17604703FFFF2061` | `0x17305003FD407061` |
 | 3 | 270° | −X | 39.80 × 19.80 | `0x17606703FFFF2061` | `0x17307003FD407061` |
 
-For a Slope, the local −Z axis points toward its low edge. For an Inner Corner, directions 0 through 3 put the low corner at (−X, −Z), (+X, −Z), (+X, +Z) and (−X, +Z), respectively. A 180° turn reverses the slope. The same turn can look identical on a rectangular Brick. Keep the two directions distinct when saving or loading the ID. The [mesh helper](../src/brick-mesh.mjs) `createBrickMesh(id)` applies `mesh.rotation.y = -direction * Math.PI / 2` in radians. The geometry stays in local coordinates. For the examples above, the stored counts stay 2 × 4.
+For a Slope, the local −Z axis points toward its low edge. For an Inner Corner, directions 0 through 3 put the low corner at (−X, −Z), (+X, −Z), (+X, +Z) and (−X, +Z), respectively. A 180° turn reverses the slope. The same turn can look identical on a Brick or Tile. Keep the two directions distinct when saving or loading the ID. The [mesh helper](../src/brick-mesh.mjs) `createBrickMesh(id)` applies `mesh.rotation.y = -direction * Math.PI / 2` in radians. The geometry stays in local coordinates. For the examples above, the stored counts stay 2 × 4.
 
 Brick Studio’s **Direction** control changes the ID. The displayed size gives the X span, Z span and height after the turn. Orbiting the camera leaves the ID and size unchanged. GLB stores the turn as a node rotation with +Y up. STL applies it to the vertex positions before converting to +Z up. PNG captures the current preview.
 
@@ -128,6 +131,7 @@ The first conversion can change a channel by up to two units when expanded back 
 | --- | --- | --- | --- |
 | `#000000` | 0, 0, 0 | `0x00000` | `#000000` |
 | `#0055BF` | 0, 21, 47 | `0x0056F` | `#0055BE` |
+| `#A0A5A9` | 40, 41, 42 | `0x28A6A` | `#A2A6AA` |
 | `#D92323` | 54, 9, 9 | `0x36249` | `#DB2424` |
 | `#FFD700` | 63, 53, 0 | `0x3FD40` | `#FFD700` |
 | `#C0C0C0` | 47, 47, 47 | `0x2FBEF` | `#BEBEBE` |
@@ -259,7 +263,7 @@ Run this ES module from the repository root. The [ID module](../src/brick-id.mjs
 
 ```js
 import {
-  IOR_VALUES, ROUGHNESS_VALUES, SLOPE, INNER_CORNER, encodeBrickId, decodeBrickId,
+  IOR_VALUES, ROUGHNESS_VALUES, SLOPE, INNER_CORNER, TILE, encodeBrickId, decodeBrickId,
   formatBrickId, parseBrickId, packRGB666, unpackRGB666,
 } from './src/brick-id.mjs';
 
@@ -286,6 +290,9 @@ formatBrickId(redSlope); // '0x1730000762498043'
 
 const blueCorner = encodeBrickId(2, 2, 'full', '#0055BF', { shapeType: INNER_CORNER });
 formatBrickId(blueCorner); // '0x17300008056F8021'
+
+const greyTile = encodeBrickId(2, 4, 'quad', '#A0A5A9', { shapeType: TILE });
+formatBrickId(greyTile); // '0x1730000E8A6A8461'
 
 const packed = packRGB666('#C0C0C0'); // 0x2FBEF
 const expanded = unpackRGB666(packed); // 0xBEBEBE
@@ -319,6 +326,8 @@ All rows use direction 0. See the [direction examples](#direction) for turns of 
 | 2 | 1 × 3 | `#0055BF` | 8 | 0 | 0 | 3 | 7 | 0 | `0x17300008056F8040` | `0x17300008056F8440` |
 | 2 | 1 × 1 | `#0055BF` | 8 | 0 | 0 | 3 | 7 | 0 | `0x17300008056F8000` | `0x17300008056F8400` |
 | 3 | 2 × 4 | `#000000` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730000C00008061` | `0x1730000C00008461` |
+| 3 | 2 × 4 | `#A0A5A9` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730000E8A6A8061` | `0x1730000E8A6A8461` |
+| 4 | 2 × 4 | `#000000` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730001000008061` | `0x1730001000008461` |
 | 37 | 4 × 2 | `#00AB4D` | 11 | 1 | 2 | 4 | 3 | 5 | `0x134512940A93B023` | `0x134512940A93B423` |
 | 63 | 32 × 32 | `#FFFFFF` | 15 | 1 | 7 | 7 | 7 | 7 | `0x177717FFFFFFF3FF` | `0x177717FFFFFFF7FF` |
 | 63 | 32 × 32 | `#000000` | 15 | 0 | 0 | 7 | 7 | 0 | `0x177000FC0000F3FF` | `0x177000FC0000F7FF` |

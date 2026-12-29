@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { INNER_CORNER, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, encodeBrickId, formatBrickId } from '../src/brick-id.mjs';
+import { INNER_CORNER, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE, encodeBrickId, formatBrickId } from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 import {
   build, defaults, fromFile, preset, properties, readID, standard, withCode, withPhysical,
@@ -86,8 +86,8 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   for (let shapeType = 0; shapeType < 64; shapeType++) {
     const part = { ...source, shapeType };
     const model = build(part, reference);
-    assert.equal(model.placeholder, shapeType > 2);
-    const expected = shapeType > 2 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
+    assert.equal(model.placeholder, shapeType >= 4);
+    const expected = shapeType >= 4 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
     assert.deepEqual(model.geometry.attributes.position.array, expected.attributes.position.array);
     assert.equal(model.id, formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
     assert.deepEqual(readID(model.id), part);
@@ -148,6 +148,42 @@ test('Studio switches to Inner Corner, preserves its profile on rotation and han
       assert.deepEqual(turned.size, [studsZ * 10 - 0.2, studsX * 10 - 0.2, overall]);
     }
   }
+});
+
+test('Studio switches to a studless Tile and preserves its dimensions and settings on rotation', () => {
+  const tile = readID('0x1730000E8A6A8461');
+  assert.equal(tile.shapeType, TILE);
+  const slope = build({ ...tile, shapeType: SLOPE });
+  const model = build(tile, slope);
+  assert.equal(model.hasStuds, false);
+  assert.equal(model.slope, undefined);
+  assert.deepEqual(model.size, [19.8, 39.8, 10 / 3]);
+  const turned = build({ ...tile, direction: 1 }, model);
+  assert.equal(turned.geometry, model.geometry);
+  assert.deepEqual(turned.size, [39.8, 19.8, 10 / 3]);
+  assert.deepEqual(readID(turned.id), { ...tile, direction: 1 });
+  const brick = build({ ...tile, shapeType: 0 }, turned);
+  assert.equal(brick.hasStuds, true);
+  assert.deepEqual(brick.size, [19.8, 39.8, 10 / 3 + 2.2]);
+
+  // The disabled stud and pocket widths shouldn't limit the pitch of a solid Tile.
+  const custom = { ...tile, height: 'full', geometry: { ...defaults, pitch: 6, includeBottomPockets: false } };
+  const restored = fromFile(JSON.parse(JSON.stringify(custom)));
+  assert.deepEqual(restored, custom);
+  const flat = build(restored, brick);
+  assert.equal(flat.id, null);
+  assert.deepEqual(flat.size, [11.8, 23.8, 8]);
+});
+
+test('studs and Tile pockets must retain a rim and a flat end at mesh precision', () => {
+  for (const [shapeType, field] of [[TILE, 'pocketBaseSize'], [0, 'baseSize']]) {
+    const make = edit => build({ ...standard(), shapeType, geometry: { ...defaults, ...edit } });
+    assert.throws(() => make({ angleDegrees: 45, [field]: 4.4 }), RangeError);
+    assert.throws(() => make({ pitch: 7.4, clearance: 0.6, [field]: 6.8 }), RangeError);
+    assert.doesNotThrow(() => make({ angleDegrees: 45, [field]: 4.41 }));
+  }
+  const tile = { ...standard(), shapeType: TILE, height: 'quad' };
+  assert.throws(() => build({ ...tile, geometry: { ...defaults, studHeight: 10 / 3 - 1e-9 } }), RangeError);
 });
 
 test('imported colors use canonical expanded RGB666 values across settings, IDs and previews', () => {

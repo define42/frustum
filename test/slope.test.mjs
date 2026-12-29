@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
-import { INNER_CORNER, SLOPE, encodeBrickId } from '../src/brick-id.mjs';
+import { INNER_CORNER, SLOPE, TILE, encodeBrickId } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
 const radians = Math.PI / 180;
 const slope = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: SLOPE });
 const corner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INNER_CORNER });
+const tile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: TILE });
 
 function close(actual, expected, tolerance = 0.00005) {
   assert.ok(Math.abs(actual - expected) < tolerance, `${actual} ≠ ${expected}`);
@@ -275,5 +276,59 @@ test('the 2×2 blue Inner Corner rotates the low corner clockwise from −X, −
     for (const [sx, sz] of corners) {
       if (sx !== x || sz !== z) close(probe(mesh, sx * 5, sz * 5).point.y, 40 / 3 + 2.2);
     }
+  }
+});
+
+test('Tile has a closed shell with a level, studless top across the whole footprint', () => {
+  for (const [x, z] of [[1, 1], [1, 32], [32, 1], [2, 4], [32, 32]]) {
+    for (const height of ['full', 'quad']) {
+      const body = height === 'full' ? 40 / 3 : 10 / 3;
+      const geometry = tile(x, z, { height });
+      checkSolid(geometry);
+      assert.equal(geometry.userData.studCount, 0);
+      assert.equal(geometry.userData.slope, undefined);
+      const { min, max } = geometry.boundingBox;
+      close(min.x, -5 * x + 0.1);
+      close(max.x, 5 * x - 0.1);
+      close(min.z, -5 * z + 0.1);
+      close(max.z, 5 * z - 0.1);
+      close(min.y, 0);
+      close(max.y, body);
+      const { position, normal } = geometry.attributes;
+      for (let i = 0; i < position.count; i++) {
+        if (normal.getY(i) <= 0) continue;
+        close(normal.getY(i), 1);
+        close(position.getY(i), body);
+      }
+    }
+  }
+});
+
+test('the 2×4 Quad Tile has a standard tapered pocket under every cell', () => {
+  const mesh = new Mesh(tile(2, 4, { height: 'quad' }));
+  const halfway = 6.75 / 2 - 1.1 * Math.tan(20 * radians);
+  for (const x of [-5, 5]) for (const z of [-15, -5, 5, 15]) {
+    close(probe(mesh, x, z).point.y, 10 / 3);
+    close(probe(mesh, x, z, true).point.y, 2.2);
+    close(probe(mesh, x + halfway, z, true).point.y, 1.1);
+    close(probe(mesh, x, z + 3.4, true).point.y, 0);
+  }
+});
+
+test('Tile accepts custom pocket depth and pitch or a completely flat underside', () => {
+  // The stud base width is irrelevant to a Tile, even if its taper would leave no tip.
+  const options = { pitch: 12, clearance: 0.4, height: 4, studHeight: 3, baseSize: 1 };
+  const mesh = new Mesh(tile(3, 2, options));
+  checkSolid(mesh.geometry);
+  close(mesh.geometry.boundingBox.max.x, 17.8);
+  close(mesh.geometry.boundingBox.max.z, 11.8);
+  close(probe(mesh, 12, 6).point.y, 4);
+  close(probe(mesh, 12, 6, true).point.y, 3);
+  assert.throws(() => tile(3, 2, { ...options, studHeight: 4 }), RangeError);
+  const flat = tile(3, 2, { ...options, includeBottomPockets: false });
+  checkSolid(flat);
+  const { position } = flat.attributes;
+  for (let i = 0; i < position.count; i++) {
+    assert.ok(position.getY(i) === 0 || position.getY(i) === 4);
   }
 });

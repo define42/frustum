@@ -1,9 +1,7 @@
 import { Mesh } from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
-import { SLOPE, INNER_CORNER } from '../src/brick-id.mjs';
-
-const shapeNames = { [SLOPE]: 'Slope', [INNER_CORNER]: 'Inner Corner' };
+import { shapeNames } from './parameters.mjs';
 
 async function encode(kind, mesh, settings, canvas) {
   if (kind === 'png') {

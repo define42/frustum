@@ -9,6 +9,7 @@ const SIDE_MASK = 31n;
 export const RECTANGULAR = 0;
 export const SLOPE = 1;
 export const INNER_CORNER = 2;
+export const TILE = 3;
 const MATERIAL_FIELDS = Object.freeze({
   opacity:      { shift: 56n, mask: 7n },
   iorCode:      { shift: 52n, mask: 7n },

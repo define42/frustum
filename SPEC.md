@@ -1,6 +1,6 @@
 # Frustum brick specification
 
-The rectangular **Brick**, **[Slope](#slope)** and **[Inner Corner](#inner-corner)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated rectangular Quads match one Full Brick.
+The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)** and **[Tile](#tile)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick.
 
 All dimensions are nominal and in millimetres. Use the exact fractions in models and round only for display. Manufacturing tolerances and pull-off force remain open.
 
@@ -11,7 +11,7 @@ All dimensions are nominal and in millimetres. Use the exact fractions in models
 | [Full brick](docs/brick-2x4.svg) | 40/3 = 13⅓ | 4:3 | ≈ 15.53 | 1 |
 | [Quad brick](docs/quad-2x4.svg) | 10/3 = 3⅓ | 1:3 | ≈ 5.53 | 4 |
 
-Measure the body from the underside seating face to the top face at the base of the studs. For the Slope and Inner Corner, use the high end of the body. Both heights use the same stud and pocket dimensions.
+Measure the body from the underside seating face to the top face, excluding any studs. For the Slope and Inner Corner, use the high end of the body. Both heights use the same stud and pocket dimensions.
 
 ## Full brick
 
@@ -42,7 +42,7 @@ Four Quad bodies add up to `4 × (10/3) = 40/3` mm. When all three joints seat f
 
 ![One Full brick beside four fully seated Quad bricks with aligned top faces and stud tips](docs/layer-heights.svg)
 
-For a fully seated stack of rectangular bricks, count each Full as four layers and each Quad as one. Multiply the layer count by `10/3` mm and add 2.20 mm once for the exposed studs. Three Quad bodies span one horizontal pitch, and three Full bodies span four pitches.
+For a fully seated stack of rectangular bricks, count each Full as four layers and each Quad as one. Multiply the layer count by `10/3` mm and add 2.20 mm once for the exposed studs. If a Tile caps the stack, count its layers and omit the extra 2.20 mm. Three Quad bodies span one horizontal pitch, and three Full bodies span four pitches.
 
 ## Stud and pocket profiles
 
@@ -63,7 +63,7 @@ pocket width = 6.75 − 2 × d × tan(20°)
 
 ## Grid and placement
 
-For an `Nx × Nz` footprint, count grid cells across the local width (X) and along the local length (Z). Centre the brick on X and Z with the underside at Y = 0 and positive Y pointing up. The Brick has one stud and one pocket per cell. The Slope and Inner Corner use the same pocket grid with different top surfaces.
+For an `Nx × Nz` footprint, count grid cells across the local width (X) and along the local length (Z). Centre the brick on X and Z with the underside at Y = 0 and positive Y pointing up. The Brick has one stud and one pocket per cell. The Slope, Inner Corner and Tile use the same pocket grid with different top surfaces.
 
 ```text
 width  = 10 × Nx − 0.20
@@ -147,9 +147,24 @@ y = toe + (H − toe) × max(u, v)
 
 The faces meet where `u = v` inside the sloped area. The face angles are `atan((H − toe) / run(Nx))` and `atan((H − toe) / run(Nz))`. The longer run gives a gentler incline on unequal footprints.
 
+## Tile
+
+The **Tile** (shape type 3) has a flat, studless top at body height `H` across the entire footprint. Both Full and Quad support 1 × 1 through 32 × 32 cells in all four directions. The standard underside has one [tapered pocket](#stud-and-pocket-profiles) per cell, 2.20 mm deep. A custom flat bottom removes all pockets.
+
+### Reference 2 × 4 Tile
+
+The 19.80 × 39.80 mm base has eight pockets. The material above each pocket is `H − 2.20` mm thick.
+
+| Height | Overall height (mm) | Above pocket ceiling (mm) | Grey Tile ID |
+| --- | ---: | ---: | --- |
+| Full | 40/3 | ≈ 11.13 | `0x1730000E8A6A8061` |
+| Quad | 10/3 | ≈ 1.13 | `0x1730000E8A6A8461` |
+
+Both IDs use direction 0, input color `#A0A5A9` (decoded `#A2A6AA`) and the [default material codes](#material-properties).
+
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. The three defined shapes are Brick (0), Slope (1) and Inner Corner (2). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. The four defined shapes are Brick (0), Slope (1), Inner Corner (2) and Tile (3). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -185,11 +200,11 @@ Writers must clear all six reserved bits (59, 55, 51, 47, 43 and 11). Reject any
 
 Read `direction` as clockwise quarter turns around the vertical axis through the brick centre. Look down from +Y with −Z up and +X right. For codes 0, 1, 2 and 3, the local −Z axis points toward −Z, +X, +Z and −X respectively. The default is 0.
 
-A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and stud counts stay unchanged. A 180° turn can look identical on a rectangular brick. Preserve all [four direction codes](docs/brick-id.md#direction).
+A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and grid counts stay unchanged. A 180° turn can look identical on a Brick or Tile. Preserve all [four direction codes](docs/brick-id.md#direction).
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds Brick (0), Slope (1) and Inner Corner (2) geometry. Codes 3–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds Brick (0), Slope (1), Inner Corner (2) and Tile (3) geometry. Codes 4–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 
@@ -212,7 +227,7 @@ Metalness accepts only the integers 0 and 1. Reject all other values, including 
 
 ### Example IDs
 
-These 2 × 4 Bricks, the [4 × 3 Slope](#slope) and the [2 × 2 Inner Corner](#inner-corner) use direction 0, full opacity and zero emission. The table shows each color after RGB666 conversion.
+These 2 × 4 Bricks, the [4 × 3 Slope](#slope), the [2 × 2 Inner Corner](#inner-corner) and the [2 × 4 Tile](#tile) use direction 0, full opacity and zero emission. The table shows each color after RGB666 conversion.
 
 | Example | Decoded sRGB | Roughness code | Metalness code | Transmission code | IOR code | Full | Quad |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
