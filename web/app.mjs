@@ -1,6 +1,6 @@
-import { BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, packRGB666 } from '../src/brick-id.mjs';
+import { BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, packRGB666 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
-import { StudFitError } from '../src/frustum-brick.mjs';
+import { StudFitError, PocketFitError, hasPocketRow } from '../src/frustum-brick.mjs';
 import { defaults, standard, shapeNames, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, build } from './parameters.mjs';
 import { viewport } from './viewport.mjs';
 import { downloadBrick } from './export.mjs';
@@ -48,20 +48,16 @@ const shapeButtons = all('[data-shape]');
 for (const button of shapeButtons) {
   button.onclick = () => apply({ ...part, shapeType: Number(button.dataset.shape) });
 }
-listen('slopeExample','click',()=>{
-  apply({ ...standard(), ...preset('Plastic'), shapeType: SLOPE, studsX: 4, studsZ: 3 });
-  chooseView('Perspective');
-});
-listen('cornerExample','click',()=>{
-  apply({ ...standard(), ...preset('Plastic'), color: studioColor('#0055BF'), shapeType: INNER_CORNER, studsX: 2, studsZ: 2 });
-  chooseView('Perspective');
-});
-listen('convexExample','click',()=>{
-  apply({ ...standard(), ...preset('Plastic'), color: studioColor('#60636A'), shapeType: CONVEX_CORNER, studsX: 2, studsZ: 2 });
-  chooseView('Perspective');
-});
-listen('tileExample','click',()=>{
-  apply({ ...standard(), ...preset('Plastic'), color: studioColor('#A0A5A9'), shapeType: TILE, height: 'quad' });
+const examples = {
+  brickExample: standard(),
+  tileExample: { ...standard(), ...preset('Plastic'), color: studioColor('#A0A5A9'), shapeType: TILE, height: 'quad' },
+  slopeExample: { ...standard(), ...preset('Plastic'), shapeType: SLOPE, studsX: 4, studsZ: 3 },
+  invertedExample: { ...standard(), ...preset('Plastic'), shapeType: INVERTED_SLOPE, studsZ: 2 },
+  cornerExample: { ...standard(), ...preset('Plastic'), color: studioColor('#0055BF'), shapeType: INNER_CORNER, studsZ: 2 },
+  convexExample: { ...standard(), ...preset('Plastic'), color: studioColor('#60636A'), shapeType: CONVEX_CORNER, studsZ: 2 },
+};
+for (const [id, example] of Object.entries(examples)) listen(id,'click',()=>{
+  apply(example);
   chooseView('Perspective');
 });
 const headings = ['−Z', '+X', '+Z', '−X'];
@@ -121,19 +117,19 @@ for (const id of ['ior','iorRange']) $(id).setAttribute('aria-describedby','iorE
 
 // Keep the sliders inside the valid shape. The number fields also support
 // values outside these convenient working ranges.
-function geometryRanges(g, height, studless) {
+function geometryRanges(g, height, studless, pockets) {
   const rise = g.studHeight, angle = g.angleDegrees*Math.PI/180;
-  const width = Math.min(studless ? Infinity : g.baseSize, g.includeBottomPockets ? g.pocketBaseSize : Infinity);
-  const widest = Math.max(studless ? 0 : g.baseSize, g.includeBottomPockets ? g.pocketBaseSize : 0);
+  const width = Math.min(studless ? Infinity : g.baseSize, pockets ? g.pocketBaseSize : Infinity);
+  const widest = Math.max(studless ? 0 : g.baseSize, pockets ? g.pocketBaseSize : 0);
   const fraction = height==='full'?4/3:1/3;
   const inset = 2*rise*Math.tan(angle);
   const base = [inset,g.pitch-g.clearance];
   return {
-    pitch:[Math.max(widest+g.clearance,g.includeBottomPockets?rise/fraction:0),Math.max(20,g.pitch+0.001)],
+    pitch:[Math.max(widest+g.clearance,pockets?rise/fraction:0),Math.max(20,g.pitch+0.001)],
     clearance:[-0.01, Math.min(Math.max(2.01,g.clearance+0.01),g.pitch-widest)],
     angleDegrees:[-1,Math.atan(width/(2*rise))*180/Math.PI],
     baseSize:base, pocketBaseSize:base,
-    studHeight:[0, Math.min(width/(2*Math.tan(angle)),g.includeBottomPockets?g.pitch*fraction:Math.max(10,rise+.05))],
+    studHeight:[0, Math.min(width/(2*Math.tan(angle)),pockets?g.pitch*fraction:Math.max(10,rise+.05))],
   };
 }
 function setRange(key,value,min,max,step) {
@@ -151,6 +147,11 @@ function pocketControls(studless, enabled) {
   }
 }
 
+function showPockets(visible) {
+  $('pockets').closest('label').hidden = !visible;
+  $('pocketBaseSize').closest('.property').hidden = !visible;
+}
+
 // The last valid model stays on screen while a number is incomplete.
 function apply(next, source, error = 'geoError') {
   let model;
@@ -160,6 +161,12 @@ function apply(next, source, error = 'geoError') {
     // Resizing a corner can bring back a stud whose stored width no longer fits.
     if (e instanceof StudFitError && !current?.hasStuds && next.geometry === part.geometry) {
       $('baseSize').closest('.property').hidden=false;
+      $('dimensionsPanel').open=true;
+    }
+    // A longer inverted slope restores the base row and its stored pockets.
+    if (e instanceof PocketFitError && !hasPocketRow(part.shapeType, part.studsZ) && next.geometry === part.geometry) {
+      showPockets(true);
+      pocketControls(false,part.geometry.includeBottomPockets);
       $('dimensionsPanel').open=true;
     }
     setText(error,e.message);
@@ -231,20 +238,27 @@ function apply(next, source, error = 'geoError') {
   }
   const g=part.geometry;
   const studless = !model.hasStuds;
-  const ranges=geometryRanges(g,part.height,studless);
+  const inverted = part.shapeType === INVERTED_SLOPE;
+  const hasBase = hasPocketRow(part.shapeType, part.studsZ);
+  const pockets = hasBase && g.includeBottomPockets;
+  const ranges=geometryRanges(g,part.height,studless,pockets);
   for (const [key,[,step]] of Object.entries(profiles)) {
     write(key,g[key]);
     const [min,max]=ranges[key];
     setRange(key,g[key],(Math.floor(min/step+1e-8)+1)*step,(Math.ceil(max/step-1e-8)-1)*step,step);
   }
+  const editingPocket = source === $('pocketBaseSize') || source === $('pocketBaseSizeRange');
+  showPockets(hasBase || editingPocket);
   $('pockets').checked=g.includeBottomPockets;
-  $('geometryTitle').textContent=tile ? 'Tile & pocket geometry' : studless ? 'Pocket geometry' : 'Stud & pocket geometry';
+  $('pocketLabel').textContent=inverted ? 'Base pockets' : 'Bottom pockets';
+  $('geometryTitle').textContent=!hasBase ? 'Stud geometry' : tile ? 'Tile & pocket geometry' : studless ? 'Pocket geometry' : 'Stud & pocket geometry';
   $('baseSize').closest('.property').hidden=studless && source !== $('baseSize') && source !== $('baseSizeRange');
   const depthLabel=studless ? 'Pocket depth' : profiles.studHeight[0];
   document.querySelector('label[for="studHeight"]').textContent=depthLabel;
   $('studHeightRange').setAttribute('aria-label',depthLabel+' slider');
-  pocketControls(studless,g.includeBottomPockets);
-  $('tips').textContent=(studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+(g.includeBottomPockets?' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm':' · Flat bottom');
+  pocketControls(studless,pockets || editingPocket);
+  $('tips').textContent=(studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+
+    (pockets ? ' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm' : inverted ? ' · No pockets' : ' · Flat bottom');
   $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full')+(shapeName?' '+shapeName:'');
   let detail = '';
   if (model.slope) {
@@ -254,12 +268,16 @@ function apply(next, source, error = 'geoError') {
       degrees(angleDegrees)+' faces' : 'X '+degrees(angleXDegrees)+' · Z '+degrees(angleDegrees);
     detail = angles+' · '+(studless ? 'No top studs' : studCount+' top stud'+(studCount===1?'':'s'));
   }
+  if (inverted) {
+    const count = model.slope.pocketCount;
+    detail += ' · '+count+' pocket'+(count===1?'':'s');
+  }
   if (tile) {
     const count = part.studsX * part.studsZ;
     detail = 'Smooth top · '+(g.includeBottomPockets ? count+' pocket'+(count===1?'':'s') : 'Flat bottom');
   }
   setText('shapeInfo',detail);
-  $('name').parentElement.classList.toggle('corner',corner);
+  $('name').parentElement.classList.toggle('long-name',corner || inverted);
   $('degrees').textContent=part.direction*90+'°';
   $('facing').textContent=' · '+(corner?corners:headings)[part.direction];
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';

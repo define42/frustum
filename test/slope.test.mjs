@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
-import { CONVEX_CORNER, INNER_CORNER, SLOPE, TILE, encodeBrickId } from '../src/brick-id.mjs';
+import { CONVEX_CORNER, INNER_CORNER, INVERTED_SLOPE, SLOPE, TILE, encodeBrickId } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
 const radians = Math.PI / 180;
 const slope = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: SLOPE });
+const inverted = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INVERTED_SLOPE });
 const corner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INNER_CORNER });
 const convex = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: CONVEX_CORNER });
 const tile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: TILE });
@@ -174,6 +175,121 @@ test('Slope shape 1 places the low end at −Z, +X, +Z and −X for successive q
     const size = new Box3().setFromObject(mesh).getSize(new Vector3());
     close(size.x, direction % 2 ? 29.8 : 39.8);
     close(size.z, direction % 2 ? 39.8 : 29.8);
+  }
+});
+
+test('Inverted Slope is closed and the underside rises to the full target drop at both heights', () => {
+  for (const [x, z] of [[1, 1], [4, 1], [1, 2], [4, 3], [1, 32], [32, 32]]) {
+    for (const height of ['full', 'quad']) {
+      const geometry = inverted(x, z, { height });
+      checkSolid(geometry);
+      const mesh = new Mesh(geometry);
+      const body = height === 'full' ? 40 / 3 : 10 / 3;
+      const drop = 19.9 * Math.tan(25 * radians) * (height === 'full' ? 1 : 0.25);
+      const front = -5 * z + 0.1, run = z === 1 ? 9.8 : 10 * (z - 1) - 0.1;
+      const profile = geometry.userData.slope;
+      assert.equal(profile.inverted, true);
+      assert.equal(profile.hasStuds, true);
+      assert.equal(profile.studCount, x * z);
+      assert.equal(geometry.userData.studCount, x * z);
+      assert.equal(profile.pocketCount, z === 1 ? 0 : x);
+      close(profile.run, run);
+      close(profile.ridgeZ, front + run);
+      close(profile.toe, body - drop);
+      close(profile.grade, drop / run);
+      close(profile.angleDegrees, Math.atan(drop / run) / radians);
+      close(geometry.boundingBox.min.y, 0);
+      close(geometry.boundingBox.max.y, body + 2.2);
+      for (const fraction of [0.001, 0.33, 0.67, 0.999]) {
+        const hit = probe(mesh, 1.23, front + fraction * run, true);
+        close(hit.point.y, drop * (1 - fraction));
+        close(hit.face.normal.x, 0);
+        close(hit.face.normal.z / hit.face.normal.y, drop / run);
+      }
+    }
+  }
+});
+
+test('Inverted Slope has hollow studs over the incline and solid studs over the rear pockets', () => {
+  const body = 40 / 3;
+  const inset = 2.2 * Math.tan(20 * radians);
+  const hollow = 0.6 * (6.8 / 2 - inset);
+  for (const z of [1, 2, 3]) {
+    const mesh = new Mesh(inverted(2, z));
+    for (const x of [-5, 5]) for (let j = 0; j < z; j++) {
+      const cz = 10 * (j + 0.5 - z / 2);
+      close(probe(mesh, x + 2.1, cz).point.y, body + 2.2);
+      close(probe(mesh, x + 6.8 / 2 - inset / 2, cz).point.y, body + 1.1);
+      if (z > 1 && j === z - 1) {
+        close(probe(mesh, x, cz).point.y, body + 2.2);
+        close(probe(mesh, x + 4, cz).point.y, body);
+        close(probe(mesh, x, cz, true).point.y, 2.2);
+        close(probe(mesh, x + 6.75 / 2 - inset / 2, cz, true).point.y, 1.1);
+        close(probe(mesh, x + 4, cz, true).point.y, 0);
+      } else {
+        close(probe(mesh, x, cz).point.y, body);
+        // The hollow is square, including the corners just inside the rim.
+        close(probe(mesh, x + hollow - 0.01, cz + hollow - 0.01).point.y, body);
+        close(probe(mesh, x + hollow + 0.01, cz).point.y, body + 2.2);
+        close(probe(mesh, x, cz - hollow - 0.01).point.y, body + 2.2);
+        const recess = probe(mesh, x + 3.8, cz).point.y;
+        const bottom = probe(mesh, x, cz, true).point.y;
+        assert.ok(bottom > 0 && recess < body);
+        close(recess - bottom, 1.2);
+        close(probe(mesh, x + 3.8, cz, true).point.y, bottom);
+        close(probe(mesh, Math.sign(x) * 9.5, cz).point.y, body);
+      }
+    }
+  }
+});
+
+test('Inverted Slope has one continuous tray with a rim only on its perimeter', () => {
+  const mesh = new Mesh(inverted(2, 3));
+  const { rim, opening, floorThickness } = mesh.geometry.userData.slope;
+  close(rim, 0.75);
+  close(opening, 0.6 * (6.8 - 4.4 * Math.tan(20 * radians)));
+  close(floorThickness, 1.2);
+  // Both internal grid seams are open. Check just inside the perimeter too.
+  for (const [x, z] of [[0.1, -10], [5, -4.9], [9.14, 0], [5, 4.24], [5, -14.14]]) {
+    close(probe(mesh, x, z).point.y, (5 - z) * Math.tan(25 * radians) + 1.2);
+  }
+  for (const [x, z] of [[9.16, 0], [5, 4.26], [5, -14.16]]) {
+    close(probe(mesh, x, z).point.y, 40 / 3);
+  }
+});
+
+test('Inverted Slope preserves the incline and stud profiles when rear pockets are disabled', () => {
+  const options = { pitch: 12, clearance: 0.4, angleDegrees: 15, baseSize: 8, studHeight: 3, height: 'quad' };
+  const hollow = 0.6 * (4 - 3 * Math.tan(15 * radians));
+  for (const includeBottomPockets of [true, false]) {
+    const mesh = new Mesh(inverted(3, 3, { ...options, includeBottomPockets }));
+    checkSolid(mesh.geometry);
+    const profile = mesh.geometry.userData.slope;
+    assert.equal(profile.pocketCount, includeBottomPockets ? 3 : 0);
+    close(profile.run, 23.8);
+    close(probe(mesh, 0, -12, true).point.y, 18 * Math.tan(25 * radians) / 4);
+    // At Quad height the tray thickness is limited to half the thin end.
+    const toe = 4 - 23.8 * Math.tan(25 * radians) / 4;
+    for (const z of [-12, 0]) {
+      close(probe(mesh, 4.5, z).point.y, (6 - z) * Math.tan(25 * radians) / 4 + toe / 2);
+    }
+    close(probe(mesh, 0, 12, true).point.y, includeBottomPockets ? 3 : 0);
+    close(probe(mesh, 0, 12).point.y, 7);
+    close(probe(mesh, hollow - 0.01, -12).point.y, 4);
+    close(probe(mesh, hollow + 0.01, -12).point.y, 7);
+  }
+});
+
+test('Inverted Slope shape 5 turns the raised underside and rear pocket row together', () => {
+  assert.equal(INVERTED_SLOPE, 5);
+  const headings = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+  for (const [direction, [x, z]] of headings.entries()) {
+    const id = encodeBrickId(1, 3, 'full', '#D92323', { shapeType: INVERTED_SLOPE, direction });
+    const mesh = createBrickMesh(id);
+    close(probe(mesh, x * 10, z * 10, true).point.y, 15 * Math.tan(25 * radians));
+    close(probe(mesh, -x * 10, -z * 10, true).point.y, 2.2);
+    close(probe(mesh, x * 10, z * 10).point.y, 40 / 3);
+    close(probe(mesh, -x * 10, -z * 10).point.y, 40 / 3 + 2.2);
   }
 });
 

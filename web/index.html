@@ -85,16 +85,19 @@
           </div>
           <div class="segment shape-row" role="group" aria-label="Shape">
             <button data-shape="0" aria-pressed="true" title="Shape 0 · Rectangular brick">Brick</button>
-            <button data-shape="1" aria-pressed="false" title="Shape 1 · Slope">Slope</button>
             <button data-shape="3" aria-pressed="false" title="Shape 3 · Flat tile without top studs">Tile</button>
+            <button data-shape="1" aria-pressed="false" title="Shape 1 · Slope">Slope</button>
+            <button data-shape="5" aria-pressed="false" title="Shape 5 · Inverted Slope">Inverted Slope</button>
             <button data-shape="2" aria-pressed="false" title="Shape 2 · Inner Corner">Inner Corner</button>
             <button data-shape="4" aria-pressed="false" title="Shape 4 · Convex Corner">Convex Corner</button>
           </div>
           <small id="shapeName" hidden>Rectangular</small>
           <small id="shapeNote" role="status" hidden></small>
           <div class="examples" role="group" aria-label="Load example">
-            <button id="slopeExample" title="Load the red 4 × 3 Full Slope example">4 × 3 Slope</button>
+            <button id="brickExample" title="Load the gold 2 × 4 Full Brick example">2 × 4 Brick</button>
             <button id="tileExample" title="Load the grey 2 × 4 Quad Tile example">2 × 4 Tile</button>
+            <button id="slopeExample" title="Load the red 4 × 3 Full Slope example">4 × 3 Slope</button>
+            <button id="invertedExample" title="Load the red 2 × 2 Full Inverted Slope example">2 × 2 Inverted</button>
             <button id="cornerExample" title="Load the blue 2 × 2 Full Inner Corner example">2 × 2 Corner</button>
             <button id="convexExample" title="Load the dark grey 2 × 2 Full Convex Corner example">2 × 2 Convex</button>
           </div>
@@ -127,7 +130,7 @@
           <details id="dimensionsPanel">
             <summary><i data-icon="right"></i><span id="geometryTitle">Stud &amp; pocket geometry</span></summary>
             <div id="geometry"></div>
-            <label class="check"><input type="checkbox" id="pockets" checked>Bottom pockets</label>
+            <label class="check"><input type="checkbox" id="pockets" checked><span id="pocketLabel">Bottom pockets</span></label>
             <div class="meta" id="tips"></div>
             <button class="restore" id="geometryReset"><i data-icon="reset"></i>Restore standard geometry</button>
           </details>

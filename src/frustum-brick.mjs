@@ -1,10 +1,15 @@
 import * as THREE from 'three';
-import { RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER } from './brick-id.mjs';
+import { RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE } from './brick-id.mjs';
 
-export const SUPPORTED_SHAPES = Object.freeze([RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER]);
+export const SUPPORTED_SHAPES = Object.freeze([RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE]);
 
-// Studio can reveal the stored stud dimensions when a resize adds a stud.
+export function hasPocketRow(shapeType, studsZ) {
+  return shapeType !== INVERTED_SLOPE || studsZ > 1;
+}
+
+// Studio can reveal hidden dimensions when resizing restores studs or pockets.
 export class StudFitError extends RangeError {}
+export class PocketFitError extends RangeError {}
 
 /**
  * A flat-shaded brick centered on X and Z, with the bottom face at Y = 0.
@@ -23,6 +28,8 @@ export class StudFitError extends RangeError {}
  * Its studHeight sets pocket depth only.
  * The Convex Corner (shapeType 4) has a diagonal ridge rising toward +X,+Z.
  * A single stud sits at the high corner when both counts exceed one.
+ * The Inverted Slope (shapeType 5) has a level stud grid. The underside
+ * rises toward −Z, leaving only the rear row for pockets at lengths ≥ 2.
  */
 export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
   const {
@@ -44,12 +51,16 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     throw new RangeError('Stud counts must be positive integers.');
   }
   const tile = shapeType === TILE;
+  const inverted = shapeType === INVERTED_SLOPE;
+  const pockets = includeBottomPockets && hasPocketRow(shapeType, studsZ);
   const convex = shapeType === CONVEX_CORNER;
   const corner = shapeType === INNER_CORNER || convex;
-  const slopedRows = shapeType === SLOPE || corner ? Math.max(studsZ - 1, 1) : 0;
+  const slopedRows = shapeType === SLOPE || inverted || corner ? Math.max(studsZ - 1, 1) : 0;
   const slopedColumns = corner ? Math.max(studsX - 1, 1) : studsX;
-  const studCount = tile ? 0 : convex ? (studsX - slopedColumns) * (studsZ - slopedRows)
-    : studsX * studsZ - slopedColumns * slopedRows;
+  let studCount = studsX * studsZ;
+  if (tile) studCount = 0;
+  else if (convex) studCount = (studsX - slopedColumns) * (studsZ - slopedRows);
+  else if (!inverted) studCount -= slopedColumns * slopedRows;
   if (![pitch, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isFinite(clearance) || clearance < 0 || clearance >= pitch ||
       !Number.isFinite(angleDegrees) || angleDegrees < 0 || angleDegrees >= 90) {
@@ -78,9 +89,9 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     if (topSize <= resolution) throw new StudFitError('Reduce the taper or increase the stud width to keep a flat top.');
     if (Math.fround(height + studHeight) === Math.fround(height)) throw new StudFitError('Increase the stud height.');
   }
-  if (includeBottomPockets && (!Number.isFinite(pocketBaseSize) || !fits(pocketBaseSize, pocketTopSize) ||
+  if (pockets && (!Number.isFinite(pocketBaseSize) || !fits(pocketBaseSize, pocketTopSize) ||
       Math.fround(studHeight) >= Math.fround(height))) {
-    throw new RangeError('Leave a rim around each pocket and a flat ceiling below the top face.');
+    throw new PocketFitError('Leave a rim around each pocket and a flat ceiling below the top face.');
   }
 
   const positions = [], normals = [], uvs = [];
@@ -102,18 +113,22 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     ];
   }
 
-  // Border and side quads use opposite winding on the underside.
+  // Link two square outlines. Reverse the winding for underside pockets.
+  function ring(outer, inner, reverse = false, sides) {
+    for (let i = 0; i < 4; i++) {
+      if (sides && !sides[i]) continue;
+      const j = (i + 1) % 4;
+      if (reverse) addQuad(outer[i], outer[j], inner[j], inner[i]);
+      else addQuad(outer[i], inner[i], inner[j], outer[j]);
+    }
+  }
+
   function addCell(cell, cx, cz, y, width, tipWidth, pocket) {
     const a = width / 2, b = tipWidth / 2;
     const base = corners(cx - a, cx + a, cz - a, cz + a, y);
     const tip = corners(cx - b, cx + b, cz - b, cz + b, y + studHeight);
-    for (const [outer, inner] of [[cell, base], [base, tip]]) {
-      for (let i = 0; i < 4; i++) {
-        const j = (i + 1) % 4;
-        if (pocket) addQuad(outer[i], outer[j], inner[j], inner[i]);
-        else addQuad(outer[i], inner[i], inner[j], outer[j]);
-      }
-    }
+    ring(cell, base, pocket);
+    ring(base, tip, pocket);
     if (pocket) addQuad(...tip);
     else addQuad(tip[0], tip[3], tip[2], tip[1]);
   }
@@ -132,13 +147,22 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     const ridgeZ = edge(slopedRows, studsZ);
     const run = ridgeZ - edge(0, studsZ);
     const drop = (2 * pitch - clearance / 2) * Math.tan(THREE.MathUtils.degToRad(25)) * height / fullHeight;
-    const minimum = includeBottomPockets ? studHeight + Math.min(.04 * pitch, (height - studHeight) / 2) : 0;
+    const abovePockets = pockets && !inverted;
+    const minimum = abovePockets ? studHeight + Math.min(.04 * pitch, (height - studHeight) / 2) : 0;
     const toe = Math.max(height - drop, minimum);
-    if (includeBottomPockets && Math.fround(toe) <= Math.fround(studHeight)) {
-      throw new RangeError('Reduce pocket depth to leave material below the slope.');
+    if (abovePockets && Math.fround(toe) <= Math.fround(studHeight)) {
+      throw new PocketFitError('Reduce pocket depth to leave material below the slope.');
     }
     const grade = (height - toe) / run;
     slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studCount > 0, studCount };
+    if (inverted) {
+      const rim = Math.min(.08 * pitch, (pitch - clearance - baseSize) / 4);
+      if (rim <= resolution || .2 * topSize <= resolution) {
+        throw new StudFitError('Leave room for the tray rim and hollow stud walls.');
+      }
+      Object.assign(slope, { inverted: true, pocketCount: pockets ? studsX : 0,
+        rim, floorThickness: Math.min(.12 * pitch, toe / 2), opening: .6 * topSize });
+    }
     if (corner) {
       const ridgeX = edge(slopedColumns, studsX);
       const runX = ridgeX - edge(0, studsX);
@@ -147,6 +171,39 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
       if (convex) slope.convex = true;
     }
   }
+
+  function undersideY(z) {
+    return slope.grade * (slope.ridgeZ - z);
+  }
+
+  // The overhang forms one open tray. Only its perimeter gets a rim and
+  // walls. Adjacent cells share floor edges, including across grid rows.
+  function addOverhang(deck, cx, cz, sides) {
+    const [front, right, back, left] = sides;
+    const { rim, opening, floorThickness } = slope;
+    const lip = corners(deck[0].x + (left ? rim : 0), deck[2].x - (right ? rim : 0),
+      deck[0].z + (front ? rim : 0), deck[2].z - (back ? rim : 0), height);
+    const onFloor = p => new THREE.Vector3(p.x, undersideY(p.z) + floorThickness, p.z);
+    const floor = lip.map(onFloor);
+    ring(deck, lip, false, sides);
+    ring(lip, floor, false, sides);
+
+    // Continue the post down to the floor, retaining the standard external
+    // taper above seating height. The square recess stops at that height.
+    const square = (w, y) => corners(cx - w / 2, cx + w / 2, cz - w / 2, cz + w / 2, y);
+    const base = square(baseSize, height);
+    const foot = base.map(onFloor);
+    const tip = square(topSize, height + studHeight);
+    const mouth = square(opening, height + studHeight);
+    const end = square(opening, height);
+    ring(floor, foot);
+    ring(foot, base);
+    ring(base, tip);
+    ring(tip, mouth);
+    ring(mouth, end);
+    addQuad(end[0], end[3], end[2], end[1]);
+  }
+
   // The higher plane forms a valley. The lower plane forms a convex ridge.
   function deckY(x, z) {
     let drop = slope.grade * (slope.ridgeZ - z);
@@ -193,8 +250,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
       // beyond the triangulated diagonal region, up to the single high cell.
       const inBoth = iz < slopedRows && ix < slopedColumns;
       const inclined = convex ? iz < slopedRows || ix < slopedColumns : inBoth;
-      if (inclined) for (const p of deck) p.y = deckY(p.x, p.z);
       const bottom = corners(x0, x1, z0, z1, 0);
+      const overhang = inverted && inclined;
+      if (overhang) for (const p of bottom) p.y = undersideY(p.z);
+      else if (inclined) for (const p of deck) p.y = deckY(p.x, p.z);
 
       // Segment each outside wall at grid boundaries to match both decks.
       const outside = [iz === 0, ix === studsX - 1, iz === studsZ - 1, ix === 0];
@@ -202,9 +261,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
         const j = (i + 1) % 4;
         if (outside[i]) addQuad(bottom[i], deck[i], deck[j], bottom[j]);
       }
-      if (!tile && !inclined) addCell(deck, cx, cz, height, baseSize, topSize, false);
+      if (overhang) addOverhang(deck, cx, cz, [iz === 0, ix === studsX - 1, iz === slopedRows - 1, ix === 0]);
+      else if (!tile && !inclined) addCell(deck, cx, cz, height, baseSize, topSize, false);
       else if (!corner || !inBoth) addQuad(deck[0], deck[3], deck[2], deck[1]);
-      if (includeBottomPockets) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
+      if (pockets && !overhang) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
       else addQuad(...bottom);
     }
   }

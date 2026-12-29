@@ -79,10 +79,13 @@ export function lightPlastic(material, model, geometry, rotation) {
   // Each plane spans the full face, independent of how the grid divides it.
   const roof = new Vector4(0, 0, 0, 0);
   const crossRoof = new Vector4(0, 0, 0, 0);
+  const tray = new Vector4(0, 0, 0, 0);
   if (model.slope) {
-    const { grade, ridgeZ, gradeX, ridgeX } = model.slope;
-    roof.set(-Math.sin(model.yaw) * grade, 1, -Math.cos(model.yaw) * grade, ridgeZ * grade - model.body)
+    const { grade, ridgeZ, gradeX, ridgeX, inverted, opening } = model.slope;
+    roof.set(-Math.sin(model.yaw) * grade, inverted ? -1 : 1, -Math.cos(model.yaw) * grade,
+      ridgeZ * grade - (inverted ? 0 : model.body))
       .divideScalar(Math.hypot(1, grade));
+    if (inverted) tray.set(Math.sin(model.yaw), Math.cos(model.yaw), ridgeZ, opening / 2);
     if (gradeX !== undefined) {
       crossRoof.set(-Math.cos(model.yaw) * gradeX, 1, Math.sin(model.yaw) * gradeX, ridgeX * gradeX - model.body)
         .divideScalar(Math.hypot(1, gradeX));
@@ -94,6 +97,7 @@ export function lightPlastic(material, model, geometry, rotation) {
       studPitch: { value: pitch },
       roofPlane: { value: roof },
       crossPlane: { value: crossRoof },
+      tray: { value: tray },
       convexCorner: { value: !!model.slope?.convex },
       studioTurn: rotation,
       trim: { value: clearance / 2 },
@@ -107,7 +111,7 @@ export function lightPlastic(material, model, geometry, rotation) {
     shader.fragmentShader = `
       centroid varying vec3 partPosition;
       uniform vec3 bodySize, slope;
-      uniform vec4 roofPlane, crossPlane;
+      uniform vec4 roofPlane, crossPlane, tray;
       uniform bool convexCorner;
       uniform float studioTurn, studPitch, trim, studRise, studHalf, socketHalf;
       vec3 roundedNormal(vec3 p, vec3 fallback, out float occlusion) {
@@ -118,8 +122,21 @@ export function lightPlastic(material, model, geometry, rotation) {
         // Combine the nearest face normals within about 0.2 mm on the standard grid.
         float radius = .021 * studPitch;
         float eps = .00001 * studPitch;
+        bool overhang = roofPlane.y < 0. && dot(p.xz, tray.xy) < tray.z;
+        // The hollow stud has an inward-facing wall and a recessed cap.
+        // Inside the tray use the mesh normals for the posts, walls and floor.
+        if (overhang && max(d.x,d.y) <= tray.w + eps && p.y >= body - eps &&
+            (p.y < body + studRise - eps || fallback.y < .5)) {
+          occlusion = .25 + .5 * saturate((p.y - body) / studRise);
+          return fallback;
+        }
+        if (overhang && p.y < body - eps && -dot(roofPlane, vec4(p,1.)) > radius &&
+            all(lessThan(abs(p.xz), halfSpan - radius))) {
+          occlusion = .3 + .7 * exp((p.y - body) / (.22 * studPitch));
+          return fallback;
+        }
         bool stud = studHalf > 0. && p.y > body + eps;
-        bool pocket = socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
+        bool pocket = !overhang && socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
         if (stud || pocket) {
           float h = stud ? p.y - body : p.y;
           float span = (stud ? studHalf : socketHalf) - h * slope.z;
@@ -134,7 +151,7 @@ export function lightPlastic(material, model, geometry, rotation) {
         vec3 q = p - vec3(0., body * .5, 0.);
         vec3 face = max(1. - (.5 * bodySize - abs(q)) / radius, 0.) * sign(q);
         occlusion = 1. - .68 * exp(-p.y / (.39 * studPitch));
-        if (roofPlane.y > 0.) {
+        if (roofPlane.y != 0.) {
           float distanceToRoof = -dot(roofPlane, vec4(p, 1.));
           vec3 roofNormal = roofPlane.xyz;
           float crease = 0.;

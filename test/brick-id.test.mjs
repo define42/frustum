@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BRICK_ID_VERSION, CONVEX_CORNER, INNER_CORNER, TILE, decodeBrickId, encodeBrickId, formatBrickId,
+  BRICK_ID_VERSION, CONVEX_CORNER, INNER_CORNER, INVERTED_SLOPE, TILE, decodeBrickId, encodeBrickId, formatBrickId,
   packRGB666, parseBrickId, unpackRGB666,
 } from '../src/brick-id.mjs';
 
@@ -99,6 +99,17 @@ test('the dark grey 2×2 Convex Corner encodes shape 4 at both heights', () => {
     assert.equal(formatBrickId(id), text);
     assert.deepEqual(decodeBrickId(id), {
       studsX: 2, studsZ: 2, height, shapeType: 4, direction: 0, color: 0x616169, ...defaults,
+    });
+  }
+});
+
+test('the red 2×2 Inverted Slope encodes shape 5 at both heights', () => {
+  assert.equal(INVERTED_SLOPE, 5);
+  for (const [height, text] of [['full', '0x1730001762498021'], ['quad', '0x1730001762498421']]) {
+    const id = encodeBrickId(2, 2, height, '#D92323', { shapeType: INVERTED_SLOPE });
+    assert.equal(formatBrickId(id), text);
+    assert.deepEqual(decodeBrickId(id), {
+      studsX: 2, studsZ: 2, height, shapeType: 5, direction: 0, color: 0xdb2424, ...defaults,
     });
   }
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  CONVEX_CORNER, INNER_CORNER, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE, encodeBrickId, formatBrickId,
+  CONVEX_CORNER, INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE, encodeBrickId, formatBrickId,
 } from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 import {
@@ -88,8 +88,8 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   for (let shapeType = 0; shapeType < 64; shapeType++) {
     const part = { ...source, shapeType };
     const model = build(part, reference);
-    assert.equal(model.placeholder, shapeType >= 5);
-    const expected = shapeType >= 5 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
+    assert.equal(model.placeholder, shapeType >= 6);
+    const expected = shapeType >= 6 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
     assert.deepEqual(model.geometry.attributes.position.array, expected.attributes.position.array);
     assert.equal(model.id, formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
     assert.deepEqual(readID(model.id), part);
@@ -204,6 +204,61 @@ test('Studio switches from Inner to Convex Corner and preserves the ridge and st
       assert.deepEqual(rotated.size, [studsZ * 10 - 0.2, studsX * 10 - 0.2, body + count * 2.2]);
     }
   }
+});
+
+test('Studio switches to Inverted Slope and preserves its full stud grid and rear pockets on rotation', () => {
+  const red = readID('0x1730001762498021');
+  assert.equal(red.shapeType, INVERTED_SLOPE);
+  assert.equal(shapeNames[red.shapeType], 'Inverted Slope');
+  assert.equal(red.color, '#DB2424');
+  for (const height of ['full', 'quad']) {
+    const body = height === 'full' ? 40 / 3 : 10 / 3;
+    const drop = 19.9 * Math.tan(25 * Math.PI / 180) * body / (40 / 3);
+    for (const [studsX, studsZ] of [[1, 1], [4, 1], [1, 5], [2, 2], [4, 3]]) {
+      const part = { ...red, height, studsX, studsZ };
+      const upright = build({ ...part, shapeType: SLOPE });
+      const model = build(part, upright);
+      assert.equal(model.placeholder, false);
+      assert.notEqual(model.geometry, upright.geometry);
+      assert.equal(model.hasStuds, true);
+      assert.equal(model.slope.inverted, true);
+      assert.equal(model.slope.studCount, studsX * studsZ);
+      assert.equal(model.slope.pocketCount, studsZ > 1 ? studsX : 0);
+      assert.equal(model.slope.run, upright.slope.run);
+      assert.ok(Math.abs(model.slope.toe - (body - drop)) < 1e-9);
+      const turned = { ...part, direction: 1 };
+      const restored = fromFile(JSON.parse(JSON.stringify(turned)));
+      assert.deepEqual(restored, turned);
+      const rotated = build(restored, model);
+      assert.deepEqual(readID(rotated.id), turned);
+      assert.equal(rotated.geometry, model.geometry);
+      assert.deepEqual(rotated.size, [studsZ * 10 - 0.2, studsX * 10 - 0.2, body + 2.2]);
+    }
+  }
+});
+
+test('disabling Inverted Slope pockets preserves the incline and all top studs in settings', () => {
+  const red = readID('0x1730001762498421');
+  const reference = build(red);
+  const custom = { ...red, geometry: { ...defaults, includeBottomPockets: false } };
+  const restored = fromFile(JSON.parse(JSON.stringify(custom)));
+  assert.deepEqual(restored, custom);
+  const model = build(restored, reference);
+  assert.equal(model.id, null);
+  assert.equal(model.slope.pocketCount, 0);
+  assert.equal(model.slope.studCount, 4);
+  assert.equal(model.slope.angleDegrees, reference.slope.angleDegrees);
+  assert.deepEqual(model.size, reference.size);
+});
+
+test('a one-row Inverted Slope validates pocket depth only when a rear row is added', () => {
+  const part = { ...readID('0x1730001762498421'), studsZ: 1, geometry: { ...defaults, studHeight: 4 } };
+  const single = build(part);
+  assert.equal(single.slope.pocketCount, 0);
+  assert.deepEqual(single.size, [19.8, 9.8, 10 / 3 + 4]);
+  assert.throws(() => build({ ...part, studsZ: 2 }, single), RangeError);
+  const longer = build({ ...part, studsZ: 2, geometry: { ...defaults } }, single);
+  assert.equal(longer.slope.pocketCount, 2);
 });
 
 test('studs and Tile pockets must retain a rim and a flat end at mesh precision', () => {

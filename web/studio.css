@@ -89,12 +89,12 @@ input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{appearance:non
 .examples{display:grid;grid-template-columns:1fr 1fr;gap:2px}
 .examples button{justify-content:flex-start;gap:6px;color:var(--light);font-size:.77rem;padding:4px 8px;white-space:nowrap}
 .examples button::before{content:"";height:8px;width:8px;border-radius:50%;background:#ef4949}
+#brickExample::before{background:#ffd700}
 #cornerExample::before{background:#4188ed}
 #tileExample::before{background:#a2a6aa}
 #convexExample::before{background:#616169;box-shadow:inset 0 0 0 1px #ffffff38}
-.segment.shape-row{width:100%;height:auto;display:grid;grid-template-columns:repeat(6,1fr);gap:2px}
-.segment.shape-row button{grid-column:span 2;height:calc(var(--height) - 8px);white-space:nowrap}
-.segment.shape-row button:is([data-shape="2"],[data-shape="4"]){grid-column:span 3}
+.segment.shape-row{width:100%;height:auto;display:grid;grid-template-columns:1fr 1fr;gap:2px}
+.segment.shape-row button{height:calc(var(--height) - 8px);white-space:nowrap}
 #shapeNote{color:#b4c5ff;line-height:1.45}
 #rgb666{font-variant-numeric:tabular-nums}
 .segment{display:flex;align-items:stretch;padding:3px;border:1px solid #31343d;border-radius:9px;background:#101217;height:var(--height);width:71%}
@@ -187,7 +187,7 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .hint{display:none}
   .stage-title{top:22px;left:21px}
   .camera{right:19px;top:21px}
-  .corner{font-size:1.08rem}
+  .long-name{font-size:1.08rem}
   #camera span{display:none}
 }
 @media(max-width:780px){
@@ -228,11 +228,11 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
 }
 @media(max-height:500px) and (max-width:780px){.stage{position:relative;height:310px}}
 @media(max-width:425px), (min-width:781px) and (max-width:870px){
-  .corner #facing{display:none}
-  .corner #heading{padding-left:6px;margin-left:6px}
+  .long-name #facing{display:none}
+  .long-name #heading{padding-left:6px;margin-left:6px}
 }
 @media(max-width:375px){
-  .corner{font-size:.94rem}
+  .long-name{font-size:.94rem}
   .geometry-heading h2{font-size:.95rem;gap:6px}
   .examples{gap:3px}
   .examples button{font-size:.72rem}
@@ -246,5 +246,5 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .color{padding:0 6px;gap:3px}
 }
 @media(max-width:345px){
-  .corner{font-size:.86rem}
+  .long-name{font-size:.86rem}
 }

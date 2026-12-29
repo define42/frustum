@@ -56,6 +56,7 @@ function workplane() {
     transparent: true, depthWrite: false,
     uniforms: {
       halfSize: { value: new T.Vector2() }, scale: { value: 1 }, pitch: { value: 10 },
+      baseCenter: { value: new T.Vector2() },
       grid: { value: 1 }, alpha: { value: 1 }, light: { value: 0 }, fade: { value: 1 },
     },
     vertexShader: `
@@ -67,7 +68,7 @@ function workplane() {
       }`,
     fragmentShader: `
       varying vec2 floorPos;
-      uniform vec2 halfSize;
+      uniform vec2 halfSize, baseCenter;
       uniform float scale, pitch, grid, alpha, light, fade;
       float gridline(vec2 uv) {
         vec2 w = max(fwidth(uv),vec2(.0001));
@@ -78,8 +79,9 @@ function workplane() {
         vec2 p = floorPos;
         float falloff = exp(-1.35*pow(length(p)/scale,2.0));
         float lines = gridline(p/pitch) * .10 + gridline(p/(5.*pitch)) * .055;
-        float nearD = length(max(abs(p)-halfSize,vec2(0.)));
-        float farD = length(max(abs(p-vec2(.062,.04)*scale)-halfSize,vec2(0.)));
+        vec2 base = p - baseCenter;
+        float nearD = length(max(abs(base)-halfSize,vec2(0.)));
+        float farD = length(max(abs(base-vec2(.062,.04)*scale)-halfSize,vec2(0.)));
         float shade = (.44*exp(-nearD/(.024*scale))+.48*exp(-pow(farD/(.135*scale),2.))) * alpha;
         float ink = lines * grid * falloff * (1.-shade);
         float a = ink+shade;
@@ -171,7 +173,8 @@ export function viewport(canvas, axes, onManual) {
     // See the low end and stud row together in the default slope view.
     let preset = directions[view];
     if (view === 'Perspective' && state.slope) {
-      if (state.slope.convex) preset = [-1,1.1,-.74];
+      if (state.slope.inverted) preset = [1,.94,.74];
+      else if (state.slope.convex) preset = [-1,1.1,-.74];
       else preset = state.slope.gradeX !== undefined ? [-.22,1.04,-1] : [-.87,.88,-1];
     }
     const direction = view ? new T.Vector3(...preset) : camera.position.clone().sub(controls.target);
@@ -252,7 +255,10 @@ export function viewport(canvas, axes, onManual) {
     brick.position.y=-h*.5;
     shadow.position.y=brick.position.y-extent*.0002;
     shadow.scale.setScalar(extent*10);
-    u.halfSize.value.set(w/2,l/2);
+    // Centre the contact shadow on the flat base, leaving the grid in place.
+    const offset = next.slope?.inverted ? next.slope.run / 2 : 0;
+    const center = u.baseCenter.value.set(Math.sin(next.yaw), Math.cos(next.yaw)).multiplyScalar(offset);
+    u.halfSize.value.set(w/2 - Math.abs(center.x), l/2 - Math.abs(center.y));
     u.scale.value=extent;
     u.pitch.value=part.geometry.pitch;
     u.alpha.value=m.opacity*(1-.63*m.transmission);
