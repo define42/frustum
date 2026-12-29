@@ -102,3 +102,53 @@ test('invalid inputs never wrap into a valid ID', () => {
   }
   assert.throws(() => parseBrickId('0x1000000000000800'), RangeError);
 });
+
+test('v3 stores transparency and glow in separate nibbles before RGB', () => {
+  for (const [x, z, height, color, effects, text] of [
+    [2, 4, 'quad', '#D92323', { transparency: 4, glow: 12 }, '0x30004CD923230461'],
+    [1, 1, 'full', undefined, { transparency: 1 }, '0x3001100000000000'],
+    [1, 1, 'full', 0, { glow: 1 }, '0x3000010000000000'],
+    [32, 32, 'quad', 0xffffff, { transparency: 15, glow: 15 }, '0x3000FFFFFFFF07FF'],
+  ]) {
+    const id = encodeBrickId(x, z, height, color, effects);
+    assert.equal(formatBrickId(id), text);
+    const shape = decodeBrickId(encodeBrickId(x, z, height, color));
+    assert.deepEqual(decodeBrickId(parseBrickId(text)), { ...shape, transparency: 0, glow: 0, ...effects });
+  }
+});
+
+test('all 256 effect pairs round-trip with or without a color, preserving zero-effect IDs', () => {
+  for (const color of [undefined, 0, 0x0080ff]) {
+    const legacy = encodeBrickId(2, 4, 'quad', color);
+    const shape = decodeBrickId(legacy);
+    const ids = new Set();
+    for (let transparency = 0; transparency < 16; transparency++) {
+      for (let glow = 0; glow < 16; glow++) {
+        const id = encodeBrickId(2, 4, 'quad', color, { transparency, glow });
+        ids.add(id);
+        const part = decodeBrickId(parseBrickId(formatBrickId(id)));
+        if (transparency === 0 && glow === 0) {
+          assert.equal(id, legacy);
+          assert.deepEqual(part, shape);
+        } else {
+          assert.deepEqual(part, { ...shape, transparency, glow });
+        }
+      }
+    }
+    assert.equal(ids.size, 256);
+  }
+});
+
+test('effects require integers from 0 to 15 and canonical v3 fields', () => {
+  for (const value of [-1, 16, 0.5, NaN, Infinity, '1', false, null]) {
+    assert.throws(() => encodeBrickId(2, 4, 'full', 0, { transparency: value }), RangeError);
+    assert.throws(() => encodeBrickId(2, 4, 'full', 0, { glow: value }), RangeError);
+  }
+  const id = 0x30004cd923230461n;
+  for (let bit = 11n; bit <= 59n; bit++) {
+    if (bit < 16n || bit >= 49n) assert.throws(() => decodeBrickId(id | (1n << bit)), RangeError);
+  }
+  assert.throws(() => parseBrickId('0x30014CD923230461'), RangeError); // Unspecified color with RGB.
+  assert.throws(() => parseBrickId('0x300000D923230461'), RangeError); // No effects, use v2.
+  assert.throws(() => parseBrickId('0x3001000000000461'), RangeError); // No effects, use v1.
+});

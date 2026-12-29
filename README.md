@@ -30,21 +30,19 @@ Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accep
 
 ## 64-bit brick IDs
 
-The [ID format](SPEC.md#64-bit-brick-id) preserves the two local stud counts (1–32 each), height and optional color. Pass a 24-bit sRGB integer such as `0xd92323` or a string such as `'#D92323'` to create a v2 ID. Omit the color to keep the original v1 ID. Black (`0`) is a valid color.
+The [ID format](SPEC.md#64-bit-brick-id) stores the two local stud counts (1–32 each), height, optional sRGB color, transparency and glow. Pass the color as a 24-bit integer such as `0xd92323` or a string such as `'#D92323'`. Use `undefined` for an unspecified color. Black (`0`) is a valid color.
 
-The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt`. Use the hexadecimal string for JSON. The decoder returns a numeric `color` for v2. For v1, the example uses the reference brick's red as a display fallback.
+Transparency and glow each accept integers from **0 to 15**. Transparency runs from opaque to invisible. Glow runs from off to maximum emission in the brick's color. A nonzero level selects v3. Omitting both levels or setting both to zero preserves the exact v1 or v2 ID.
+
+The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt`. Use the hexadecimal string for JSON. The [Three.js mesh helper](src/brick-mesh.mjs) applies both levels and uses the reference red for unspecified colors.
 
 ```js
-import * as THREE from 'three';
-import { encodeBrickId, decodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
-import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
+import { encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
+import { createBrickMesh } from './src/brick-mesh.mjs';
 
-const id = encodeBrickId(2, 4, 'quad', '#D92323');
-const text = formatBrickId(id); // '0x200000D923230461'
-const { studsX, studsZ, height, color } = decodeBrickId(parseBrickId(text));
-const geometry = createFrustumBrickGeometry(studsX, studsZ, { height });
-const material = new THREE.MeshStandardMaterial({ color: color ?? 0xd92323 });
-const brick = new THREE.Mesh(geometry, material);
+const id = encodeBrickId(2, 4, 'quad', '#D92323', { transparency: 4, glow: 12 });
+const text = formatBrickId(id); // '0x30004CD923230461'
+const brick = createBrickMesh(parseBrickId(text));
 ```
 
-Run `node --test` to check both ID versions across all 2,048 shapes, color handling and the alignment of four fully seated Quads with one Full.
+Run `node --test` to check ID compatibility, all 256 effect combinations, the material settings and the alignment of four fully seated Quads with one Full.

@@ -77,11 +77,26 @@ Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90
 
 ## 64-bit brick ID
 
-A brick ID identifies a standard rectangular Frustum part by its **local X and Z stud counts**, **Full or Quad height** and optional **sRGB color**. Each side can have 1–32 studs, giving 2,048 shapes. A 32 × 32 Quad is the largest supported plate.
+A brick ID identifies a standard rectangular Frustum part by its **local X and Z stud counts**, **Full or Quad height**, optional **sRGB color**, **transparency** and **glow**. Each side can have 1–32 studs, giving 2,048 shapes. A 32 × 32 Quad is the largest supported plate.
 
-Version 1 leaves color unspecified. Version 2 encodes one opaque color per part, with 256 levels each of red, green and blue. All 16,777,216 colors are valid, including black (`#000000`). Omitting the color preserves existing v1 IDs. A v1-only reader must reject v2 IDs.
+The encoder selects one version for each part. A reader must reject versions it does not support.
 
-The order of the axes matches the geometry generator. A 2 × 4 and a 4 × 2 have different IDs. Moving or rotating a brick in a scene leaves its ID unchanged. Copies with the same dimensions, height and color share an ID. Store placement and individual copy identity separately.
+- **v1** leaves the color unspecified and sets both effects to zero.
+- **v2** specifies an sRGB color and sets both effects to zero.
+- **v3** uses at least one nonzero effect. The color can be specified or omitted. Bit 48 distinguishes unspecified color from black (`#000000`).
+
+The order of the axes matches the geometry generator. A 2 × 4 and a 4 × 2 have different IDs. Moving or rotating a brick in a scene leaves its ID unchanged. Copies of the same shape, color and effect levels share an ID. Store placement and individual copy identity separately.
+
+### Transparency and glow
+
+Each field has 16 integer levels. Their 256 combinations are independent. Changing a level leaves the shape and RGB bits intact. With both levels at zero the original v1 or v2 ID is preserved. The decoder keeps the original v1 and v2 objects unchanged, so treat an absent effect as zero.
+
+| Field | Level 0 | Level 15 | Three.js mapping |
+| --- | --- | --- | --- |
+| Transparency | Opaque | Fully transparent | `opacity = (15 − transparency) / 15` |
+| Glow | Off | Maximum emission | `emissiveIntensity = glow / 15` |
+
+The [reference material](src/brick-mesh.mjs) uses the brick color for emission. Black emits no light. At transparency 15 the brick is invisible, while the ID retains the glow level. A halo around the brick requires a bloom pass in the renderer.
 
 ### Bit layout
 
@@ -89,30 +104,42 @@ Use an unsigned 64-bit integer with bit 0 at the least significant end. Subtract
 
 | Bits | Width | Field | Value |
 | --- | ---: | --- | --- |
-| 63–60 | 4 | Format version | 1 = unspecified color, 2 = sRGB |
-| 59–40 | 20 | Reserved | All zero |
-| 39–32 | 8 | Red | 0–255 in v2, zero in v1 |
-| 31–24 | 8 | Green | 0–255 in v2, zero in v1 |
-| 23–16 | 8 | Blue | 0–255 in v2, zero in v1 |
+| 63–60 | 4 | Format version | 1, 2 or 3 |
+| 59–49 | 11 | Reserved | All zero |
+| 48 | 1 | Unspecified color | 1 only for v3 with no color, otherwise 0 |
+| 47–44 | 4 | Transparency | 0–15 in v3, zero in v1 and v2 |
+| 43–40 | 4 | Glow | 0–15 in v3, zero in v1 and v2 |
+| 39–32 | 8 | Red | 0–255 |
+| 31–24 | 8 | Green | 0–255 |
+| 23–16 | 8 | Blue | 0–255 |
 | 15–11 | 5 | Reserved | All zero |
 | 10 | 1 | Body height | 0 = Full, 1 = Quad |
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
-Use unsigned 64-bit arithmetic for each shift. Validate the counts, height and any supplied color before packing. The color is a 24-bit integer in `0xRRGGBB` order. Reject unknown versions, nonzero reserved bits and v1 IDs with any color bits set. Zero is invalid.
+Use unsigned 64-bit arithmetic for each shift. Validate all fields before packing. The color is a 24-bit integer in `0xRRGGBB` order. Use zero RGB bits when color is unspecified. Reject nonzero reserved bits, fields inconsistent with the version and v3 IDs with both levels zero. Zero is invalid.
 
 ```text
 shape = (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
 id_v1 = (1 << 60) | shape
 id_v2 = (2 << 60) | (color << 16) | shape
+id_v3 = (3 << 60) | (unspecified << 48) | (transparency << 44)
+        | (glow << 40) | (color << 16) | shape
 
 studsX = 1 + (id & 31)
 studsZ = 1 + ((id >> 5) & 31)
 isQuad = (id >> 10) & 1
-color_v2 = (id >> 16) & 0xFFFFFF
+rgb = (id >> 16) & 0xFFFFFF
+glow = (id >> 40) & 15
+transparency = (id >> 44) & 15
+hasColor = (id >> 60) == 2 or ((id >> 60) == 3 and ((id >> 48) & 1) == 0)
 ```
 
 ### Example IDs
+
+For a red **2 × 4 Quad** with transparency **4** and glow **12**, the ID is `0x30004CD923230461`. The two hex digits `4C` immediately before `D92323` give the effect levels. The same part with both levels set to zero has ID `0x200000D923230461`.
+
+The following examples use zero transparency and zero glow.
 
 | X × Z | sRGB color | Full | Quad |
 | --- | --- | --- | --- |
