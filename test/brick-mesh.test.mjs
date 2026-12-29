@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Vector3 } from 'three';
-import { encodeBrickId, IOR_VALUES, ROUGHNESS_VALUES, TILE } from '../src/brick-id.mjs';
+import { CONVEX_CORNER, encodeBrickId, IOR_VALUES, ROUGHNESS_VALUES, TILE } from '../src/brick-id.mjs';
 import { createBrickMaterial, createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
@@ -110,8 +110,27 @@ test('the grey 2×4 Quad Tile retains its plastic finish and body height in ever
   }
 });
 
+test('the dark grey 2×2 Full Convex Corner turns its single stud clockwise from +X, +Z', () => {
+  const centers = [[5, 5], [-5, 5], [-5, -5], [5, -5]];
+  for (const [direction, [x, z]] of centers.entries()) {
+    const id = encodeBrickId(2, 2, 'full', '#60636A', { shapeType: CONVEX_CORNER, direction });
+    const mesh = createBrickMesh(id);
+    assert.equal(mesh.material.color.getHex(), 0x616169);
+    assert.equal(mesh.material.metalness, 0);
+    assert.equal(mesh.material.roughness, 0.25);
+    assert.equal(mesh.geometry.userData.studCount, 1);
+    const positions = mesh.geometry.attributes.position;
+    const tip = new Box3();
+    for (let i = 0; i < positions.count; i++) {
+      const point = new Vector3().fromBufferAttribute(positions, i);
+      if (point.y > 40 / 3 + 1e-5) tip.expandByPoint(point.applyQuaternion(mesh.quaternion));
+    }
+    assert.ok(tip.getCenter(new Vector3()).distanceTo(new Vector3(x, 40 / 3 + 2.2, z)) < 1e-5);
+  }
+});
+
 test('unassigned shape types support materials but cannot silently generate rectangular meshes', () => {
-  for (let shapeType = 4; shapeType <= 63; shapeType++) {
+  for (let shapeType = 5; shapeType <= 63; shapeType++) {
     const height = shapeType % 2 ? 'full' : 'quad';
     const id = encodeBrickId(2, 4, height, '#D92323', { shapeType, metalness: 1 });
     const material = createBrickMaterial(id);

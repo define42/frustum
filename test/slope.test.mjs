@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
-import { INNER_CORNER, SLOPE, TILE, encodeBrickId } from '../src/brick-id.mjs';
+import { CONVEX_CORNER, INNER_CORNER, SLOPE, TILE, encodeBrickId } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
 const radians = Math.PI / 180;
 const slope = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: SLOPE });
 const corner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INNER_CORNER });
+const convex = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: CONVEX_CORNER });
 const tile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: TILE });
 
 function close(actual, expected, tolerance = 0.00005) {
@@ -177,10 +178,12 @@ test('Slope shape 1 places the low end at −Z, +X, +Z and −X for successive q
 });
 
 // Every roof triangle must lie wholly on one plane. A triangle spanning the
-// valley can have correct corner heights and still bridge the intended crease.
-function checkCornerRoof(geometry, x, z, height) {
+// diagonal can have correct corner heights and still bridge the intended crease.
+function checkCornerRoof(geometry, x, z, height, isConvex = false) {
   const { position, normal } = geometry.attributes;
   const profile = geometry.userData.slope;
+  assert.equal(profile.convex, isConvex ? true : undefined);
+  const surface = isConvex ? Math.min : Math.max;
   const body = height === 'full' ? 40 / 3 : 10 / 3;
   const toe = height === 'full' ? body - 19.9 * Math.tan(25 * radians) : 2.6;
   const runX = x === 1 ? 9.8 : 10 * (x - 1) - 0.1;
@@ -208,13 +211,15 @@ function checkCornerRoof(geometry, x, z, height) {
     close(-normal.getZ(i) / normal.getY(i), alongX ? 0 : gradeZ);
     for (const p of points) {
       const u = (p.x - left) / runX, v = (p.z - front) / runZ;
-      close(p.y, toe + (body - toe) * Math.max(u, v));
+      close(p.y, toe + (body - toe) * surface(u, v));
       close(p.y, toe + (body - toe) * (alongX ? u : v));
     }
     const [a, b, c] = points;
     projected[alongX ? 0 : 1] += b.sub(a).cross(c.sub(a)).y / 2;
   }
-  for (const area of projected) close(area / (runX * runZ), 0.5);
+  // A convex roof also covers the strips outside the diagonal region.
+  close(projected[0] / (runX * runZ), 0.5 + (isConvex && z > 1 ? 9.9 / runZ : 0));
+  close(projected[1] / (runX * runZ), 0.5 + (isConvex && x > 1 ? 9.9 / runX : 0));
 }
 
 test('Inner Corner has two planar faces meeting in a concave valley on a closed solid', () => {
@@ -276,6 +281,52 @@ test('the 2×2 blue Inner Corner rotates the low corner clockwise from −X, −
     for (const [sx, sz] of corners) {
       if (sx !== x || sz !== z) close(probe(mesh, sx * 5, sz * 5).point.y, 40 / 3 + 2.2);
     }
+  }
+});
+
+test('Convex Corner forms a closed solid with two planes meeting at a diagonal ridge', () => {
+  for (const [x, z] of [[1, 1], [1, 32], [32, 1], [2, 2], [4, 3], [3, 4], [31, 32], [32, 32]]) {
+    for (const height of ['full', 'quad']) {
+      const geometry = convex(x, z, { height });
+      checkSolid(geometry);
+      checkCornerRoof(geometry, x, z, height, true);
+      const count = x > 1 && z > 1 ? 1 : 0;
+      assert.equal(geometry.userData.studCount, count);
+      assert.equal(geometry.userData.slope.studCount, count);
+      assert.equal(geometry.userData.slope.hasStuds, count === 1);
+      close(geometry.boundingBox.max.y, (height === 'full' ? 40 / 3 : 10 / 3) + count * 2.2);
+    }
+  }
+});
+
+test('Convex Corner only studs the high corner and keeps every pocket below the roof', () => {
+  for (const [x, z] of [[1, 1], [1, 5], [5, 1], [2, 2], [4, 3]]) {
+    const mesh = new Mesh(convex(x, z, { height: 'quad', studHeight: 3.1 }));
+    const body = 10 / 3, toe = (body + 3.1) / 2;
+    close(mesh.geometry.userData.slope.toe, toe);
+    for (let i = 0; i < x; i++) for (let j = 0; j < z; j++) {
+      const cx = (i + 0.5 - x / 2) * 10, cz = (j + 0.5 - z / 2) * 10;
+      const u = (10 * i + 4.9) / (x === 1 ? 9.8 : 10 * (x - 1) - 0.1);
+      const v = (10 * j + 4.9) / (z === 1 ? 9.8 : 10 * (z - 1) - 0.1);
+      const stud = x > 1 && z > 1 && i === x - 1 && j === z - 1;
+      close(probe(mesh, cx, cz).point.y, stud ? body + 3.1 : toe + (body - toe) * Math.min(u, v));
+      close(probe(mesh, cx, cz, true).point.y, 3.1);
+    }
+  }
+  const flat = new Mesh(convex(3, 4, { height: 'quad', includeBottomPockets: false, pitch: 12, clearance: 0.4 }));
+  checkSolid(flat.geometry);
+  close(flat.geometry.userData.slope.toe, 4 - 23.8 * Math.tan(25 * radians) / 4);
+  close(probe(flat, 12, 18, true).point.y, 0);
+});
+
+test('Convex Corner shape 4 rotates its high stud clockwise through all four directions', () => {
+  assert.equal(CONVEX_CORNER, 4);
+  const high = [[5, 10], [-10, 5], [-5, -10], [10, -5]];
+  for (const [direction, [x, z]] of high.entries()) {
+    const id = encodeBrickId(2, 3, 'full', '#0055BF', { shapeType: CONVEX_CORNER, direction });
+    const mesh = createBrickMesh(id);
+    close(probe(mesh, x, z).point.y, 40 / 3 + 2.2);
+    close(probe(mesh, -x, -z).point.y, 40 / 3 - 15 * Math.tan(25 * radians));
   }
 });
 

@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import { RECTANGULAR, SLOPE, INNER_CORNER, TILE } from './brick-id.mjs';
+import { RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER } from './brick-id.mjs';
 
-export const SUPPORTED_SHAPES = Object.freeze([RECTANGULAR, SLOPE, INNER_CORNER, TILE]);
+export const SUPPORTED_SHAPES = Object.freeze([RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER]);
+
+// Studio can reveal the stored stud dimensions when a resize adds a stud.
+export class StudFitError extends RangeError {}
 
 /**
  * A flat-shaded brick centered on X and Z, with the bottom face at Y = 0.
@@ -18,6 +21,8 @@ export const SUPPORTED_SHAPES = Object.freeze([RECTANGULAR, SLOPE, INNER_CORNER,
  * Their diagonal valley ends at the (−X, −Z) corner of the footprint.
  * The Tile (shapeType 3) has a smooth, flat top at the chosen body height.
  * Its studHeight sets pocket depth only.
+ * The Convex Corner (shapeType 4) has a diagonal ridge rising toward +X,+Z.
+ * A single stud sits at the high corner when both counts exceed one.
  */
 export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {}) {
   const {
@@ -39,6 +44,12 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     throw new RangeError('Stud counts must be positive integers.');
   }
   const tile = shapeType === TILE;
+  const convex = shapeType === CONVEX_CORNER;
+  const corner = shapeType === INNER_CORNER || convex;
+  const slopedRows = shapeType === SLOPE || corner ? Math.max(studsZ - 1, 1) : 0;
+  const slopedColumns = corner ? Math.max(studsX - 1, 1) : studsX;
+  const studCount = tile ? 0 : convex ? (studsX - slopedColumns) * (studsZ - slopedRows)
+    : studsX * studsZ - slopedColumns * slopedRows;
   if (![pitch, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isFinite(clearance) || clearance < 0 || clearance >= pitch ||
       !Number.isFinite(angleDegrees) || angleDegrees < 0 || angleDegrees >= 90) {
@@ -62,8 +73,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   // depth) can collapse at the outermost cell when stored as Float32 vertices.
   const resolution = Math.max(studsX, studsZ) * pitch * 2 ** -23;
   const fits = (base, top) => top > resolution && pitch - clearance - base > resolution;
-  if (!tile && (!fits(baseSize, topSize) || Math.fround(height + studHeight) === Math.fround(height))) {
-    throw new RangeError('Leave space around the stud base and a flat stud top.');
+  if (studCount > 0) {
+    if (pitch - clearance - baseSize <= resolution) throw new StudFitError('Reduce the stud base width to leave a rim.');
+    if (topSize <= resolution) throw new StudFitError('Reduce the taper or increase the stud width to keep a flat top.');
+    if (Math.fround(height + studHeight) === Math.fround(height)) throw new StudFitError('Increase the stud height.');
   }
   if (includeBottomPockets && (!Number.isFinite(pocketBaseSize) || !fits(pocketBaseSize, pocketTopSize) ||
       Math.fround(studHeight) >= Math.fround(height))) {
@@ -114,9 +127,6 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   // Keep the end heights fixed as the footprint changes. A three-row Full
   // Slope has a 25° slope. Leave solid material over the front pockets even
   // for Quad height and custom stud depths.
-  const inner = shapeType === INNER_CORNER;
-  const slopedRows = shapeType === SLOPE || inner ? Math.max(studsZ - 1, 1) : 0;
-  const slopedColumns = inner ? Math.max(studsX - 1, 1) : studsX;
   let slope;
   if (slopedRows) {
     const ridgeZ = edge(slopedRows, studsZ);
@@ -124,24 +134,30 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     const drop = (2 * pitch - clearance / 2) * Math.tan(THREE.MathUtils.degToRad(25)) * height / fullHeight;
     const minimum = includeBottomPockets ? studHeight + Math.min(.04 * pitch, (height - studHeight) / 2) : 0;
     const toe = Math.max(height - drop, minimum);
+    if (includeBottomPockets && Math.fround(toe) <= Math.fround(studHeight)) {
+      throw new RangeError('Reduce pocket depth to leave material below the slope.');
+    }
     const grade = (height - toe) / run;
-    const studCount = studsX * studsZ - slopedColumns * slopedRows;
     slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studCount > 0, studCount };
-    if (inner) {
+    if (corner) {
       const ridgeX = edge(slopedColumns, studsX);
       const runX = ridgeX - edge(0, studsX);
       const gradeX = (height - toe) / runX;
       Object.assign(slope, { ridgeX, runX, gradeX, angleXDegrees: THREE.MathUtils.radToDeg(Math.atan(gradeX)) });
+      if (convex) slope.convex = true;
     }
   }
-  // The higher of the two planes forms a valley, with no step at the deck.
+  // The higher plane forms a valley. The lower plane forms a convex ridge.
   function deckY(x, z) {
-    const dz = slope.grade * (slope.ridgeZ - z);
-    const drop = inner ? Math.min(dz, slope.gradeX * (slope.ridgeX - x)) : dz;
+    let drop = slope.grade * (slope.ridgeZ - z);
+    if (corner) {
+      const dropX = slope.gradeX * (slope.ridgeX - x);
+      drop = convex ? Math.max(drop, dropX) : Math.min(drop, dropX);
+    }
     return height - Math.max(0, drop);
   }
 
-  if (inner) {
+  if (corner) {
     const xMin = edge(0, studsX), zMin = edge(0, studsZ);
     const point = (x, z) => new THREE.Vector3(x, deckY(x, z), z);
     function triangle(a, b, c) {
@@ -153,7 +169,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
       }
     }
     // Triangulate each entire face, not individual cells. Its two legs must
-    // match the grid vertices of the wall and deck. The valley stays one
+    // match the grid vertices of the wall and deck. The diagonal stays one
     // straight shared edge even when it cuts across a non-square grid.
     function face(wall, ridge, reverse) {
       const emit = reverse ? (a, b, c) => triangle(a, c, b) : triangle;
@@ -173,7 +189,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
       const z0 = edge(iz, studsZ), z1 = edge(iz + 1, studsZ);
       const cz = (iz + 0.5 - studsZ / 2) * pitch;
       const deck = corners(x0, x1, z0, z1, height);
-      const inclined = iz < slopedRows && ix < slopedColumns;
+      // On a convex corner each incline continues across the outer strip
+      // beyond the triangulated diagonal region, up to the single high cell.
+      const inBoth = iz < slopedRows && ix < slopedColumns;
+      const inclined = convex ? iz < slopedRows || ix < slopedColumns : inBoth;
       if (inclined) for (const p of deck) p.y = deckY(p.x, p.z);
       const bottom = corners(x0, x1, z0, z1, 0);
 
@@ -184,14 +203,14 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
         if (outside[i]) addQuad(bottom[i], deck[i], deck[j], bottom[j]);
       }
       if (!tile && !inclined) addCell(deck, cx, cz, height, baseSize, topSize, false);
-      else if (!inner) addQuad(deck[0], deck[3], deck[2], deck[1]);
+      else if (!corner || !inBoth) addQuad(deck[0], deck[3], deck[2], deck[1]);
       if (includeBottomPockets) addCell(bottom, cx, cz, 0, pocketBaseSize, pocketTopSize, true);
       else addQuad(...bottom);
     }
   }
 
   const geometry = new THREE.BufferGeometry();
-  geometry.userData.studCount = tile ? 0 : slope?.studCount ?? studsX * studsZ;
+  geometry.userData.studCount = studCount;
   if (slope) geometry.userData.slope = slope;
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));

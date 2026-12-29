@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BRICK_ID_VERSION, INNER_CORNER, TILE, decodeBrickId, encodeBrickId, formatBrickId, packRGB666, parseBrickId, unpackRGB666,
+  BRICK_ID_VERSION, CONVEX_CORNER, INNER_CORNER, TILE, decodeBrickId, encodeBrickId, formatBrickId,
+  packRGB666, parseBrickId, unpackRGB666,
 } from '../src/brick-id.mjs';
 
 const defaults = { roughness: 8, metalness: 0, transmission: 0, iorCode: 3, opacity: 7, emission: 0 };
@@ -87,6 +88,17 @@ test('the grey 2×4 Tile encodes shape 3 at both heights', () => {
     assert.equal(formatBrickId(id), text);
     assert.deepEqual(decodeBrickId(id), {
       studsX: 2, studsZ: 4, height, shapeType: 3, direction: 0, color: 0xa2a6aa, ...defaults,
+    });
+  }
+});
+
+test('the dark grey 2×2 Convex Corner encodes shape 4 at both heights', () => {
+  assert.equal(CONVEX_CORNER, 4);
+  for (const [height, text] of [['full', '0x17300011861A8021'], ['quad', '0x17300011861A8421']]) {
+    const id = encodeBrickId(2, 2, height, '#60636A', { shapeType: CONVEX_CORNER });
+    assert.equal(formatBrickId(id), text);
+    assert.deepEqual(decodeBrickId(id), {
+      studsX: 2, studsZ: 2, height, shapeType: 4, direction: 0, color: 0x616169, ...defaults,
     });
   }
 });

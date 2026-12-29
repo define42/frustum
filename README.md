@@ -1,6 +1,6 @@
 # Frustum
 
-Frustum has four shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)** and **[Tile](SPEC.md#tile)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
+Frustum has five shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)** and **[Convex Corner](SPEC.md#convex-corner)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
 
 ## Run Brick Studio
 
@@ -15,11 +15,11 @@ Open [Brick Studio](http://127.0.0.1:4173/). The server listens only on this com
 
 Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fingers to pan. The camera menu includes an underside view. Press **F** to frame the model, **G** to toggle the grid and **R** to toggle rotation. The lighting menu adjusts exposure, light direction and the backdrop.
 
-- Choose **Brick** (type 0), **Slope** (type 1), **Inner Corner** (type 2) or **Tile** (type 3). Set the width and length in grid cells, then choose Full or Quad. Switching shapes keeps your size and material.
-- Try **4 × 3 Slope** for a red Full Slope (`0x1730000762498043`), **2 × 2 Corner** for a blue Full Inner Corner (`0x17300008056F8021`) or **2 × 4 Tile** for a grey Quad Tile (`0x1730000E8A6A8461`).
+- Choose **Brick** (type 0), **Slope** (type 1), **Inner Corner** (type 2), **Tile** (type 3) or **Convex Corner** (type 4). Set the width and length in grid cells, then choose Full or Quad. Switching shapes keeps your size and material.
+- Try **4 × 3 Slope** for a red Full Slope (`0x1730000762498043`), **2 × 2 Corner** for a blue Full Inner Corner (`0x17300008056F8021`), **2 × 4 Tile** for a grey Quad Tile (`0x1730000E8A6A8461`) or **2 × 2 Convex** for a dark grey Full Convex Corner (`0x17300011861A8021`).
 - Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper, pocket opening or the flat-bottom option. Stud height sets pocket depth. On a Tile, expand **Tile & pocket geometry** to adjust pocket depth directly. The last valid model stays visible during an invalid edit.
 - Choose **Direction** to turn the brick clockwise in 90° steps. The ID and settings file record this angle. Orbiting the camera leaves it unchanged. At 90° or 270°, a local 2 × 4 spans 4 × 2 cells in the preview grid.
-- Shape codes 4–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
+- Shape codes 5–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
 - Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. Metalness has two choices, **Non-metal** (0) and **Metal** (1). For a crystal glass 2 × 4 Full brick, paste `0x17600703FFFF2061`. Try increasing roughness to frost the glass.
 - Enter a six-digit sRGB color, such as `#000000` for black. Studio displays the nearest [RGB666 color](docs/brick-id.md#color) stored by the ID.
 - Use **IOR preset** beside Color to select one of eight refractive indices stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
@@ -66,12 +66,20 @@ Both grey [Tiles](SPEC.md#tile) have a 19.80 × 39.80 mm base and a flat, studle
 | Quad | 3⅓ mm | `0x1730000E8A6A8461` | [GLB](models/tile-2x4.glb) | [STL](models/tile-2x4.stl) |
 | Full | 13⅓ mm | `0x1730000E8A6A8061` | [GLB](models/tile-2x4-full.glb) | [STL](models/tile-2x4-full.stl) |
 
+## Reference 2 × 2 Convex Corner
+
+The dark grey [Full Convex Corner](SPEC.md#convex-corner) measures 19.80 × 19.80 mm at the base. Two sloping faces meet along a diagonal ridge. At direction 0, the ridge rises from (−X, −Z) toward a single stud at (+X, +Z). Four pockets cover the underside.
+
+[GLB model](models/convex-corner-2x2.glb) · [STL print model](models/convex-corner-2x2.stl) · [Dimensions and ridge calculation](SPEC.md#convex-corner)
+
+Resizing keeps the end heights fixed. The high corner carries one stud whenever both dimensions exceed one cell. A 1 × N or N × 1 Convex Corner has no studs.
+
 ## Generate a brick
 
 After running `npm ci`, use the [geometry generator](src/frustum-brick.mjs) in an ES module from the repository root. Its units are millimetres with Y up.
 
 ```js
-import { SLOPE, INNER_CORNER, TILE } from './src/brick-id.mjs';
+import { SLOPE, INNER_CORNER, TILE, CONVEX_CORNER } from './src/brick-id.mjs';
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
 const full = createFrustumBrickGeometry(2, 4);
@@ -82,6 +90,8 @@ const corner = createFrustumBrickGeometry(2, 2, { shapeType: INNER_CORNER });
 corner.userData.slope.studCount; // 3
 const quadTile = createFrustumBrickGeometry(2, 4, { shapeType: TILE, height: 'quad' });
 const fullTile = createFrustumBrickGeometry(2, 4, { shapeType: TILE, height: 'full' });
+const convex = createFrustumBrickGeometry(2, 2, { shapeType: CONVEX_CORNER });
+convex.userData.slope.studCount; // 1
 ```
 
 Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
@@ -104,7 +114,7 @@ All four examples use direction 0, full opacity and zero emission. For glass, tr
 The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt` to preserve the unsigned 64-bit ID. Six [reserved bits](docs/brick-id.md#bit-layout) must stay zero. Pass integer codes to the encoder and store the hexadecimal string in JSON. The [mesh helper](src/brick-mesh.mjs) applies the decoded values.
 
 ```js
-import { SLOPE, INNER_CORNER, TILE, encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
+import { SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, encodeBrickId, formatBrickId, parseBrickId } from './src/brick-id.mjs';
 import { createBrickMesh } from './src/brick-mesh.mjs';
 
 const redSlope = encodeBrickId(4, 3, 'full', '#D92323', { shapeType: SLOPE });
@@ -118,6 +128,10 @@ const cornerMesh = createBrickMesh(blueCorner);
 const greyTile = encodeBrickId(2, 4, 'quad', '#A0A5A9', { shapeType: TILE });
 formatBrickId(greyTile); // '0x1730000E8A6A8461'
 const tileMesh = createBrickMesh(greyTile);
+
+const darkGreyCorner = encodeBrickId(2, 2, 'full', '#60636A', { shapeType: CONVEX_CORNER });
+formatBrickId(darkGreyCorner); // '0x17300011861A8021'
+const convexMesh = createBrickMesh(darkGreyCorner);
 
 const crystal = encodeBrickId(2, 4, 'full', '#FFFFFF', {
   shapeType: 0,     // Rectangular brick

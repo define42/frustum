@@ -94,6 +94,7 @@ export function lightPlastic(material, model, geometry, rotation) {
       studPitch: { value: pitch },
       roofPlane: { value: roof },
       crossPlane: { value: crossRoof },
+      convexCorner: { value: !!model.slope?.convex },
       studioTurn: rotation,
       trim: { value: clearance / 2 },
       studRise: { value: studHeight },
@@ -107,6 +108,7 @@ export function lightPlastic(material, model, geometry, rotation) {
       centroid varying vec3 partPosition;
       uniform vec3 bodySize, slope;
       uniform vec4 roofPlane, crossPlane;
+      uniform bool convexCorner;
       uniform float studioTurn, studPitch, trim, studRise, studHalf, socketHalf;
       vec3 roundedNormal(vec3 p, vec3 fallback, out float occlusion) {
         float body = bodySize.y;
@@ -139,10 +141,11 @@ export function lightPlastic(material, model, geometry, rotation) {
           if (crossPlane.y > 0.) {
             float crossDistance = -dot(crossPlane, vec4(p, 1.));
             float delta = crossDistance - distanceToRoof;
-            float weight = smoothstep(-radius, radius, delta);
+            // The nearer plane forms a convex ridge, the farther one a valley.
+            float weight = smoothstep(-radius, radius, convexCorner ? -delta : delta);
             roofNormal = normalize(mix(roofNormal, crossPlane.xyz, weight));
-            distanceToRoof = max(distanceToRoof, crossDistance);
-            crease = .24 * exp(-abs(delta) / (radius * 1.5));
+            distanceToRoof = convexCorner ? min(distanceToRoof, crossDistance) : max(distanceToRoof, crossDistance);
+            if (!convexCorner) crease = .24 * exp(-abs(delta) / (radius * 1.5));
           }
           float blend = saturate(1. - distanceToRoof / radius);
           face += blend * roofNormal;

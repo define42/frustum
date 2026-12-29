@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { INNER_CORNER, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE, encodeBrickId, formatBrickId } from '../src/brick-id.mjs';
+import {
+  CONVEX_CORNER, INNER_CORNER, IOR_VALUES, ROUGHNESS_VALUES, SLOPE, TILE, encodeBrickId, formatBrickId,
+} from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 import {
-  build, defaults, fromFile, preset, properties, readID, standard, withCode, withPhysical,
+  build, defaults, fromFile, preset, properties, readID, shapeNames, standard, withCode, withPhysical,
 } from '../web/parameters.mjs';
 
 const crystalID = '0x17600703FFFF2061';
@@ -86,8 +88,8 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   for (let shapeType = 0; shapeType < 64; shapeType++) {
     const part = { ...source, shapeType };
     const model = build(part, reference);
-    assert.equal(model.placeholder, shapeType >= 4);
-    const expected = shapeType >= 4 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
+    assert.equal(model.placeholder, shapeType >= 5);
+    const expected = shapeType >= 5 ? reference.geometry : createFrustumBrickGeometry(2, 4, { shapeType });
     assert.deepEqual(model.geometry.attributes.position.array, expected.attributes.position.array);
     assert.equal(model.id, formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
     assert.deepEqual(readID(model.id), part);
@@ -173,6 +175,35 @@ test('Studio switches to a studless Tile and preserves its dimensions and settin
   const flat = build(restored, brick);
   assert.equal(flat.id, null);
   assert.deepEqual(flat.size, [11.8, 23.8, 8]);
+});
+
+test('Studio switches from Inner to Convex Corner and preserves the ridge and stud count on rotation', () => {
+  const grey = readID('0x17300011861A8021');
+  assert.equal(grey.shapeType, CONVEX_CORNER);
+  assert.equal(shapeNames[grey.shapeType], 'Convex Corner');
+  assert.equal(grey.color, '#616169');
+  for (const height of ['full', 'quad']) {
+    const body = height === 'full' ? 40 / 3 : 10 / 3;
+    for (const [studsX, studsZ, count] of [[1, 1, 0], [1, 5, 0], [4, 1, 0], [2, 2, 1], [4, 3, 1]]) {
+      const part = { ...grey, height, studsX, studsZ };
+      const inner = build({ ...part, shapeType: INNER_CORNER });
+      const model = build(part, inner);
+      assert.equal(model.placeholder, false);
+      assert.notEqual(model.geometry, inner.geometry);
+      assert.equal(model.hasStuds, count > 0);
+      assert.equal(model.slope.convex, true);
+      assert.equal(model.slope.studCount, count);
+      assert.equal(model.slope.angleDegrees, inner.slope.angleDegrees);
+      assert.equal(model.slope.angleXDegrees, inner.slope.angleXDegrees);
+      const turned = { ...part, direction: 1 };
+      const restored = fromFile(JSON.parse(JSON.stringify(turned)));
+      assert.deepEqual(restored, turned);
+      const rotated = build(restored, model);
+      assert.deepEqual(readID(rotated.id), turned);
+      assert.equal(rotated.geometry, model.geometry);
+      assert.deepEqual(rotated.size, [studsZ * 10 - 0.2, studsX * 10 - 0.2, body + count * 2.2]);
+    }
+  }
 });
 
 test('studs and Tile pockets must retain a rim and a flat end at mesh precision', () => {
@@ -416,4 +447,18 @@ test('invalid IDs, malformed settings and impossible geometry are rejected', () 
     const part = { ...standard(), height: 'quad', geometry: { ...defaults, ...edit } };
     assert.throws(() => build(fromFile(part)));
   }
+});
+
+test('resizing a Convex Corner validates its stud only when the high cell is level', () => {
+  const part = { ...standard(), shapeType: CONVEX_CORNER, studsX: 1, geometry: { ...defaults, pitch: 7 } };
+  const narrow = build(part);
+  assert.equal(narrow.hasStuds, false);
+  assert.throws(() => build({ ...part, studsX: 2 }, narrow), /stud base/);
+  const resized = build({ ...part, studsX: 2, geometry: { ...part.geometry, baseSize: 6.7 } }, narrow);
+  assert.equal(resized.geometry.userData.studCount, 1);
+});
+
+test('Convex Corner rejects pocket ceilings that touch the roof after Float32 rounding', () => {
+  const geometry = { ...defaults, pitch: 13, studHeight: 4.333333 };
+  assert.throws(() => build({ ...standard(), shapeType: CONVEX_CORNER, height: 'quad', geometry }), /pocket depth/);
 });

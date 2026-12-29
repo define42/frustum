@@ -1,12 +1,14 @@
 import {
-  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, packRGB666, unpackRGB666,
+  BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
 
 // The rectangular brick has no suffix in the preview title or export filename.
-export const shapeNames = Object.freeze({ [SLOPE]: 'Slope', [INNER_CORNER]: 'Inner Corner', [TILE]: 'Tile' });
+export const shapeNames = Object.freeze({
+  [SLOPE]: 'Slope', [INNER_CORNER]: 'Inner Corner', [TILE]: 'Tile', [CONVEX_CORNER]: 'Convex Corner',
+});
 
 export const defaults = Object.freeze({
   pitch: 10, clearance: 0.2, studHeight: 2.2, baseSize: 6.8, angleDegrees: 20,
@@ -132,9 +134,7 @@ export function build(part, previous) {
   const tip = g.baseSize - inset, ceiling = g.pocketBaseSize - inset;
   if (g.pitch <= 0 || g.pitch > 10000 || g.studHeight <= 0 || g.studHeight > 10000) throw new RangeError('Pitch and stud height must be positive and at most 10,000 mm.');
   if (g.clearance < 0 || g.clearance >= g.pitch) throw new RangeError('Clearance must be zero or more and smaller than the pitch.');
-  if (!tile && g.baseSize >= g.pitch - g.clearance) throw new RangeError('Stud width must be smaller than pitch minus clearance.');
   if (g.angleDegrees < 0 || g.angleDegrees >= 90) throw new RangeError('Choose a taper from 0° to below 90°.');
-  if (!tile && tip <= 0) throw new RangeError('Reduce the taper or increase the stud width to keep a flat top.');
   if (g.includeBottomPockets) {
     if (g.studHeight >= body) throw new RangeError('Reduce ' + (tile ? 'pocket depth' : 'stud height') + ' below the body height of ' + body.toFixed(3) + ' mm.');
     if (g.pocketBaseSize >= g.pitch - g.clearance || ceiling <= 0) throw new RangeError('Pocket width must exceed ' + inset.toFixed(3) + ' mm and stay below ' + (g.pitch - g.clearance).toFixed(3) + ' mm.');

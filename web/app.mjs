@@ -1,5 +1,6 @@
-import { BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, packRGB666 } from '../src/brick-id.mjs';
+import { BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, packRGB666 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
+import { StudFitError } from '../src/frustum-brick.mjs';
 import { defaults, standard, shapeNames, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, build } from './parameters.mjs';
 import { viewport } from './viewport.mjs';
 import { downloadBrick } from './export.mjs';
@@ -53,6 +54,10 @@ listen('slopeExample','click',()=>{
 });
 listen('cornerExample','click',()=>{
   apply({ ...standard(), ...preset('Plastic'), color: studioColor('#0055BF'), shapeType: INNER_CORNER, studsX: 2, studsZ: 2 });
+  chooseView('Perspective');
+});
+listen('convexExample','click',()=>{
+  apply({ ...standard(), ...preset('Plastic'), color: studioColor('#60636A'), shapeType: CONVEX_CORNER, studsX: 2, studsZ: 2 });
   chooseView('Perspective');
 });
 listen('tileExample','click',()=>{
@@ -116,10 +121,10 @@ for (const id of ['ior','iorRange']) $(id).setAttribute('aria-describedby','iorE
 
 // Keep the sliders inside the valid shape. The number fields also support
 // values outside these convenient working ranges.
-function geometryRanges(g, height, tile) {
+function geometryRanges(g, height, studless) {
   const rise = g.studHeight, angle = g.angleDegrees*Math.PI/180;
-  const width = Math.min(tile ? Infinity : g.baseSize, g.includeBottomPockets ? g.pocketBaseSize : Infinity);
-  const widest = Math.max(tile ? 0 : g.baseSize, g.includeBottomPockets ? g.pocketBaseSize : 0);
+  const width = Math.min(studless ? Infinity : g.baseSize, g.includeBottomPockets ? g.pocketBaseSize : Infinity);
+  const widest = Math.max(studless ? 0 : g.baseSize, g.includeBottomPockets ? g.pocketBaseSize : 0);
   const fraction = height==='full'?4/3:1/3;
   const inset = 2*rise*Math.tan(angle);
   const base = [inset,g.pitch-g.clearance];
@@ -140,9 +145,9 @@ function setRange(key,value,min,max,step) {
   track(range);
 }
 
-function pocketControls(tile, enabled) {
+function pocketControls(studless, enabled) {
   for (const key of ['pocketBaseSize','studHeight','angleDegrees']) {
-    $(key).disabled=$(key+'Range').disabled=!enabled && (tile || key==='pocketBaseSize');
+    $(key).disabled=$(key+'Range').disabled=!enabled && (studless || key==='pocketBaseSize');
   }
 }
 
@@ -152,10 +157,8 @@ function apply(next, source, error = 'geoError') {
   try {
     model = build(next,current);
   } catch(e) {
-    // A custom Tile can have a pitch too narrow for the stored stud width.
-    // Allow the user to correct it before switching to a studded shape.
-    if (part.shapeType === TILE && next.shapeType !== TILE && next.geometry === part.geometry &&
-        Number.isInteger(next.shapeType) && next.shapeType >= 0 && next.shapeType <= 63) {
+    // Resizing a corner can bring back a stud whose stored width no longer fits.
+    if (e instanceof StudFitError && !current?.hasStuds && next.geometry === part.geometry) {
       $('baseSize').closest('.property').hidden=false;
       $('dimensionsPanel').open=true;
     }
@@ -176,7 +179,7 @@ function apply(next, source, error = 'geoError') {
   write('z',part.studsZ);
   write('shapeType',part.shapeType);
   for (const button of shapeButtons) pressed(button, part.shapeType === Number(button.dataset.shape));
-  const inner = part.shapeType === INNER_CORNER;
+  const corner = part.shapeType === INNER_CORNER || part.shapeType === CONVEX_CORNER;
   const tile = part.shapeType === TILE;
   const shapeName = shapeNames[part.shapeType];
   $('shapeName').textContent=model.placeholder ? 'Unassigned' : shapeName ?? 'Rectangular';
@@ -227,27 +230,27 @@ function apply(next, source, error = 'geoError') {
     input.setAttribute('aria-valuetext',display+' · '+input.title);
   }
   const g=part.geometry;
-  const ranges=geometryRanges(g,part.height,tile);
+  const studless = !model.hasStuds;
+  const ranges=geometryRanges(g,part.height,studless);
   for (const [key,[,step]] of Object.entries(profiles)) {
     write(key,g[key]);
     const [min,max]=ranges[key];
     setRange(key,g[key],(Math.floor(min/step+1e-8)+1)*step,(Math.ceil(max/step-1e-8)-1)*step,step);
   }
   $('pockets').checked=g.includeBottomPockets;
-  $('geometryTitle').textContent=tile ? 'Tile & pocket geometry' : 'Stud & pocket geometry';
-  $('baseSize').closest('.property').hidden=tile && source !== $('baseSize') && source !== $('baseSizeRange');
-  const depthLabel=tile ? 'Pocket depth' : profiles.studHeight[0];
+  $('geometryTitle').textContent=tile ? 'Tile & pocket geometry' : studless ? 'Pocket geometry' : 'Stud & pocket geometry';
+  $('baseSize').closest('.property').hidden=studless && source !== $('baseSize') && source !== $('baseSizeRange');
+  const depthLabel=studless ? 'Pocket depth' : profiles.studHeight[0];
   document.querySelector('label[for="studHeight"]').textContent=depthLabel;
   $('studHeightRange').setAttribute('aria-label',depthLabel+' slider');
-  pocketControls(tile,g.includeBottomPockets);
-  const studless = !model.hasStuds;
+  pocketControls(studless,g.includeBottomPockets);
   $('tips').textContent=(studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+(g.includeBottomPockets?' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm':' · Flat bottom');
   $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full')+(shapeName?' '+shapeName:'');
   let detail = '';
   if (model.slope) {
     const { angleDegrees, angleXDegrees, studCount } = model.slope;
     const degrees = value => +value.toFixed(2)+'°';
-    const angles = !inner ? degrees(angleDegrees)+' slope' : angleDegrees === angleXDegrees ?
+    const angles = !corner ? degrees(angleDegrees)+' slope' : angleDegrees === angleXDegrees ?
       degrees(angleDegrees)+' faces' : 'X '+degrees(angleXDegrees)+' · Z '+degrees(angleDegrees);
     detail = angles+' · '+(studless ? 'No top studs' : studCount+' top stud'+(studCount===1?'':'s'));
   }
@@ -256,9 +259,9 @@ function apply(next, source, error = 'geoError') {
     detail = 'Smooth top · '+(g.includeBottomPockets ? count+' pocket'+(count===1?'':'s') : 'Flat bottom');
   }
   setText('shapeInfo',detail);
-  $('name').parentElement.classList.toggle('inner-corner',inner);
+  $('name').parentElement.classList.toggle('corner',corner);
   $('degrees').textContent=part.direction*90+'°';
-  $('facing').textContent=' · '+(inner?corners:headings)[part.direction];
+  $('facing').textContent=' · '+(corner?corners:headings)[part.direction];
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
   $('dimensions').title='Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
   write('id',model.id??'');
@@ -283,7 +286,7 @@ function editGeometry() {
   geometry.includeBottomPockets=$('pockets').checked;
   if(!geometry.includeBottomPockets) {
     geometry.pocketBaseSize=part.geometry.pocketBaseSize;
-    if (part.shapeType===TILE) {
+    if (!current.hasStuds) {
       geometry.studHeight=part.geometry.studHeight;
       geometry.angleDegrees=part.geometry.angleDegrees;
     }
@@ -300,7 +303,7 @@ for (const key of Object.keys(profiles)) {
 }
 listen('pockets','change',()=>{
   // Keep the draft editable if the last pocket dimensions no longer fit.
-  if (!editGeometry()) pocketControls(part.shapeType===TILE,true);
+  if (!editGeometry()) pocketControls(!current.hasStuds,true);
 });
 listen('geometryReset','click',()=>apply({...part,geometry:{...defaults}}));
 listen('iorCode','change',()=>apply(withCode(part,'iorCode',Number($('iorCode').value))));
