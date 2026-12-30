@@ -421,6 +421,11 @@ impl Renderer {
         self.add_mesh(&crate::bevel::vertices(data))
     }
 
+    #[wasm_bindgen(js_name = staticFigureMesh)]
+    pub fn static_figure_mesh(&mut self, data: &[f32]) -> u32 {
+        self.add_mesh(&crate::bevel::figure_vertices(data))
+    }
+
     /// Replace the visual background independently of local picking and shadows.
     /// An empty mesh restores the shorter fog range while generation catches up.
     pub fn landscape(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
@@ -1061,7 +1066,18 @@ impl Renderer {
         pass.set_bind_group(0, &shader.group, &[]);
         let mut last = None;
         let mut triangles = 0;
+        let mut special = false;
         for (chunk, offset) in self.local_chunks() {
+            if kind == WorldPass::Solid && special != chunk.scene.special_opaque {
+                special = chunk.scene.special_opaque;
+                let active = if special {
+                    &self.pipelines.solid
+                } else {
+                    shader
+                };
+                pass.set_pipeline(&active.pipeline);
+                pass.set_bind_group(0, &active.group, &[]);
+            }
             let batches = match kind {
                 WorldPass::Shadow => chunk.scene.casters(),
                 WorldPass::Solid => &chunk.scene.batches,
@@ -1093,18 +1109,68 @@ impl Renderer {
         triangles
     }
 
-    fn distant_pass(&mut self, pass: &mut w::RenderPass) -> u64 {
-        let mut view = page::View::new(
-            Mat4::from_cols_array_2d(&self.frame.view_proj),
-            Vec3::from_slice(&self.frame.eye),
-        );
+    fn glass_pass(&self, pass: &mut w::RenderPass) -> u64 {
+        let shader = &self.pipelines.glass;
+        // Generated windows share a tint. Keep their instanced draw calls
+        // and avoid a per-frame sort in the common case.
+        let mut panes = self
+            .local_chunks()
+            .filter(|(chunk, _)| !chunk.scene.glass.is_empty());
+        let Some((first, _)) = panes.next() else {
+            return 0;
+        };
+        let tint = first.scene.glass_tint;
+        if tint.is_some() && panes.all(|(chunk, _)| chunk.scene.glass_tint == tint) {
+            return self.world_pass(pass, shader, WorldPass::Glass);
+        }
+
+        // Different tints need back-to-front blending, including across chunk
+        // boundaries. Rebind existing instance ranges without a GPU upload.
+        let view = Mat4::from_cols_array_2d(&self.frame.view_proj);
+        let planes = scene::planes(view);
+        let mut visible = Vec::new();
+        let stride = size_of::<Instance>() as u64;
+        for (chunk, offset) in self.local_chunks() {
+            let scene = &chunk.scene;
+            for batch in &scene.glass {
+                if !batch.bounds.translated(offset).visible(&planes) {
+                    continue;
+                }
+                for i in 0..batch.count {
+                    let start = batch.start + u64::from(i) * stride;
+                    let index = (start / stride) as usize - scene.glass_start;
+                    let center = scene.glass_centers[index] + offset;
+                    let depth = view.row(2).dot(center.extend(1.));
+                    visible.push((depth, batch.mesh, &chunk.instances.0, start));
+                }
+            }
+        }
+        visible.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        pass.set_pipeline(&shader.pipeline);
+        pass.set_bind_group(0, &shader.group, &[]);
+        let mut triangles = 0;
+        for (_, id, buffer, start) in visible {
+            let mesh = &self.meshes[id];
+            pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+            pass.set_vertex_buffer(1, buffer.slice(start..));
+            pass.draw(0..mesh.vertices, 0..1);
+            triangles += u64::from(mesh.vertices / 3);
+        }
+        triangles
+    }
+
+    fn page_instances(&self, pass: &mut w::RenderPass, glass: bool) -> u64 {
+        let shader = if glass {
+            &self.pipelines.glass
+        } else {
+            &self.pipelines.pages
+        };
+        pass.set_pipeline(&shader.pipeline);
+        pass.set_bind_group(0, &shader.group, &[]);
         let mut triangles = 0;
         let mut last = None;
-        pass.set_pipeline(&self.pipelines.pages.pipeline);
-        pass.set_bind_group(0, &self.pipelines.pages.group, &[]);
-        for (&origin, (buffer, page)) in &mut self.pages {
-            page.cull(origin - self.brick_center, &mut view);
-            for (id, range) in page.bricks() {
+        for (buffer, page) in self.pages.values() {
+            for (id, range) in page.bricks(glass) {
                 let mesh = &self.meshes[id];
                 if last != Some(id) {
                     pass.set_vertex_buffer(0, mesh.buffer.slice(..));
@@ -1117,6 +1183,20 @@ impl Renderer {
                 triangles += u64::from(mesh.vertices / 3) * u64::from(count);
             }
         }
+        triangles
+    }
+
+    fn distant_pass(&mut self, pass: &mut w::RenderPass) -> (u64, bool) {
+        let mut view = page::View::new(
+            Mat4::from_cols_array_2d(&self.frame.view_proj),
+            Vec3::from_slice(&self.frame.eye),
+        );
+        let mut has_glass = false;
+        for (&origin, (_, page)) in &mut self.pages {
+            page.cull(origin - self.brick_center, &mut view);
+            has_glass |= page.has_glass();
+        }
+        let mut triangles = self.page_instances(pass, false);
         // Draw all visible greedy faces together, reusing the culling result.
         pass.set_pipeline(&self.pipelines.faces.pipeline);
         pass.set_bind_group(0, &self.pipelines.faces.group, &[]);
@@ -1139,7 +1219,7 @@ impl Renderer {
                 pass.draw(range, 0..1);
             }
         }
-        triangles
+        (triangles, has_glass)
     }
 
     fn draw(&mut self) -> Result<bool, JsValue> {
@@ -1226,7 +1306,7 @@ impl Renderer {
                     },
                 },
             );
-            triangles += self.world_pass(&mut pass, &pipelines.solid, WorldPass::Solid);
+            triangles += self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
             if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
                 pass.set_pipeline(&pipelines.people.pipeline);
                 pass.set_bind_group(0, &pipelines.people.group, &[]);
@@ -1236,8 +1316,11 @@ impl Renderer {
                 pass.draw(0..poses.mesh.vertices, 0..self.people.len() as u32);
                 triangles += u64::from(poses.mesh.vertices / 3) * self.people.len() as u64;
             }
+            let mut distant_glass = false;
             if self.frame.eye[3] > 0. {
-                triangles += self.distant_pass(&mut pass);
+                let (count, glass) = self.distant_pass(&mut pass);
+                triangles += count;
+                distant_glass = glass;
                 pass.set_pipeline(&self.pipelines.sky.pipeline);
                 pass.set_bind_group(0, &self.pipelines.sky.group, &[]);
                 pass.draw(0..3, 0..1);
@@ -1264,12 +1347,11 @@ impl Renderer {
                 }
                 triangles += self.world_pass(&mut pass, &water.surface, WorldPass::Water);
             }
-            if self
-                .local_chunks()
-                .any(|(chunk, _)| !chunk.scene.glass.is_empty())
-            {
-                triangles += self.world_pass(&mut pass, &self.pipelines.glass, WorldPass::Glass);
+            // Blend distant pieces first, then the detailed chunk window.
+            if distant_glass {
+                triangles += self.page_instances(&mut pass, true);
             }
+            triangles += self.glass_pass(&mut pass);
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&self.pipelines.label);
                 for (i, id) in self.visible_labels.iter().enumerate() {

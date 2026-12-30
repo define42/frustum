@@ -15,17 +15,26 @@ function design(hex) {
   const channel = bit => Math.round(field(bit, 63) * 255 / 63);
   const rgb = [28,22,16].map(channel);
   const color = rgb.map(linear);
-  const size = [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
+  const shape = field(34, 63);
+  // Figures use the size bits for hair and sitting. Their feet always occupy 2×1 Full.
+  const size = shape === 42 ? [2, 4/3, 1] : [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
   if (field(45, 1)) [size[0], size[2]] = [size[2], size[0]];
-  const material = finishes[field(52, 7)][field(12, 15)]; // IOR, roughness
+  const ior = field(52, 7), roughness = field(12, 15);
+  const metal = field(44, 1), emission = field(48, 7);
+  const transmission = field(40, 7), opacity = field(56, 7);
+  const transparent = transmission !== 0 || opacity !== 7;
+  // Match Parameters::material_bits. All 17 bits fit exactly in the existing
+  // instance float, below the ordinary plastic range (-104 to 0).
+  const material = transparent || metal || emission
+    ? -128 - (roughness | ior<<4 | metal<<7 | emission<<8 | transmission<<11 | opacity<<14)
+    : finishes[ior][roughness];
   // A rotated 1×2 brick and a 2×1 brick have identical world geometry.
   // Reuse the mesh for their actual footprint, keeping the authored ID intact.
-  const shape = field(34, 63);
-  const glass = (shape === 0 || shape === 3) && field(40, 7) === 7;
+  const pane = (shape === 0 || shape === 3) && transmission === 7;
   const meshId = shape === 0 || shape === 3
     ? (id & ~((3n << 45n) | 1023n)) | BigInt((size[0]-1) | ((size[2]-1) << 5))
     : id;
-  const info = { id, meshId, color, size, material, shape, glass, css: 'rgb('+rgb.join(',')+')' };
+  const info = { id, meshId, color, size, material, shape, transparent, pane, opacity, css: 'rgb('+rgb.join(',')+')' };
   designs.set(hex, info);
   return info;
 }
@@ -47,8 +56,8 @@ function expandChunk(x, z, tiles) {
       const {parts} = tile;
       // The world selects tier colours from the original tree, before
       // nearby bricks are merged. Bounds are plot-local, in Quad layers on Y.
-      const distant = tile.tiers?.map(({min:[x,y,z],max:[right,top,back],color}) => ({
-        x, y:y/3, z, right, top:top/3, back,
+      const distant = tile.tiers?.map(({min:[x,y,z],max:[right,top,back],color,material}) => ({
+        x, y:y/3, z, right, top:top/3, back, material,
         color:[16,8,0].map(bit => linear((color >> bit) & 255)),
       }));
       templates.set(id, {parts, distant});
@@ -69,8 +78,8 @@ function coveredStuds(parts) {
   // one byte per row, so several pieces can cap a brick in any order.
   const bottoms = new Map();
   for (const [hex,x,y,z] of parts) {
-    const {shape,glass,size:[w,h,d]} = design(hex);
-    if (glass) continue;
+    const {shape,transparent,size:[w,h,d]} = design(hex);
+    if (transparent) continue;
     // Full slopes, corners and ridges have a solid base above stud height.
     // A Quad slope's thin end can expose the stud underneath.
     const solidRoof = h === 4/3 && [1,2,4,8].includes(shape);
@@ -187,6 +196,18 @@ function chunkRecords({tiles, levels}, selectors) {
     const brick = design(hex);
     const [w,h,d] = brick.size;
     const x = u+ox, z = v+oz;
+    if (brick.material <= -128) {
+      // Special finishes cannot also encode the course count. Keep the
+      // picking column and render its body and cap with the authored finish.
+      instance(0,0,0,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,8);
+      if (brick.opacity === 0) return;
+      const height = (top-bottom)/3-h;
+      if (height > 0) instance(0,0,0,brick.color,x,bottom/3,z,w,height,d,brick.material);
+      if (!covered) instance(full,0,brick,brick.color,x,top/3-h,z,1,1,1,brick.material);
+      instance(0,covered ? 0 : full,0,brick.color,x,top/3-h,z,w,h,d,
+        covered ? brick.material : brick.material - (1<<17));
+      return;
+    }
     instance(0,cap,0,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,1);
     instance(cap,0,base-top,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,brick.material);
     if (covered) {
@@ -212,20 +233,26 @@ function chunkRecords({tiles, levels}, selectors) {
         const top = heights[oz*2 + ox/2], sample = design(hex);
         // The dry column supplies picking bounds and water depth even when
         // hidden by physical layers. Static views use bounds-only material 8.
-        const boundsOnly = !selectors && (level & layers);
+        const boundsOnly = (!selectors && (level & layers)) || sample.material <= -128;
         instance(0,boundsOnly ? 0 : layers,0,sample.color,u+ox,bottom/3,v+oz,
           sample.size[0],(top-bottom)/3,sample.size[2],boundsOnly ? 8 : 1);
+        if (sample.material <= -128 && sample.opacity !== 0)
+          instance(0,layers,0,sample.color,u+ox,bottom/3,v+oz,sample.size[0],(top-bottom)/3,sample.size[2],sample.material);
       }
       if (!selectors && !(level & layers)) continue;
       const foundation = t.layers[0];
       const skirt = foundation[2] - bottom;
-      if (skirt > 0) instance(layers,0,0,design(foundation[0]).color,u,bottom/3,v,8,skirt/3,8);
+      const support = design(foundation[0]);
+      if (skirt > 0 && support.opacity !== 0)
+        instance(layers,0,0,support.color,u,bottom/3,v,8,skirt/3,8,support.material <= -128 ? support.material : 0);
       for (const [hex, ox, y, oz, exposed] of t.layers) {
         const brick = design(hex);
+        if (brick.opacity === 0) continue;
         const exact = exposed ? full : 0;
         const relief = exposed && y/3 + brick.size[1] > 0 ? studs : 0;
         if (exact) instance(layers|full,0,brick,brick.color,u+ox,y/3,v+oz,1,1,1,brick.material);
-        if (relief) instance(layers|studs,full,0,brick.color,u+ox,y/3,v+oz,...brick.size,3);
+        if (relief) instance(layers|studs,full,0,brick.color,u+ox,y/3,v+oz,...brick.size,
+          brick.material <= -128 ? brick.material - (1<<17) : 3);
         instance(layers,exact|relief,0,brick.color,u+ox,y/3,v+oz,...brick.size,brick.material);
       }
       continue;
@@ -248,7 +275,7 @@ function chunkRecords({tiles, levels}, selectors) {
     terrain(t.plates[0],u,v,floor,t.base,t.water ? full : studs,covered);
     if (t.distant) {
       for (const b of t.distant) {
-        instance(farTree,0,0,b.color,u+b.x,t.elevation/3+b.y,v+b.z,b.right-b.x,b.top-b.y,b.back-b.z);
+        instance(farTree,0,0,b.color,u+b.x,t.elevation/3+b.y,v+b.z,b.right-b.x,b.top-b.y,b.back-b.z,b.material);
       }
       if (!selectors && (level & farTree)) continue;
     }
@@ -260,10 +287,11 @@ function chunkRecords({tiles, levels}, selectors) {
     for (let i=0; i<t.parts.length; i++) {
       const [hex, px, py, pz] = t.parts[i];
       const info = design(hex);
+      if (info.opacity === 0) continue;
       const x = u+px, y = (floor+py)/3, z = v+pz;
       // A pane is a stack of matching glass bricks. Draw just its outer
       // box so internal horizontal faces cannot tint the same view twice.
-      if (info.glass) {
+      if (info.pane) {
         panes ??= [];
         const key = px + 8*pz, last = panes[key], height = info.size[1]*3;
         if (last?.info === info && last.top === py) {
@@ -271,7 +299,7 @@ function chunkRecords({tiles, levels}, selectors) {
           records[last.row+5] = (last.top-last.base)/3;
         } else {
           panes[key] = {info, row:used, base:py, top:py+height};
-          instance(0,0,0,info.color,x,y,z,...info.size,9);
+          instance(0,tree,0,info.color,x,y,z,...info.size,info.material);
         }
         continue;
       }

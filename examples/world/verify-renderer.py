@@ -108,6 +108,7 @@ def check_wall(page, args, backend):
     print(path, "brick joints and flat face verified", flush=True)
     check_terrain_joints(renderer, wall)
     check_plastic(renderer, wall)
+    check_id_finishes(renderer, wall)
     check_water(renderer, wall)
     check_water_optics(renderer, wall)
     check_water_depth(renderer, wall)
@@ -572,6 +573,22 @@ def check_brick_faces(renderer, wall):
         diff = ImageStat.Stat(ImageChops.difference(boxes, quad))
         assert max(diff.mean) < 1, (face, diff.mean)
 
+    # A translucent page still uses wrapped coordinates when the local
+    # window is a camera-relative scene. Look through red onto green.
+    renderer.evaluate("""r => {
+      r.scene(new Float32Array(),3);
+      r.brickCenter(0,0);
+      r.walk([16,8,-212],[16,8,-240],1,1.5,0,[16,2,-212]);
+      r.brickPage(0,-4,new Float32Array([
+        0,0,0,8,32,16,2, 0,1,0,0,
+        0,0,0,16,32,16,2, 1,0,0,-128-(4<<14)
+      ]),new Uint32Array());
+      r.render();
+      r.brickPage(0,-4,new Float32Array(),new Uint32Array());
+    }""")
+    red, green, blue = Image.open(io.BytesIO(wall.screenshot())).convert("RGB").getpixel((192,128))
+    assert min(red, green) > blue + 25, (red, green, blue)
+
     renderer.evaluate("""r => {
       const none = new Float32Array(), designs = new Uint32Array();
       r.brickPage(-4,-4,none,designs);
@@ -656,6 +673,56 @@ def check_plastic(renderer, wall):
     assert high_ior > normal + 15, (high_ior, normal)
     assert abs(grazing_control - control) <= 2, (control, grazing_control)
     print("GGX highlights and Fresnel reflections verified", flush=True)
+
+
+def check_id_finishes(renderer, wall):
+    """Sample all levels against green, then view two panes from opposite sides."""
+    renderer.evaluate("""r => {
+      r.setShadows(false,false);
+      const rows = [];
+      const box = (x,y,z,paint,bits) =>
+        rows.push(0,x,y,z,1,1,1,...paint,-128-bits);
+      for (let i=0; i<8; i++) {
+        const x = i-4, solid = 7<<14;
+        const red = [0.20,0,0];
+        for (const y of [0,1]) box(x,y,-1,[0,0.65,0],solid);
+        if (i) box(x,1,0,red,i<<14);
+        box(x,0,0,red,solid | i<<11);
+        box(x,-1,0,red,solid | i<<8);
+        box(x,-2,0,red,solid | (i%2)<<7);
+      }
+      r.scene(new Float32Array(rows),3);
+      r.explore([0,0,0],0,0,8,16/3);
+      r.render();
+    }""")
+    image = Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    def samples(y, channel):
+        return [image.getpixel((24 + i*48, y))[channel] for i in range(8)]
+
+    # More opacity hides green. Greater transmission reveals it. Emission
+    # brightens red independently of the diffuse and specular contributions.
+    for values in [samples(56, 1)[::-1], samples(104, 1), samples(152, 0)]:
+        assert all(b > a for a, b in zip(values, values[1:])), values
+    plastic, metal = samples(200, 0)[:2]
+    assert abs(plastic - metal) > 5, (plastic, metal)
+
+    renderer.evaluate("""r => {
+      const finish = -128 - ((4<<14) | (3<<8));
+      r.scene(new Float32Array([
+        0,-1,-1, 0,2,2,1, 0.6,0,0,finish,
+        0,-1,-1,-1,2,2,1, 0,0,0.6,finish
+      ]),3);
+    }""")
+    for yaw in [0, math.pi]:
+        renderer.evaluate("""(r,yaw) => {
+          r.explore([0,0,0],yaw,0,4,8/3);
+          r.render();
+        }""", yaw)
+        red, _, blue = Image.open(io.BytesIO(wall.screenshot())).convert("RGB").getpixel((192,128))
+        assert (red > blue if yaw == 0 else blue > red), (yaw, red, blue)
+    renderer.evaluate("r => r.setShadows(true,false)")
+    print("Opacity, transmission, emission, metal and pane ordering verified", flush=True)
 
 
 def check_touch_controls(page):

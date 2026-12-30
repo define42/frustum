@@ -124,6 +124,31 @@ fn sharp_rims(vertices: &[Vertex]) -> Vec<Option<Rim>> {
     rims
 }
 
+/// Static figures have their own surface normals. Reuse the four rim slots
+/// for a fixed linear RGB tint, marked by a distance of -0.5 studs in the
+/// unused gap between convex and concave rims. Shirts keep instance paint.
+pub fn figure_vertices(data: &[f32]) -> Vec<Vertex> {
+    let mut vertices = Vec::with_capacity(data.len() / 19 * 3);
+    for triangle in data.as_chunks::<19>().0 {
+        let color = triangle[18];
+        let edges = if color < 0. {
+            [i16::MAX; 4]
+        } else {
+            let [r, g, b] =
+                crate::fabric::rgb(color as u32).map(|c| (c * i16::MAX as f32).round() as i16);
+            [r, g, b, -256]
+        };
+        for &[x, y, z, nx, ny, nz] in triangle[..18].as_chunks::<6>().0 {
+            vertices.push(Vertex {
+                position: [x, y, z],
+                normal: [nx, ny, nz],
+                edges,
+            });
+        }
+    }
+    vertices
+}
+
 pub fn vertices(data: &[f32]) -> Vec<Vertex> {
     let mut vertices: Vec<_> = data
         .as_chunks::<6>()

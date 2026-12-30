@@ -259,6 +259,17 @@ pub extern "C" fn read_mesh(id: u64) -> *const u8 {
 /// corner of the rotated footprint. Cache one buffer per design and level.
 #[no_mangle]
 pub extern "C" fn read_mesh_lod(id: u64, level: u32) -> *const u8 {
+    design_mesh(id, level, false)
+}
+
+/// Static minifigures append one sRGB override to each triangle. A float
+/// stores all 24 bits exactly. A value of -1 selects the instance's shirt colour.
+#[no_mangle]
+pub extern "C" fn read_figure_lod(id: u64, level: u32) -> *const u8 {
+    design_mesh(id, level, true)
+}
+
+fn design_mesh(id: u64, level: u32, painted: bool) -> *const u8 {
     output(|_| {
         let lod = match level {
             0 => Lod::Full,
@@ -268,16 +279,23 @@ pub extern "C" fn read_mesh_lod(id: u64, level: u32) -> *const u8 {
         };
         let id = BrickId::try_from(id).map_err(|e| e.to_string())?;
         let mut brick = id.brick().map_err(|e| e.to_string())?;
+        if painted && brick.shape != frustum_brick::Shape::Minifigure {
+            return Err("Expected a minifigure".into());
+        }
         brick.dimensions.include_bottom_pockets = false;
         let [w, d] = Piece::new([0; 3], brick).footprint();
         let mesh = brick.mesh_lod(lod).map_err(|e| e.to_string())?;
-        let mut data = Vec::with_capacity(mesh.positions.len() * 24);
-        for ([x, y, z], normal) in mesh.positions.into_iter().zip(mesh.normals) {
+        let mut data = Vec::with_capacity(mesh.triangle_count() * if painted { 76 } else { 72 });
+        for (i, ([x, y, z], normal)) in mesh.positions.into_iter().zip(mesh.normals).enumerate() {
             for v in [x / 10. + w as f32 / 2., y / 10., z / 10. + d as f32 / 2.]
                 .into_iter()
                 .chain(normal)
             {
                 data.extend(v.to_le_bytes());
+            }
+            if painted && i % 3 == 2 {
+                let color = mesh.colors[i / 3].map_or(-1., |rgb| rgb as f32);
+                data.extend(color.to_le_bytes());
             }
         }
         Ok(data)

@@ -36,6 +36,27 @@ fn design(id: u64) -> Parameters {
         .decode()
 }
 
+// Ordinary paint can use the coarse diffuse shader and merged faces.
+// Other finishes need a full instance, even when the mesh is a box.
+fn finish(p: &Parameters) -> f32 {
+    if p.metalness == 0 && p.emission == 0 && p.transmission == 0 && p.opacity == 7 {
+        0.
+    } else {
+        // Same exact f32 as frustum_renderer::packed_material.
+        -(128. + p.material_bits() as f32)
+    }
+}
+
+fn rectangular(p: &Parameters) -> bool {
+    p.shape_type == Shape::Brick as u8 || p.shape_type == Shape::Tile as u8
+}
+
+fn visible(p: &Parameters) -> bool {
+    // Keep windows open at long range without drawing every clear pane.
+    p.opacity != 0
+        && !(p.transmission == 7 && p.metalness == 0 && p.emission == 0 && rectangular(p))
+}
+
 fn size(p: &Parameters) -> [i32; 3] {
     let (x, z) = (i32::from(p.studs_x), i32::from(p.studs_z));
     let y = if p.height == Height::Quad { 1 } else { 4 };
@@ -53,6 +74,12 @@ pub(super) struct Tier {
     #[serde(skip)]
     area: i32,
     color: u32,
+    #[serde(skip_serializing_if = "ordinary")]
+    material: f32,
+}
+
+fn ordinary(material: &f32) -> bool {
+    *material == 0.
 }
 
 // The explorer and walking pages use the same plot-local bounds. The largest
@@ -60,6 +87,10 @@ pub(super) struct Tier {
 fn tiers(parts: &[Placement], [ox, oz]: [i32; 2]) -> Box<[Tier]> {
     let mut groups = BTreeMap::new();
     for part in parts {
+        let p = design(part.brick_id);
+        if !visible(&p) {
+            continue;
+        }
         let [x, y, z] = part.at;
         let at = [x + ox, y, z + oz];
         let level = (1 + (y - 20).div_euclid(12)).max(0);
@@ -68,8 +99,8 @@ fn tiers(parts: &[Placement], [ox, oz]: [i32; 2]) -> Box<[Tier]> {
             max: at,
             area: 0,
             color: 0,
+            material: 0.,
         });
-        let p = design(part.brick_id);
         let extent = size(&p);
         for (i, length) in extent.into_iter().enumerate() {
             t.min[i] = t.min[i].min(at[i]);
@@ -79,6 +110,7 @@ fn tiers(parts: &[Placement], [ox, oz]: [i32; 2]) -> Box<[Tier]> {
         if area > t.area {
             t.area = area;
             t.color = p.color;
+            t.material = finish(&p);
         }
     }
     groups.into_values().collect()
@@ -112,11 +144,14 @@ impl Page {
             b.at,
             b.size,
             linear(b.color).map(|c| c * tint),
-            b.material != 0,
+            f32::from(b.material != 0),
         )
     }
 
-    fn block(&mut self, b: Block, merge: bool) -> Result<(), String> {
+    fn block(&mut self, b: Block, merge: bool, finish: f32) -> Result<(), String> {
+        if finish != 0. {
+            return self.push(0, b.at, b.size, linear(b.color), finish);
+        }
         if !merge || !b.fits() {
             return self.instance(b);
         }
@@ -134,7 +169,7 @@ impl Page {
         [x, y, z]: [i32; 3],
         [w, h, d]: [i32; 3],
         [r, g, b]: [f32; 3],
-        ground: bool,
+        material: f32,
     ) -> Result<(), String> {
         self.budget()?;
         for value in [
@@ -148,7 +183,7 @@ impl Page {
             r,
             g,
             b,
-            f32::from(ground),
+            material,
         ] {
             self.records.extend(value.to_le_bytes());
         }
@@ -157,12 +192,10 @@ impl Page {
 
     fn part(&mut self, at: [i32; 3], id: u64, merge: bool) -> Result<(), String> {
         let p = design(id);
-        if p.shape_type == Shape::Brick as u8 || p.shape_type == Shape::Tile as u8 {
-            // Far scenery only has opaque faces. Keep the view through a
-            // window instead of baking glass into the solid wall.
-            if p.transmission == 7 {
-                return Ok(());
-            }
+        if !visible(&p) {
+            return Ok(());
+        }
+        if rectangular(&p) {
             return self.block(
                 Block {
                     at,
@@ -171,6 +204,7 @@ impl Page {
                     material: 0,
                 },
                 merge,
+                finish(&p),
             );
         }
         // Bits 0–10 encode dimensions or the figure pose and hair.
@@ -181,7 +215,7 @@ impl Page {
             self.ids.len() as u32
         });
         let mesh = *mesh;
-        self.push(mesh, at, [1, 3, 1], linear(p.color), false)
+        self.push(mesh, at, [1, 3, 1], linear(p.color), finish(&p))
     }
 
     fn finish(mut self, compact: bool) -> Result<Vec<u8>, String> {
@@ -238,7 +272,8 @@ impl World {
     /// chunk. The little-endian header holds the u32 design count, u32 physical
     /// brick count and u64 design IDs. Each following record contains 11 f32s:
     /// mesh (0 = unit cube, otherwise 1-based design), XYZ and scale in studs,
-    /// linear RGB and material (1 = terrain column, 0 = feature).
+    /// linear RGB and material (1 = terrain column, 0 = feature, negative
+    /// values below -127 encode individual brick finishes).
     /// Returns an error for an invalid origin or output above 4 MiB.
     pub fn brick_page(&self, chunk: [i32; 2]) -> Result<Vec<u8>, String> {
         self.build_page(chunk, false)
@@ -286,16 +321,21 @@ impl World {
                     Some("river") => 4,
                     _ => 1,
                 };
-                page.block(
-                    Block {
-                        at: [u, -1, v],
-                        size: [PLOT_STUDS, y + 1, PLOT_STUDS],
-                        color: design(tone).color,
-                        material,
-                    },
-                    compact,
-                )?;
-                // The distant surface is opaque. Reefs only appear in the near scene.
+                let ground = design(tone);
+                let water = col.surface.water.is_some();
+                if water || ground.opacity != 0 {
+                    page.block(
+                        Block {
+                            at: [u, -1, v],
+                            size: [PLOT_STUDS, y + 1, PLOT_STUDS],
+                            color: ground.color,
+                            material,
+                        },
+                        compact,
+                        if water { 0. } else { finish(&ground) },
+                    )?;
+                }
+                // Distant water is opaque. Reefs only appear in the near scene.
                 if col.basin.is_some() {
                     continue;
                 }
@@ -304,7 +344,13 @@ impl World {
                     for t in self.tree_tiers(f) {
                         let extent = std::array::from_fn(|i| t.max[i] - t.min[i]);
                         let [x, h, z] = t.min;
-                        page.push(0, [u + x, y + h, v + z], extent, linear(t.color), false)?;
+                        page.push(
+                            0,
+                            [u + x, y + h, v + z],
+                            extent,
+                            linear(t.color),
+                            t.material,
+                        )?;
                     }
                 } else {
                     let [a, b] = f.offset;
@@ -362,6 +408,52 @@ mod tests {
             })
             .collect();
         (count, ids, rows)
+    }
+
+    #[test]
+    fn distant_finishes_survive_face_merging() {
+        let mut page = Page::default();
+        let mut expected = Vec::new();
+        for (x, (shape, opacity, transmission, metalness, emission, draw)) in [
+            (Shape::Brick, 0, 0, 0, 0, false),
+            (Shape::Slope, 0, 0, 0, 0, false),
+            (Shape::Brick, 7, 7, 0, 0, false),
+            (Shape::Brick, 7, 1, 0, 0, true),
+            (Shape::Tile, 6, 0, 0, 0, true),
+            (Shape::Brick, 7, 0, 1, 0, true),
+            (Shape::Brick, 7, 7, 0, 4, true),
+            (Shape::Slope, 7, 7, 0, 0, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = Parameters {
+                shape_type: shape as u8,
+                opacity,
+                transmission,
+                metalness,
+                emission,
+                ..Parameters::new(1, 1, 0x3399ff)
+            };
+            let id = BrickId::encode(p).unwrap().raw();
+            page.part([x as i32, 0, 0], id, true).unwrap();
+            if draw {
+                expected.push((x as f32, -(128. + p.material_bits() as f32)));
+            }
+        }
+        let data = page.finish(true).unwrap();
+        let count = |offset| u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
+        assert_eq!(count(0), 1); // Only the visible slope needs a mesh.
+        assert_eq!(count(8) as usize, expected.len());
+        assert_eq!(count(12), 0); // No opaque greedy faces.
+        assert_eq!(data.len(), 24 + expected.len() * 44);
+        for (row, (x, material)) in data[24..].as_chunks::<44>().0.iter().zip(expected) {
+            assert_eq!(f32::from_le_bytes(row[4..8].try_into().unwrap()), x);
+            assert_eq!(
+                f32::from_le_bytes(row[40..44].try_into().unwrap()),
+                material
+            );
+        }
     }
 
     #[test]
@@ -482,9 +574,9 @@ mod tests {
             records: vec![0; (MAX_PAGE_BYTES - 72) / 44 * 44],
             ..Page::default()
         };
-        assert!(page.push(0, [0; 3], [1; 3], [0.; 3], false).is_err());
+        assert!(page.push(0, [0; 3], [1; 3], [0.; 3], 0.).is_err());
         page.ids.clear();
-        page.push(0, [0; 3], [1; 3], [0.; 3], false).unwrap();
+        page.push(0, [0; 3], [1; 3], [0.; 3], 0.).unwrap();
     }
 
     #[test]

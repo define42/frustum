@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {encodeBrickId, RECTANGULAR, TILE, SLOPE} from '../src/brick-id.mjs';
+import {encodeBrickId, MINIFIGURE, RECTANGULAR, TILE, SLOPE} from '../src/brick-id.mjs';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
 const source = [script('landscape'), script('chunks'), script('viewer').split('function location(')[0]].join('\n');
@@ -40,6 +40,35 @@ test('viewer and walking worker share equivalent rectangular meshes only', () =>
       assert.notEqual(geometry(view.design(piece(1,2,0))),straight);
       assert.notEqual(geometry(turned,1),geometry(turned,0));
     }
+  }
+});
+
+test('static figures keep hair and posture in the mesh cache and share across shirt colours', () => {
+  const document = {getElementById:()=>({addEventListener(){}})};
+  const view = runInNewContext(source + `
+    finishes = Array.from({length:8},()=>Array(16).fill(-1));
+    api = {memory:new Uint8Array(76),output_len:()=>76,read_figure_lod:()=>0};
+    let next = 0;
+    renderer = {staticFigureMesh:data=>data.length === 19 ? ++next : 0};
+    ({design,geometry})
+  `, {document,TextDecoder,online:null});
+  const figure = (changes = {}, options = {}, shirt = 0xff0000) =>
+    view.design(encodeBrickId(2,1,'full',shirt,{shapeType:MINIFIGURE, direction:1, ...options,
+      figure:{pose:'sitting',hairStyle:'bun',hairColor:0x68a33a,...changes}}));
+  const base = figure();
+  assert.deepEqual([...base.size],[1,4/3,2]);
+  const blue = figure({},{metalness:1, emission:5},0x0000ff);
+  assert.notDeepEqual(base.color,blue.color);
+  for (const level of [0,1,2]) {
+    const mesh = view.geometry(base,level);
+    assert.ok(mesh);
+    // Both worker preload and distant pages only send the ID.
+    assert.equal(view.geometry({id:blue.id},level),mesh);
+    assert.notEqual(view.geometry(figure({hairColor:0xffffff}),level),mesh);
+    assert.notEqual(view.geometry(figure({hairStyle:'bob'}),level),mesh);
+    assert.notEqual(view.geometry(figure({pose:'standing'}),level),mesh);
+    assert.notEqual(view.geometry(figure({},{direction:0}),level),mesh);
+    if (level) assert.notEqual(view.geometry(base,level-1),mesh);
   }
 });
 
@@ -204,17 +233,60 @@ test('glass keeps sill studs visible and uses one transparent box at every detai
       v.updateDetail(chunk,0,0,2,3,[eye,10,4]);
       for (const selectors of [undefined,[]]) {
         const rows = v.chunkRecords(chunk,selectors);
-        const glass = Array.from(rows).filter((value,i)=>i%11 === 10 && value === 9);
+        const glass = Array.from(rows).filter((value,i)=>i%11 === 10 && value <= -128);
         assert.equal(glass.length,1);
         const box = rows.slice(-11);
         assert.equal(box[0],0);
         assert.deepEqual([box[1],box[3],box[4],box[6]],[2,1,2,4]);
         assert.equal(box[5],4);
-        assert.equal(box[10],9);
+        assert.equal(box[10],-128 - (5 | 3<<4 | 7<<11 | 7<<14));
         if (selectors) assert.equal(selectors.at(-1),0);
       }
     }
     assert.deepEqual(Array.from(v.studCoverage.get(parts)),[0,0,0,0]);
+  }
+});
+
+test('all ID finishes survive chunk packing and transparent parts leave studs visible', () => {
+  const v = viewer();
+  const rows = (options,shapeType=SLOPE) => {
+    const id = encodeBrickId(2,4,'full',0x4488ee,{...options,shapeType});
+    const parts = [stack.parts[1],[id,2,4,1]];
+    const tile = {...grass,parts};
+    const records = v.chunkRecords({tiles:[tile],levels:[7]});
+    const opaque = (options.opacity ?? 7) === 7 && !options.transmission;
+    assert.equal(v.studCoverage.get(parts)[0],Number(opaque && [0,1,2,3,4,8].includes(shapeType)));
+    if (options.opacity === 0) {
+      assert.equal(records.at(-11),17); // Sill only
+      return null;
+    }
+    return records.slice(-11);
+  };
+  for (const [field,count] of Object.entries({roughness:16,iorCode:8,metalness:2,emission:8,transmission:8,opacity:8})) {
+    const codes = Array.from({length:count},(_,i)=>rows({transmission:4,[field]:i})?.[10]);
+    assert.equal(new Set(codes).size,count,field);
+  }
+  for (let shape=0; shape<=10; shape++) {
+    const part = rows({roughness:11,iorCode:4,metalness:1,emission:5,transmission:2,opacity:3},shape);
+    assert.equal(part[0],17+3*shape); // authored mesh, including arches and slopes
+    assert.equal(part[10],-128-0xd5cb); // same vector as rust/id.rs
+  }
+  assert.equal(rows({metalness:1})[10],-128-(8 | 3<<4 | 1<<7 | 7<<14));
+  assert.equal(rows({emission:7})[10],-128-(8 | 3<<4 | 7<<8 | 7<<14));
+  assert.equal(rows({})[10],-1); // ordinary opaque plastic takes the lookup path
+});
+
+test('special ground uses the ID on both support and cap and keeps its picking bounds', () => {
+  const v = viewer();
+  const terrain = options => ({...grass,plates:[[encodeBrickId(8,8,'quad',0x4488ee,options),0,0]]});
+  const finish = -128 - (8 | 3<<4 | 4<<8 | 7<<14);
+  for (const levels of [[0],[1],[7]]) {
+    const records = v.chunkRecords({tiles:[terrain({emission:4})],levels});
+    assert.deepEqual(Array.from(records).filter((_,i)=>i%11 === 10),
+      [8,finish,levels[0]&1 ? finish : finish-(1<<17)]);
+    const hidden = v.chunkRecords({tiles:[terrain({opacity:0})],levels});
+    assert.equal(hidden.length,11);
+    assert.equal(hidden[10],8);
   }
 });
 

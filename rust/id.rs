@@ -7,6 +7,14 @@ use std::{fmt, str::FromStr};
 const VERSION: u64 = 1;
 const RESERVED: u64 = 0x0888_8800_0000_0800;
 
+/// Refractive indices by v1 IOR code, matching `src/brick-id.mjs`.
+pub const IOR_VALUES: [f32; 8] = [1.00, 1.33, 1.49, 1.50, 1.52, 1.59, 1.65, 2.33];
+
+/// Surface roughness by v1 roughness code, matching `src/brick-id.mjs`.
+pub const ROUGHNESS_VALUES: [f32; 16] = [
+    0., 0.01, 0.02, 0.05, 0.08, 0.12, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50, 0.65, 0.80, 1.,
+];
+
 /// Hair palette for shape 42, in order of the five-bit code in bits 9–5.
 /// Entries are 24-bit sRGB, matching the Studio palette.
 pub const HAIR_COLORS: [u32; 32] = [
@@ -82,6 +90,17 @@ pub struct Parameters {
 }
 
 impl Parameters {
+    /// Pack the six validated v1 material codes into 17 contiguous bits.
+    /// The result fits exactly in the renderer's single f32 material slot.
+    pub fn material_bits(&self) -> u32 {
+        u32::from(self.roughness)
+            | u32::from(self.ior_code) << 4
+            | u32::from(self.metalness) << 7
+            | u32::from(self.emission) << 8
+            | u32::from(self.transmission) << 11
+            | u32::from(self.opacity) << 14
+    }
+
     /// A Full brick with direction zero and the default material codes.
     /// [`BrickId::encode`] validates all fields after edits.
     pub fn new(studs_x: u8, studs_z: u8, color: u32) -> Self {
@@ -309,6 +328,7 @@ mod tests {
         assert_eq!((p.shape_type, p.color), (37, 0x00aa4d));
         assert_eq!((p.roughness, p.metalness, p.transmission), (11, 1, 2));
         assert_eq!((p.ior_code, p.opacity, p.emission), (4, 3, 5));
+        assert_eq!(p.material_bits(), 0xd5cb);
         assert_eq!(BrickId::encode(p), Ok(id));
         assert_eq!(id.brick(), Err(Error::UnsupportedShape(37)));
     }

@@ -22,9 +22,10 @@ pub struct Triangle {
     pub normal: [f32; 3],
     pub rgb: u32,
     /// 0 for detailed meshes, 1 for columns, 2 for boxes, 3 for studded plates.
-    /// 4 marks glass boxes, which follow the opaque triangles in the scene.
     /// Live terrain walls use 8 plus the number of Quad layers in the stack.
     pub kind: u32,
+    /// Plastic finish or packed material. Translucent triangles come last.
+    pub finish: f32,
 }
 
 #[repr(C)]
@@ -38,6 +39,21 @@ pub(super) struct PaintedVertex {
 }
 
 const _: () = assert!(size_of::<PaintedVertex>() == 48);
+
+// Transparent faces blend over the existing picture without writing depth.
+// Order their centres along the camera axis, farthest first. Keep each
+// triangle intact and leave the opaque portion of the buffer untouched.
+pub(super) fn sort_transparent(vertices: &mut [PaintedVertex], back: Vec3) -> usize {
+    let opaque = vertices.partition_point(|v| !crate::is_transparent(v.material));
+    let depth = |[a, b, c]: &[PaintedVertex; 3]| {
+        back.dot(Vec3::from(a.position) + Vec3::from(b.position) + Vec3::from(c.position))
+    };
+    vertices[opaque..]
+        .as_chunks_mut::<3>()
+        .0
+        .sort_unstable_by(|a, b| depth(a).total_cmp(&depth(b)));
+    opaque
+}
 
 /// Each half of a box face spans its full bounds. Interpolating distances to
 /// these four rims, as in world.wgsl's box_rims, leaves the diagonal unshaded.
@@ -81,14 +97,15 @@ pub(super) fn vertices(
             points.swap(1, 2);
         }
         let rims = match triangle.kind {
-            1..=4 | 8.. => box_rims(points, normal),
+            1..=3 | 8.. => box_rims(points, normal),
             _ => [[i16::MAX; 4]; 3],
         };
         let material = match triangle.kind {
+            // A special finish uses the full field, including on stack walls.
+            _ if triangle.finish <= -128. => triangle.finish,
             1 | 3 => triangle.kind as f32,
-            4 => 9.,
-            8.. => crate::stack_material((triangle.kind - 8) as f32, 0.),
-            _ => 0.,
+            8.. => crate::stack_material((triangle.kind - 8) as f32, triangle.finish),
+            _ => triangle.finish,
         };
         let paint = rgb(triangle.rgb);
         for (point, edges) in points.into_iter().zip(rims) {
@@ -115,6 +132,7 @@ mod tests {
         normal: [0., 1., 0.],
         rgb: 0xff8000,
         kind: 0,
+        finish: 0.,
     };
 
     #[test]
@@ -138,7 +156,7 @@ mod tests {
 
     #[test]
     fn both_halves_share_four_outer_rims() {
-        for (kind, material) in [(1, 1.), (2, 0.), (3, 3.), (4, 9.), (21, 8. + 128. * 13.)] {
+        for (kind, material) in [(1, 1.), (2, 0.), (3, 3.), (21, 8. + 128. * 13.)] {
             let first = Triangle { kind, ..FACE };
             let [a, _, c] = FACE.points;
             let second = Triangle {
@@ -158,6 +176,53 @@ mod tests {
             assert_eq!(vertices[4].edges, [0, 1024, 2048, 0]);
             assert_eq!(vertices[5].edges, vertices[1].edges);
         }
+    }
+
+    #[test]
+    fn packed_finishes_reach_meshes_and_boxes_without_changing_the_pass() {
+        let opaque = crate::packed_material((7 << 14) | (1 << 7));
+        let glass = crate::packed_material((7 << 14) | (3 << 11));
+        let mut data = vertices(
+            [
+                Triangle {
+                    kind: 2,
+                    finish: -1.25,
+                    ..FACE
+                },
+                Triangle {
+                    kind: 21,
+                    finish: -1.25,
+                    ..FACE
+                },
+                Triangle {
+                    kind: 21,
+                    finish: opaque,
+                    ..FACE
+                },
+                Triangle {
+                    finish: glass,
+                    ..FACE
+                },
+                Triangle {
+                    kind: 2,
+                    finish: glass,
+                    points: FACE.points.map(|[x, y, z]| [x, y - 5., z]),
+                    ..FACE
+                },
+            ]
+            .into_iter(),
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(data[0].material, -1.25);
+        assert_eq!(data[3].material, crate::stack_material(13., -1.25));
+        assert_eq!(data[6].material, opaque);
+        assert_eq!(sort_transparent(&mut data, Vec3::Y), 9);
+        assert!(data[9..12].iter().all(|v| v.position[1] == -3.));
+        assert!(data[12..].iter().all(|v| v.position[1] == 2.));
+        assert_eq!(sort_transparent(&mut data, -Vec3::Y), 9);
+        assert!(data[..12].iter().all(|v| v.position[1] == 2.));
+        assert!(data[9..].iter().all(|v| v.material == glass));
     }
 
     #[test]

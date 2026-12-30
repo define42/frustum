@@ -117,6 +117,7 @@ impl Face {
 pub struct Page {
     bounds: [Bounds; SIDE * SIDE],
     batches: Vec<(usize, usize, Range<u32>)>,
+    glass_start: usize,
     face_ranges: [Range<u32>; SIDE * SIDE],
     pub face_offset: u64,
     visible: [bool; SIDE * SIDE],
@@ -160,7 +161,16 @@ impl Page {
             bounds[cell].extend(*meshes.get(mesh).ok_or("Unknown page mesh")?, instance);
             instance.offset[0] += base.x;
             instance.offset[2] += base.z;
-            groups.entry((mesh, cell)).or_default().push(instance);
+            let glass = crate::is_transparent(instance.material);
+            if glass {
+                // The glass shader also draws local bricks. Bit 18 selects
+                // wrapped page coordinates even in a camera-relative scene.
+                instance.material -= (1 << 18) as f32;
+            }
+            groups
+                .entry((glass, mesh, cell))
+                .or_default()
+                .push(instance);
         }
         let mut batches = Vec::with_capacity(groups.len());
         // Both streams share a single GPU upload. Bind the appropriate byte
@@ -168,7 +178,11 @@ impl Page {
         let face_offset = rows.len() * size_of::<Instance>();
         let mut data = Vec::with_capacity(face_offset + packed.len());
         let mut start = 0;
-        for ((mesh, cell), group) in groups {
+        let mut glass_start = groups.len();
+        for ((glass, mesh, cell), group) in groups {
+            if glass {
+                glass_start = glass_start.min(batches.len());
+            }
             let end = start + group.len() as u32;
             data.extend_from_slice(cast_slice(&group));
             batches.push((mesh, cell, start..end));
@@ -196,6 +210,7 @@ impl Page {
             Self {
                 bounds,
                 batches,
+                glass_start,
                 face_ranges,
                 face_offset: face_offset as u64,
                 visible: [false; SIDE * SIDE],
@@ -222,9 +237,18 @@ impl Page {
         }
     }
 
-    pub fn bricks(&self) -> impl Iterator<Item = (usize, Range<u32>)> + '_ {
+    pub fn has_glass(&self) -> bool {
+        self.glass_start < self.batches.len()
+    }
+
+    pub fn bricks(&self, glass: bool) -> impl Iterator<Item = (usize, Range<u32>)> + '_ {
+        let range = if glass {
+            self.glass_start..self.batches.len()
+        } else {
+            0..self.glass_start
+        };
         merged(
-            self.batches
+            self.batches[range]
                 .iter()
                 .filter(|(_, cell, _)| self.visible[*cell])
                 .map(|(mesh, _, range)| (*mesh, range.clone())),
@@ -266,6 +290,24 @@ mod tests {
     }
 
     #[test]
+    fn glass_uses_the_same_visible_cells_in_a_separate_draw() {
+        let bounds = Bounds::from_vertices(&cube());
+        let glass = crate::packed_material((4 << 14) | (1 << 11));
+        let metal = crate::packed_material((7 << 14) | (1 << 7));
+        let rows = [glass, metal].map(|m| [0., 0., 0., 0., 1., 1., 1., 1., 1., 1., m]);
+        let (mut page, data) =
+            Page::build(IVec2::new(0, -4), rows.as_flattened(), &[], &[bounds], &[]).unwrap();
+        let last: Instance = pod_read_unaligned(&data[size_of::<Instance>()..]);
+        assert_eq!(last.material, glass - (1 << 18) as f32);
+        assert!(page.has_glass());
+        page.cull(IVec2::new(0, -4), &mut view(Vec3::ZERO));
+        assert!(page.bricks(false).eq([(0, 0..1)]));
+        assert!(page.bricks(true).eq([(0, 1..2)]));
+        page.cull(IVec2::ZERO, &mut view(Vec3::ZERO));
+        assert!(page.bricks(true).next().is_none());
+    }
+
+    #[test]
     fn signed_page_rebases_keep_designs_and_fill_only_loaded_chunks() {
         let bounds = Bounds::from_vertices(&cube());
         let anchor = IVec2::new(268435452, -268435456);
@@ -284,7 +326,7 @@ mod tests {
         assert_eq!(wrapped, Vec3::new(0., 0., -192.));
         let mut v = view(Vec3::ZERO);
         page.cull(IVec2::new(0, -4), &mut v);
-        assert!(page.bricks().eq([(0, 0..2), (2, 3..4)]));
+        assert!(page.bricks(false).eq([(0, 0..2), (2, 3..4)]));
         // A missing chunk still draws its skyline, while the brick page
         // suppresses the matching chunk even when the skyline reanchors.
         let mut triangles = [[0; 3 * LANDSCAPE_STRIDE]; 2];
@@ -294,10 +336,10 @@ mod tests {
         assert!(sky.visible(&v, IVec2::new(0, 2)).eq(std::iter::once(0..3)));
         let mut next = view(Vec3::ZERO);
         page.cull(IVec2::new(0, -5), &mut next);
-        assert!(page.bricks().eq([(0, 0..3), (2, 3..4)]));
+        assert!(page.bricks(false).eq([(0, 0..3), (2, 3..4)]));
         let mut behind = view(Vec3::ZERO);
         page.cull(IVec2::new(0, 4), &mut behind);
-        assert_eq!(page.bricks().count(), 0);
+        assert_eq!(page.bricks(false).count(), 0);
     }
 
     #[test]
@@ -329,9 +371,9 @@ mod tests {
         assert_eq!(stored.paint, panel.paint);
         page.cull(IVec2::new(0, -4), &mut view(Vec3::ZERO));
         assert!(page.faces().eq(std::iter::once(0..1)));
-        assert!(page.bricks().eq([(0, 0..1)]));
+        assert!(page.bricks(false).eq([(0, 0..1)]));
         page.cull(IVec2::ZERO, &mut view(Vec3::ZERO));
-        assert!(page.faces().next().is_none() && page.bricks().next().is_none());
+        assert!(page.faces().next().is_none() && page.bricks(false).next().is_none());
     }
 
     #[test]
@@ -349,7 +391,7 @@ mod tests {
         let mut v = view(Vec3::ZERO);
         page.cull(IVec2::new(0, -4), &mut v);
         assert!(page.faces().eq(std::iter::once(0..2)));
-        assert!(page.bricks().next().is_none());
+        assert!(page.bricks(false).next().is_none());
         assert!(v.covered(IVec2::new(0, -4)));
         assert!(!v.covered(IVec2::new(1, -4)));
         let mut far = view(Vec3::ZERO);

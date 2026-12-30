@@ -83,7 +83,7 @@ The little-endian page header has four u32 counts for designs, physical bricks, 
 | Record | Layout |
 | --- | --- |
 | Design | One u64 brick ID. |
-| Instance | Eleven f32 values for mesh index (0 for a box, otherwise a one-based design index), XYZ in studs relative to the page origin at Y = 0, XYZ scale, linear RGB and material (1 ground, 0 feature). |
+| Instance | Eleven f32 values for mesh index (0 for a box, otherwise a one-based design index), XYZ in studs relative to the page origin at Y = 0, XYZ scale, linear RGB and material (1 ground, 0 feature, negative for [special finishes](../frustum-renderer/README.md#metal-emission-and-transparency)). |
 | Face | Three i16 coordinates for the minimum corner on the face, one u16 for ownership and orientation, two u16 spans, three sRGB bytes and a material byte (0 feature, 1 dry terrain, 2 ocean, 3 lake, 4 river). |
 
 Faces use studs along X and Z and Quad layers along Y. The low three flag bits select −X, +X, −Y, +Y, −Z or +Z in order. The remaining bits give the chunk index with X increasing first. Faces are grouped by chunk. The spans follow the normal axis cyclically, so an X face stores Y and Z spans.

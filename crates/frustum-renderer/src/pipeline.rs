@@ -159,6 +159,8 @@ pub struct Pass {
 
 pub struct Pipelines {
     pub solid: Pass,
+    #[cfg(target_arch = "wasm32")]
+    pub plastic: Pass,
     pub glass: Pass,
     #[cfg(target_arch = "wasm32")]
     pub water: w::RenderPipeline,
@@ -376,12 +378,20 @@ impl Pipelines {
             Pass { pipeline, group }
         };
         Self {
+            #[cfg(target_arch = "wasm32")]
+            plastic: shaded(create(
+                "plastic_brick",
+                Some("shade_plastic"),
+                &bricks,
+                true,
+                None,
+            )),
             solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
             // Blend just the facing side of each pane over the finished
             // scene, preserving its depth for other panes and player labels.
-            glass: simple(create(
+            glass: shaded(create(
                 "brick",
-                Some("glass_surface"),
+                Some("shade"),
                 &bricks,
                 true,
                 Some(w::BlendState::ALPHA_BLENDING),
@@ -415,7 +425,13 @@ impl Pipelines {
             #[cfg(target_arch = "wasm32")]
             landscape: outdoor(create("terrain", Some("landscape"), &terrain, true, None)),
             #[cfg(target_arch = "wasm32")]
-            people: shaded(create("figure", Some("shade"), &figures, true, None)),
+            people: shaded(create(
+                "figure",
+                Some("shade_plastic"),
+                &figures,
+                true,
+                None,
+            )),
             sky: outdoor(create("sky", Some("atmosphere"), &[], false, None)),
             shadow: simple(create("shadow_vertex", None, &bricks, true, None)),
             #[cfg(target_arch = "wasm32")]

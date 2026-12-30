@@ -183,11 +183,14 @@ impl Renderer {
             return Err("Invalid live scene size".into());
         }
         let frame = Frame::new(&view)?;
-        let data = geometry::vertices(scene, deadline)?;
+        let mut data = geometry::vertices(scene, deadline)?;
         let count = data.len() as u32;
-        // Live scenes end with the glass boxes. They neither write depth
-        // nor cast opaque shadows over the interior.
-        let opaque = data.partition_point(|v| v.material != 9.) as u32;
+        // Translucent parts come last and do not cast opaque shadows.
+        let back = Vec3::from(view.eye) - Vec3::from(view.target);
+        let opaque = geometry::sort_transparent(&mut data, back) as u32;
+        if Instant::now() >= deadline {
+            return Err(TIMEOUT.into());
+        }
         let vertices = device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Live triangles"),
             contents: cast_slice(&data),

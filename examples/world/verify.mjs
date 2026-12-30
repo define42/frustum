@@ -110,7 +110,25 @@ for (const shapeType of [...Array(ARCH_BRICK + 1).keys(), MINIFIGURE]) {
   if ([ROUND_BRICK, ARCH_BRICK, MINIFIGURE].includes(shapeType)) assert.ok(low.length < medium.length);
 }
 
+// Static figures share their pose and hair mesh across shirt colours.
+// The extra float on each triangle is an sRGB override or -1 for the shirt.
+for (const level of [0,1,2]) {
+  const figure = {hairStyle:'bun', hairColor:0x68a33a, pose:'sitting'};
+  const id = encodeBrickId(2,1,'full',0xff0000,{shapeType:MINIFIGURE, direction:1, figure});
+  const bare = mesh(wasm.read_mesh_lod(id,level));
+  const ptr = wasm.read_figure_lod(id,level);
+  const data = new Float32Array(wasm.memory.buffer, ptr, wasm.output_len()/4);
+  assert.equal(data.length, bare.length/18*19);
+  const paints = new Set();
+  for (let i=0; i<data.length/19; i++) {
+    assert.deepEqual(data.subarray(i*19,i*19+18),bare.subarray(i*18,i*18+18));
+    paints.add(data[i*19+18]);
+  }
+  for (const color of [-1, 0xffbd45, 0x234875, figure.hairColor]) assert.ok(paints.has(color));
+}
+
 const brick = encodeBrickId(2,4,'full',0xff0000);
+assert.throws(() => output(wasm.read_figure_lod(brick, 0)), /Expected a minifigure/);
 assert.throws(() => output(wasm.read_mesh_lod(brick, 3)), /Invalid mesh detail level/);
 
 const server = spawn('mcp/target/debug/frustum-mcp', [

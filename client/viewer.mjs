@@ -133,15 +133,18 @@ function radarColor(t) {
 
 const meshesByDetail = [new Map(), new Map(), new Map()];
 function geometry({id, meshId = id}, detail = 0) {
-  // Pieces with different paints or finishes can share the same mesh.
+  // Keep the shape, direction and low 11 bits (size or figure hair and
+  // posture). Shirt colour and finish come from the individual instance.
   const meshes = meshesByDetail[detail];
-  const key = meshId & ~((0x3fffffn << 12n) | (7n << 52n));
+  const key = meshId & ((63n << 34n) | (3n << 45n) | 0x7ffn);
   if (meshes.has(key)) return meshes.get(key);
-  const ptr = api.read_mesh_lod(meshId, detail);
+  const figure = ((meshId >> 34n) & 63n) === 42n;
+  const ptr = figure ? api.read_figure_lod(meshId, detail) : api.read_mesh_lod(meshId, detail);
   const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len()).slice();
-  if (!bytes.length || bytes.length % 72 !== 0) throw new Error('Invalid brick mesh');
+  if (!bytes.length || bytes.length % (figure ? 76 : 72) !== 0) throw new Error('Invalid brick mesh');
   const previous = trace?.phase('uploadsMs');
-  const mesh = renderer.mesh(new Float32Array(bytes.buffer));
+  const vertices = new Float32Array(bytes.buffer);
+  const mesh = figure ? renderer.staticFigureMesh(vertices) : renderer.mesh(vertices);
   trace?.phase(previous);
   meshes.set(key,mesh);
   return mesh;

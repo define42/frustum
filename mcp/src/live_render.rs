@@ -3,7 +3,11 @@
 use crate::render::live;
 pub use crate::render::Triangle;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use frustum_brick::{architecture::Piece, id::BrickId, Brick, Height, Shape};
+use frustum_brick::{
+    architecture::Piece,
+    id::{BrickId, Parameters, IOR_VALUES, ROUGHNESS_VALUES},
+    Brick, Height, Shape,
+};
 use frustum_world::{
     avatar_brick, camera, chunk_of, live::Render, origin, ShoreBrick, State, World, PLOTS,
     PLOT_STUDS,
@@ -29,15 +33,40 @@ const REACH: i32 = 12;
 pub const COLUMN: u32 = 1;
 pub const BOX: u32 = 2;
 pub const PLATE: u32 = 3;
-pub const GLASS: u32 = 4;
 /// A terrain wall encodes its uncut thickness in Quads as `STACK + layers`.
 pub const STACK: u32 = 8;
+
+// Keep the low 15 bits for the surface kind and terrain depth. The high
+// 17 bits hold the ID finish. Zero is free for unpainted geometry (water,
+// avatars etc.) because fully invisible bricks never enter the scene.
+const FINISH_SHIFT: u32 = 15;
+pub(crate) fn painted(kind: u32, p: Parameters) -> u32 {
+    debug_assert!(kind < 1 << FINISH_SHIFT && p.opacity != 0);
+    kind | (p.material_bits() << FINISH_SHIFT)
+}
+
+/// Split a live triangle's part field into the surface kind and ID finish.
+pub fn surface(part: u32) -> (u32, u32) {
+    (part & ((1 << FINISH_SHIFT) - 1), part >> FINISH_SHIFT)
+}
+
+pub(crate) fn transparent(part: u32) -> bool {
+    let (_, bits) = surface(part);
+    bits != 0 && bits >> 11 != 7 << 3
+}
+
+/// Perceptual roughness and normal-incidence dielectric reflectance.
+pub fn reflectance(bits: u32) -> (f32, f32) {
+    let index = IOR_VALUES[((bits >> 4) & 7) as usize];
+    let f0 = ((index - 1.) / (index + 1.)).powi(2);
+    (ROUGHNESS_VALUES[(bits & 15) as usize], f0)
+}
 
 /// Shared local coordinates and camera for the server's native renderer.
 /// A backend returns packed RGB8, or None to use the CPU renderer.
 pub struct Frame<'a> {
     pub origin: [f64; 2],
-    /// Opaque geometry first, followed by all GLASS triangles.
+    /// Opaque geometry first, followed by all translucent triangles.
     pub scene: &'a [Triangle],
     pub width: u32,
     pub height: u32,
@@ -305,21 +334,20 @@ impl Scene {
         };
         if bottom < base {
             let paint = tile.shore.map_or_else(|| tile.plates[0].0, |s| s.support());
-            let color = BrickId::try_from(paint)
+            let finish = BrickId::try_from(paint)
                 .map_err(|e| e.to_string())?
-                .decode()
-                .color;
+                .decode();
             let seal = base - i32::from(tile.shore.is_some());
-            if bottom < seal {
+            if bottom < seal && finish.opacity != 0 {
                 self.cuboid(
                     [x as f32, bottom as f32 / 3., z as f32],
                     [side, (seal - bottom) as f32 / 3., side],
-                    color,
-                    COLUMN,
+                    finish.color,
+                    painted(COLUMN, finish),
                 )?;
             }
-            if seal < base {
-                self.walls([x as f32, z as f32], [side, side], seal, base, color)?;
+            if seal < base && finish.opacity != 0 {
+                self.walls([x as f32, z as f32], [side, side], seal, base, finish)?;
             }
         }
         for (raw, dx, dz) in tile.plates {
@@ -341,20 +369,24 @@ impl Scene {
                 }
                 continue;
             }
-            let color = id.decode().color;
-            self.walls([u, v], [w, d], base, y, color)?;
+            let finish = id.decode();
+            if finish.opacity == 0 {
+                continue;
+            }
+            self.walls([u, v], [w, d], base, y, finish)?;
             self.check(2)?;
+            let kind = if brick.shape == Shape::Brick {
+                PLATE
+            } else {
+                BOX
+            };
             self.face(
                 [u, y as f32 / 3., v],
                 [w, 0., d],
                 1,
                 true,
-                color,
-                if brick.shape == Shape::Brick {
-                    PLATE
-                } else {
-                    BOX
-                },
+                finish.color,
+                painted(kind, finish),
             );
         }
         let Some(feature) = tile.feature else {
@@ -368,43 +400,54 @@ impl Scene {
                 (y + dy) as f32 / 3.,
                 (z + oz + dz) as f32,
             ];
-            let id = BrickId::try_from(p.brick_id).map_err(|e| e.to_string())?;
-            let finish = id.decode();
-            let color = finish.color;
-            let brick = id.brick().map_err(|e| e.to_string())?;
-            let [w, d] = Piece::new([0; 3], brick).footprint().map(|n| n as f32);
-            if matches!(brick.shape, Shape::Brick | Shape::Tile) {
-                let h = if brick.height == Height::Full {
-                    4. / 3.
-                } else {
-                    1. / 3.
-                };
-                let kind = if finish.transmission == 7 {
-                    GLASS
-                } else if brick.shape == Shape::Brick {
-                    PLATE
-                } else {
-                    BOX
-                };
-                self.cuboid(at, [w, h, d], color, kind)?;
-            } else {
-                if let std::collections::hash_map::Entry::Vacant(slot) =
-                    self.meshes.entry(p.brick_id)
-                {
-                    slot.insert(mesh(brick, color)?);
-                }
-                let faces = &self.meshes[&p.brick_id];
-                self.check(faces.len())?;
-                self.faces.extend(faces.iter().map(|t| {
-                    Triangle {
-                        points: t
-                            .points
-                            .map(|[a, b, c]| [a + at[0] + w * 0.5, b + at[1], c + at[2] + d * 0.5]),
-                        ..*t
-                    }
-                }));
-            }
+            self.feature_part(
+                BrickId::try_from(p.brick_id).map_err(|e| e.to_string())?,
+                at,
+            )?;
         }
+        Ok(())
+    }
+
+    fn feature_part(&mut self, id: BrickId, at: [f32; 3]) -> Result<(), String> {
+        let finish = id.decode();
+        if finish.opacity == 0 {
+            return Ok(());
+        }
+        let brick = id.brick().map_err(|e| e.to_string())?;
+        let [w, d] = Piece::new([0; 3], brick).footprint().map(|n| n as f32);
+        if matches!(brick.shape, Shape::Brick | Shape::Tile) {
+            let h = if brick.height == Height::Full {
+                4. / 3.
+            } else {
+                1. / 3.
+            };
+            let kind = if brick.shape == Shape::Brick && finish.transmission != 7 {
+                PLATE
+            } else {
+                BOX
+            };
+            return self.cuboid(at, [w, h, d], finish.color, painted(kind, finish));
+        }
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.meshes.entry(id.raw()) {
+            slot.insert(mesh(brick, finish.color)?);
+        }
+        let faces = &self.meshes[&id.raw()];
+        self.check(faces.len())?;
+        let part = painted(0, finish);
+        let output = if transparent(part) {
+            &mut self.glass
+        } else {
+            &mut self.faces
+        };
+        output.extend(faces.iter().map(|t| {
+            Triangle {
+                part,
+                points: t
+                    .points
+                    .map(|[a, b, c]| [a + at[0] + w * 0.5, b + at[1], c + at[2] + d * 0.5]),
+                ..*t
+            }
+        }));
         Ok(())
     }
 
@@ -467,8 +510,11 @@ impl Scene {
             let x = (view.offset[0] + x) as f32;
             let z = (view.offset[1] + z) as f32;
             let size = [w as f32, d as f32];
-            let color = id.decode().color;
-            self.walls([x, z], size, base, top, color)?;
+            let finish = id.decode();
+            if finish.opacity == 0 {
+                continue;
+            }
+            self.walls([x, z], size, base, top, finish)?;
             if exposed {
                 self.check(2)?;
                 self.face(
@@ -476,8 +522,8 @@ impl Scene {
                     [size[0], 0., size[1]],
                     1,
                     true,
-                    color,
-                    PLATE,
+                    finish.color,
+                    painted(PLATE, finish),
                 );
             }
         }
@@ -492,16 +538,16 @@ impl Scene {
         [w, d]: [f32; 2],
         base: i32,
         top: i32,
-        color: u32,
+        finish: Parameters,
     ) -> Result<(), String> {
         let bottom = if self.submerged { base } else { base.max(-1) };
-        let kind = STACK + (top - base) as u32;
+        let part = painted(STACK + (top - base) as u32, finish);
         let at = [x, bottom as f32 / 3., z];
         let size = [w, (top - bottom) as f32 / 3., d];
         self.check(8)?;
         for axis in [0, 2] {
             for high in [false, true] {
-                self.face(at, size, axis, high, color, kind);
+                self.face(at, size, axis, high, finish.color, part);
             }
         }
         Ok(())
@@ -531,15 +577,16 @@ impl Scene {
 
     // Same reduced display geometry as the browser's medium-detail bricks.
     // Mark studded tops for per-pixel shading rather than tessellating studs.
-    fn cuboid(&mut self, at: [f32; 3], size: [f32; 3], rgb: u32, kind: u32) -> Result<(), String> {
+    fn cuboid(&mut self, at: [f32; 3], size: [f32; 3], rgb: u32, part: u32) -> Result<(), String> {
+        let (kind, bits) = surface(part);
         self.check(if kind == COLUMN { 10 } else { 12 })?;
         for axis in 0..3 {
             for high in [false, true] {
                 let top = axis == 1 && high;
                 let surface = match kind {
                     COLUMN if top => continue,
-                    PLATE if !top => BOX,
-                    _ => kind,
+                    PLATE if !top => BOX | (bits << FINISH_SHIFT),
+                    _ => part,
                 };
                 self.face(at, size, axis, high, rgb, surface);
             }
@@ -562,7 +609,7 @@ impl Scene {
         d[v] += size[v];
         let mut normal = [0.; 3];
         normal[axis] = if high { 1. } else { -1. };
-        let faces = if part == GLASS {
+        let faces = if transparent(part) {
             &mut self.glass
         } else {
             &mut self.faces
@@ -657,6 +704,51 @@ mod tests {
     }
 
     #[test]
+    fn finish_survives_boxes_and_cached_meshes_and_invisible_parts_are_skipped() {
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        let mut design = Parameters::new(2, 1, 0xabcdef);
+        design.shape_type = Shape::Slope as u8;
+        design.opacity = 0;
+        scene
+            .feature_part(BrickId::encode(design).unwrap(), [0.; 3])
+            .unwrap();
+        assert!(scene.meshes.is_empty() && scene.glass.is_empty() && scene.faces.is_empty());
+
+        design.opacity = 4;
+        design.ior_code = 6;
+        design.roughness = 3;
+        let id = BrickId::encode(design).unwrap();
+        for x in [0., 2.] {
+            scene.feature_part(id, [x, 0., 0.]).unwrap();
+        }
+        assert_eq!(scene.glass.len(), 2 * scene.meshes[&id.raw()].len());
+        assert!(scene.glass.iter().all(|t| t.part == painted(0, design)));
+
+        design.shape_type = Shape::Brick as u8;
+        design.opacity = 7;
+        design.metalness = 1;
+        design.emission = 6;
+        scene
+            .feature_part(BrickId::encode(design).unwrap(), [4., 0., 0.])
+            .unwrap();
+        design.transmission = 2;
+        scene
+            .feature_part(BrickId::encode(design).unwrap(), [6., 0., 0.])
+            .unwrap();
+        let faces = scene.into_faces();
+        assert_eq!(faces.partition_point(|t| !transparent(t.part)), 12);
+        design.transmission = 0;
+        for t in &faces[..12] {
+            assert_eq!(surface(t.part).1, design.material_bits());
+            assert_eq!(
+                surface(t.part).0,
+                if t.normal[1] > 0. { PLATE } else { BOX }
+            );
+        }
+        assert!(faces[12..].iter().all(|t| transparent(t.part)));
+    }
+
+    #[test]
     fn windows_follow_opaque_geometry_in_the_accelerated_frame() {
         use frustum_world::{live::RenderRegion, Structure};
         let mut world = world();
@@ -691,8 +783,10 @@ mod tests {
         let result = snapshot
             .render(Instant::now() + Duration::from_secs(3), |frame| {
                 let (solid, glass) = frame.scene.split_at(frame.scene.len() - 12 * panes);
-                assert!(solid.iter().all(|t| t.part != GLASS));
-                assert!(glass.iter().all(|t| t.part == GLASS));
+                assert!(solid.iter().all(|t| !transparent(t.part)));
+                assert!(glass
+                    .iter()
+                    .all(|t| transparent(t.part) && surface(t.part).0 == BOX));
                 Some(vec![0; 128 * 128 * 3])
             })
             .unwrap();
@@ -736,11 +830,11 @@ mod tests {
         assert!(below
             .faces
             .iter()
-            .any(|t| t.part == PLATE && t.points[0][1] == bed));
+            .any(|t| surface(t.part).0 == PLATE && t.points[0][1] == bed));
         let highest = below
             .faces
             .iter()
-            .filter(|t| t.part == PLATE)
+            .filter(|t| surface(t.part).0 == PLATE)
             .map(|t| t.points[0][1])
             .fold(f32::NEG_INFINITY, f32::max);
         assert!((highest - (bed + 5. / 3.)).abs() < 1e-5);
@@ -759,7 +853,7 @@ mod tests {
             for t in scene.faces.iter().filter(|t| t.normal[1] > 0.).step_by(2) {
                 let [[x, y, z], [_, _, end_z], [end_x, _, _]] = t.points;
                 let top = (y * 3.).round() as i32;
-                assert_eq!(t.part, if top == 0 { BOX } else { PLATE });
+                assert_eq!(surface(t.part).0, if top == 0 { BOX } else { PLATE });
                 for (i, highest) in covered.iter_mut().enumerate() {
                     let [u, v] = [i % 4, i / 4].map(|p| (p * 2 + 1) as f32);
                     if (x..end_x).contains(&u) && (z..end_z).contains(&v) {
@@ -775,7 +869,7 @@ mod tests {
             );
         }
         let seal = (shore.base() - 1) as f32 / 3.;
-        assert!(below.faces.iter().any(|t| t.part == COLUMN
+        assert!(below.faces.iter().any(|t| surface(t.part).0 == COLUMN
             && t.normal[1] == 0.
             && t.points.iter().any(|p| p[1] < bed)
             && t.points.iter().any(|p| (p[1] - seal).abs() < 1e-5)));
@@ -804,9 +898,11 @@ mod tests {
                 assert!(scene.faces.is_empty());
             } else {
                 assert_eq!(scene.faces.len(), 10);
-                assert!(scene.faces[..8].iter().all(|t| t.part == STACK + 12));
+                assert!(scene.faces[..8]
+                    .iter()
+                    .all(|t| t.part == painted(STACK + 12, design)));
                 let top = scene.faces[8];
-                assert_eq!(top.part, PLATE);
+                assert_eq!(top.part, painted(PLATE, design));
                 assert_eq!(top.points[0], [-2., 8. / 3., 2.]);
                 assert_eq!(top.points[2], [2., 8. / 3., 2.]);
             }
@@ -818,10 +914,12 @@ mod tests {
         let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
         for (base, top) in [(-1, 1), (-1, 142), (-19, 3)] {
             scene.faces.clear();
-            scene.walls([0.; 2], [8.; 2], base, top, 0).unwrap();
+            scene
+                .walls([0.; 2], [8.; 2], base, top, Parameters::new(8, 8, 0))
+                .unwrap();
             assert_eq!(scene.faces.len(), 8);
             for t in &scene.faces {
-                assert_eq!(t.part, STACK + (top - base) as u32);
+                assert_eq!(surface(t.part).0, STACK + (top - base) as u32);
                 let ys = t.points.map(|p| (3. * p[1]).round() as i32);
                 assert!(ys.contains(&-1) && ys.contains(&top));
             }
@@ -835,7 +933,11 @@ mod tests {
         assert_eq!(scene.faces.len(), 10);
         scene.cuboid([0.; 3], [1.; 3], 0, PLATE).unwrap();
         assert_eq!(scene.faces.len(), 22);
-        scene.cuboid([0.; 3], [1.; 3], 0, GLASS).unwrap();
+        let mut glass = Parameters::new(1, 1, 0);
+        glass.transmission = 7;
+        scene
+            .cuboid([0.; 3], [1.; 3], 0, painted(BOX, glass))
+            .unwrap();
         assert!(scene.check(MAX_TRIANGLES - 34).is_ok());
         assert_eq!(scene.check(MAX_TRIANGLES - 33).unwrap_err(), LIMIT);
     }

@@ -45,8 +45,8 @@ pub struct Instance {
     /// 3 for a box plate with shader studs at medium distance. 4–6 select
     /// ocean, lake and river surfaces. 7 is a vertical sheet of falling water.
     /// Input material 8 marks a bounds-only shoreline sample. It is removed
-    /// before draw batching. 9 marks clear glass boxes. Opaque supports
-    /// use [crate::stack_material].
+    /// before draw batching. Special finishes use [crate::packed_material].
+    /// Opaque supports use [crate::stack_material].
     pub material: f32,
 }
 
@@ -196,6 +196,7 @@ impl Batch {
 /// One mesh and spatial cell. Ranges index the same uploaded buffer for
 /// every detail level, and the culling bounds enclose all variants.
 struct Variants {
+    glass: bool,
     mesh: usize,
     bounds: Bounds,
     runs: Vec<(u32, Range<u32>)>,
@@ -204,12 +205,19 @@ struct Variants {
 #[derive(Default)]
 pub struct Scene {
     pub batches: Vec<Batch>,
+    pub special_opaque: bool,
     casters: Option<Vec<Batch>>,
     pub water: Vec<Batch>,
     pub glass: Vec<Batch>,
+    // Glass occupies a contiguous part of the upload. Retain just the
+    // centres so mixed tints can be depth sorted without reading GPU memory.
+    pub glass_start: usize,
+    pub glass_centers: Vec<Vec3>,
+    pub glass_tint: Option<Vec4>,
     pub instances: Vec<Instance>,
     pub columns: Vec<Bounds>,
     static_count: usize,
+    static_glass: usize,
     variants: Vec<Variants>,
 }
 
@@ -260,7 +268,7 @@ impl Prepared {
             let water = mesh == 0 && (4.0..=7.0).contains(&instance.material);
             let surface = if water {
                 Surface::Water
-            } else if row[0] == 0. && instance.material == 9. {
+            } else if crate::is_transparent(instance.material) {
                 Surface::Glass
             } else {
                 Surface::Solid
@@ -351,6 +359,23 @@ impl Prepared {
             let mut bounds = Bounds::EMPTY;
             let start = scene.instances.len() as u32;
             for &(_, instance) in instances {
+                if surface == Surface::Solid && instance.material <= -128. {
+                    scene.special_opaque = true;
+                }
+                if surface == Surface::Glass {
+                    let tint = Vec3::from(instance.paint).extend(instance.material);
+                    if scene.glass_centers.is_empty() {
+                        scene.glass_start = start as usize;
+                        scene.glass_tint = Some(tint);
+                    } else if scene.glass_tint != Some(tint) {
+                        scene.glass_tint = None;
+                    }
+                    let model = meshes[mesh];
+                    let center = (model.min + model.max) * 0.5;
+                    scene
+                        .glass_centers
+                        .push(Vec3::from(instance.offset) + center * Vec3::from(instance.scale));
+                }
                 let mut visible = instance;
                 if water && instance.material != 7. {
                     // Pick the volume, but cull and draw just its top plane.
@@ -367,8 +392,6 @@ impl Prepared {
             let range = start..scene.instances.len() as u32;
             if water {
                 scene.water.push(Batch::new(mesh, bounds, range));
-            } else if surface == Surface::Glass {
-                scene.glass.push(Batch::new(mesh, bounds, range));
             } else if instances.last().is_some_and(|&(selector, _)| selector != 0) {
                 let mut end = start;
                 let runs = instances
@@ -379,12 +402,20 @@ impl Prepared {
                         (run[0].0, begin..end)
                     })
                     .collect();
-                scene.variants.push(Variants { mesh, bounds, runs });
+                scene.variants.push(Variants {
+                    glass: surface == Surface::Glass,
+                    mesh,
+                    bounds,
+                    runs,
+                });
+            } else if surface == Surface::Glass {
+                scene.glass.push(Batch::new(mesh, bounds, range));
             } else {
                 scene.batches.push(Batch::new(mesh, bounds, range));
             }
         }
         scene.static_count = scene.batches.len();
+        scene.static_glass = scene.glass.len();
         if !scene.variants.is_empty() {
             // With all detail flags off, each plot contributes its solid
             // silhouette and full-height terrain columns. Keep these ranges
@@ -406,10 +437,11 @@ impl Scene {
         self.casters.as_deref().unwrap_or(&self.batches)
     }
 
-    /// Change the opaque draw list even after the instances have moved to
+    /// Change both draw lists even after the instances have moved to
     /// the GPU. Static groups, water sheets and physical columns stay intact.
     pub fn select(&mut self, levels: &[u8]) {
         self.batches.truncate(self.static_count);
+        self.glass.truncate(self.static_glass);
         for group in &self.variants {
             let visible = group.runs.iter().filter_map(|(selector, range)| {
                 let [plot, required, excluded, _] = selector.to_le_bytes();
@@ -417,7 +449,12 @@ impl Scene {
                 (level & required == required && level & excluded == 0)
                     .then(|| (group.mesh, range.clone()))
             });
-            self.batches.extend(
+            let batches = if group.glass {
+                &mut self.glass
+            } else {
+                &mut self.batches
+            };
+            batches.extend(
                 page::merged(visible).map(|(mesh, range)| Batch::new(mesh, group.bounds, range)),
             );
         }
@@ -497,19 +534,54 @@ mod tests {
     #[test]
     fn glass_is_separate_from_opaque_geometry_water_and_shadow_casters() {
         let mesh = Bounds::from_vertices(&cube());
+        let glass = crate::packed_material((7 << 14) | (7 << 11));
         let records =
-            [9., 0., 9.].map(|material| [0., 0., 1., 0., 5., 1., 1., 1., 1., 1., material]);
+            [glass, 0., glass].map(|material| [0., 0., 1., 0., 5., 1., 1., 1., 1., 1., material]);
         for walking in [false, true] {
             let prepared = Prepared::new(records.as_flattened(), &[mesh], walking);
             assert!(!prepared.has_water());
             let mut scene = prepared.finish(&[mesh], &[]);
             scene.select(&[u8::MAX; 64]);
+            assert!(!scene.special_opaque);
             assert!(scene.water.is_empty());
             assert_eq!(scene.batches.len(), 1);
             assert_eq!(scene.casters()[0].count, 1);
             assert_eq!(scene.glass.len(), 1);
             assert_eq!(scene.glass[0].count, 2);
             assert_eq!(scene.glass[0].start, size_of::<Instance>() as u64);
+        }
+    }
+
+    #[test]
+    fn metal_and_emission_use_the_opaque_finish_shader_and_cast_shadows() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        for flag in [1 << 7, 4 << 8] {
+            let material = crate::packed_material((7 << 14) | flag);
+            let records = [0., 0., 0., 0., 1., 1., 1., 1., 1., 1., material];
+            let scene = Scene::build(&records, &meshes, true);
+            assert!(scene.special_opaque);
+            assert_eq!(scene.casters()[0].count, 1);
+            assert!(scene.glass.is_empty());
+        }
+    }
+
+    #[test]
+    fn translucent_meshes_switch_detail_without_duplicate_draws_or_shadows() {
+        let meshes = [Bounds::from_vertices(&cube()); 3];
+        let tint = crate::packed_material((7 << 14) | (3 << 11));
+        let pane = crate::packed_material(4 << 14);
+        let records = [(0., pane), (1., tint), (2., tint)]
+            .map(|(mesh, material)| [mesh, 0., 1., 0., 1., 1., 1., 1., 1., 1., material]);
+        let mut scene =
+            Prepared::with_selectors(records.as_flattened(), &meshes, true, &[0, 1 << 8, 1 << 16])
+                .finish(&meshes, &[]);
+        assert!(scene.glass_tint.is_none());
+        assert_eq!(scene.glass_centers, [Vec3::new(0.5, 1.5, 0.5); 3]);
+        for flag in [0, 1, 0, 1] {
+            scene.select(&[flag]);
+            assert!(scene.batches.is_empty() && scene.casters().is_empty());
+            assert_eq!(scene.glass.len(), 2);
+            assert_eq!(scene.glass[1].mesh, if flag == 1 { 1 } else { 2 });
         }
     }
 

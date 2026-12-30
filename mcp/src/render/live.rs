@@ -1,7 +1,7 @@
 //! Single-sample live screenshots. Use the editor's CPU depth, shadow and
 //! lighting code, but bound the working set independently of editor settings.
 use super::{ambient, dot, raster, rgb_png, Paint, Pixel, Shadow, Triangle, View, V};
-use crate::live_render::{Frame, GLASS, PLATE, STACK};
+use crate::live_render::{reflectance, surface, transparent, Frame, PLATE, STACK};
 use std::time::Instant;
 
 const NEAR: f32 = 0.1;
@@ -160,6 +160,75 @@ fn mix(a: V, b: V, w: f32) -> V {
     std::array::from_fn(|i| a[i] + w * (b[i] - a[i]))
 }
 
+// Evaluate the finish once per span. Use the same roughness, Fresnel F0
+// and emission scale as the world shader, with a simple sky reflection.
+struct LivePaint {
+    lighting: Paint,
+    glow: V,
+    alpha: f32,
+}
+
+impl LivePaint {
+    fn new(t: &Triangle, view: &View, light: V) -> Self {
+        let (_, bits) = surface(t.part);
+        if bits == 0 {
+            return Self {
+                lighting: Paint::new(t, view, light),
+                glow: [0.; 3],
+                alpha: 1.,
+            };
+        }
+        let (roughness, f0) = reflectance(bits);
+        let metal = bits & (1 << 7) != 0;
+        let emission = ((bits >> 8) & 7) as f32 * (2. / 7.);
+        let transmission = ((bits >> 11) & 7) as f32 / 7.;
+        let opacity = (bits >> 14) as f32 / 7.;
+        let base = [16, 8, 0].map(|s| (((t.rgb >> s) & 255) as f32 / 255.).powf(2.2));
+        let normal = view.axes.map(|axis| dot(axis, t.normal));
+        let facing = normal[2].clamp(0., 1.);
+        let fresnel = if metal || f0 == 0. {
+            0.
+        } else {
+            f0 + (1. - roughness - f0).max(0.) * (1. - facing).powi(5)
+        };
+        let elevation = 2. * facing * t.normal[1] - view.axes[2][1];
+        let sky = mix([0.24, 0.21, 0.18], HORIZON, smooth(0.5 + elevation));
+        let specular = if metal { base } else { [fresnel; 3] };
+        let diffuse = if metal { 0. } else { 1. - fresnel };
+        let fill = 0.37 + 0.09 * t.normal[1] + 0.10 * normal[0].max(0.) + 0.05 * facing;
+        let sun = dot(light, t.normal).max(0.);
+        let half = std::array::from_fn(|i| light[i] + view.axes[2][i]);
+        let gloss = (dot(t.normal, half) / dot(half, half).sqrt().max(1e-6))
+            .clamp(0., 1.)
+            .powf(2. / (0.01 + roughness * roughness));
+        let shade = std::array::from_fn(|i| {
+            base[i] * fill * diffuse + sky[i] * specular[i] * (1. - 0.55 * roughness)
+        });
+        let key = std::array::from_fn(|i| {
+            sun * (0.54 * base[i] * diffuse + gloss * (1. - roughness) * 3. * specular[i])
+        });
+        // A frosted or grazing pane keeps more of its own tint.
+        let clear = (0.84 - 0.55 * roughness) * (1. - fresnel);
+        Self {
+            lighting: Paint {
+                normal,
+                shade,
+                light: key,
+            },
+            glow: base.map(|c| c * emission),
+            alpha: opacity * (1. - transmission * clear),
+        }
+    }
+
+    fn shade(&self, sun: f32, ao: f32, edge: f32) -> V {
+        std::array::from_fn(|i| {
+            ao * (self.lighting.shade[i] + sun * self.lighting.light[i])
+                + 0.034 * edge
+                + self.glow[i]
+        })
+    }
+}
+
 // Approximate the tapered top studs on simplified plates as in world.wgsl.
 // Fade sub-pixel detail to avoid moiré when looking along the ground.
 fn studs(p: V, view: V, light: V, footprint: f32) -> f32 {
@@ -230,7 +299,7 @@ pub(crate) fn draw(
     // Keep the sun in world space so turning around does not move shadows.
     let size = w.max(h).clamp(384, 1024);
     let sun = View::fit(scene, size, size, -51.9, 54.1, 0.02);
-    let opaque = scene.partition_point(|t| t.part != GLASS);
+    let opaque = scene.partition_point(|t| !transparent(t.part));
     let shadow = Shadow::build(&scene[..opaque], size, sun, expired).ok_or(TIMEOUT)?;
     let light = shadow.view.axes[2];
     let mut depth = vec![
@@ -263,7 +332,7 @@ pub(crate) fn draw(
 
     // Retain one paint per scan span rather than a second scene-sized array.
     let mut last = 0;
-    let mut paint = Paint::new(&scene[0], view, light);
+    let mut paint = LivePaint::new(&scene[0], view, light);
     let mut pixels = Vec::with_capacity(w * h * 3);
     let radius = (view.scale * 0.9)
         .min(w.min(h) as f32 * 0.012)
@@ -294,9 +363,9 @@ pub(crate) fn draw(
                 let id = sample.paint as usize;
                 if id != last {
                     last = id;
-                    paint = Paint::new(&scene[id], view, light);
+                    paint = LivePaint::new(&scene[id], view, light);
                 }
-                let mut normal = paint.normal;
+                let mut normal = paint.lighting.normal;
                 let (pos, to_eye, depth_scale, footprint, fog) = if camera.perspective {
                     let ray = camera.ray(x0, y0);
                     let distance = 1. / z;
@@ -323,20 +392,18 @@ pub(crate) fn draw(
                     )
                 };
                 let (mut ao, edge) = ambient(&depth, w, h, [x, y], normal, radius, depth_scale);
-                if scene[id].part == PLATE && scene[id].normal[1] > 0.9 {
+                let (kind, _) = surface(scene[id].part);
+                if kind == PLATE && scene[id].normal[1] > 0.9 {
                     ao *= studs(pos, to_eye, light, footprint / to_eye[1].max(0.15));
-                } else if scene[id].part > STACK {
+                } else if kind > STACK {
                     // Both triangles on each wall reach the top of the stack.
                     let [a, b, c] = scene[id].points;
                     let top = a[1].max(b[1]).max(c[1]);
-                    let gap = joint_gap((top - pos[1]) * 3., scene[id].part - STACK);
+                    let gap = joint_gap((top - pos[1]) * 3., kind - STACK);
                     ao *= 1. - 0.25 * (1. - smooth(gap / 0.18)) * smooth(1. - footprint / 0.24);
                 }
                 let sun = shadow.visibility(pos);
-                let shade = std::array::from_fn(|i| {
-                    ao * (paint.shade[i] + sun * paint.light[i]) + 0.034 * edge
-                });
-                mix(shade, HORIZON, fog)
+                mix(paint.shade(sun, ao, edge), HORIZON, fog)
             };
             pixels.extend(rgb.map(|v| (v.powf(1. / 2.2) * 255. + 0.5) as u8));
         }
@@ -348,9 +415,14 @@ pub(crate) fn draw(
         for (sample, pixel) in depth.iter().zip(pixels.as_chunks_mut::<3>().0) {
             let id = sample.paint as usize;
             if id >= opaque && sample.depth.is_finite() {
-                let [_, r, g, b] = scene[id].rgb.to_be_bytes();
-                for (channel, tint) in pixel.iter_mut().zip([r, g, b]) {
-                    *channel = ((4 * u16::from(*channel) + u16::from(tint) + 2) / 5) as u8;
+                if id != last {
+                    last = id;
+                    paint = LivePaint::new(&scene[id], view, light);
+                }
+                for (channel, tint) in pixel.iter_mut().zip(paint.shade(1., 1., 0.)) {
+                    let behind = (f32::from(*channel) / 255.).powf(2.2);
+                    let value = behind + (tint - behind) * paint.alpha;
+                    *channel = (value.powf(1. / 2.2) * 255. + 0.5) as u8;
                 }
             }
         }
@@ -365,6 +437,8 @@ pub(crate) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live_render::{painted, BOX};
+    use frustum_brick::id::Parameters;
     use std::{io::Cursor, time::Duration};
 
     const FORWARD: Perspective = ([0.; 3], [0., 0., -1.], std::f32::consts::FRAC_PI_2);
@@ -436,6 +510,51 @@ mod tests {
     }
 
     #[test]
+    fn software_finish_uses_each_material_code() {
+        let view = Camera::new(&[], 100, 100, Some(FORWARD)).unwrap().view;
+        let paint = |p| {
+            LivePaint::new(
+                &Triangle {
+                    part: painted(BOX, p),
+                    ..wall(-1., 0xa06040)
+                },
+                &view,
+                [0., 0., 1.],
+            )
+        };
+        let p = Parameters::new(1, 1, 0);
+        let shade = |p| paint(p).shade(1., 1., 0.);
+        let plastic = shade(p);
+        assert_ne!(shade(Parameters { metalness: 1, ..p }), plastic);
+        assert_ne!(shade(Parameters { roughness: 15, ..p }), plastic);
+        assert_ne!(shade(Parameters { ior_code: 7, ..p }), plastic);
+        let light = paint(Parameters { emission: 7, ..p });
+        assert_eq!(light.shade(0., 0., 0.), light.glow);
+        assert!(light.glow[0] > light.glow[1] && light.glow[1] > 0.);
+        let pane = Parameters {
+            transmission: 7,
+            ..p
+        };
+        assert!(
+            paint(pane).alpha
+                < paint(Parameters {
+                    transmission: 3,
+                    ..p
+                })
+                .alpha
+        );
+        assert!(
+            paint(pane).alpha
+                < paint(Parameters {
+                    roughness: 15,
+                    ..pane
+                })
+                .alpha
+        );
+        assert_eq!(paint(Parameters { opacity: 4, ..p }).alpha, 4. / 7.);
+    }
+
+    #[test]
     fn glass_tints_once_without_hiding_the_wall_or_casting_an_opaque_shadow() {
         let center = |scene: &[Triangle]| {
             let deadline = Instant::now() + Duration::from_secs(3);
@@ -448,20 +567,22 @@ mod tests {
             [data[i], data[i + 1], data[i + 2]]
         };
         let red = wall(-2., 0xff0000);
+        let mut glass = Parameters::new(1, 1, 0);
+        glass.transmission = 7;
         let pane = Triangle {
-            part: GLASS,
+            part: painted(BOX, glass),
             ..wall(-1., 0x99ccff)
         };
         let clear = center(&[red]);
         let tinted = center(&[red, pane]);
         assert!(tinted[0] > tinted[2] && tinted[2] > clear[2]);
         let behind = Triangle {
-            part: GLASS,
+            part: pane.part,
             ..wall(-3., 0xffffff)
         };
         assert_eq!(center(&[red, behind]), clear);
         let second = Triangle {
-            part: GLASS,
+            part: pane.part,
             ..wall(-1.5, 0x00ff00)
         };
         assert_eq!(center(&[red, second, pane]), tinted);

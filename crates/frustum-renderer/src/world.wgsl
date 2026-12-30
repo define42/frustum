@@ -35,7 +35,7 @@ struct Surface {
     @location(0) point: vec3f,
     @location(1) normal: vec3f,
     @location(2) albedo: vec3f,
-    @location(3) @interpolate(flat) material: vec3f, // roughness, F0, surface type
+    @location(3) @interpolate(flat) material: vec4f, // roughness, F0, surface type, finish bits
     @location(4) rims: vec4f,
 }
 fn encode(c: vec3f) -> vec3f {
@@ -80,20 +80,63 @@ fn plastic(code: f32) -> vec3f {
     return PLASTIC;
 }
 
-fn material(code: f32) -> vec3f {
-    if code < STACK { return plastic(code); }
+// These tables follow the V1 brick ID. Resolve the nonlinear properties per
+// vertex, sharing the same instance and varying layout with ordinary plastic.
+const ROUGHNESS = array<f32,16>(0.0,0.01,0.02,0.05,0.08,0.12,0.15,0.20,
+                                0.25,0.30,0.35,0.40,0.50,0.65,0.80,1.0);
+const IOR = array<f32,8>(1.00,1.33,1.49,1.50,1.52,1.59,1.65,2.33);
+
+fn material(code: f32) -> vec4f {
+    if code <= -128.0 {
+        let bits = u32(-128.0 - code);
+        let ior = IOR[(bits >> 4u) & 7u];
+        let r = (ior - 1.0) / (ior + 1.0);
+        let kind = select(0.0,PLATE,(bits & (1u << 17u)) != 0u);
+        return vec4f(ROUGHNESS[bits & 15u], r*r, kind, f32(bits));
+    }
+    return plastic_material(code);
+}
+
+fn plastic_material(code: f32) -> vec4f {
+    if code < STACK { return vec4f(plastic(code),0.0); }
     // The merged wall carries the same plastic as the cap and the number
     // of physical Quad layers left below it (see Scene::build).
     let layers = floor((code - STACK) / 128.0);
     let finish = plastic(STACK + layers * 128.0 - code);
-    return vec3f(finish.xy, STACK + layers);
+    return vec4f(finish.xy, STACK + layers, 0.0);
+}
+
+// Fixed minifigure colours occupy the unused gap between recessed
+// and raised rims. The shirt and sleeves still use the instance colour.
+fn fixed_paint(v: Brick) -> bool {
+    return v.edges.w < 0.0 && v.edges.w > -1.0 / 64.0;
+}
+
+fn brick_paint(v: Brick) -> vec3f {
+    return select(v.paint, v.edges.xyz, fixed_paint(v));
+}
+
+fn brick_surface(v: Brick, offset: vec3f, finish: vec4f) -> Surface {
+    let point = v.position * v.scale + offset;
+    let rims = select(64.0 * v.edges, box_rims(v), all(v.edges == vec4f(-1.0)));
+    return Surface(frame.view_proj * vec4f(point, 1.0), point,
+        normalize(v.normal / v.scale), brick_paint(v), finish,
+        select(rims, vec4f(64.0), fixed_paint(v)));
+}
+
+// Separate entry points let the GPU omit the finish tables and blending
+// calculations for ordinary opaque batches.
+@vertex fn plastic_brick(v: Brick) -> Surface {
+    return brick_surface(v,brick_position(v.offset),plastic_material(v.material));
 }
 
 @vertex fn brick(v: Brick) -> Surface {
-    let point = v.position * v.scale + brick_position(v.offset);
-    let rims = select(64.0 * v.edges, box_rims(v), all(v.edges == vec4f(-1.0)));
-    return Surface(frame.view_proj * vec4f(point, 1.0), point,
-        normalize(v.normal / v.scale), v.paint, material(v.material), rims);
+    // Bit 18 selects wrapped coordinates on transparent pages.
+    var offset = v.offset;
+    if frame.brick_origin.y != 0.0 || v.material <= -128.0 - 262144.0 {
+        offset = page_position(offset);
+    }
+    return brick_surface(v,offset,material(v.material));
 }
 
 // Signed distances are linear on each triangle. Their screen derivatives
@@ -373,24 +416,18 @@ fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
     return vec4f(encode(haze(color,to_eye,depth)),alpha);
 }
 
-// A clear brick transmits the existing scene. Reflect more of the sky at
-// grazing angles and just catch the light along the four moulded edges.
-@fragment fn glass_surface(v: Surface) -> @location(0) vec4f {
-    let to_eye = frame.eye.xyz - v.point;
-    let ortho = vec3f(frame.view_proj[0].z,frame.view_proj[1].z,frame.view_proj[2].z);
-    let view = normalize(select(-ortho,to_eye,frame.eye.w > 0.5));
-    let n = normalize(v.normal);
-    let reflected = environment(reflect(-view,n));
-    let fresnel = schlick(clamp(dot(n,view),0.0,1.0),0.04,0.8);
-    let edge = min(min(v.rims.x,v.rims.y),min(v.rims.z,v.rims.w));
-    let rim = 1.0 - smoothstep(0.0,0.055,edge);
-    let tint = v.albedo * ambient_tint();
-    let color = mix(tint,reflected,0.38 + 0.55*fresnel) + 0.25*rim*tint;
-    let alpha = min(0.88,0.18 + 0.8*fresnel + 0.26*rim);
-    return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),alpha);
+// A conductor reflects its paint colour, with a white grazing reflection.
+// Rough surfaces blur the sky into the hemispherical ambient light.
+fn metal_color(paint: vec3f, reflected: vec3f, nv: f32, roughness: f32) -> vec3f {
+    let light = mix(environment(reflected),daylight(vec3f(0.0),0.0),roughness * roughness);
+    return light * mix(paint,vec3f(1.0),schlick(nv,0.0,1.0 - roughness));
 }
 
-@fragment fn shade(v: Surface) -> @location(0) vec4f {
+fn emission(bits: u32) -> f32 {
+    return f32((bits >> 8u) & 7u) * (2.0 / 7.0);
+}
+
+fn lit_surface(v: Surface, bits: u32) -> vec4f {
     let face = normalize(v.normal);
     let sunlight = frame.sun.xyz;
     let pixel = fwidth(v.point);
@@ -423,18 +460,24 @@ fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
     if v.material.z == COLUMN {
         color *= courses(v.point,face,max(px.x,px.y));
     }
-    let f0 = v.material.y;
+    let metal = (bits & 128u) != 0u;
+    let f0 = select(v.material.y,1.0,metal);
+    let nv = clamp(dot(n,view),0.0,1.0);
+    var fresnel = 0.0;
     if f0 > 0.0 {
-        let nv = clamp(dot(n,view),0.0,1.0);
-        // Trade diffuse colour for reflected light at grazing angles.
-        // The broad sky reflection stays visible as fine bevels fade.
         let reflected = reflect(-view,n);
-        color = mix(color, environment(reflected), schlick(nv, f0, max(1.0 - roughness, f0)));
+        if metal {
+            color = metal_color(v.albedo,reflected,nv,roughness);
+        } else {
+            // Trade diffuse colour for reflected light at grazing angles.
+            fresnel = schlick(nv, f0, max(1.0 - roughness, f0));
+            color = mix(color, environment(reflected), fresnel);
+        }
         if sun > 0.0 && nv > 0.0 && gloss > 0.0 {
             let glint = 2.4 * sun * ggx(n,view,sunlight,nv,roughness,f0);
-            // Compress the direct reflection into the display range.
             let highlight = palette(vec3f(1.0,0.97,0.91),vec3f(1.0,0.68,0.40),vec3f(0.19,0.28,0.48));
-            color = mix(color, highlight, gloss * glint / (1.0 + glint));
+            let tint = select(vec3f(1.0),v.albedo,metal);
+            color = mix(color, tint * highlight, gloss * glint / (1.0 + glint));
         }
     }
     color *= finish.occlusion;
@@ -447,7 +490,29 @@ fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
         let contact = 1.0 - smoothstep(0.5, 2.3+0.24*gap, length(delta*vec2f(0.9,1.15)));
         color *= 1.0 - 0.48*contact*visibility*frame.sun.w*(1.0-gap/6.0);
     }
+    if bits != 0u {
+        // Emission is independent of sun, contact shadows and the day cycle.
+        color += v.albedo * emission(bits);
+        let opacity = f32((bits >> 14u) & 7u) / 7.0;
+        let transmission = f32((bits >> 11u) & 7u) / 7.0;
+        if transmission > 0.0 || opacity < 1.0 {
+            // Blend over the finished scene. Retain more tint at moulded
+            // rims and scatter more light through rough, frosted surfaces.
+            let scatter = 0.16 + 0.55 * roughness;
+            let clear = (1.0 - scatter) * (1.0 - fresnel) * finish.occlusion;
+            let alpha = opacity * (1.0 - transmission * clear);
+            return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)), alpha);
+        }
+    }
     return opaque_color(color,to_eye,1.0/v.clip.w);
+}
+
+@fragment fn shade_plastic(v: Surface) -> @location(0) vec4f {
+    return lit_surface(v,0u);
+}
+
+@fragment fn shade(v: Surface) -> @location(0) vec4f {
+    return lit_surface(v,u32(v.material.w));
 }
 
 struct Distant {
@@ -473,7 +538,7 @@ fn page_position(position: vec3f) -> vec3f {
 
 @vertex fn page_brick(v: Brick) -> Distant {
     let point = v.position * v.scale + page_position(v.offset);
-    return Distant(frame.view_proj * vec4f(point,1.0),point,v.normal / v.scale,vec4f(v.paint,v.material));
+    return Distant(frame.view_proj * vec4f(point,1.0),point,v.normal / v.scale,vec4f(brick_paint(v),v.material));
 }
 
 fn linear_rgb(rgb: vec3f) -> vec3f {
@@ -506,8 +571,17 @@ fn distant_color(v: Distant, albedo: vec3f) -> vec4f {
     let to_eye = frame.eye.xyz - v.point;
     let sun = max(dot(n,frame.sun.xyz),0.0)*cloud_light(v.point,to_eye)*frame.cycle.w;
     let view = normalize(to_eye);
-    let gloss = schlick(clamp(dot(n,view),0.0,1.0),0.04,0.56);
-    let color = mix(albedo * daylight(n,sun),environment(reflect(-view,n)),gloss);
+    let nv = clamp(dot(n,view),0.0,1.0);
+    let reflected = reflect(-view,n);
+    var color = mix(albedo * daylight(n,sun),environment(reflected),schlick(nv,0.04,0.56));
+    if v.paint.a <= -128.0 {
+        let finish = material(v.paint.a);
+        let bits = u32(finish.w);
+        if (bits & 128u) != 0u {
+            color = metal_color(albedo,reflected,nv,finish.x);
+        }
+        color += albedo * emission(bits);
+    }
     return opaque_color(color,to_eye,1.0/v.clip.w);
 }
 
@@ -819,5 +893,5 @@ struct Figure {
     let point = v.transform.xyz + turn*p;
     var dye = v.color;
     if dye.r < 0.0 { dye = select(v.jacket,v.sleeve,dye.r < -1.5); }
-    return Surface(frame.view_proj * vec4f(point,1.),point,normalize(turn*n),dye,PLASTIC,vec4f(64.));
+    return Surface(frame.view_proj * vec4f(point,1.),point,normalize(turn*n),dye,vec4f(PLASTIC,0.),vec4f(64.));
 }

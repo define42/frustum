@@ -175,7 +175,9 @@ The viewer caches each mesh by design and detail level. Walking also keeps the a
 
 While walking, the [shadow map](../crates/frustum-renderer/README.md#daylight-and-shadows) uses the solid shapes of bricks and terrain. Changing stud detail reuses the map. Moving sunlight, local edits, window changes and walking beyond the map’s central area refresh it.
 
-In close views, highlights trace the edges of each piece and its tapered studs. The [renderer](../crates/frustum-renderer/README.md#brick-edges-and-finishes) reads both roughness and refractive index from each brick ID. Roughness controls the width of the sun highlight. Fresnel reflections grow stronger as you look along a surface, especially on smooth plastic. This shading leaves exported meshes, triangle counts and collisions unchanged.
+The [renderer](../crates/frustum-renderer/README.md#brick-edges-and-finishes) reads all six material settings from the brick ID. Roughness and refractive index control highlights and reflection. Metal reflects the color of its paint. Emissive parts stay bright at night. Opacity and transmission work on every shape, including slopes and arches. A transparent piece leaves the studs below visible. These settings affect rendering only, so even fully invisible bricks keep their collision bounds.
+
+Placed minifigures use the shirt color, hairstyle, hair shade and standing or seated posture encoded in the ID. The head, hands, trousers and other details keep their own colors.
 
 JavaScript handles browser events, the HUD, WebSocket messages and the handoff between the generator and renderer. The viewer decodes bundled Wasm and content packs with `Uint8Array.fromBase64` when available and falls back to copying bytes from `atob` on older browsers. The build runs [frustum-bindgen](../crates/frustum-bindgen) using Cargo.lock, so no global wasm-bindgen installation is needed. Brick Studio uses Three.js separately.
 

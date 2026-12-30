@@ -135,23 +135,33 @@ fn plot_boundaries_and_partial_stud_coverage_limit_joins() {
 }
 
 #[test]
-fn clear_glass_does_not_hide_part_of_a_merged_sill() {
-    let mut glass = part(
-        0,
-        0,
-        Parameters {
-            transmission: 7,
-            ..brick(1, 1)
-        },
-    );
-    glass.at[1] = 4;
-    let mut parts = vec![
-        part(0, 0, brick(1, 1)),
-        part(1, 0, brick(1, 1)),
-        glass.clone(),
-    ];
-    merge_bricks(&mut parts, [0, 0], |_| false);
-    assert_eq!(parts, [part(0, 0, brick(2, 1)), glass]);
+fn transparent_caps_do_not_hide_part_of_a_merged_sill() {
+    for (shape, transmission, opacity) in [
+        (Shape::Brick, 7, 7),
+        (Shape::Tile, 1, 7),
+        (Shape::Slope, 4, 7),
+        (Shape::RidgeTile, 0, 6),
+        (Shape::Brick, 0, 0),
+    ] {
+        let mut cap = part(
+            0,
+            0,
+            Parameters {
+                shape_type: shape as u8,
+                transmission,
+                opacity,
+                ..brick(1, 1)
+            },
+        );
+        cap.at[1] = 4;
+        let mut parts = vec![
+            part(0, 0, brick(1, 1)),
+            part(1, 0, brick(1, 1)),
+            cap.clone(),
+        ];
+        merge_bricks(&mut parts, [0, 0], |_| false);
+        assert_eq!(parts, [part(0, 0, brick(2, 1)), cap]);
+    }
 }
 
 #[test]

@@ -1,6 +1,27 @@
 use super::{vertices, Vertex};
 use frustum_brick::{Brick, Shape};
 
+#[test]
+fn static_figure_paint_is_linear_and_separate_from_rim_distances() {
+    let mut triangle = [0.; 19];
+    triangle[0] = 1.5;
+    triangle[4] = 1.;
+    triangle[18] = 0xff8000 as f32;
+    let mut shirt = triangle;
+    shirt[18] = -1.;
+    let mesh = super::figure_vertices(&[triangle, shirt].concat());
+    assert_eq!(mesh.len(), 6);
+    assert_eq!(mesh[0].position, [1.5, 0., 0.]);
+    assert_eq!(mesh[0].normal, [0., 1., 0.]);
+    for v in &mesh[..3] {
+        let [red, green, blue, marker] = v.edges;
+        assert_eq!((red, blue), (i16::MAX, 0));
+        assert!((f32::from(green) / 32767. - 0.21586).abs() < 0.00002);
+        assert!((-511..0).contains(&marker));
+    }
+    assert!(mesh[3..].iter().all(|v| v.edges == [i16::MAX; 4]));
+}
+
 // Mirror frustum-world's read_mesh: compact triangles in stud units.
 fn design(shape: Shape, direction: u8) -> Vec<Vertex> {
     let mut brick = Brick {
