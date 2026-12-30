@@ -50,7 +50,8 @@ try {
     return fresh.contentChecksum === save.contentChecksum ? initialize(save) : null;
   };
   const village = example('riverbank'), trail = example('trail'), harbor = example('harbor');
-  const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'landscape', 'lighting', 'viewer'].map(name => read('client/' + name + '.mjs'));
+  const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'landscape', 'lighting', 'chunks', 'preload', 'viewer'].map(name => read('client/' + name + '.mjs'));
+  const chunkWorker = read('client/chunks.mjs') + '\n' + read('client/chunk-worker.mjs');
   // Encode the ID's finish in the existing instance float. For nonstandard
   // IORs, store roughness in whole percent and Fresnel F0 in the fraction.
   const finishes = IOR_VALUES.map((ior, code) => {
@@ -61,7 +62,7 @@ try {
   const assets = {
     // Sort by build time, with a unique suffix for concurrent builds.
     VERSION: Date.now() + '-' + randomBytes(8).toString('hex'),
-    RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, reef, grassland, finishes }).replaceAll('<', '\\u003c'),
+    RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, reef, grassland, finishes, chunkWorker }).replaceAll('<', '\\u003c'),
     STYLE: read('client/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
     BINDINGS: inlineScript(read(join(staging, 'renderer.js'))),
     SCRIPT: inlineScript(scripts.join('\n')),

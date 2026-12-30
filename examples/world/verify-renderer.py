@@ -115,6 +115,93 @@ def check_wall(page, args, backend):
     check_brick_faces(renderer, wall)
     check_sky(renderer, wall)
     check_walking_shadows(renderer)
+    check_staged_chunks(renderer, wall)
+
+
+def check_staged_chunks(renderer, wall):
+    """Keep the same world-space ray on a predicted box across a walking rebase."""
+    renderer.evaluate("""r => {
+      const far = new Uint8Array(64), near = new Uint8Array(64).fill(1);
+      const box = (x,y,h) => [0,x,y,24, 8,h,8, 1,1,1,1];
+      const rows = new Float32Array([...box(0,0,4), ...box(0,0,2), ...box(0,2,2)]);
+      const stage = () => r.stageChunk(3,0,rows,new Uint32Array([1<<16,1<<8,1<<8]),far);
+      function move(cx) {
+        r.sceneWindow(cx,0,2,3);
+        const x = 196 - cx*64;
+        r.walk([x,8,48],[x,2,28],1.2,1.5,0,[0,-100,0]);
+      }
+      function expect(boxes, shadows) {
+        const pick = r.pick(0,0).join();
+        if (!r.render() || r.triangles !== 12*(boxes+shadows)+1 ||
+            r.shadowTriangles !== 12*shadows || pick !== (boxes > 1 ? '16,3' : ''))
+          throw Error('Unexpected staged chunk draw: '+[r.triangles,r.shadowTriangles,pick]);
+      }
+      r.scene(new Float32Array(),3);
+      r.setSolarTick(2400);
+      r.setShadows(true,false);
+      r.sceneChunk(2,0,new Float32Array(box(56,0,4)),true,new Uint32Array(),far);
+      move(0);
+      expect(1,1);
+      stage();
+      expect(1,0); // Staging must leave the current shadow map valid.
+      r.setSolarTick(2401);
+      expect(1,1); // Even a fresh shadow pass must ignore the prediction.
+      move(1);
+      expect(1,1); // Entering the window alone cannot activate a stale chunk.
+      for (const levels of [near, far]) {
+        if (!r.useChunk(3,0,levels)) throw Error('Missing predicted or retained chunk');
+        move(1);
+        expect(levels === near ? 3 : 2,2);
+        move(0);
+        expect(1,1);
+      }
+      move(-1);
+      if (r.useChunk(3,0,far)) throw Error('Retained beyond radius three');
+      move(0);
+      stage();
+      r.clearStaged();
+      if (r.useChunk(3,0,far)) throw Error('Prediction survived reset');
+      stage();
+      r.sceneWindow(0,0,2,1);
+      if (r.useChunk(3,0,far)) throw Error('Prediction survived Explorer');
+    }""")
+
+    def shoreline(prepare):
+        renderer.evaluate("""(r, prepare) => {
+          const selectors = new Uint32Array(), levels = new Uint8Array(64);
+          const lake = new Float32Array([0,56,-6,24, 8,6,8, .03,.24,.63,5]);
+          const bank = new Float32Array([
+            0,0,-6,24, 2,7,4, .70,.60,.40,1,
+            0,0,-2,28, 2,2,2, .03,.24,.63,5,
+          ]);
+          function draw(cx) {
+            const x = 192 - cx*64;
+            r.walk([x,12,35],[x,0,28],.75,1.5,0,[0,-100,0]);
+            if (!r.render() || !r.waterVisible) throw Error('Missing shoreline');
+            return r.triangles;
+          }
+          r.scene(new Float32Array(),3);
+          r.setShadows(false,false);
+          r.waterTime(2.4);
+          r.sceneChunk(2,0,lake,true,selectors,levels);
+          r.sceneWindow(0,0,2,3);
+          const open = draw(0);
+          if (prepare) {
+            r.stageChunk(3,0,bank,selectors,levels);
+            if (r.prepareWindow(1,0) || !r.prepareWindow(1,0))
+              throw Error('Expected two incremental water uploads');
+            if (draw(0) !== open || !r.useChunk(3,0,levels))
+              throw Error('Water changed before admission or lost its bank');
+          } else r.sceneChunk(3,0,bank,true,selectors,levels);
+          r.sceneWindow(1,0,2,3);
+          // Partial bank splits one lake sheet into 16, plus a box and a shallow cell.
+          if (draw(1) !== open + 15*2 + 12 + 2) throw Error('Missing shoreline split');
+        }""", prepare)
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    difference = ImageChops.difference(shoreline(False), shoreline(True))
+    assert max(ImageStat.Stat(difference).mean) < 0.05, "Prepared shoreline differs from synchronous"
+    print("Verified staged visibility, picking, shadows, reversal, eviction and shoreline", flush=True)
 
 
 def check_walking_shadows(renderer):

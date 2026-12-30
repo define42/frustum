@@ -1,0 +1,223 @@
+// Shared by the viewer and the walking worker. Both pack exactly the same
+// instance variants. Each supplies its own Wasm API and mesh lookup.
+const designs = new Map(), templates = new Map();
+
+// The scene uses linear RGB. Only the 2D radar needs CSS colors.
+function linear(byte) {
+  const x = byte / 255;
+  return x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4;
+}
+
+function design(hex) {
+  if (designs.has(hex)) return designs.get(hex);
+  const id = BigInt(hex);
+  const field = (bit, mask) => Number((id >> BigInt(bit)) & BigInt(mask));
+  const channel = bit => Math.round(field(bit, 63) * 255 / 63);
+  const rgb = [28,22,16].map(channel);
+  const color = rgb.map(linear);
+  const size = [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
+  if (field(45, 1)) [size[0], size[2]] = [size[2], size[0]];
+  const material = finishes[field(52, 7)][field(12, 15)]; // IOR, roughness
+  const info = { id, color, size, material, shape: field(34, 63), css: 'rgb('+rgb.join(',')+')' };
+  designs.set(hex, info);
+  return info;
+}
+
+const waterMaterial = { ocean:4, lake:5, river:6 };
+const waterTint = { ocean:.86, lake:1.16, river:1.35 };
+
+function topColor(tile) {
+  const color = design(tile.tone).color;
+  if (!tile.water) return color;
+  return color.map(c => c * waterTint[tile.water]);
+}
+
+// At map scale, retain the trunk and the outline and dominant paint of
+// each foliage tier. Never merge bricks used for collisions or placement.
+function distantTree(parts) {
+  const tiers = new Map();
+  for (const [hex, x, y, z] of parts) {
+    const info = design(hex);
+    const [w,h,d] = info.size;
+    const level = Math.max(0, 1 + Math.floor((y - 20) / 12));
+    if (!tiers.has(level)) tiers.set(level, {
+      x, y: y/3, z, right: 0, top: 0, back: 0, area: 0,
+    });
+    const tier = tiers.get(level);
+    tier.x = Math.min(tier.x, x);
+    tier.y = Math.min(tier.y, y/3);
+    tier.z = Math.min(tier.z, z);
+    tier.right = Math.max(tier.right, x+w);
+    tier.top = Math.max(tier.top, y/3+h);
+    tier.back = Math.max(tier.back, z+d);
+    if (w*d > tier.area) Object.assign(tier, {area: w*d, color: info.color});
+  }
+  return [...tiers.values()];
+}
+
+function expandChunk(x, z, tiles) {
+  for (const tile of tiles) {
+    const id = tile.feature;
+    if (!id || id.startsWith('building.')) continue;
+    if (!templates.has(id)) {
+      const {parts} = tile;
+      const distant = id.startsWith('tall-') ? distantTree(parts) : null;
+      templates.set(id, {parts, distant});
+    }
+    Object.assign(tile, templates.get(id));
+  }
+  return {x, z, tiles};
+}
+
+const full = 1, studs = 2, medium = 4, farTree = 8, springVisible = 16, layers = 32;
+
+// Measure from the actual eye, independent of the window's current origin.
+// Use a four-stud margin on either side of each change in detail.
+function near(distance, reach, previous) {
+  return distance < reach + (previous === undefined ? 0 : previous ? 4 : -4);
+}
+
+function updateDetail(chunk, cx, cz, radius, lod, eye) {
+  const {tiles} = chunk;
+  const dx = (chunk.x-cx)*64, dz = (chunk.z-cz)*64;
+  const x = dx-eye[0], z = dz-eye[2];
+  const mediumReach = lod === 3 ? 135 : lod ? 205 : 145;
+  const reset = chunk.lod !== lod;
+  if (!chunk.levels) {
+    chunk.levels = new Uint8Array(tiles.length);
+    chunk.bricks = tiles.reduce((count, t) => count + t.count, 0);
+    chunk.shore = tiles.some(t => t.shore);
+  }
+  // Shore bricks can span plots. Keep their supporting layers together.
+  const layered = chunk.shore && lod > 0 &&
+    near(Math.hypot(x+32,z+32),155+Math.SQRT2*32,reset ? undefined : chunk.layered);
+  let changed = reset || chunk.layered !== layered;
+  chunk.rebuild = reset || lod !== 3;
+  chunk.lod = lod;
+  chunk.layered = layered;
+  for (let i=0; i<tiles.length; i++) {
+    const t = tiles[i], previous = chunk.levels[i];
+    const u = (i%8)*8+4, v = Math.floor(i/8)*8+4;
+    const distance = Math.hypot(x+u,z+v);
+    let level = t.shore && layered ? layers : 0;
+    if (lod >= 2 && near(distance,84,reset ? undefined : previous & full)) level |= full;
+    if (lod > 0 && (!t.water || t.shore) && near(distance,155,reset ? undefined : previous & studs)) level |= studs;
+    if (t.parts?.length && near(distance,mediumReach,reset ? undefined : previous & medium)) level |= medium;
+    if (t.distant && !near(distance,lod ? 195 : 115,reset ? undefined : !(previous & farTree))) level |= farTree;
+    const spring = t.basin?.spring;
+    if (spring && Math.max(Math.abs(dx+u+spring[0]*8-32),
+        Math.abs(dz+v+spring[2]*8-32)) < radius*64+32) level |= springVisible;
+    if (level !== previous) {
+      if ((level ^ previous) & springVisible) chunk.rebuild = true;
+      chunk.levels[i] = level;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Walking keeps all detail levels resident. Each selector identifies a plot
+// and the flags it needs on and off. Explorer can cover 225 chunks, so only
+// pack its selected geometry. Both paths use the same placement rules.
+function chunkRecords({tiles, levels}, selectors) {
+  const records = [];
+  const bottom = api.bedrock();
+  let plot, level;
+  // Mesh 0 is the reusable unit cube. Other designs resolve lazily so map
+  // views do not have to build every detailed mesh.
+  function instance(required, excluded, mesh, color, x, y, z, w, h, d, material = 0, detail = 0) {
+    if (selectors) {
+      selectors.push(required || excluded ? plot | required<<8 | excluded<<16 : 0);
+    } else if ((level & required) !== required || (level & excluded)) return;
+    const id = typeof mesh === 'number' ? mesh : geometry(mesh,detail);
+    records.push(id,x,y,z,w,h,d,...color,material);
+  }
+  // The plain and capped supports have identical physical bounds. A negative
+  // mesh index encodes the stack height including the separately drawn cap.
+  function terrain([hex, ox, oz], u, v, top, base, cap, covered) {
+    const brick = design(hex);
+    const [w,h,d] = brick.size;
+    const x = u+ox, z = v+oz;
+    instance(0,cap,0,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,1);
+    instance(cap,0,base-top,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,brick.material);
+    if (covered) {
+      instance(cap,0,0,brick.color,x,top/3-h,z,w,h,d,brick.material);
+    } else {
+      instance(cap|full,0,brick,brick.color,x,top/3-h,z,1,1,1,brick.material);
+      if (cap !== full) instance(cap,full,0,brick.color,x,top/3-h,z,w,h,d,3);
+    }
+  }
+  for (plot=0; plot<tiles.length; plot++) {
+    const t = tiles[plot];
+    level = levels[plot];
+    const u = (plot%8)*8, v = Math.floor(plot/8)*8;
+    if (t.shore) {
+      const { kind, water, heights } = t.shore;
+      const tint = [16,8,0].map(bit => linear((water >> bit) & 255) * waterTint[kind]);
+      // Water keeps its 2×2 depth samples even when one brick spans several cells.
+      for (let j = 0; j < heights.length; j++) {
+        const h = heights[j];
+        if (h < 0) instance(0,0,0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
+      }
+      for (const [hex, ox, oz] of t.plates) {
+        const top = heights[oz*2 + ox/2], sample = design(hex);
+        // The dry column supplies picking bounds and water depth even when
+        // hidden by physical layers. Static views use bounds-only material 8.
+        const boundsOnly = !selectors && (level & layers);
+        instance(0,boundsOnly ? 0 : layers,0,sample.color,u+ox,bottom/3,v+oz,
+          sample.size[0],(top-bottom)/3,sample.size[2],boundsOnly ? 8 : 1);
+      }
+      if (!selectors && !(level & layers)) continue;
+      const foundation = t.layers[0];
+      const skirt = foundation[2] - bottom;
+      if (skirt > 0) instance(layers,0,0,design(foundation[0]).color,u,bottom/3,v,8,skirt/3,8);
+      for (const [hex, ox, y, oz, exposed] of t.layers) {
+        const brick = design(hex);
+        const exact = exposed ? full : 0;
+        const relief = exposed && y/3 + brick.size[1] > 0 ? studs : 0;
+        if (exact) instance(layers|full,0,brick,brick.color,u+ox,y/3,v+oz,1,1,1,brick.material);
+        if (relief) instance(layers|studs,full,0,brick.color,u+ox,y/3,v+oz,...brick.size,3);
+        instance(layers,exact|relief,0,brick.color,u+ox,y/3,v+oz,...brick.size,brick.material);
+      }
+      continue;
+    }
+    const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
+    const floor = t.basin ? -t.basin.depth : t.elevation;
+    if (t.basin) {
+      const color = topColor(t);
+      const kind = waterMaterial[t.water];
+      instance(0,0,0,color,u,floor/3,v,8,-floor/3,8,kind);
+      // A bank outside this window may have edits we haven't received.
+      if (level & springVisible) {
+        const [dx, height, dz] = t.basin.spring;
+        const x = u+4+dx*3.86, z = v+4+dz*3.86, h = height/3+.21;
+        const w = dx ? .2 : 3, d = dz ? .2 : 3;
+        instance(0,0,0,color,x-w/2,0,z-d/2,w,h,d,7);
+        instance(0,0,0,color,x+(dx-1)*1.5,h-.2,z+(dz-1)*1.5,3,.2,3,6);
+      }
+    }
+    terrain(t.plates[0],u,v,floor,t.base,t.water ? full : studs,covered);
+    if (t.distant) {
+      for (const b of t.distant) {
+        instance(farTree,0,0,b.color,u+b.x,t.elevation/3+b.y,v+b.z,b.right-b.x,b.top-b.y,b.back-b.z);
+      }
+      if (!selectors && (level & farTree)) continue;
+    }
+    // Boxes can share one scaled cube at medium and low detail. Keep
+    // the silhouettes of roofs, arches and figures at any range.
+    const tree = t.distant ? farTree : 0;
+    for (const [hex, px, py, pz] of t.parts) {
+      const info = design(hex);
+      const x = u+px, y = (floor+py)/3, z = v+pz;
+      const flat = covered && info.shape === 3;
+      if (!flat) instance(full,tree,info,info.color,x,y,z,1,1,1,info.material);
+      if (info.shape === 0 || info.shape === 3) {
+        instance(0,tree|(flat ? 0 : full),0,info.color,x,y,z,...info.size,info.material);
+      } else {
+        instance(medium,tree|full,info,info.color,x,y,z,1,1,1,info.material,1);
+        instance(0,tree|full|medium,info,info.color,x,y,z,1,1,1,info.material,2);
+      }
+    }
+  }
+  return new Float32Array(records);
+}

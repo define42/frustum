@@ -19,6 +19,12 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 5. A neutral type-42 mesh and fifteen generated poses are uploaded once. Each player's [`AvatarGait`](src/gait.rs) tracks stride, hip turn and pose weights in Wasm. `animated_avatar` reads these weights directly. Each player contributes an 84-byte instance containing a transform, hip angle, fabric colors and up to five active pose weights and offsets. The legs follow the full hip turn, the torso and arms follow 60%, and the head follows the view. The [vertex shader](src/world.wgsl) blends the poses using the vertex index to fetch matching positions and normals. Remote players also have depth-tested name labels.
 6. `render` draws the scene and clears the per-frame player list. A surface timeout or reconfiguration requests a retry. Full device loss pauses input and offers a reload.
 
+### Preparing a walking window
+
+`stageChunk` stores a predicted chunk outside the active 5 × 5 window. Dry chunks can upload immediately. Shoreline foam and depth depend on neighbouring columns, so `prepareWindow(cx, cz)` uses the proposed window to prepare one affected wet chunk per call. Call it until it returns true. The active scene keeps its buffers, picking data and cached shadow map throughout preparation.
+
+At the crossing, the viewer calls `useChunk` with the actual camera's plot flags for each incoming chunk, then commits the set with `sceneWindow`. The renderer finishes missing work synchronously and retains outgoing chunks within one ring for quick reversals. A change of direction replaces the predicted shoreline. `clearStaged` discards predictions and retained chunks after edits or when leaving Walk mode.
+
 ## Daylight and shadows
 
 The [client clock](../../client/lighting.mjs) supplies `setSolarTick` with one of 9,600 ticks in a repeating 20-minute day. Tick 0 is sunrise. [Rust](src/lighting.rs) computes the sun and moon directions, a blend between day, twilight and night, and the light projection. [WGSL](src/world.wgsl) uses those values for the sky, fog, surfaces and water. Disabling sun shadows with `setShadows` skips the depth pass.

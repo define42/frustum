@@ -4,7 +4,7 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
-const source = [script('walk'), script('landscape'), script('viewer').split('function openWorld(')[0]].join('\n');
+const source = [script('walk'), script('landscape'), script('chunks'), script('viewer').split('function openWorld(')[0]].join('\n');
 const initial = {seed:42, generatorVersion:2, contentChecksum:9, edits:[]};
 
 function viewer() {

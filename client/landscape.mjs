@@ -1,21 +1,33 @@
 // The offline HTML has no worker URL or network dependency. Share the
 // compiled world module, but give the landscape its own Wasm memory/cache.
+function workerWorld({module, seed, content, save}) {
+  const world = new WebAssembly.Instance(module).exports;
+  const ptr = world.reserve_input(content.length + save.length);
+  if (!ptr) throw Error('World content is too large');
+  const input = new Uint8Array(world.memory.buffer, ptr, content.length + save.length);
+  input.set(content);
+  input.set(save, content.length);
+  const result = world.init_world(seed, content.length);
+  const json = new Uint8Array(world.memory.buffer, result, world.output_len());
+  const {error} = JSON.parse(new TextDecoder().decode(json));
+  if (error) throw Error(error);
+  return world;
+}
+
+function worldWorker(script) {
+  const source = new Blob([workerWorld.toString(), '\n', script], {type:'text/javascript'});
+  const url = URL.createObjectURL(source);
+  try {
+    return new Worker(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function landscapeWorker() {
   let world;
   self.onmessage = ({data: {init, generation, sky, pages}}) => {
-    if (init) {
-      const {module, seed, content, save} = init;
-      world = new WebAssembly.Instance(module).exports;
-      const ptr = world.reserve_input(content.length + save.length);
-      if (!ptr) throw Error('Landscape content is too large');
-      const input = new Uint8Array(world.memory.buffer, ptr, content.length + save.length);
-      input.set(content);
-      input.set(save, content.length);
-      const result = world.init_world(seed, content.length);
-      const json = new Uint8Array(world.memory.buffer, result, world.output_len());
-      const {error} = JSON.parse(new TextDecoder().decode(json));
-      if (error) throw Error(error);
-    }
+    if (init) world = workerWorld(init);
     const copy = ptr => new Uint8Array(world.memory.buffer, ptr, world.output_len()).slice();
     if (sky) {
       const bytes = copy(world.read_landscape(sky.cx, sky.cz));
@@ -40,11 +52,14 @@ function landscapeWorker() {
 }
 
 const walkMargin = 16;
+// If the next strip is late, the current window can follow the walker
+// another 16 studs while it finishes. Cover the chase arm at that limit.
+const maxWalkMargin = walkMargin + 16;
 
 // A page remains resident until its bounding rectangle leaves the camera's
 // range. Include every eye position in the buffered window plus the chase arm.
 function walkingPages(cx, cz, width, reach) {
-  const limit = reach + 32 + Math.SQRT2*walkMargin;
+  const limit = reach + 32 + Math.SQRT2*maxWalkMargin;
   const radius = Math.ceil(limit/64);
   const start = c => Math.floor((c-radius)/width)*width;
   const gap = (p,c) => Math.max(p-c-1,c-p-width,0);
@@ -112,13 +127,7 @@ function createLandscape(module) {
   }
 
   function start() {
-    const source = new Blob(['(', landscapeWorker.toString(), ')()'], {type:'text/javascript'});
-    const url = URL.createObjectURL(source);
-    try {
-      worker = new Worker(url);
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+    worker = worldWorker('(' + landscapeWorker.toString() + ')()');
     worker.onerror = fallback;
     worker.onmessage = ({data}) => { reply = data; };
   }

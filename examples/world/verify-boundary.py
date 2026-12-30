@@ -1,4 +1,4 @@
-"""Check that rebasing the walking scene at Z=64 leaves the grass unchanged.
+"""Check walking prefetch and verify that rebasing at Z=64 leaves grass unchanged.
 
 Run after npm run world with Python Playwright, Pillow and Chromium.
 """
@@ -17,13 +17,55 @@ ROOT = Path(__file__).resolve().parents[2]
 # Replace only the start of the animation loop. The normal viewer builds the
 # scene and chooses detail. Without frame(), no distant worker pages upload.
 CAPTURE = """
+  window.checkStreaming = async () => {
+    // Exercise the real blob worker and Wasm module. Compare the packed
+    // variants after local mesh IDs have been resolved on the main thread.
+    const stage = renderer.stageChunk.bind(renderer), use = renderer.useChunk.bind(renderer);
+    let staged = 0, used = 0;
+    const same = (a,b) => a.length === b.length && a.every((v,i) => v === b[i]);
+    renderer.stageChunk = (x,z,records,selectors,levels) => {
+      const expected = sceneChunk(x,z), masks = [];
+      expected.levels = levels;
+      if (!same(records,chunkRecords(expected,masks)) || !same(selectors,masks))
+        throw Error('Worker packing mismatch at ' + [x,z]);
+      stage(x,z,records,selectors,levels);
+      staged++;
+    };
+    renderer.useChunk = (...args) => {
+      const found = use(...args);
+      if (found) used++;
+      return found;
+    };
+    function move(p) {
+      const [x,z] = walkingWindow(p,p);
+      stream(x,z,2,3,[p-x*64,14,p-z*64]);
+      if (cache.size !== 25) throw Error('Incomplete walking window');
+    }
+    move(32);
+    move(34);
+    for (let i=0; i<300 && staged<11; i++) {
+      move(60);
+      await new Promise(resolve => setTimeout(resolve,10));
+    }
+    if (staged !== 11 || anchor.cx || anchor.cz) throw Error('Missing diagonal prefetch');
+    for (const [p,center,count] of [[80,1,9],[47,0,18]]) {
+      for (let i=0; i<30 && anchor.cx !== center; i++) move(p);
+      if (anchor.cx !== center || anchor.cz !== center || used !== count || staged !== 11)
+        throw Error('Expected prepared crossing at ' + p + ', used ' + used + ' chunks');
+    }
+    delete renderer.stageChunk;
+    delete renderer.useChunk;
+    preload.clear();
+    cache.clear();
+    anchor = null;
+  };
   const grass = sceneChunk(-1, 1).tiles.find(t =>
     t.biome === 'grassland' && t.elevation === 18 && !t.feature && !t.water);
   if (!grass) throw Error('Missing flat grass fixture');
-  sceneChunk = (x, z) => ({x, z, tiles: Array(64).fill(grass)});
   renderer.setSolarTick(6720);
   renderer.setShadows(false, false);
   window.captureBoundary = cz => {
+    sceneChunk = (x, z) => ({x, z, tiles: Array(64).fill(grass)});
     // Identical world eye (-7.8, 10.65, 64) in the two adjacent chunk origins.
     const cx = -1, x = -7.8 - cx*64, y = 10.65, z = 64 - cz*64;
     const eye = [x, y, z];
@@ -58,6 +100,7 @@ def check(pw, args, html, backend):
         page.add_style_tag(content="#game > *:not(#scene) {display: none !important}")
         page.wait_for_function("typeof window.captureBoundary === 'function'")
         assert not errors, errors
+        page.evaluate("checkStreaming()")
         frames = []
         for cz in (0, 1):
             actual = page.evaluate("cz => captureBoundary(cz)", cz)

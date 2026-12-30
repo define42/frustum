@@ -82,6 +82,8 @@ struct Chunk {
     prepared: Option<Prepared>,
     levels: [u8; 64],
     dirty: bool,
+    walking: bool,
+    entering: bool,
 }
 
 impl Chunk {
@@ -92,6 +94,8 @@ impl Chunk {
             prepared: None,
             levels: [0; 64],
             dirty: false,
+            walking: false,
+            entering: false,
         }
     }
 
@@ -101,21 +105,74 @@ impl Chunk {
             .map_or(&self.scene.columns, |p| &p.columns)
     }
 
-    fn upload(&mut self, device: &w::Device, queue: &w::Queue, mut scene: Scene, origin: Vec3) {
-        scene.select(&self.levels);
-        let mut instances = std::mem::take(&mut scene.instances);
-        for instance in &mut instances {
-            instance.offset[0] += origin.x;
-            instance.offset[2] += origin.z;
+    fn select(&mut self, levels: &[u8]) {
+        let levels = levels.try_into().unwrap_or([0; 64]);
+        if self.levels != levels {
+            self.levels = levels;
+            if !self.dirty {
+                self.scene.select(&levels);
+            }
         }
-        self.instances.upload(device, queue, cast_slice(&instances));
+    }
+
+    fn install(&mut self, mut scene: Scene) {
+        scene.select(&self.levels);
         self.scene = scene;
         self.dirty = false;
     }
+
+    fn upload(&mut self, device: &w::Device, queue: &w::Queue, mut scene: Scene, origin: Vec3) {
+        let instances = take_instances(&mut scene, origin);
+        self.instances.upload(device, queue, cast_slice(&instances));
+        self.install(scene);
+    }
+}
+
+fn take_instances(scene: &mut Scene, origin: Vec3) -> Vec<Instance> {
+    let mut instances = std::mem::take(&mut scene.instances);
+    for instance in &mut instances {
+        instance.offset[0] += origin.x;
+        instance.offset[2] += origin.z;
+    }
+    instances
 }
 
 fn chunk_offset(delta: IVec2) -> Vec3 {
     Vec3::new(delta.x as f32, 0., delta.y as f32) * 64.
+}
+
+// One predicted walking window. Only wet chunks whose neighbourhood changes
+// need a second buffer. The visible scene keeps using its original one.
+struct Prediction {
+    center: IVec2,
+    incoming: Vec<IVec2>,
+    pending: Vec<IVec2>,
+    ready: HashMap<IVec2, (Scene, Stream)>,
+}
+
+// A corner samples all four plots, including a diagonal neighbour. Only the
+// outermost plot on each side contributes. Use the same filter during fallback.
+fn water_halo<'a>(key: IVec2, halo: &mut Vec<Bounds>, lookup: impl Fn(IVec2) -> Option<&'a Chunk>) {
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let delta = IVec2::new(dx, dz);
+            if delta == IVec2::ZERO {
+                continue;
+            }
+            if let Some(other) = lookup(key + delta) {
+                let offset = chunk_offset(delta);
+                halo.extend(
+                    other
+                        .columns()
+                        .iter()
+                        .map(|b| b.translated(offset))
+                        .filter(|b| {
+                            b.max.x > -8. && b.min.x < 72. && b.max.z > -8. && b.min.z < 72.
+                        }),
+                );
+            }
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -135,6 +192,10 @@ pub struct Renderer {
     meshes: Vec<Mesh>,
     bounds: Vec<Bounds>,
     chunks: HashMap<IVec2, Chunk>,
+    // Hidden predictions and recently departed walking chunks never enter
+    // a draw, pick or shoreline query until explicitly admitted.
+    staged: HashMap<IVec2, Chunk>,
+    prediction: Option<Prediction>,
     chunked: bool,
     landscape: Option<(w::Buffer, scene::Landscape)>,
     brick_center: IVec2,
@@ -237,6 +298,8 @@ impl Renderer {
             meshes: Vec::new(),
             bounds: Vec::new(),
             chunks: HashMap::new(),
+            staged: HashMap::new(),
+            prediction: None,
             chunked: false,
             landscape: None,
             brick_center: IVec2::ZERO,
@@ -425,6 +488,7 @@ impl Renderer {
     /// Single, camera-relative scene for callers supplying their own geometry.
     pub fn scene(&mut self, records: &[f32], lod: u32) {
         self.chunks.clear();
+        self.clear_staged();
         let mut chunk = Chunk::new(&self.device);
         chunk.upload(
             &self.device,
@@ -438,7 +502,126 @@ impl Renderer {
         self.scene_lod(lod);
     }
 
-    /// Stage only new or changed chunks. Wait for the complete set of banks
+    /// Prepare a predicted walking chunk without changing the visible window.
+    /// Dry geometry can already be uploaded at its wrapped world coordinates.
+    #[wasm_bindgen(js_name = stageChunk)]
+    pub fn stage_chunk(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        records: &[f32],
+        selectors: &[u32],
+        levels: &[u8],
+    ) {
+        let key = IVec2::new(cx, cz);
+        if self
+            .prediction
+            .as_ref()
+            .is_some_and(|p| (p.center - key).abs().max_element() <= 2)
+        {
+            self.prediction = None;
+        }
+        let prepared = Prepared::with_selectors(records, &self.bounds, true, selectors);
+        let mut chunk = Chunk::new(&self.device);
+        chunk.walking = true;
+        chunk.levels = levels.try_into().unwrap_or([0; 64]);
+        if prepared.has_water() {
+            // The final window determines which banks and corners contribute.
+            chunk.prepared = Some(prepared);
+        } else {
+            chunk.upload(
+                &self.device,
+                &self.queue,
+                prepared.finish(&self.bounds, &[]),
+                page::origin(key),
+            );
+        }
+        self.staged.insert(key, chunk);
+    }
+
+    /// Once the entering strip is staged, warm at most one wet upload per
+    /// call. A different target discards the old work without touching play.
+    #[wasm_bindgen(js_name = prepareWindow)]
+    pub fn prepare_window(&mut self, cx: i32, cz: i32) -> bool {
+        let center = IVec2::new(cx, cz);
+        let inside = |key: IVec2| (key - center).abs().max_element() <= 2;
+        let lookup = |key| {
+            if !inside(key) {
+                return None;
+            }
+            self.chunks.get(&key).or_else(|| self.staged.get(&key))
+        };
+        let mut plan = match self.prediction.take() {
+            Some(plan) if plan.center == center => plan,
+            _ => {
+                let incoming: Vec<_> = self
+                    .staged
+                    .keys()
+                    .copied()
+                    .filter(|key| inside(*key) && !self.chunks.contains_key(key))
+                    .collect();
+                let mut changed = incoming.clone();
+                changed.extend(self.chunks.keys().copied().filter(|&key| !inside(key)));
+                let pending = self
+                    .chunks
+                    .keys()
+                    .chain(&incoming)
+                    .copied()
+                    .filter(|&key| {
+                        lookup(key)
+                            .and_then(|c| c.prepared.as_ref())
+                            .is_some_and(Prepared::has_water)
+                            && changed.iter().any(|&p| (p - key).abs().max_element() <= 1)
+                    })
+                    .collect();
+                Prediction {
+                    center,
+                    incoming,
+                    pending,
+                    ready: HashMap::new(),
+                }
+            }
+        };
+        if let Some(key) = plan.pending.pop() {
+            let mut halo = Vec::new();
+            water_halo(key, &mut halo, lookup);
+            let prepared = lookup(key).unwrap().prepared.as_ref().unwrap();
+            let mut scene = prepared.finish(&self.bounds, &halo);
+            let instances = take_instances(&mut scene, page::origin(key));
+            let bytes = cast_slice(&instances);
+            let mut buffer = Stream::new(&self.device, bytes.len() as u64);
+            buffer.upload(&self.device, &self.queue, bytes);
+            plan.ready.insert(key, (scene, buffer));
+        }
+        let done = plan.pending.is_empty();
+        self.prediction = Some(plan);
+        done
+    }
+
+    /// Admit a prediction or a retained chunk just before sceneWindow.
+    #[wasm_bindgen(js_name = useChunk)]
+    pub fn use_chunk(&mut self, cx: i32, cz: i32, levels: &[u8]) -> bool {
+        let key = IVec2::new(cx, cz);
+        let Some(mut chunk) = self.staged.remove(&key) else {
+            return false;
+        };
+        self.begin_chunks();
+        chunk.entering = true;
+        chunk.dirty = chunk.prepared.is_some();
+        chunk.select(levels);
+        if self.chunks.insert(key, chunk).is_some() {
+            self.prediction = None;
+        }
+        true
+    }
+
+    #[wasm_bindgen(js_name = clearStaged)]
+    pub fn clear_staged(&mut self) {
+        self.prediction = None;
+        self.staged.clear();
+    }
+
+    /// Replace new or changed chunks. Wait for the complete set of banks
     /// before deriving shoreline foam and depth for this update.
     #[wasm_bindgen(js_name = sceneChunk)]
     pub fn scene_chunk(
@@ -450,21 +633,31 @@ impl Renderer {
         selectors: &[u32],
         levels: &[u8],
     ) {
-        if !self.chunked {
-            self.chunks.clear();
-            self.chunked = true;
+        self.begin_chunks();
+        let key = IVec2::new(cx, cz);
+        let prepared = Prepared::with_selectors(records, &self.bounds, walking, selectors);
+        if let Some(plan) = &mut self.prediction {
+            let previous = self.chunks.get(&key).or_else(|| self.staged.get(&key));
+            if !previous.is_some_and(|chunk| chunk.columns() == prepared.columns) {
+                self.prediction = None;
+            } else if (plan.center - key).abs().max_element() <= 2 {
+                // A waterfall may appear or disappear at the window boundary.
+                // Its own mesh changed, but the surrounding banks did not.
+                plan.ready.remove(&key);
+                plan.pending.retain(|&p| p != key);
+                if prepared.has_water() {
+                    plan.pending.push(key);
+                }
+            }
         }
+        self.staged.remove(&key);
         let chunk = self
             .chunks
-            .entry(IVec2::new(cx, cz))
+            .entry(key)
             .or_insert_with(|| Chunk::new(&self.device));
+        chunk.walking = walking;
         chunk.levels = levels.try_into().unwrap_or([0; 64]);
-        chunk.prepared = Some(Prepared::with_selectors(
-            records,
-            &self.bounds,
-            walking,
-            selectors,
-        ));
+        chunk.prepared = Some(prepared);
         chunk.dirty = true;
     }
 
@@ -472,22 +665,43 @@ impl Renderer {
     #[wasm_bindgen(js_name = sceneDetail)]
     pub fn scene_detail(&mut self, cx: i32, cz: i32, levels: &[u8]) {
         if let Some(chunk) = self.chunks.get_mut(&IVec2::new(cx, cz)) {
-            chunk.levels = levels.try_into().unwrap_or([0; 64]);
-            chunk.scene.select(&chunk.levels);
+            chunk.select(levels);
         }
     }
 
     #[wasm_bindgen(js_name = sceneWindow)]
     pub fn scene_window(&mut self, cx: i32, cz: i32, radius: i32, lod: u32) {
         self.brick_center(cx, cz);
+        let center = self.brick_center;
+        // A missing admission changes the halo even if the center matches.
+        let mut prediction = self.prediction.take().filter(|plan| {
+            lod == 3
+                && radius == 2
+                && plan.center == center
+                && plan
+                    .incoming
+                    .iter()
+                    .all(|key| self.chunks.contains_key(key))
+        });
+        let retain = |key: IVec2| lod == 3 && (key - center).abs().max_element() <= 3;
+        self.staged.retain(|&key, _| retain(key));
         let mut changed = Vec::new();
-        self.chunks.retain(|&key, chunk| {
-            let keep = (key - self.brick_center).abs().max_element() <= radius;
-            if !keep || (chunk.dirty && chunk.columns() != chunk.scene.columns) {
+        for (key, chunk) in self.chunks.extract_if(|&key, chunk| {
+            let leaving = (key - center).abs().max_element() > radius;
+            // A retained dry bank can have identical columns but was absent
+            // from the previous halo. Its wet neighbours must sample it again.
+            if leaving
+                || std::mem::take(&mut chunk.entering)
+                || (chunk.dirty && chunk.columns() != chunk.scene.columns)
+            {
                 changed.push(key);
             }
-            keep
-        });
+            leaving
+        }) {
+            if chunk.walking && retain(key) {
+                self.staged.entry(key).or_insert(chunk);
+            }
+        }
         let mut uploads = Vec::new();
         for (&key, chunk) in &self.chunks {
             if let Some(prepared) = &chunk.prepared {
@@ -498,33 +712,15 @@ impl Renderer {
         }
         let mut halo = Vec::new();
         for (key, water) in uploads {
+            if let Some((scene, buffer)) = prediction.as_mut().and_then(|p| p.ready.remove(&key)) {
+                let chunk = self.chunks.get_mut(&key).unwrap();
+                chunk.instances = buffer;
+                chunk.install(scene);
+                continue;
+            }
             halo.clear();
             if water {
-                // A corner can sample all four plots, including a diagonal
-                // neighbour. Only the outermost plot on each side contributes.
-                for dz in -1..=1 {
-                    for dx in -1..=1 {
-                        let delta = IVec2::new(dx, dz);
-                        if delta == IVec2::ZERO {
-                            continue;
-                        }
-                        if let Some(other) = self.chunks.get(&(key + delta)) {
-                            let offset = chunk_offset(delta);
-                            halo.extend(
-                                other
-                                    .columns()
-                                    .iter()
-                                    .map(|b| b.translated(offset))
-                                    .filter(|b| {
-                                        b.max.x > -8.
-                                            && b.min.x < 72.
-                                            && b.max.z > -8.
-                                            && b.min.z < 72.
-                                    }),
-                            );
-                        }
-                    }
-                }
+                water_halo(key, &mut halo, |p| self.chunks.get(&p));
             }
             let chunk = self.chunks.get_mut(&key).unwrap();
             let scene = chunk.prepared.as_ref().unwrap().finish(&self.bounds, &halo);
@@ -749,6 +945,13 @@ impl Renderer {
 }
 
 impl Renderer {
+    fn begin_chunks(&mut self) {
+        if !self.chunked {
+            self.chunks.clear();
+            self.chunked = true;
+        }
+    }
+
     fn local_chunks(&self) -> impl Iterator<Item = (&Chunk, Vec3)> {
         self.chunks.iter().map(|(&key, chunk)| {
             let offset = if self.chunked {
