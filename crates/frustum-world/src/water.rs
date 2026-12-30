@@ -310,11 +310,11 @@ mod tests {
         land.direction = 3;
         land.roughness = 2;
         let id = BrickId::encode(land).unwrap().raw();
-        let dry = |studs_x, studs_z| {
+        let dry = |studs_x, studs_z, height| {
             BrickId::encode(Parameters {
                 studs_x,
                 studs_z,
-                height: Full,
+                height,
                 ..land
             })
             .unwrap()
@@ -325,10 +325,10 @@ mod tests {
         assert_eq!(
             bank.plates(Some(id)).unwrap(),
             [
-                (dry(2, 6), 0, 0),
+                (dry(2, 6, Full), 0, 0),
                 (brick(2, 6, bed_color(2), Quad), 6, 0),
-                (dry(4, 4), 0, 2),
-                (dry(4, 2), 4, 2),
+                (dry(4, 4, Full), 0, 2),
+                (dry(4, 2, Quad), 4, 2),
                 (brick(8, 2, bed_color(1), Quad), 0, 6),
             ]
         );
@@ -369,12 +369,12 @@ mod tests {
             [
                 ([8, -3, 16], [8, 8], Quad),
                 ([8, -2, 16], [4, 4], Quad),
-                // Eleven layers from -2 to 9, with three fillers below the Full bricks.
-                ([12, -2, 16], [4, 4], Quad),
-                ([12, -1, 16], [4, 4], Quad),
-                ([12, 0, 16], [4, 4], Quad),
-                ([12, 1, 16], [4, 4], Full),
-                ([12, 5, 16], [4, 4], Full),
+                // Eleven layers from -2 to 9, with three Quads above two Full bricks.
+                ([12, -2, 16], [4, 4], Full),
+                ([12, 2, 16], [4, 4], Full),
+                ([12, 6, 16], [4, 4], Quad),
+                ([12, 7, 16], [4, 4], Quad),
+                ([12, 8, 16], [4, 4], Quad),
                 ([8, -2, 20], [8, 4], Full),
             ]
         );

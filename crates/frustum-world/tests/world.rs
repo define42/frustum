@@ -67,24 +67,20 @@ fn check_chunk_queries(world: World) {
     }
 }
 
-// The remainder belongs at the bottom, leaving the tallest possible brick
-// exposed. Every course has the cap's footprint, rotation and material.
+// Full bricks sit at the bottom. Up to three Quads finish the stack.
+// Every course has the cap's footprint, rotation and material.
 fn check_stack(parts: &[Placement], [x, z]: [i32; 2], bottom: i32, top: i32, cap: u64) -> usize {
     assert!(top > bottom);
     let layers = (top - bottom) as usize;
-    let quads = layers % 4;
-    let count = quads + layers / 4;
+    let full = layers / 4;
+    let count = full + layers % 4;
     let mut expected = BrickId::try_from(cap).unwrap().decode();
     let mut y = bottom;
     for (i, part) in parts[..count].iter().enumerate() {
         assert_eq!(part.at, [x, y, z]);
-        expected.height = if i < quads {
-            Height::Quad
-        } else {
-            Height::Full
-        };
+        expected.height = if i < full { Height::Full } else { Height::Quad };
         assert_eq!(BrickId::try_from(part.brick_id).unwrap().decode(), expected);
-        y += if i < quads { 1 } else { 4 };
+        y += if i < full { 4 } else { 1 };
     }
     assert_eq!(y, top);
     assert_eq!(parts[count - 1].brick_id, cap);
@@ -123,7 +119,7 @@ fn check_flat_stack(world: &World, [x, z]: [i32; 2], plot: &Plot) -> u64 {
 }
 
 #[test]
-fn raised_land_fits_full_bricks_above_the_remaining_quads() {
+fn raised_land_stacks_remainder_quads_above_full_bricks() {
     let world = World::new_with_version(42, pack(), 1).unwrap();
     let pos = [0, 0];
     let sea = world.plot(pos).unwrap();

@@ -617,15 +617,16 @@ impl Column<'_> {
     }
 }
 
-// A Full brick is four Quad layers. Fit Full bricks down from the walking
-// surface. Only the remainder at the foot of the stack needs thin pieces.
+// Build from the base in Full bricks, each four layers high. The remaining
+// zero to three Quads finish the stack at the walking surface.
 fn stack_count(layers: i32) -> usize {
     debug_assert!(layers > 0);
     (layers / 4 + layers % 4) as usize
 }
 
 fn cap_layers(layers: i32) -> i32 {
-    if layers >= 4 {
+    debug_assert!(layers > 0);
+    if layers % 4 == 0 {
         4
     } else {
         1
@@ -640,20 +641,19 @@ fn append_fill(
     out: &mut Vec<Placement>,
 ) -> Result<(), String> {
     debug_assert!(end >= y);
-    let first_full = y + (end - y) % 4;
-    let quad = if first_full > y {
+    let full_id = if end - y >= 4 {
         let mut design = BrickId::try_from(cap).map_err(|e| e.to_string())?.decode();
-        design.height = Height::Quad;
+        design.height = Height::Full;
         BrickId::encode(design).map_err(|e| e.to_string())?.raw()
     } else {
         cap
     };
     while y < end {
-        let full = y >= first_full;
+        let full = end - y >= 4;
         out.push(Placement {
             key: format!("{prefix}/fill/{y}"),
             at: [x, y, z],
-            brick_id: if full { cap } else { quad },
+            brick_id: if full { full_id } else { cap },
         });
         y += if full { 4 } else { 1 };
     }

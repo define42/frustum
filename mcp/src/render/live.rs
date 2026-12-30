@@ -182,15 +182,12 @@ fn studs(p: V, view: V, light: V, footprint: f32) -> f32 {
     1. + (0.08 * cap - 0.44 * wall - 0.36 * shadow) * smooth((0.7 - footprint) / 0.52)
 }
 
-// Distance in Quads to the nearest horizontal joint. Full courses start
-// at the walking surface, leaving at most three thin courses at the foot.
+// Measure from the joint between the top Quads and the Full bricks below.
+// Depth is in Quad layers down from the walking surface.
 fn joint_gap(depth: f32, layers: u32) -> f32 {
-    let pitch = if depth < (layers / 4 * 4) as f32 {
-        4.
-    } else {
-        1.
-    };
-    (depth - (depth / pitch).round() * pitch).abs()
+    let offset = depth - (layers % 4) as f32;
+    let pitch = if offset < 0. { 1. } else { 4. };
+    (offset - (offset / pitch).round() * pitch).abs()
 }
 
 pub(crate) fn draw(
@@ -361,15 +358,17 @@ mod tests {
     }
 
     #[test]
-    fn joints_follow_full_courses_and_bottom_quad_fillers() {
-        for layers in [1, 2, 3, 4, 6, 140, 143] {
+    fn joints_follow_top_quads_above_full_courses() {
+        for layers in [1u32, 2, 3, 4, 5, 6, 7, 140, 143] {
             for depth in 0..=layers {
-                let joint = depth % 4 == 0 || depth > layers - layers % 4;
+                let height = layers - depth;
+                let joint = height.is_multiple_of(4) || height > layers / 4 * 4;
                 assert_eq!(joint_gap(depth as f32, layers) == 0., joint);
             }
         }
-        assert_eq!(joint_gap(138., 143), 2.);
-        assert_eq!(joint_gap(140.5, 143), 0.5);
+        assert_eq!(joint_gap(2.5, 143), 0.5);
+        assert_eq!(joint_gap(5., 143), 2.);
+        assert_eq!(joint_gap(141., 143), 2.);
     }
 
     #[test]

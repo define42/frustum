@@ -105,19 +105,20 @@ fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
     var d = select(v.rims, -v.rims - 1.0, recess);
     let wall = v.material.z >= STACK && abs(face.y) < 0.5;
     if wall {
-        // Count full bricks downwards, then the thin fillers at the base.
+        // Measure up from the base so all thin courses sit above the Full bricks.
         // Fold the distances *after* taking derivatives so both sides of
         // every joint get the same bevel and glint as a real brick edge.
         let layers = v.material.z - STACK;
         let depth = max(0.0, v.rims.w) * 3.0;
-        if depth < layers {
-            let pitch = select(1.0, 4.0, depth < 4.0 * floor(layers / 4.0));
-            let within = depth - pitch * floor(depth / pitch);
-            d.z = (pitch - within) / 3.0;
-            d.w = within / 3.0;
+        let rise = layers - depth;
+        if rise > 0.0 {
+            let pitch = select(1.0, 4.0, rise <= 4.0 * floor(layers / 4.0));
+            let within = rise - pitch * floor(rise / pitch);
+            d.z = within / 3.0;
+            d.w = (pitch - within) / 3.0;
         } else {
             // The skirt closing a cliff to bedrock has no extra courses.
-            d.w = (depth - layers) / 3.0;
+            d.w = -rise / 3.0;
         }
     }
     let plate = v.material.z == PLATE;

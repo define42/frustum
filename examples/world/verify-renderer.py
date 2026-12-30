@@ -113,29 +113,34 @@ def check_wall(page, args, backend):
 
 
 def check_terrain_joints(renderer, wall):
-    """Look squarely at a merged column with a Full brick cap."""
+    """Four merged columns with zero to three Quads above three Full bricks."""
     renderer.evaluate("""r => {
-      // Thirteen Quads from -1 to 12. One Quad filler below three Full
-      // bricks puts the first joint at sea level. The cap starts at 8/3.
-      r.scene(new Float32Array([
-        -13, 0,-55/3,-8, 8,67/3,8, .22,.56,.11,-1.25,
-          0, 0,  8/3,-8, 8, 4/3,8, .22,.56,.11,-1.25,
-      ]), 3);
-      r.explore([4,4/3,0], 0, 0, 8, 16/3);
+      const records = [];
+      for (let extra = 0; extra <= 3; extra++) {
+        // The physical stack starts at -1 Quad. Only the top piece is
+        // separate from the support, which extends down to bedrock.
+        const x = 2*extra, top = 11+extra, cap = extra ? 1 : 4;
+        records.push(-(12+extra), x,-55/3,-8, 2,(55+top)/3,8, .22,.56,.11,-1.25,
+                      0, x,(top-cap)/3,-8, 2,cap/3,8, .22,.56,.11,-1.25);
+      }
+      r.scene(new Float32Array(records), 3);
+      r.explore([4,7/3,0], 0, 0, 8, 16/3);
       if (!r.render()) throw Error('Missing terrain column');
     }""")
     image = Image.open(io.BytesIO(wall.screenshot())).convert("L")
 
-    def contrast(height):
-        # 48 pixels per stud, with sea level at row 192.
-        row = round(192 - 48 * height)
-        low, high = image.crop((96, row - 5, 288, row + 5)).getextrema()
-        return high - low
-
-    for height in (0, 4/3, 8/3):
-        assert contrast(height) >= 10, f"Missing terrain joint at Y={height}"
-    assert contrast(1) < 6, "Unexpected terrain joint at Y=1 inside a Full brick"
-    print("Verified terrain joints below a Full brick cap", flush=True)
+    # Each column spans 96 pixels. Sea level is row 240, with 16 pixels
+    # per Quad. Check every possible interior joint, including the cap.
+    for extra in range(4):
+        x = 48 + 96 * extra
+        for y in range(11 + extra):
+            row = 240 - 16 * y
+            low, high = image.crop((x - 24, row - 5, x + 24, row + 5)).getextrema()
+            if y in (3, 7) or y >= 11:
+                assert high - low >= 10, f"Missing joint at Quad {y} in stack of {12 + extra}"
+            else:
+                assert high - low < 6, f"Extra joint at Quad {y} in stack of {12 + extra}"
+    print("Verified terrain joints with zero to three Quads on top", flush=True)
 
 
 def check_water(renderer, wall):

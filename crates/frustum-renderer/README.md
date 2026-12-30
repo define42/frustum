@@ -21,7 +21,7 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 
 ## Terrain joints
 
-`Scene::build` draws a merged support up to the underside of the top brick. For a stack of at least four Quad layers it reserves a Full brick, otherwise a Quad. The [shader](src/world.wgsl) measures down from that contact plane in groups of four layers, then one layer at a time for the thin fillers at the base. The extension to bedrock has no extra joints. The shader measures the pixel footprint before repeating these distances, so each joint uses the same rounded edges, highlights and distance fade as individual bricks.
+`Scene::build` draws a merged support up to the underside of the top brick. It reserves a Full brick when the stack height divides evenly by four Quad layers and a Quad otherwise. The [shader](src/world.wgsl) measures up from the base in groups of four layers, then one layer at a time for any remaining Quads at the top. The extension to bedrock has no extra joints. The shader measures the pixel footprint before repeating these distances, so each joint uses the same rounded edges, highlights and distance fade as individual bricks.
 
 ## Water
 

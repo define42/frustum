@@ -31,7 +31,7 @@ export function verifyTerrain(tile) {
     }
     const layers = top - base;
     assert.ok(layers >= 1);
-    assert.equal(height, layers >= 4 ? 'full' : 'quad');
+    assert.equal(height, layers % 4 === 0 ? 'full' : 'quad');
     if (!shore && !basin) assert.deepEqual(cap, {...design, height});
     count += Math.floor(layers / 4) + layers % 4;
   }
