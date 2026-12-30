@@ -345,6 +345,21 @@ impl Store {
     pub fn release(&self, release: u64) -> Result<Pack, String> {
         Pack::open_release(&self.root, release)
     }
+
+    /// Validated bytes of an immutable release for transferring to a game server.
+    pub fn release_bytes(&self, release: u64) -> Result<Vec<u8>, String> {
+        let bytes = read_release(&self.root, release)?;
+        Pack::from_bytes(&bytes)?;
+        Ok(bytes)
+    }
+}
+
+fn read_release(root: &Path, release: u64) -> Result<Vec<u8>, String> {
+    if release == 0 || !directory(root, false)? || !directory(&root.join(STATE), false)? {
+        return Err("Missing release".into());
+    }
+    let path = root.join(STATE).join(format!("{release}.frcp"));
+    read(&path, MAX_BYTES)
 }
 
 impl Pack {
@@ -360,12 +375,7 @@ impl Pack {
 
     /// Load an immutable release by number, e.g. for an existing world.
     pub fn open_release(root: impl AsRef<Path>, release: u64) -> Result<Self, String> {
-        let root = root.as_ref();
-        if release == 0 || !directory(root, false)? || !directory(&root.join(STATE), false)? {
-            return Err("Missing release".into());
-        }
-        let path = root.join(STATE).join(format!("{release}.frcp"));
-        Pack::from_bytes(&read(&path, MAX_BYTES)?)
+        Pack::from_bytes(&read_release(root.as_ref(), release)?)
     }
 }
 

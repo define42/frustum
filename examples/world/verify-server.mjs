@@ -98,7 +98,7 @@ async function listTools(request) {
 
 async function verifyRemoteEditor() {
   const tools = await listTools(rpc);
-  assert.ok(tools.length >= 78);
+  assert.ok(tools.length >= 81);
   assert.deepEqual(await listTools(remoteRpc),tools);
 
   const model = await remoteCall('create_model',{template:'sapling'});
@@ -145,6 +145,10 @@ async function player(token) {
     if (msg.type === 'snapshot') {
       client.snapshot = msg;
       if (msg.changes) client.changes = msg.changes;
+      if ('contentPack' in msg) {
+        client.pack = msg.contentPack;
+        client.refresh = msg.revision;
+      }
     }
   };
   ws.onopen = () => client.send({type:'join',token});
@@ -152,8 +156,8 @@ async function player(token) {
   return client;
 }
 
-async function compareChunks(client) {
-  const pack = await readFile('target/world/world.frcp');
+async function compareChunks(client,forestGround) {
+  const pack = client.pack ? Buffer.from(client.pack,'base64') : await readFile('target/world/world.frcp');
   const wasm = (await WebAssembly.instantiate(await readFile(
     'target/wasm32-unknown-unknown/release/frustum_world.wasm'))).instance.exports;
   const read = ptr => JSON.parse(Buffer.from(wasm.memory.buffer,ptr,wasm.output_len()).toString());
@@ -170,6 +174,7 @@ async function compareChunks(client) {
     assert.equal(native.brickCount,tiles.reduce((sum,t) => sum+t.count,0));
     assert.deepEqual(native.plots,tiles.map(({count,feature,ground,parts,...surface},i) => {
       biomes.add(surface.biome);
+      if (forestGround && surface.biome === 'forest') assert.equal(ground,forestGround);
       return {coord:[chunk[0]*8+i%8,chunk[1]*8+Math.floor(i/8)],partCount:count,feature,surface};
     }));
   }
@@ -180,6 +185,69 @@ async function compareChunks(client) {
 const inspect = () => call('inspect_live_world',{includeChanges:true});
 const edit = (revision,edits,err) => call('edit_live_world',{revision,edits},err);
 const doorOpen = c => c.changes.buildings.find(b => b.id === 'harbor-house').plan.open;
+
+async function verifyWorldSwitches() {
+  const a = await player(), b = await player();
+  const original = await inspect();
+  let revision = original.revision;
+  async function change(name,args = {},request = remoteCall) {
+    const result = await request(name,{revision,...args});
+    assert.equal(result.revision,++revision);
+    for (const client of [a,b]) {
+      await client.until(() => client.refresh === revision);
+      assert.equal(client.changes.seed,result.seed);
+      assert.equal(client.changes.contentChecksum,result.contentChecksum);
+      assert.ok(client.self().grounded);
+      assert.ok(result.players.some(p => p.id === client.id));
+    }
+    return result;
+  }
+  await remoteCall('replace_live_world',{revision},/create_world/);
+  const draft = await remoteCall('create_world',{seed:17427});
+  await remoteCall('edit_terrain',{plot:[1,1],elevation:19});
+  const {asset} = await remoteCall('get_content',{id:'forest'});
+  const {asset:meadow} = await remoteCall('get_content',{id:'meadow'});
+  await remoteCall('update_content',{expectedVersion:asset.version,
+    asset:{...asset,version:asset.version+1,ground:'meadow',density:0}});
+  const {release} = await remoteCall('publish_content');
+  assert.deepEqual((await inspect()).changes,original.changes);
+  await change('reload_live_world',{},call);
+  assert.deepEqual((await inspect()).changes,original.changes);
+  const migrated = await change('reload_live_world',{contentRelease:release});
+  assert.notEqual(migrated.contentChecksum,original.contentChecksum);
+  const active = await inspect();
+  assert.deepEqual(active.changes,{...original.changes,contentChecksum:migrated.contentChecksum});
+  assert.equal(typeof a.pack,'string');
+  assert.equal(b.pack,a.pack);
+  await compareChunks(b,meadow.brickId);
+  await remoteCall('reset_live_world',{revision:revision-1,seed:0},/stale/i);
+  await remoteCall('reload_live_world',{revision,contentRelease:release+1},/invalid content release/i);
+  await remoteCall('replace_live_world',{revision,changes:original.changes},/different content pack/);
+  await remoteCall('replace_live_world',{revision,changes:{...active.changes,
+    edits:[...active.changes.edits,active.changes.edits[0]]}},/duplicate plot/i);
+  assert.equal((await inspect()).revision,revision);
+  assert.deepEqual((await inspect()).changes,active.changes);
+  const promoted = await change('replace_live_world');
+  assert.equal(promoted.seed,draft.seed);
+  assert.equal(promoted.contentChecksum,draft.contentChecksum);
+  assert.equal(a.pack,null);
+  assert.deepEqual((await inspect()).changes.edits,[{plot:[1,1],elevation:19}]);
+  const reset = await change('reset_live_world',{seed:0},call);
+  assert.equal(reset.seed,0);
+  assert.equal(reset.editCount,0);
+  assert.equal(reset.buildingCount,0);
+  await change('replace_live_world',{changes:active.changes,contentRelease:release});
+  assert.deepEqual((await inspect()).changes,active.changes);
+  await stop();
+  await start();
+  const resumed = await player(a.token);
+  assert.equal(resumed.token,a.token);
+  assert.equal(resumed.pack,a.pack);
+  assert.equal(resumed.snapshot.revision,revision);
+  assert.deepEqual((await inspect()).changes,active.changes);
+  console.log('Live reload, biome migration, draft promotion, reset, save import and reconnect passed.');
+}
+
 try {
   await start(remoteToken);
   assert.equal((await fetch(new URL('api/live',url),{method:'POST',body:'{}'})).status,401);
@@ -255,6 +323,9 @@ try {
   await start('');
   assert.equal((await postMcp(ping,auth)).status,404);
   console.log('Missing and empty FRUSTUM_MCP_TOKEN both disable HTTP MCP.');
+  await stop();
+  await start(remoteToken);
+  await verifyWorldSwitches();
 } finally {
   mcp?.stdin.end();
   await stop();

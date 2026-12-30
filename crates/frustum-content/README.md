@@ -93,6 +93,8 @@ The [region example](examples/region.rs) translates placements into the [v1 reso
 
 `publish_content` writes a new local `.frustum/N.frcp`, then atomically switches `.frustum/current`. `rollback_content` checks the requested pack before switching that pointer. Both actions preserve working files, previews and the active model. Model undo applies to inserted groups. A library write has its own version history through releases.
 
+To [apply a published release to a running multiplayer world](../../mcp/README.md#change-biomes-in-the-live-world), call `reload_live_world` with the live `revision` and the desired `contentRelease` number. The server validates the save against the selected pack before refreshing connected players.
+
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
 The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP v1 uses a versioned header, a CRC32 checksum and a Postcard payload. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.

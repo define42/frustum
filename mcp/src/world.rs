@@ -231,10 +231,16 @@ impl Route {
 
 pub(crate) struct Session {
     world: World,
+    // Keep the exact pack paired with the draft even after further library edits.
+    pack_bytes: Vec<u8>,
     player: Option<Player>,
 }
 
 impl Session {
+    pub(crate) fn snapshot(&self) -> (&Changes, &[u8]) {
+        (self.world.changes(), &self.pack_bytes)
+    }
+
     // Drop the player only once the terrain under it could have changed.
     fn edit(
         &mut self,
@@ -556,7 +562,8 @@ impl Frustum {
                 return Err("Supply seed or changes, not both".into());
             }
             let store = e.content.as_ref().ok_or("Missing --content-dir")?;
-            let pack = Pack::from_bytes(&store.registry().compile()?)?;
+            let pack_bytes = store.registry().compile()?;
+            let pack = Pack::from_bytes(&pack_bytes)?;
             let world = if let Some(changes) = args.changes {
                 World::restore(changes, pack)?
             } else {
@@ -567,6 +574,7 @@ impl Frustum {
             result["studsPerChunkSide"] = json!(STUDS);
             e.world = Some(Session {
                 world,
+                pack_bytes,
                 player: None,
             });
             Ok(result)

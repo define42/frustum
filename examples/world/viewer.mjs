@@ -53,14 +53,14 @@ function read(ptr) {
   return value;
 }
 
-function loadRegion(seed, changes) {
+function loadRegion(seed, changes, content = pack) {
   const save = changes ? new TextEncoder().encode(JSON.stringify(changes)) : new Uint8Array();
-  const ptr = api.reserve_input(pack.length + save.length);
+  const ptr = api.reserve_input(content.length + save.length);
   if (!ptr) throw new Error('Content is too large');
-  const bytes = new Uint8Array(api.memory.buffer, ptr, pack.length + save.length);
-  bytes.set(pack);
-  bytes.set(save, pack.length);
-  current = read(api.init_world(seed, pack.length));
+  const bytes = new Uint8Array(api.memory.buffer, ptr, content.length + save.length);
+  bytes.set(content);
+  bytes.set(save, content.length);
+  current = read(api.init_world(seed, content.length));
   cache.clear();
   anchor = null;
   dirty = true;

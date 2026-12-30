@@ -118,7 +118,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         1,
     );
     let bytes = fs::read(assets.join("world.frcp"))?;
-    let pack = Pack::from_bytes(&bytes)?;
     let spawn = spawn.unwrap_or(if world.is_none() && seed.is_none() {
         [4., 36.]
     } else {
@@ -149,7 +148,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let remote = net::RemoteMcp::from_env(&db, &mcp_content)?;
     let admin_token = token_file(&token)?;
-    let game = game::Game::open(&db, pack, initial, spawn)?;
+    let game = game::Game::open(&db, &bytes, initial, spawn)?;
     println!(
         "Frustum listening on http://{}\nClient {version}\nDatabase {}\nLocal MCP token file {}",
         listener.local_addr()?,

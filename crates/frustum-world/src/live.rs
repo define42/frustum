@@ -1,5 +1,5 @@
 //! Requests shared by the live multiplayer server and both MCP transports.
-use crate::WorldAction;
+use crate::{Changes, WorldAction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +25,24 @@ pub struct Edit {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
     Inspect(Inspect),
     Edit(Edit),
+    /// Only reload may migrate the existing save to another content checksum.
+    /// A supplied pack is a base64-encoded compiled library, never a server path.
+    Reload {
+        revision: u64,
+        pack: Option<String>,
+    },
+    Replace {
+        revision: u64,
+        changes: Changes,
+        pack: Option<String>,
+    },
+    Reset {
+        revision: u64,
+        seed: u32,
+        pack: Option<String>,
+    },
 }

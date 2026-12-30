@@ -6,10 +6,10 @@ pub use mcp::RemoteMcp;
 
 use crate::game::{Command, Game};
 use axum::{
-    body::Bytes,
+    body::{to_bytes, Bytes},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, DefaultBodyLimit, State,
+        ConnectInfo, Request, State,
     },
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -125,10 +125,7 @@ pub async fn serve(
         )
         .route("/health", get(|| async { Json(json!({"ok":true})) }))
         .route("/ws", get(upgrade))
-        .route(
-            "/api/live",
-            post(live).layer(DefaultBodyLimit::max(64 * 1024)),
-        )
+        .route("/api/live", post(live))
         .with_state(server.clone());
     if let Some(mcp) = remote {
         app = app.merge(mcp.router(server));
@@ -164,23 +161,30 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
 async fn live(
     State(s): State<Arc<Server>>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> Response {
     // The local MCP client sends a bearer token. This endpoint never accepts
     // browser requests or player session tokens.
+    let headers = request.headers();
     if !peer.ip().is_loopback()
         || headers.contains_key(header::ORIGIN)
-        || !authorized(&headers, &s.local_token)
+        || !authorized(headers, &s.local_token)
     {
         return error(
             StatusCode::UNAUTHORIZED,
             "Live editing requires the server token",
         );
     }
+    // Whole-world imports can include a compiled pack as well as a saved world.
+    let Ok(body) = to_bytes(request.into_body(), 16 * 1024 * 1024).await else {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "Live request exceeds 16 MiB");
+    };
     let Ok(operation) = serde_json::from_slice::<Operation>(&body) else {
         return error(StatusCode::BAD_REQUEST, "Invalid live operation");
     };
+    if matches!(operation, Operation::Inspect(_) | Operation::Edit(_)) && body.len() > 64 * 1024 {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "Live request exceeds 64 KiB");
+    }
     let Some(result) = s.run(move |game| game.admin(operation)).await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Server stopping");
     };

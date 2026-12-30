@@ -1,6 +1,8 @@
 //! Single owner of the simulation, edit revision and database. No client clocks
 //! or positions are used to advance a player.
 use crate::store::{Checkpoint, Store};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use frustum_content::Pack;
 use frustum_world::live::{Edit, Inspect, Operation};
 use frustum_world::{chunk_of, origin, Changes, Input, Player, State, World, WorldAction, STUDS};
 use serde::{Deserialize, Serialize};
@@ -53,6 +55,20 @@ struct Guest {
 }
 
 impl Guest {
+    fn new(player: Player, checkpoint: Checkpoint, tick: u64) -> Self {
+        Self {
+            player,
+            checkpoint,
+            yaw: 0.,
+            input: Input::default(),
+            jump_pending: false,
+            last_input: tick,
+            door_ready: tick,
+            view: None,
+            dirty: false,
+        }
+    }
+
     fn avatar(&self, id: u32) -> Avatar {
         Avatar {
             id,
@@ -116,8 +132,18 @@ impl Region {
     }
 }
 
+enum WorldSource {
+    Saved,
+    Imported(Changes),
+    Pristine(u32),
+}
+
 pub struct Game {
     world: World,
+    bundled_pack: Vec<u8>,
+    // Sent once per connection or world change. None selects the bundled pack.
+    content_pack: Option<String>,
+    last_switch: u64,
     store: Store,
     spawn: [f64; 2],
     tick: u64,
@@ -130,15 +156,20 @@ pub struct Game {
 impl Game {
     pub fn open(
         db: &Path,
-        pack: frustum_content::Pack,
+        bundled_pack: &[u8],
         initial: impl FnOnce() -> Result<Changes, String>,
         spawn: [f64; 2],
     ) -> Result<Self, String> {
         let (store, changes, revision) = Store::open_or_create(db, initial)?;
+        let saved_pack = store.saved_pack()?;
+        let pack = Pack::from_bytes(saved_pack.as_deref().unwrap_or(bundled_pack))?;
         let world = World::restore(changes, pack)?;
         world.spawn_player(spawn)?;
         Ok(Self {
             world,
+            bundled_pack: bundled_pack.to_vec(),
+            content_pack: saved_pack.map(|bytes| STANDARD.encode(bytes)),
+            last_switch: revision,
             store,
             spawn,
             tick: 0,
@@ -149,12 +180,16 @@ impl Game {
         })
     }
 
-    fn spawn_guest(&self) -> Result<Player, String> {
-        let start = self.world.spawn_player(self.spawn)?;
+    fn spawn_guest(
+        world: &World,
+        spawn: [f64; 2],
+        guests: &BTreeMap<u32, Guest>,
+    ) -> Result<Player, String> {
+        let start = world.spawn_player(spawn)?;
         let [x, _, z] = start.state().position;
         let free = |p: &Player| {
             let [a, _, b] = p.state().position;
-            self.guests.values().all(|other| {
+            guests.values().all(|other| {
                 let [u, _, v] = other.player.state().position;
                 (u - a).hypot(v - b) >= 4.
             })
@@ -168,7 +203,7 @@ impl Game {
             for column in [1, -1, 0, 2, -2, 3, -3] {
                 let offset = if column == 0 { 0. } else { 2. };
                 let near = [x + 6. * f64::from(column), z - 6. * f64::from(row) - offset];
-                if let Ok(p) = self.world.spawn_player(near) {
+                if let Ok(p) = world.spawn_player(near) {
                     if free(&p) {
                         return Ok(p);
                     }
@@ -208,7 +243,7 @@ impl Game {
         let (player, spawn) = match resumed {
             Some(pair) => pair,
             None => {
-                let p = self.spawn_guest()?;
+                let p = Self::spawn_guest(&self.world, self.spawn, &self.guests)?;
                 let start = p.state().position;
                 (p, start)
             }
@@ -226,20 +261,8 @@ impl Game {
             .save(self.revision, None, std::slice::from_ref(&checkpoint))?;
         let id = self.next_id;
         self.next_id = id.checked_add(1).ok_or("Player IDs exhausted")?;
-        self.guests.insert(
-            id,
-            Guest {
-                player,
-                checkpoint,
-                yaw: 0.,
-                input: Input::default(),
-                jump_pending: false,
-                last_input: self.tick,
-                door_ready: self.tick,
-                view: None,
-                dirty: false,
-            },
-        );
+        self.guests
+            .insert(id, Guest::new(player, checkpoint, self.tick));
         Ok((id, token))
     }
 
@@ -340,10 +363,17 @@ impl Game {
         Ok(())
     }
 
-    fn edit(&mut self, revision: u64, edits: Vec<WorldAction>) -> Result<(), String> {
+    fn next_revision(&self, revision: u64) -> Result<u64, String> {
         if revision != self.revision {
             return Err("Stale world revision. Inspect the world again".into());
         }
+        revision
+            .checked_add(1)
+            .ok_or_else(|| "Revision overflow".into())
+    }
+
+    fn edit(&mut self, revision: u64, edits: Vec<WorldAction>) -> Result<(), String> {
+        let next = self.next_revision(revision)?;
         if !(1..=64).contains(&edits.len()) {
             return Err("Expected 1 to 64 edits".into());
         }
@@ -365,7 +395,6 @@ impl Game {
             }
             players.push(checkpoint);
         }
-        let next = revision.checked_add(1).ok_or("Revision overflow")?;
         self.store.save(next, Some(candidate.changes()), &players)?;
         for (g, checkpoint) in self.guests.values_mut().zip(players) {
             g.checkpoint = checkpoint;
@@ -373,6 +402,76 @@ impl Game {
         }
         self.world = candidate;
         self.revision = next;
+        Ok(())
+    }
+
+    fn switch_world(
+        &mut self,
+        revision: u64,
+        source: WorldSource,
+        encoded: Option<String>,
+    ) -> Result<(), String> {
+        let next = self.next_revision(revision)?;
+        let migrate = encoded.is_some();
+        let override_bytes = match encoded {
+            Some(data) => Some(
+                STANDARD
+                    .decode(data)
+                    .map_err(|_| "Invalid content pack encoding")?,
+            ),
+            None => self.store.saved_pack()?,
+        }
+        .filter(|bytes| *bytes != self.bundled_pack);
+        let pack = Pack::from_bytes(override_bytes.as_deref().unwrap_or(&self.bundled_pack))?;
+        let clear_offline = !matches!(source, WorldSource::Saved);
+        let world = match source {
+            WorldSource::Saved => {
+                let mut saved = self.store.reload()?;
+                // Changing the library is explicit. Never silently reinterpret
+                // an imported save or ignore an unexpected database checksum.
+                if migrate {
+                    if saved.content_checksum != self.world.pack().checksum() {
+                        return Err("Saved world content changed. Inspect the world again".into());
+                    }
+                    saved.content_checksum = pack.checksum();
+                }
+                World::restore(saved, pack)?
+            }
+            WorldSource::Imported(changes) => World::restore(changes, pack)?,
+            WorldSource::Pristine(seed) => World::new(seed, pack)?,
+        };
+        // Validate the default spawn even when no one is connected. Stage
+        // all player state before committing so failures leave everyone in place.
+        world.spawn_player(self.spawn)?;
+        let mut guests = BTreeMap::new();
+        let mut checkpoints = Vec::with_capacity(self.guests.len());
+        for (&id, old) in &self.guests {
+            let player = Self::spawn_guest(&world, self.spawn, &guests)?;
+            let position = player.state().position;
+            let checkpoint = Checkpoint {
+                token: old.checkpoint.token.clone(),
+                spawn: position,
+                position,
+            };
+            guests.insert(id, Guest::new(player, checkpoint.clone(), self.tick));
+            checkpoints.push(checkpoint);
+        }
+        if !clear_offline {
+            checkpoints.extend(self.pending.iter().cloned());
+        }
+        self.store.replace(
+            next,
+            world.changes(),
+            &checkpoints,
+            override_bytes.as_deref(),
+            clear_offline,
+        )?;
+        self.pending.clear();
+        self.guests = guests;
+        self.world = world;
+        self.content_pack = override_bytes.map(|bytes| STANDARD.encode(bytes));
+        self.revision = next;
+        self.last_switch = next;
         Ok(())
     }
 
@@ -396,10 +495,28 @@ impl Game {
                 result["applied"] = json!(edits.len());
                 self.edit(revision, edits)?;
             }
+            Operation::Reload { revision, pack } => {
+                self.switch_world(revision, WorldSource::Saved, pack)?;
+            }
+            Operation::Replace {
+                revision,
+                changes,
+                pack,
+            } => {
+                self.switch_world(revision, WorldSource::Imported(changes), pack)?;
+            }
+            Operation::Reset {
+                revision,
+                seed,
+                pack,
+            } => {
+                self.switch_world(revision, WorldSource::Pristine(seed), pack)?;
+            }
         }
         result["revision"] = json!(self.revision);
         result["tick"] = json!(self.tick);
         result["seed"] = json!(self.world.seed());
+        result["contentChecksum"] = json!(self.world.pack().checksum());
         result["buildingCount"] = json!(self.world.changes().buildings.len());
         result["editCount"] = json!(self.world.changes().edits.len());
         result["players"] = json!(self
@@ -427,6 +544,10 @@ impl Game {
             "revision":self.revision,"center":region.center,"radius":region.radius,"players":players});
         if previous != Some(key) {
             result["changes"] = json!(region.changes(&self.world));
+            // A slow socket can skip the switch frame and see a later edit.
+            if previous.is_none_or(|(revision, _)| revision < self.last_switch) {
+                result["contentPack"] = json!(self.content_pack);
+            }
         }
         (result.to_string(), key)
     }
@@ -446,7 +567,7 @@ mod tests {
         world.pave([-2, 0], [2, 0], 9, Paving::Road).unwrap();
         Game::open(
             Path::new(":memory:"),
-            pack(),
+            &bytes,
             || Ok(world.changes().clone()),
             [4., 4.],
         )
@@ -499,6 +620,69 @@ mod tests {
             json!([{"plot":far,"elevation":40}])
         );
         assert_eq!(game.guests[&id].chunk(), [-1, 0]);
+    }
+
+    #[test]
+    fn reload_reads_the_save_and_refreshes_even_if_a_frame_was_skipped() {
+        let mut game = game();
+        let (id, token) = game.join(None, false).unwrap();
+        let (_, before) = game.snapshot(id, None);
+        let saved = game.world.changes().clone();
+        // Simulate an in-memory difference to distinguish reloading from
+        // simply sending another snapshot of the current simulation.
+        game.world.edit_terrain([9, 9], 40).unwrap();
+        assert_ne!(game.world.changes(), &saved);
+        game.admin(Operation::Reload {
+            revision: 1,
+            pack: None,
+        })
+        .unwrap();
+        assert_eq!(game.world.changes(), &saved);
+        assert_eq!(game.guests[&id].checkpoint.token, token);
+        game.edit(
+            2,
+            vec![WorldAction::Terrain {
+                plot: [10, 10],
+                elevation: 45,
+            }],
+        )
+        .unwrap();
+        let (message, after) = game.snapshot(id, Some(before));
+        let snapshot: Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(snapshot["revision"], 3);
+        assert_eq!(snapshot.get("contentPack"), Some(&Value::Null));
+        assert!(snapshot.get("changes").is_some());
+        let (message, _) = game.snapshot(id, Some(after));
+        let snapshot: Value = serde_json::from_str(&message).unwrap();
+        assert!(snapshot.get("contentPack").is_none());
+    }
+
+    #[test]
+    fn failed_switch_preserves_players_camera_checkpoints_and_revision() {
+        let mut game = game();
+        let (id, token) = game.join(None, false).unwrap();
+        game.play(
+            id,
+            Command::View {
+                chunk: Some([-12, 14]),
+                radius: 3,
+            },
+        )
+        .unwrap();
+        let before = game.snapshot(id, None).0;
+        let saved = game.store.reload().unwrap();
+        for pack in ["!".to_string(), STANDARD.encode(b"broken pack")] {
+            assert!(game
+                .admin(Operation::Reset {
+                    revision: 1,
+                    seed: 33,
+                    pack: Some(pack)
+                })
+                .is_err());
+            assert_eq!(game.snapshot(id, None).0, before);
+            assert_eq!(game.store.reload().unwrap(), saved);
+            assert!(game.store.load(&token).unwrap().is_some());
+        }
     }
 
     #[test]

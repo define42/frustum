@@ -11,6 +11,7 @@ frustum-world = { path = "../frustum-world" }
 frustum-content = { path = "../frustum-content" }
 frustum-mcp = { path = "../../mcp" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "ws", "tokio"] }
+base64 = "0.22"
 getrandom = "0.3"
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.37", features = ["bundled"] }

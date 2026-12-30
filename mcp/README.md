@@ -13,7 +13,7 @@ codex mcp add frustum-remote --url https://your-app.example/mcp \
   --bearer-token-env-var FRUSTUM_MCP_TOKEN
 ```
 
-The endpoint exposes all 78 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
+The endpoint exposes all 81 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
 
 The editor remains available across requests and reconnects. Restarting the process clears its model, checkpoints and draft world. Use `render_model` for a remote preview and `export_model` with `"embed": true` to receive the file directly. The browser viewer is local to the stdio process.
 
@@ -89,7 +89,7 @@ A **brickId** is a 64-bit design ID represented as a hex string. Two identical b
 
 ### Edit a live multiplayer world
 
-The [remote server](#remote-streamable-http) enables both live tools automatically. For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
+The [remote server](#remote-streamable-http) enables all five live tools automatically. For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
 
 ```sh
 codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
@@ -97,14 +97,19 @@ codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
   --live-token-file "$PWD/frustum-data/live.token"
 ```
 
-In the stdio process the two live tools are disabled by default and work independently of `--content-dir`. The MCP session’s model, world and undo history stay separate. MCP reads the file at startup, so restart the process after rotating the local token.
+For local draft promotion or selecting a content release, also pass `--content-dir` pointing to your authoring library. Ordinary live operations work without it. Restart the stdio process after rotating the local token.
 
 | Tool | Example arguments |
 | --- | --- |
 | `inspect_live_world` | `{"chunk":[0,0],"includeChanges":true}` |
 | `edit_live_world` | `{"revision":7,"edits":[{"kind":"door","id":"home","open":true}]}` |
+| `reload_live_world` | `{"revision":7}` reads the SQLite save again. Add `"contentRelease":3` to apply a published library. |
+| `replace_live_world` | `{"revision":7}` promotes the current `create_world` draft with its original pack. To import a save instead, supply the entire `changes` object and optionally its matching `contentRelease`. |
+| `reset_live_world` | `{"revision":7,"seed":17427}` generates pristine terrain with the current pack. Optionally select a `contentRelease`. |
 
-Inspect first. The response includes the live `revision`, simulation `tick`, seed, players and counts. Both inspection arguments are optional. Request a chunk to see its plots or use `includeChanges` to see the saved edits and building plans. Replace the example revision and building ID with values from that inspection.
+Inspect first. The response includes the live `revision`, `contentChecksum`, simulation `tick`, seed, players and counts. Both inspection arguments are optional. Request a chunk to see its plots or use `includeChanges` to retrieve a complete save. Replace the example revision and building ID with values from that inspection.
+
+**Replacement and reset overwrite the current save and clear offline player checkpoints.** Keep a copy of `changes` and the matching content pack if you want to restore the world later. Reload, replacement and reset each advance the live revision once, respawn connected players and refresh their terrain without disconnecting them. A stale revision, incompatible save, missing biome or invalid spawn leaves the live world unchanged. Model undo and draft edits are independent of these operations.
 
 Send 1–64 ordered actions in `edits`. **Live changes affect connected players.** Use plot coordinates and Quad-layer elevations as in [world editing](#explore-a-world). The following table shows the fields alongside each `kind`.
 
@@ -118,7 +123,16 @@ Send 1–64 ordered actions in `edits`. **Live changes affect connected players.
 | `pave` | `from`, `to`, `elevation`, `paving` |
 | `regenerate` | `chunk` |
 
-After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The remote HTTP request limit is 16 MiB. The local stdio client connects directly to the configured numeric IPv4 or IPv6 loopback address, bypasses proxies and rejects redirects. Local live calls have a five-second deadline, a 64 KiB request limit and a 1 MiB response limit.
+After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The remote HTTP request limit is 16 MiB. The local stdio client connects directly to a numeric loopback address, bypasses proxies and rejects redirects. Local calls have a five-second deadline. Inspection and edit requests are limited to 64 KiB, and ordinary responses to 1 MiB. Whole-world requests including encoded packs and inspection responses with `includeChanges` allow up to 16 MiB each.
+
+### Change biomes in the live world
+
+1. Read `get_content` with `{"id":"forest"}`. Keep the returned asset, increase its `version` and adjust its ground, density, vegetation, building weights or climate ranges. The generator uses `forest`, `grassland`, `desert`, `alpine` and `ocean`.
+2. Send the complete asset to `update_content` with its previous version as `expectedVersion`. Check the result using `preview_biome` or create a fresh draft with `create_world`.
+3. Call `publish_content` and keep the returned `release`. Each release includes the entire library. Publication alone leaves the multiplayer world unchanged.
+4. Call `inspect_live_world` and pass its revision and the release number to `reload_live_world`, for example `{"revision":12,"contentRelease":3}`. The server validates the existing builds and plot edits against the selected pack before switching. Players see the new biome rules automatically.
+
+To reapply a previous release, repeat step 4 with its number and the current live revision. Release numbers belong to the library of the MCP process handling the request. A draft keeps the pack it had when created, even if you publish further changes.
 
 ### Manage a content library
 

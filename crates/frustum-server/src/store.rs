@@ -13,6 +13,13 @@ pub(super) struct Store {
     world: (u32, u32, u32),
 }
 
+struct Replacement<'a> {
+    pack: Option<&'a [u8]>,
+    clear_offline: bool,
+}
+
+const STALE: &str = "Saved world changed since this server loaded it";
+
 // Never serialize or log a checkpoint with the public player state.
 #[derive(Clone)]
 pub(super) struct Checkpoint {
@@ -67,6 +74,18 @@ fn connect(path: &Path) -> Result<Connection, String> {
 
 fn identity(c: &Changes) -> (u32, u32, u32) {
     (c.seed, c.generator_version, c.content_checksum)
+}
+
+fn read_world(db: &Connection) -> Result<(Changes, u64), String> {
+    let (data, revision): (String, u64) = db
+        .query_row(
+            "SELECT data, revision FROM world WHERE id=1 AND revision>0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(db_error)?;
+    let saved = serde_json::from_str(&data).map_err(|e| format!("Invalid saved world: {e}"))?;
+    Ok((saved, revision))
 }
 
 // The server supplies World::changes(). Pack-dependent checks belong to
@@ -134,22 +153,20 @@ impl Store {
                     .map_err(db_error)?;
                 (initial, 1)
             }
-            (APP_ID, 1) => {
-                let (data, revision): (String, u64) = tx
-                    .query_row(
-                        "SELECT data, revision FROM world WHERE id=1 AND revision>0",
-                        [],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .map_err(db_error)?;
-                let saved =
-                    serde_json::from_str(&data).map_err(|e| format!("Invalid saved world: {e}"))?;
-                (saved, revision)
-            }
+            (APP_ID, 1) => read_world(&tx)?,
             _ => return Err("Unrecognized game database or unsupported schema version".into()),
         };
         // Check the checkpoint schema before allowing any world updates.
         tx.prepare_cached(LOAD_PLAYER).map_err(db_error)?;
+        // Existing v1 saves use the bundled pack. Keep optional content in a
+        // separate row so everyday edits never rewrite the compiled library.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS world_pack (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                data BLOB NOT NULL
+            ) STRICT;",
+        )
+        .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
         let store = Self {
             db,
@@ -157,6 +174,29 @@ impl Store {
             world: identity(&changes),
         };
         Ok((store, changes, revision))
+    }
+
+    pub(super) fn reload(&self) -> Result<Changes, String> {
+        let (saved, revision) = read_world(&self.db)?;
+        if revision != self.revision {
+            return Err(STALE.into());
+        }
+        Ok(saved)
+    }
+
+    pub(super) fn saved_pack(&self) -> Result<Option<Vec<u8>>, String> {
+        // A concurrent replacement between loading the save and reading its
+        // pack must not pair two different world revisions.
+        self.db
+            .query_row(
+                "SELECT p.data FROM world w LEFT JOIN world_pack p ON w.id=p.id
+                 WHERE w.id=1 AND w.revision=?1",
+                [self.revision],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or_else(|| STALE.into())
     }
 
     pub(super) fn load(&self, token: &str) -> Result<Option<Checkpoint>, String> {
@@ -189,11 +229,42 @@ impl Store {
         changes: Option<&Changes>,
         players: &[Checkpoint],
     ) -> Result<(), String> {
-        if self.revision.checked_add(u64::from(changes.is_some())) != Some(revision) {
-            return Err("Unexpected world revision".into());
-        }
         if changes.is_some_and(|c| identity(c) != self.world) {
             return Err("Cannot replace the saved world".into());
+        }
+        self.write(revision, changes, players, None)
+    }
+
+    /// Only a whole-world replacement may change the seed or content. The
+    /// caller validates the candidate against the supplied pack before commit.
+    pub(super) fn replace(
+        &mut self,
+        revision: u64,
+        changes: &Changes,
+        players: &[Checkpoint],
+        pack: Option<&[u8]>,
+        clear_offline: bool,
+    ) -> Result<(), String> {
+        self.write(
+            revision,
+            Some(changes),
+            players,
+            Some(Replacement {
+                pack,
+                clear_offline,
+            }),
+        )
+    }
+
+    fn write(
+        &mut self,
+        revision: u64,
+        changes: Option<&Changes>,
+        players: &[Checkpoint],
+        replacement: Option<Replacement<'_>>,
+    ) -> Result<(), String> {
+        if self.revision.checked_add(u64::from(changes.is_some())) != Some(revision) {
+            return Err("Unexpected world revision".into());
         }
         let mut tokens = HashSet::new();
         if players
@@ -214,7 +285,7 @@ impl Store {
             .query_row("SELECT revision FROM world WHERE id=1", [], |r| r.get(0))
             .map_err(db_error)?;
         if current != self.revision {
-            return Err("Saved world changed since this server loaded it".into());
+            return Err(STALE.into());
         }
         if let Some(data) = data {
             tx.execute(
@@ -222,6 +293,16 @@ impl Store {
                 params![revision, data],
             )
             .map_err(db_error)?;
+        }
+        if let Some(replacement) = replacement {
+            tx.execute("DELETE FROM world_pack", []).map_err(db_error)?;
+            if let Some(pack) = replacement.pack {
+                tx.execute("INSERT INTO world_pack (id,data) VALUES (1,?1)", [pack])
+                    .map_err(db_error)?;
+            }
+            if replacement.clear_offline {
+                tx.execute("DELETE FROM players", []).map_err(db_error)?;
+            }
         }
         if !players.is_empty() {
             let mut upsert = tx
@@ -241,6 +322,9 @@ impl Store {
         }
         tx.commit().map_err(db_error)?;
         self.revision = revision;
+        if let Some(changes) = changes {
+            self.world = identity(changes);
+        }
         Ok(())
     }
 }
@@ -342,6 +426,72 @@ mod tests {
     }
 
     #[test]
+    fn replacement_upgrades_a_legacy_save_and_preserves_the_pack_across_edits() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("game.db");
+        let (mut original, _, _) = Store::open(&path, &world()).unwrap();
+        original.save(1, None, &[player(1), player(2)]).unwrap();
+        // Simulate a v1 database written before optional packs were supported.
+        original.db.execute_batch("DROP TABLE world_pack").unwrap();
+        drop(original);
+
+        let (mut store, _, _) = Store::open(&path, &edited()).unwrap();
+        assert_eq!(store.reload().unwrap(), world());
+        assert_eq!(store.saved_pack().unwrap(), None);
+        assert!(store.load(&player(2).token).unwrap().is_some());
+        let replacement = Changes {
+            seed: 777,
+            content_checksum: 321,
+            ..world()
+        };
+        let pack = b"example content";
+        store
+            .replace(2, &replacement, &[player(1)], Some(pack), true)
+            .unwrap();
+        assert!(store.load(&player(2).token).unwrap().is_none());
+        assert!(store.save(3, Some(&world()), &[]).is_err());
+        let mut modified = replacement;
+        modified.edits = edited().edits;
+        store.save(3, Some(&modified), &[]).unwrap();
+        drop(store);
+
+        let (mut store, saved, revision) = Store::open(&path, &world()).unwrap();
+        assert_eq!((saved, revision), (modified, 3));
+        assert_eq!(store.saved_pack().unwrap().unwrap(), pack);
+        assert!(store.load(&player(1).token).unwrap().is_some());
+        store.replace(4, &world(), &[], None, false).unwrap();
+        assert_eq!(store.saved_pack().unwrap(), None);
+        assert!(store.load(&player(1).token).unwrap().is_some());
+    }
+
+    #[test]
+    fn failed_replacement_preserves_pack_world_and_offline_players() {
+        let (mut store, _, _) = Store::open(Path::new(":memory:"), &world()).unwrap();
+        store
+            .replace(2, &edited(), &[player(1)], Some(b"first"), true)
+            .unwrap();
+        store
+            .db
+            .execute_batch(
+                "CREATE TRIGGER reject BEFORE INSERT ON players
+                 BEGIN SELECT RAISE(ABORT,'test failure'); END;",
+            )
+            .unwrap();
+        let replacement = Changes {
+            seed: 17,
+            ..world()
+        };
+        assert!(store
+            .replace(3, &replacement, &[player(2)], Some(b"second"), true)
+            .is_err());
+        assert_eq!(store.reload().unwrap(), edited());
+        assert_eq!(store.saved_pack().unwrap().unwrap(), b"first");
+        assert!(store.load(&player(1).token).unwrap().is_some());
+        assert!(store.load(&player(2).token).unwrap().is_none());
+        store.save(3, Some(&world()), &[]).unwrap();
+    }
+
+    #[test]
     fn stale_writers_cannot_checkpoint_or_replace_a_newer_world() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("game.db");
@@ -350,6 +500,10 @@ mod tests {
         a.save(2, Some(&edited()), &[]).unwrap();
         assert!(b.save(1, None, &[player(1)]).is_err());
         assert!(b.save(2, Some(&world()), &[]).is_err());
+        assert!(b.reload().is_err());
+        assert!(b.saved_pack().is_err());
+        assert!(b.replace(2, &world(), &[], Some(b"stale"), true).is_err());
+        assert_eq!(a.saved_pack().unwrap(), None);
         assert!(a.save(2, Some(&world()), &[]).is_err());
         assert!(a.save(4, Some(&world()), &[]).is_err());
         assert!(a.load(&player(1).token).unwrap().is_none());

@@ -14,6 +14,7 @@ function connectMultiplayer() {
   }
   const key = 'frustum.player';
   let token, socket, id, revision, latest, previous, received, lastView, lastRegion;
+  let regionPack = pack;
   let input, lastSent = -Infinity, retry = 500, connected = false;
   try { token = sessionStorage.getItem(key); } catch { /* ephemeral guest */ }
   $('walkHelp').textContent = 'Press M to explore freely. Press M again to return to your player. Moving the camera leaves your player in place.';
@@ -27,7 +28,7 @@ function connectMultiplayer() {
     socket.send(JSON.stringify(message));
   }
 
-  function view(chunk,radius) {
+  function requestView(chunk,radius) {
     const next = [chunk,radius].join();
     if (!connected || next === lastView) return;
     lastView = next;
@@ -78,21 +79,31 @@ function connectMultiplayer() {
     }
     const self = data.players.find(p => p.id === id);
     if (!self) throw new Error('Missing local player');
+    // A full snapshot supplies a new pack or explicitly selects the embedded
+    // one. Ordinary region updates keep using the last selection.
+    const refresh = data.contentPack !== undefined;
     if (data.changes) {
       const region = JSON.stringify(data.changes);
-      if (region !== lastRegion) {
-        loadRegion(data.changes.seed,data.changes);
+      if (refresh || region !== lastRegion) {
+        if (refresh) regionPack = data.contentPack === null ? pack : parseBytes(data.contentPack);
+        loadRegion(data.changes.seed,data.changes,regionPack);
         lastRegion = region;
         document.querySelector('.brand span').textContent = current.buildings?.some(b=>b.id==='harbor-house')
           ? 'Harbor Row' : 'World explorer';
       }
     }
-    previous = connected ? latest : null;
+    if (refresh) {
+      // Do not interpolate a respawn from positions in the previous world.
+      crowd.clear();
+      paused = null;
+      if (avatar) avatar = createAvatar(api);
+    }
+    previous = connected && !refresh ? latest : null;
     latest = self;
     received = performance.now();
     revision = data.revision;
     crowd.sync(data.players,id);
-    if (!connected) {
+    if (!connected || refresh) {
       connected = true;
       retry = 500;
       lastView = null;
@@ -101,7 +112,13 @@ function connectMultiplayer() {
       status.textContent = 'Player ' + id;
       $('status').hidden = true;
       if (!avatar || player) enterWalk(undefined,undefined,firstPerson);
-      else avatar.setPlayerId(id);
+      else {
+        avatar.setPlayerId(id);
+        if (refresh) {
+          releaseControls();
+          [view.x,,view.z] = self.position;
+        }
+      }
     }
     const total = data.online + ' online';
     if (count.textContent !== total) count.textContent = total;
@@ -141,5 +158,5 @@ function connectMultiplayer() {
     };
   }
   connect();
-  return { crowd, send, view, move, stop, get self(){ return latest; }, get revision(){ return revision; } };
+  return { crowd, send, view:requestView, move, stop, get self(){ return latest; }, get revision(){ return revision; } };
 }
