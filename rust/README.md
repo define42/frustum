@@ -25,6 +25,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Procedural architecture
+
+`frustum_brick::architecture` generates `wall`, `stairs`, `arch`, `tower` and
+`dome` assemblies. Each function returns a deterministic `Vec<Piece>` on
+success. A piece has a regular `Brick`, its minimum corner `at` and an
+`accent` flag for optionally applying a trim colour. X and Z count studs.
+Y counts Quad layers, with four layers per Full brick.
+
+```rust
+use frustum_brick::architecture::{arch, dome, Profile, Smoothness};
+
+let archway = arch(8, 20, 2, 4).unwrap();
+let entrance: Vec<_> = archway.iter()
+    .map(|&piece| piece.turned(1).translated([10, 0, -8]))
+    .collect();
+assert_eq!(entrance[0].at, [8, 0, -8]);
+
+let roof = dome(12, 56, Profile::Onion, Smoothness::High, true).unwrap();
+let placed = roof[0].translated([0, 74, 0]);
+assert_eq!(placed.at[1], 74);
+assert!(placed.brick.mesh().is_ok());
+```
+
+Walls, stairs and arches start at the origin and extend along positive X
+and Z. Stairs ascend toward negative Z. Towers and domes start at Y = 0
+and centre on the vertical axis. `turned(n)` rotates the whole placement
+clockwise by `n` quarter turns about that axis, including its footprint.
+`translated([x,y,z])` applies a world offset. The library produces local
+placements. The MCP editor handles palettes, groups, collision checks and
+connections to other parts.
+
 ## Minifigures
 
 ```rust

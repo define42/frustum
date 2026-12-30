@@ -42,11 +42,11 @@ The client starts one process and communicates over **stdio**. Each process owns
 | `--preview-port 4174` | Use a fixed local port. By default the OS chooses a free port for each session. |
 | `--no-preview` | Disable HTTP. The PNG renderer and all editing tools still work. |
 
-The browser connects to the server's own machine at `127.0.0.1`. Its three read-only routes serve the viewer, revision information and the current GLB. The viewer checks for new revisions, keeps the camera and layer controls, and lets you save the GLB. Edits go through MCP only. A remote client can use the PNG and embedded exports without reaching the preview port.
+The browser connects to the server's own machine at `127.0.0.1`. Its three read-only routes serve the viewer, revision information and the current GLB. The viewer checks for new revisions, keeps the camera and layer controls, and lets you save the GLB. For consecutive revisions, the viewer can reuse unchanged GLB bytes from the last download. The server sends a full snapshot on first load, a skipped revision, a cache miss or when a delta would save no space. The viewer retries a failed delta with a full download. Edits go through MCP only. A remote client can use the PNG and embedded exports without reaching the preview port.
 
 ## Tool reference
 
-[Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+[Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
 
 | Tool | Example arguments |
 | --- | --- |
@@ -68,6 +68,50 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 `get_model` returns the resolved `blueprint`, or `null` for an empty model. Omit filters to read the entire assembly. To inspect specific placements, supply `instanceIds`. For large models use `limit` and `offset` and continue at `nextOffset` until it is null. A filtered blueprint contains only the requested placements. Use `details: true` to include readable sizes, shapes, turns, colours and positions.
 
 A **brickId** is a 64-bit design ID represented as a hex string. Two identical bricks share it. A numeric **instanceId** identifies one placement. Moving or recolouring a brick preserves its instance ID. Use the actual IDs returned by `add_bricks` or `get_model`. A full JSON export preserves them for the next session.
+
+### Generate architecture
+
+Start an empty model, then call `generate_assembly` with this gateway recipe. The base and arch become separate groups. A single `undo` removes both.
+
+```json
+{
+  "requireConnected": true,
+  "components": [
+    {"kind":"wall", "name":"Landing", "at":[-6,0,-3], "width":12, "depth":6, "height":2},
+    {"kind":"arch", "name":"Gate", "at":[-6,2,-1], "span":8, "accentColor":"#CB9038"}
+  ]
+}
+```
+
+You can also call any generator directly. Each example below assumes an empty model. To put the same structure in a recipe, add a `kind` field such as `"dome"` to its arguments.
+
+| Tool | Example arguments |
+| --- | --- |
+| `generate_wall` | `{"at":[0,0,0],"width":24,"height":12,"depth":2,"brickLength":8}` |
+| `generate_stairs` | `{"at":[0,0,0],"width":6,"steps":4,"rise":2,"tread":2}` |
+| `generate_arch` | `{"at":[-6,0,-1],"span":8,"clearance":20,"depth":2,"pierWidth":2}` |
+| `generate_tower` | `{"center":[14,0,14],"radius":4,"height":32,"symmetry":{"center":[0,0],"copies":4}}` |
+| `generate_dome` | `{"center":[0,74,0],"radius":12,"height":56,"profile":"onion","smoothness":"high","hollow":true,"color":"#FFF7E4"}` |
+
+**Placement.** X and Z count studs. Y, height, clearance and rise count Quad layers (4 per Full brick). Use `direction` from 0 to 3 for clockwise quarter turns. Rectangular structures use the minimum world corner `at: [x,y,z]` after rotation. Domes and towers use the base centre `center: [x,y,z]` on a grid intersection. The optional `symmetry` rotates the entire placement about a vertical axis through `[x,z]`. Use 2 or 4 copies including the original. All copies share a group.
+
+**Dimensions.** Values are integers. Each generator uses ordinary Frustum parts with existing brick IDs.
+
+| Generator | Required | Options and defaults |
+| --- | --- | --- |
+| Wall | `width` and `height` 1–256 | `depth` 1–32 (1), `brickLength` 2–32 (8). Staggered joints tie the courses together. A one-layer wall must fit on one brick. |
+| Stairs | `width` and `steps` 1–32 | `rise` 1–8 (2), `tread` 1–16 (2). The steps ascend toward local −Z. Total depth is steps × tread. |
+| Arch | `span` 1–30 | `clearance` 1–256 (20), `depth` and `pierWidth` 1–32 (2). Width is span + two piers. The Arch Brick adds 4 layers above the clearance. |
+| Tower | `radius` 2–16, `height` 2–256 | `hollow` defaults to true for interlocking stepped rings. Set false for stacked Round Bricks. |
+| Dome | `radius` 3–16, `height` 8–96 | `profile` defaults to `hemisphere` and also accepts `onion`. Use `smoothness` of `high` (default) or `standard`. Set `hollow` to false to fill the shell. Radius describes the widest section. |
+
+**Editing.** Set a unique `name` or let Frustum choose `wall`, `wall-2` and so on. `color` accepts a palette name or hex colour and defaults to `#FFF7E4`. Optional `accentColor` highlights details such as ribs, caps or alternating steps. Use `get_model` with a `group` to inspect its bricks, or `save_prefab` to keep it. The response includes `instanceIds`, `addedCount`, `connectedComponents` and a summary per component with its group, minimum corner `at` and exclusive upper bound `endExclusive`.
+
+**Validation.** Every generator checks the entire result for collisions. `generate_assembly` accepts 1–128 components and checks them together. Set `requireConnected` to true to reject disconnected assemblies, including any previously placed bricks. It defaults to false so you can build separate sections. A rejected request leaves the model, groups, history and next ID unchanged. The editor limits the whole model to 10,000 parts and 1,000,000 display triangles. Use `analyze_support` to check support from below.
+
+To select a custom slope, call `suggest_bricks` with `{"angleDegrees":25,"width":1,"maxLength":8,"limit":3}`. It ranks actual slope profiles by angular error from horizontal, including the flat stud row in the footprint. A 1 × 3 Full Slope matches 25°. Use `inverted:true` for Inverted Slopes and `height:"quad"` for Quad bodies. Omitted width, maximum length and result limit default to 1, 32 and 3. This tool leaves the model unchanged.
+
+See the [garden pavilion](../examples/architecture/README.md) for a runnable example of all five generators in one recipe.
 
 ### Edit on the grid
 
@@ -119,6 +163,21 @@ The torso uses `color`. Optional `headColor`, `armColor`, `handColor` and `legCo
 
 Use `hairStyle` with `short`, `none`, `swept`, `bob` or `bun`. The server snaps `hairColor` to the closest shade in the 32-colour palette. `list_poses` returns the full palette and style names. `get_minifigure` returns the chosen shade.
 
+**Check a route.** Use an existing figure’s ID and an ordered path of 1–512 foot-grid corners. For example, on a studded floor at layer 4, call `validate_route` with the following arguments.
+
+```json
+{
+  "instanceId": 2,
+  "stops": [{"at":[0,4,0]}, {"at":[0,4,3]}, {"at":[2,4,3]}],
+  "liftLayers": 1,
+  "figure": {"hairStyle":"bun"}
+}
+```
+
+The check leaves the visitor, pose and revision unchanged. It tests both feet for stud connections, checks collisions and requires one connected assembly at every stop. Each stop can override `direction`. The optional `figure` overrides the pose or appearance for the check.
+
+By default only the stops are checked. Set `liftLayers` to 1–32 to sample vertical movement and intermediate cells above the higher of two adjacent stops. Lifted routes require axis-aligned segments and a constant facing. The server allows up to 8,192 extra collision samples and reports the first 32 failures with zero-based stop indices. The samples use conservative grid bounds. They cannot establish continuous motion or balance.
+
 ### Pick a brick and inspect a connection
 
 The following example works in a fresh session. First call `add_bricks` with `{"bricks":[{"at":[-4,0,-1],"size":[8,2],"color":"#0077CC"}]}`. The example assumes the base gets instance ID 1 and the render returns revision 1. In a running session use the values the server returns.
@@ -151,6 +210,8 @@ Continue with the slope from the previous example. Each copy tool leaves the ori
 | `repeat_group` | `{"group":"left","step":[2,0,0],"count":2,"name":"middle"}` |
 | `get_model` | `{"group":"middle","details":true}` |
 | `save_prefab` | `{"group":"middle","name":"roof"}` |
+| `list_prefabs` | `{}` |
+| `insert_saved_prefab` | `{"prefab":"roof","at":[8,0,0],"name":"secondRoof"}` |
 | `fill_region` | `{"at":[-4,8,-1],"size":[8,2],"brickSize":[4,2],"height":"quad","color":"#0077CC"}` |
 | `duplicate_group` | `{"group":"middle","offset":[0,5,0],"name":"secondRow"}` |
 
@@ -159,6 +220,8 @@ Continue with the slope from the previous example. Each copy tool leaves the ori
 `mirror_group` reflects the footprint and slope orientation across the specified X or Z grid line. A brick covering X from −4 to −2 moves to X from 2 to 4 when mirrored about zero. `repeat_group` adds `count` copies at successive multiples of `step`. Like ordinary additions, copies may overlap or float while editing. Check them with `validate_model`. `fill_region` fills a single course, trims end pieces and rejects any result with collisions.
 
 Group names and checkpoints live in the current process. The v1 model export retains all placements and IDs. To reuse a group across sessions, `save_prefab` writes and returns a standalone JSON blueprint with its minimum corner at the origin, only the colours it needs and no placement IDs. Call **`insert_prefab`** with that returned `blueprint` object, an `at` corner and a fresh group `name`. It reconciles colours by RGB and assigns new IDs. You can also load the saved file with `--input`.
+
+Sessions sharing the same `--output-dir` can reuse prefabs by name. `save_prefab` returns the actual `prefab` stem, including any numeric suffix, and writes an empty `.prefab` marker beside its JSON. Keep both files together. `list_prefabs` returns the marked stems in sorted order. Pass one to `insert_saved_prefab` with an `at` corner and a new group `name`. Older JSON files still work with `insert_prefab`.
 
 ### Inspect the interior and try changes
 
@@ -188,7 +251,7 @@ Group names and checkpoints live in the current process. The v1 model export ret
 
 `render_model` returns PNG image content in the tool response. Yaw starts at +Z and turns towards +X. Pitch runs from −90° underneath to 90° overhead. Each image dimension accepts 64–1600 pixels. The server frames the entire model automatically.
 
-`get_statistics` reports counts by shape, unique designs, dimensions in millimetres including studs, and display triangles. `validate_model` checks occupied cells, stud clearance and connected components. Overlapping and disconnected pieces can be edited. The report lists up to 32 collision pairs and 64 placements outside the largest component. Round bricks leave cells wholly outside the ellipse free. Posed figures use vertical bounds per occupied cell. Partly covered cells, arch openings and inclined bodies occupy full grid cells for body collisions, so the report may flag overlaps even when the surfaces clear. Validation does not predict strength, balance or print tolerances.
+`get_statistics` reports counts by shape, unique designs, dimensions in millimetres including studs, and display triangles. `validate_model` checks occupied cells, stud clearance and connected components. Repeated validation of the same revision reuses the report. After edits, Frustum refreshes the affected grid columns and recomputes connectivity. It uses a full sweep for ordered collision diagnostics. Overlapping and disconnected pieces can be edited. The report lists up to 32 collision pairs and 64 placements outside the largest component. Round bricks leave cells wholly outside the ellipse free. Posed figures use vertical bounds per occupied cell. Partly covered cells, arch openings and inclined bodies occupy full grid cells for body collisions, so the report may flag overlaps even when the surfaces clear. Validation does not predict strength, balance or print tolerances.
 
 `export_model` always writes a fresh file in the configured directory and returns its path. An optional `name` is a file stem of 1–100 ASCII letters, digits, hyphens or underscores. Existing names receive a numeric suffix. With `embed: true`, the result also includes an MCP resource containing the file.
 

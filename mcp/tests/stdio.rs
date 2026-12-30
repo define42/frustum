@@ -125,6 +125,12 @@ fn initialize(server: &mut Server) {
             "export_model",
             "fill_region",
             "find_placements",
+            "generate_arch",
+            "generate_assembly",
+            "generate_dome",
+            "generate_stairs",
+            "generate_tower",
+            "generate_wall",
             "get_available_studs",
             "get_inventory",
             "get_minifigure",
@@ -133,7 +139,9 @@ fn initialize(server: &mut Server) {
             "get_statistics",
             "highlight_bricks",
             "insert_prefab",
+            "insert_saved_prefab",
             "list_poses",
+            "list_prefabs",
             "measure",
             "mirror_group",
             "optimize_bricks",
@@ -150,12 +158,48 @@ fn initialize(server: &mut Server) {
             "save_checkpoint",
             "save_prefab",
             "simulate_gravity",
+            "suggest_bricks",
             "undo",
             "update_bricks",
             "validate_model",
+            "validate_route",
         ]
         .join(" ")
     );
+}
+
+#[test]
+fn saved_wall_prefab_can_be_reused_in_a_new_session() {
+    let mut first = Server::start(false);
+    initialize(&mut first);
+    let wall = first.run(
+        "generate_wall",
+        json!({"name":"wall","at":[3,0,2],"width":6,"height":8,"brickLength":4}),
+    );
+    let saved = first.run("save_prefab", json!({"group":"wall","name":"parapet"}));
+    assert_eq!(saved["prefab"], "parapet");
+    first.run("export_model", json!({"format":"json","name":"scene"}));
+
+    // Each test server owns a fresh directory. Transfer only its on-disk exports.
+    let mut second = Server::start(false);
+    for file in fs::read_dir(first.dir.join("exports")).unwrap() {
+        let file = file.unwrap();
+        let destination = second.dir.join("exports").join(file.file_name());
+        fs::copy(file.path(), destination).unwrap();
+    }
+    drop(first);
+    initialize(&mut second);
+    let library = second.run("list_prefabs", json!({}));
+    assert_eq!(library["prefabs"], json!(["parapet"]));
+    let inserted = second.run(
+        "insert_saved_prefab",
+        json!({"prefab":library["prefabs"][0],"name":"west","at":[-8,0,4]}),
+    );
+    assert_eq!(inserted["group"], "west");
+    assert_eq!(inserted["brickCount"], wall["brickCount"]);
+    let model = second.run("get_model", json!({}));
+    assert_eq!(model["blueprint"]["parts"][0]["at"], json!([-8, 0, 4]));
+    assert_eq!(second.run("validate_model", json!({}))["valid"], true);
 }
 
 #[test]
@@ -837,4 +881,144 @@ fn figure_hair_and_posture_round_trip_in_the_id_alone() {
     );
     assert_eq!(moved["brickId"], standing["brickId"]);
     assert_eq!(moved["angles"]["rightLeg"], 90);
+}
+
+#[test]
+fn build_pavilion_and_check_the_visitors_route_without_moving_them() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let recipe: Value =
+        serde_json::from_str(include_str!("../../examples/architecture/pavilion.json")).unwrap();
+    let groups = recipe["components"].as_array().unwrap().len();
+    let built = s.run("generate_assembly", recipe);
+    assert_eq!(built["revision"], 1);
+    assert_eq!(built["undoDepth"], 1);
+    assert_eq!(built["groupCount"], groups);
+    assert_eq!(built["connectedComponents"], 1);
+    assert_eq!(built["addedCount"], built["brickCount"]);
+    assert_eq!(built["components"].as_array().unwrap().len(), groups);
+    assert_eq!(s.run("validate_model", json!({}))["valid"], true);
+    assert_eq!(s.run("analyze_support", json!({}))["unsupportedCount"], 0);
+
+    let figure = s.run(
+        "add_minifigure",
+        json!({
+            "at":[-1,10,13], "pose":"waving", "hairStyle":"bun", "color":"#DB3923"
+        }),
+    );
+    let mut route: Value =
+        serde_json::from_str(include_str!("../../examples/architecture/route.json")).unwrap();
+    route["instanceId"] = figure["instanceId"].clone();
+    let report = s.run("validate_route", route.clone());
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["twoStudStops"], 10);
+    assert_eq!(report["clearanceChecks"], 48);
+    route["liftLayers"] = json!(8);
+    let blocked = s.run("validate_route", route);
+    assert_eq!(blocked["valid"], false);
+    assert!(blocked["clearanceFailures"].as_u64().unwrap() > 0);
+    assert_eq!(blocked["revision"], figure["revision"]);
+    let visitor = s.run("get_minifigure", json!({"instanceId":figure["instanceId"]}));
+    assert_eq!(visitor["at"], json!([-1, 10, 13]));
+    assert_eq!(s.run("undo", json!({}))["brickCount"], built["brickCount"]);
+    assert_eq!(s.run("undo", json!({}))["groupCount"], 0);
+}
+
+#[test]
+fn architecture_errors_roll_back_the_whole_draft_and_preserve_ids_and_validation() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let first = s.run("generate_wall", json!({"at":[0,0,0],"width":8,"height":4}));
+    assert_eq!(first["group"], "wall");
+    assert_eq!(first["instanceIds"], json!([1]));
+    let before = s.run("validate_model", json!({}));
+    let collision = s.call(
+        "generate_assembly",
+        json!({
+            "components":[
+                {"kind":"wall","at":[0,4,0],"width":8,"height":4},
+                {"kind":"arch","at":[0,0,0],"span":4,"name":"Entrance"}
+            ]
+        }),
+    );
+    assert_eq!(collision["isError"], true);
+    let error = collision["content"][0]["text"].as_str().unwrap();
+    assert!(
+        error.contains("Entrance") && error.contains("wall"),
+        "{error}"
+    );
+    for recipe in [
+        json!({"components":[]}),
+        json!({"components":vec![json!({"kind":"wall","at":[0,4,0],"width":1,"height":4});129]}),
+        json!({"components":[{"kind":"wall","at":[0,4,0],"width":8,"height":4,"color":"missing"}]}),
+        json!({"components":[{"kind":"wall","at":[32800,4,0],"width":16,"height":4}]}),
+        json!({"components":[{"kind":"tower","center":[40,0,0],"radius":4,"height":8}],"requireConnected":true}),
+        json!({"components":[{"kind":"stairs","at":[0,4,0],"steps":2,"width":2,"name":"wall"}]}),
+        json!({"components":[{"kind":"wall","at":[0,4,0],"width":65535,"height":8}]}),
+        json!({"components":[{"kind":"wall","at":[0,4,0],"width":8,"height":4,"symmetry":{"center":[0,0],"copies":3}}]}),
+    ] {
+        assert_eq!(s.call("generate_assembly", recipe)["isError"], true);
+        assert_eq!(s.run("validate_model", json!({})), before);
+    }
+    let second = s.run("generate_wall", json!({"at":[0,4,0],"width":8,"height":4}));
+    assert_eq!(second["group"], "wall-2");
+    assert_eq!(second["instanceIds"], json!([2]));
+    assert_eq!(second["connectedComponents"], 1);
+    assert_eq!(second["revision"], 2);
+    s.run("undo", json!({}));
+    assert_eq!(s.run("validate_model", json!({}))["valid"], true);
+    let copies = s.run(
+        "generate_stairs",
+        json!({
+            "at":[10,0,5],"direction":1,"width":3,"steps":2,
+            "symmetry":{"center":[0,0],"copies":2}
+        }),
+    );
+    assert_eq!(copies["components"][0]["at"], json!([-14, 0, -8]));
+    assert_eq!(copies["components"][0]["endExclusive"], json!([14, 4, 8]));
+    assert_eq!(copies["connectedComponents"], 3);
+    assert_eq!(s.run("validate_model", json!({}))["valid"], false);
+    s.run("undo", json!({}));
+    assert_eq!(s.run("validate_model", json!({}))["valid"], true);
+}
+
+#[test]
+fn individual_generators_and_angle_search_work_over_stdio() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let choices = s.run("suggest_bricks", json!({"angleDegrees":25,"limit":2}));
+    assert_eq!(choices["suggestions"].as_array().unwrap().len(), 2);
+    assert_eq!(choices["suggestions"][0]["size"], json!([1, 3]));
+    let inverted = s.run(
+        "suggest_bricks",
+        json!({
+            "angleDegrees":18,"maxLength":2,"width":4,"inverted":true,"height":"quad"
+        }),
+    );
+    assert_eq!(inverted["suggestions"].as_array().unwrap().len(), 2);
+    assert_eq!(inverted["suggestions"][0]["shape"], "invertedSlope");
+    assert_eq!(inverted["suggestions"][0]["height"], "quad");
+    assert_eq!(
+        s.call("suggest_bricks", json!({"angleDegrees":91}))["isError"],
+        true
+    );
+    assert_eq!(s.run("get_statistics", json!({}))["revision"], 0);
+    for (tool, args) in [
+        ("generate_arch", json!({"at":[-4,0,-1],"span":4})),
+        (
+            "generate_tower",
+            json!({"center":[0,0,0],"height":12,"radius":4}),
+        ),
+        (
+            "generate_dome",
+            json!({"center":[0,74,0],"radius":12,"height":56,
+            "profile":"onion","smoothness":"high","hollow":true,"color":"#FFF7E4"}),
+        ),
+    ] {
+        let v = s.run(tool, args);
+        assert_eq!(v["connectedComponents"], 1);
+        assert_eq!(v["group"], tool.trim_start_matches("generate_"));
+        assert_eq!(v["addedCount"], v["instanceIds"].as_array().unwrap().len());
+        assert_eq!(s.run("undo", json!({}))["brickCount"], 0);
+    }
 }

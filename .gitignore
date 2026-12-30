@@ -1,5 +1,6 @@
 node_modules/
 /target/
+/web/pavilion.html
 /web/tree.html
 /web/tree.glb
 /mcp/target/

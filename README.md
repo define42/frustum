@@ -55,9 +55,22 @@ To view the tree on the Brick Studio server, run `cargo run --example tree -- --
 
 Run `cargo test --example tree` to check the exported geometry, colours, reproducibility and stud connections across several seeds.
 
+### Build a pavilion from a recipe
+
+<img src="docs/pavilion-demo.png" alt="A waving minifigure on the steps of a garden pavilion with four towers and a turquoise onion dome" width="360">
+
+Frustum's [Rust architecture module](rust/README.md#procedural-architecture) generates walls, stairs, arches, towers and domes. The [garden pavilion](examples/architecture/README.md) combines all five in [one JSON recipe](examples/architecture/pavilion.json). Each component becomes a named group of editable bricks. Change one cupola's parameters to update all four corners on the next build.
+
+```sh
+cargo build --release --locked --manifest-path mcp/Cargo.toml
+node examples/architecture/pavilion.mjs
+```
+
+The example uses Node.js 22 or newer to call the MCP server over stdio. It adds a visitor, checks the route through both arches and writes an offline 3D viewer, GLB and editable JSON to `target/pavilion/`.
+
 ## Edit models through MCP
 
-The [Frustum MCP server](mcp/README.md) lets a connected assistant create, inspect and edit individual bricks. It returns PNGs directly to the client and updates a read-only browser preview as edits arrive. Pick a brick from a PNG, find free studs, mirror a named group or reuse it as a JSON prefab. Inspect sections, preview changes, check support and review proposed brick merges before exporting JSON, GLB or STL.
+The [Frustum MCP server](mcp/README.md) lets a connected assistant create, inspect and edit individual bricks. Use [procedural generators](mcp/README.md#generate-architecture) to build a single structure or an entire assembly in one undoable operation. The server returns PNGs directly to the client and updates a read-only browser preview as edits arrive. Pick a brick from a PNG, find free studs, mirror a named group or reuse it as a JSON prefab. Inspect sections, preview changes, check support and review proposed brick merges before exporting JSON, GLB or STL.
 
 Build it with `cargo build --release --locked --manifest-path mcp/Cargo.toml`. Follow the [client setup and tool examples](mcp/README.md#connect-a-client) to start with an empty model, a saved blueprint or the built-in maple.
 

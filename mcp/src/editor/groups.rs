@@ -5,7 +5,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs;
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,6 +74,46 @@ pub struct InsertPrefab {
     #[schemars(inner(range(min = -32800, max = 32800)))]
     at: [i32; 3],
     name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InsertSavedPrefab {
+    /// Exact saved stem returned by save_prefab or list_prefabs. No path or extension.
+    prefab: String,
+    /// Place the minimum corner of the assembly here.
+    #[schemars(inner(range(min = -32800, max = 32800)))]
+    at: [i32; 3],
+    /// New group name for the inserted parts.
+    name: String,
+}
+
+fn check_library(dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if !meta.is_dir() => Err("Expected a regular prefab directory".into()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+// Saved prefabs have an empty marker next to the ordinary JSON export.
+// This avoids reading unrelated JSON files (including full model exports).
+fn prefab_path(dir: &Path, stem: &str) -> Option<(PathBuf, fs::Metadata)> {
+    // The writer may add a suffix up to "-10000" to a 100-byte stem.
+    if !crate::export::valid_stem(stem, 106) {
+        return None;
+    }
+    let path = dir.join(format!("{stem}.json"));
+    let marker = fs::symlink_metadata(path.with_extension("prefab")).ok()?;
+    if !marker.is_file() || marker.len() != 0 {
+        return None;
+    }
+    let meta = fs::symlink_metadata(&path).ok()?;
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+        return None;
+    }
+    meta.is_file().then_some((path, meta))
 }
 
 pub(super) fn check_name(name: &str) -> Result<(), String> {
@@ -256,8 +298,72 @@ impl Editor {
             .name
             .unwrap_or_else(|| format!("prefab-r{}", self.revision));
         let data = prefab.resolved_json().map_err(|e| e.to_string())?;
-        let (path, _) = crate::export::write_file(dir, &stem, "json", data.as_bytes())?;
-        Ok(json!({"path":path, "brickCount":prefab.parts.len(), "blueprint":prefab.resolved()}))
+        check_library(dir)?;
+        let (path, file) = crate::export::write_file(dir, &stem, "json", data.as_bytes())?;
+        if let Err(e) = fs::File::create_new(path.with_extension("prefab")) {
+            let _ = fs::remove_file(&path);
+            return Err(format!("Could not mark saved prefab: {e}"));
+        }
+        let saved = file.trim_end_matches(".json");
+        Ok(
+            json!({"path":path, "prefab":saved, "brickCount":prefab.parts.len(), "blueprint":prefab.resolved()}),
+        )
+    }
+
+    pub fn list_prefabs(&self, dir: &Path) -> Result<Value, String> {
+        check_library(dir)?;
+        let mut names = Vec::new();
+        let files = match fs::read_dir(dir) {
+            Ok(files) => files,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(json!({"prefabs": [], "count": 0}))
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        for entry in files {
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            if let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".prefab")) {
+                if prefab_path(dir, stem).is_some() {
+                    names.push(stem.to_owned());
+                }
+            }
+        }
+        names.sort_unstable();
+        Ok(json!({"prefabs":names, "count":names.len()}))
+    }
+
+    pub fn insert_saved_prefab(
+        &mut self,
+        args: InsertSavedPrefab,
+        dir: &Path,
+    ) -> Result<Value, String> {
+        check_library(dir)?;
+        let (path, _meta) = prefab_path(dir, &args.prefab).ok_or("Unknown saved prefab")?;
+        let file = fs::File::open(path).map_err(|e| e.to_string())?;
+        // Reject replacement between the no-symlink check and opening the file.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let opened = file.metadata().map_err(|e| e.to_string())?;
+            if (opened.dev(), opened.ino()) != (_meta.dev(), _meta.ino()) {
+                return Err("Saved prefab changed while opening".into());
+            }
+        }
+        let blueprint: serde_json::Map<String, Value> =
+            serde_json::from_reader(BufReader::new(file)).map_err(|_| "Invalid saved prefab")?;
+        // A saved selection is a resolved list without scene instance IDs.
+        let parts = blueprint
+            .get("parts")
+            .and_then(Value::as_array)
+            .ok_or("Expected a saved prefab")?;
+        if parts.len() > MAX_PARTS || parts.iter().any(|p| p.get("instanceId").is_some()) {
+            return Err("Expected a saved prefab without instance IDs".into());
+        }
+        self.insert_prefab(InsertPrefab {
+            blueprint,
+            at: args.at,
+            name: args.name,
+        })
     }
 
     pub fn insert_prefab(&mut self, args: InsertPrefab) -> Result<Value, String> {
@@ -298,6 +404,127 @@ mod tests {
     use crate::{editor::Create, validate::cells};
     use frustum_brick::Brick;
     use serde_json::from_value;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let dir = std::env::temp_dir().join(format!(
+                "frustum-prefabs-{}-{}",
+                std::process::id(),
+                time.as_nanos()
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn source() -> Editor {
+        let mut editor = Editor::new(Create::default().model().unwrap()).unwrap();
+        editor
+            .add(
+                from_value(json!({"bricks":[{"at":[3,4,5],"size":[3,2],"color":"#000000"}]}))
+                    .unwrap(),
+            )
+            .unwrap();
+        editor
+            .create_group(CreateGroup {
+                name: "span".into(),
+                instance_ids: vec![1],
+            })
+            .unwrap();
+        editor
+    }
+
+    fn save() -> SavePrefab {
+        SavePrefab {
+            group: "span".into(),
+            name: Some("beam".into()),
+        }
+    }
+
+    fn insert(prefab: &str) -> InsertSavedPrefab {
+        InsertSavedPrefab {
+            prefab: prefab.into(),
+            at: [-7, 6, 9],
+            name: "new".into(),
+        }
+    }
+
+    #[test]
+    fn library_tracks_actual_export_names_across_sessions() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.join("library");
+        let a = source();
+        assert_eq!(a.list_prefabs(&dir).unwrap()["count"], 0);
+        assert!(!dir.exists());
+        assert_eq!(a.save_prefab(save(), &dir).unwrap()["prefab"], "beam");
+        assert_eq!(a.save_prefab(save(), &dir).unwrap()["prefab"], "beam-2");
+        fs::copy(dir.join("beam.json"), dir.join("unmarked.json")).unwrap();
+        let mut b = Editor::new(Create::default().model().unwrap()).unwrap();
+        assert_eq!(
+            b.list_prefabs(&dir).unwrap(),
+            json!({"prefabs":["beam","beam-2"],"count":2})
+        );
+        assert!(b.insert_saved_prefab(insert("unmarked"), &dir).is_err());
+        b.insert_saved_prefab(insert("beam-2"), &dir).unwrap();
+        assert_eq!(b.model.parts[0].pos, [-7, 6, 9]);
+        assert_eq!(b.group_ids("new").unwrap(), &[1]);
+    }
+
+    #[test]
+    fn reject_invalid_library_entries_without_changing_model_or_files() {
+        let tmp = TempDir::new();
+        let mut e = source();
+        e.save_prefab(save(), &tmp.0).unwrap();
+        let stats = e.statistics();
+        let dir = tmp.0.join("library");
+        fs::create_dir(&dir).unwrap();
+        let marker = dir.join("beam.prefab");
+        fs::write(&marker, b"existing").unwrap();
+        assert!(e.list_prefabs(&marker).is_err());
+        assert!(e.save_prefab(save(), &dir).is_err());
+        assert!(!dir.join("beam.json").exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"existing");
+        fs::write(&marker, b"").unwrap();
+        fs::write(dir.join("beam.json"), b"invalid JSON").unwrap();
+        for bad in ["", "beam.json", "../beam", r"..\beam", "beam", "missing"] {
+            assert!(e.insert_saved_prefab(insert(bad), &dir).is_err(), "{bad}");
+        }
+        assert_eq!(e.statistics(), stats);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignore_linked_prefabs_markers_and_directories() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new();
+        let root = &tmp.0;
+        let mut e = source();
+        e.save_prefab(save(), root).unwrap();
+        let dir = root.join("library");
+        fs::create_dir(&dir).unwrap();
+        symlink(root.join("beam.json"), dir.join("linked.json")).unwrap();
+        fs::write(dir.join("linked.prefab"), b"").unwrap();
+        symlink(root.join("beam.prefab"), dir.join("fake.prefab")).unwrap();
+        fs::copy(root.join("beam.json"), dir.join("fake.json")).unwrap();
+        assert_eq!(e.list_prefabs(&dir).unwrap()["count"], 0);
+        assert!(e.insert_saved_prefab(insert("linked"), &dir).is_err());
+        assert!(e.insert_saved_prefab(insert("fake"), &dir).is_err());
+        let alias = root.join("alias");
+        symlink(root, &alias).unwrap();
+        assert!(e.list_prefabs(&alias).is_err());
+        assert!(e.insert_saved_prefab(insert("beam"), &alias).is_err());
+    }
 
     #[test]
     fn mirrors_all_rotations_and_connectors_on_both_axes() {

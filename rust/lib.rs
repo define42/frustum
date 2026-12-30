@@ -1,6 +1,7 @@
 #![doc = include_str!("README.md")]
 #![forbid(unsafe_code)]
 
+pub mod architecture;
 mod figure;
 mod geometry;
 pub mod id;

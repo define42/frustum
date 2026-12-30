@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
+pub mod architecture;
 pub mod figures;
 pub mod groups;
 pub mod tools;
@@ -335,6 +336,22 @@ fn shape_name(shape: Shape) -> &'static str {
     }
 }
 
+#[derive(PartialEq)]
+enum Checks {
+    AllowOverlap,
+    NoOverlap,
+    Connected,
+}
+
+fn validate_draft(index: &mut crate::validate::Index, model: &Model) -> Result<Value, String> {
+    let ids = model
+        .parts
+        .iter()
+        .map(|p| p.instance_id.ok_or("Missing instanceId"))
+        .collect::<Result<Vec<_>, _>>()?;
+    index.check(model, &ids)
+}
+
 pub struct Editor {
     pub model: Model,
     pub revision: u64,
@@ -344,6 +361,8 @@ pub struct Editor {
     checkpoints: BTreeMap<String, Snapshot>,
     summary: Value,
     cached_glb: Option<Bytes>,
+    index: crate::validate::Index,
+    cached_validation: Option<Value>,
 }
 
 impl Editor {
@@ -360,6 +379,8 @@ impl Editor {
             checkpoints: BTreeMap::new(),
             summary,
             cached_glb: None,
+            index: Default::default(),
+            cached_validation: None,
         })
     }
 
@@ -439,7 +460,16 @@ impl Editor {
         self.commit_grouped(draft, self.groups.clone())
     }
 
-    fn commit_grouped(&mut self, mut draft: Model, mut groups: Groups) -> Result<Value, String> {
+    fn commit_grouped(&mut self, draft: Model, groups: Groups) -> Result<Value, String> {
+        self.commit_checked(draft, groups, Checks::AllowOverlap)
+    }
+
+    fn commit_checked(
+        &mut self,
+        mut draft: Model,
+        mut groups: Groups,
+        checks: Checks,
+    ) -> Result<Value, String> {
         let mut next = self.next_id;
         prepare(&mut draft, &mut next)?;
         let summary = stats(&draft)?;
@@ -453,6 +483,39 @@ impl Editor {
                 return Err("Too many group memberships".into());
             }
         }
+        // Enforce the part and mesh budgets before building the spatial index.
+        // On error only the reusable spatial index advances to the draft.
+        let validation = if checks == Checks::AllowOverlap {
+            None
+        } else {
+            let report = validate_draft(&mut self.index, &draft)?;
+            if let Some(first) = report["collisions"].as_array().and_then(|v| v.first()) {
+                // Generated IDs have not yet been returned to the caller. Name
+                // the affected groups so a recipe can be corrected in place.
+                let names: Vec<_> = groups
+                    .iter()
+                    .filter(|(_, members)| {
+                        first["instanceIds"].as_array().is_some_and(|ids| {
+                            ids.iter()
+                                .filter_map(Value::as_u64)
+                                .any(|id| members.contains(&id))
+                        })
+                    })
+                    .take(4)
+                    .map(|(name, _)| name)
+                    .collect();
+                return Err(format!(
+                    "Expected a collision-free result, found {first} (groups {names:?})"
+                ));
+            }
+            if checks == Checks::Connected && report["valid"] != true {
+                return Err(format!(
+                    "Expected one connected assembly, found {} components",
+                    report["connectedComponents"]
+                ));
+            }
+            Some(report)
+        };
         let old = std::mem::replace(&mut self.model, draft);
         let old_groups = std::mem::replace(&mut self.groups, groups);
         if self.history.len() == HISTORY {
@@ -463,7 +526,12 @@ impl Editor {
         self.summary = summary;
         self.revision += 1;
         self.cached_glb = None;
-        Ok(self.statistics())
+        let mut result = self.statistics();
+        if let Some(report) = &validation {
+            result["connectedComponents"] = report["connectedComponents"].clone();
+        }
+        self.cached_validation = validation;
+        Ok(result)
     }
 
     pub fn create(&mut self, request: Create) -> Result<Value, String> {
@@ -471,6 +539,10 @@ impl Editor {
     }
 
     pub fn add(&mut self, request: Add) -> Result<Value, String> {
+        self.add_checked(request, Checks::AllowOverlap)
+    }
+
+    fn add_checked(&mut self, request: Add, checks: Checks) -> Result<Value, String> {
         if request.bricks.is_empty() || self.model.parts.len() + request.bricks.len() > MAX_PARTS {
             return Err(format!(
                 "Add at least one brick and stay within {MAX_PARTS} total"
@@ -496,7 +568,7 @@ impl Editor {
                 instance_id: Some(id),
             });
         }
-        let mut result = self.commit(draft)?;
+        let mut result = self.commit_checked(draft, self.groups.clone(), checks)?;
         result["instanceIds"] = json!(ids);
         Ok(result)
     }
@@ -572,6 +644,7 @@ impl Editor {
         self.groups = groups;
         self.revision += 1;
         self.cached_glb = None;
+        self.cached_validation = None;
         Ok(self.statistics())
     }
 

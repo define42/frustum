@@ -2,7 +2,7 @@
 use super::{
     groups::check_name, origin_mm, Add, Body, Editor, NewBrick, Remove, Update, MAX_PARTS,
 };
-use crate::{analysis, render, validate};
+use crate::{analysis, render};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -60,14 +60,13 @@ pub struct Fill {
 }
 
 impl Editor {
-    pub fn validate(&self) -> Result<Value, String> {
-        let ids = self
-            .model
-            .parts
-            .iter()
-            .filter_map(|p| p.instance_id)
-            .collect::<Vec<_>>();
-        validate::validate(&self.model, &ids)
+    pub fn validate(&mut self) -> Result<Value, String> {
+        if let Some(report) = &self.cached_validation {
+            return Ok(report.clone());
+        }
+        let report = super::validate_draft(&mut self.index, &self.model)?;
+        self.cached_validation = Some(report.clone());
+        Ok(report)
     }
 
     pub fn optimize(&mut self, args: analysis::Optimize) -> Result<Value, String> {
@@ -151,6 +150,8 @@ impl Editor {
             history: Default::default(),
             checkpoints: Default::default(),
             cached_glb: None,
+            index: Default::default(),
+            cached_validation: None,
         }
     }
 
@@ -214,13 +215,6 @@ impl Editor {
                 });
             }
         }
-        let mut draft = self.scratch();
-        let added = draft.add(Add { bricks })?;
-        if draft.validate()?["collisions"] != json!([]) {
-            return Err("Fill requires a collision-free result".into());
-        }
-        let mut result = self.commit(draft.model)?;
-        result["instanceIds"] = added["instanceIds"].clone();
-        Ok(result)
+        self.add_checked(Add { bricks }, super::Checks::NoOverlap)
     }
 }

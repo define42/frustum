@@ -67,18 +67,21 @@ pub fn export(editor: &mut Editor, dir: &Path, args: Export) -> Result<CallToolR
     Ok(result)
 }
 
+pub(crate) fn valid_stem(stem: &str, max_len: usize) -> bool {
+    !stem.is_empty()
+        && stem.len() <= max_len
+        && stem
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
 pub(crate) fn write_file(
     dir: &Path,
     stem: &str,
     ext: &str,
     bytes: &[u8],
 ) -> Result<(std::path::PathBuf, String), String> {
-    if stem.is_empty()
-        || stem.len() > 100
-        || !stem
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
+    if !valid_stem(stem, 100) {
         return Err(
             "Use a 1–100 character file stem with letters, digits, hyphens or underscores".into(),
         );

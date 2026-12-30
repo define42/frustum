@@ -5,6 +5,9 @@ use frustum_brick::{Brick, Height, Shape, Slope};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod index;
+pub(crate) use index::Index;
+
 const MAX_COLLISIONS: usize = 32;
 const MAX_SEPARATED: usize = 64;
 
@@ -295,14 +298,18 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
         }
     }
 
-    let (count, separated) = components(&neighbors, ids);
     let truncated = collisions.len() > MAX_COLLISIONS;
     let reports: Vec<_> = collisions
         .into_iter()
         .take(MAX_COLLISIONS)
         .map(|((a, b), (kind, at))| json!({"kind": kind, "instanceIds": [a,b], "at": at}))
         .collect();
-    Ok(json!({
+    Ok(report(ids, &neighbors, reports, truncated))
+}
+
+fn report(ids: &[u64], neighbors: &[Vec<usize>], reports: Vec<Value>, truncated: bool) -> Value {
+    let (count, separated) = components(neighbors, ids);
+    json!({
         "valid": reports.is_empty() && count == 1,
         "parts": ids.len(),
         "collisions": reports,
@@ -312,7 +319,7 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
         "separatedCount": separated.len(),
         "separatedTruncated": separated.len() > MAX_SEPARATED,
         "limitations": "Uses full cells for inclined bodies, arch openings and partially covered round edges, plus conservative column bounds for posed figures. Only seated studs connect parts. Does not assess load, balance or print tolerances."
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -336,6 +343,76 @@ mod tests {
             season: None,
             palette: vec![("red".into(), 0xff0000)],
             parts,
+        }
+    }
+
+    #[test]
+    fn index_tracks_layer_reordering_removal_and_rollback_by_id() {
+        let brick = Brick::new(1, 1);
+        let mut scene = model(vec![
+            part([0, 4, 0], brick),
+            part([8, 0, 0], brick),
+            part([0, 0, 0], brick),
+            part([8, 4, 0], brick),
+        ]);
+        let mut ids = vec![40, 100, 8, 7];
+        let mut index = Index::default();
+        let mut check = |m: &Model, ids: &[u64]| assert_eq!(index.check(m, ids), validate(m, ids));
+        check(&scene, &ids);
+        // Equal-sized components break ties in the new order.
+        scene.parts.reverse();
+        ids.reverse();
+        check(&scene, &ids);
+        let mut draft = scene.clone();
+        draft.parts[0].pos[1] = 2;
+        check(&draft, &ids); // Rejected overlap.
+        draft.parts[3].pos[0] = 1;
+        check(&draft, &ids); // The earlier collision is in an untouched column.
+        check(&scene, &ids);
+        scene.parts.remove(1);
+        ids.remove(1);
+        check(&scene, &ids);
+        check(&scene, &[7, 7, 8]);
+        scene.parts[2].brick.studs_x = 0;
+        check(&scene, &ids);
+        check(&model(vec![]), &[]);
+        check(&draft, &[7, 8, 100, 40]);
+    }
+
+    #[test]
+    fn index_updates_rotated_contacts_and_stud_interference() {
+        let mut scene = model(vec![
+            part(
+                [0, 4, 0],
+                Brick {
+                    shape: Shape::InvertedSlope,
+                    ..Brick::new(1, 3)
+                },
+            ),
+            part([0, 0, 0], Brick::new(1, 1)),
+        ]);
+        let mut index = Index::default();
+        let ids = [42, 3];
+        for direction in 0..4 {
+            scene.parts[0].brick.direction = direction;
+            for step in 0..3 {
+                scene.parts[1].pos = if direction % 2 == 0 {
+                    [0, 0, step]
+                } else {
+                    [step, 0, 0]
+                };
+                assert_eq!(index.check(&scene, &ids), validate(&scene, &ids));
+            }
+        }
+        let mut visitor = Brick {
+            shape: Shape::Minifigure,
+            ..Brick::new(2, 1)
+        };
+        scene.parts[1].pos = [-1, 8, 0];
+        for name in frustum_brick::POSES {
+            visitor.figure.pose = frustum_brick::Pose::named(name).unwrap();
+            scene.parts[0].brick = visitor;
+            assert_eq!(index.check(&scene, &ids), validate(&scene, &ids));
         }
     }
 
@@ -604,6 +681,7 @@ mod tests {
         let ids: Vec<_> = (1..=1000).collect();
         let stack = model(ids.iter().map(|_| part([0; 3], Brick::new(1, 1))).collect());
         let report = validate(&stack, &ids).unwrap();
+        assert_eq!(Index::default().check(&stack, &ids).unwrap(), report);
         assert_eq!(report["collisionsTruncated"], true);
         assert_eq!(
             report["collisions"].as_array().unwrap().len(),

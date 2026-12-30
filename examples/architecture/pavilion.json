@@ -1,0 +1,33 @@
+{
+  "requireConnected": true,
+  "components": [
+    {"kind":"wall", "name":"Foundation", "at":[-16, 0, -16], "width":42, "depth":32, "height":2, "brickLength":24, "direction":1, "color":"#315461", "accentColor":"#BA7153"},
+    {"kind":"wall", "name":"Terrace", "at":[-16, 2, -16], "width":32, "height":8, "depth":32, "brickLength":16, "color":"#B75A40", "accentColor":"#FFEDD4"},
+    {"kind":"stairs", "name":"Steps", "at":[-4, 2, 16], "width":8, "steps":4, "rise":2, "tread":2, "color":"#FFF5D9", "accentColor":"#D9B784"},
+    {"kind":"arch", "name":"Four entrances", "at":[-8, 10, 8], "span":8, "pierWidth":4, "depth":2, "clearance":20, "accentColor":"#B66541", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"wall", "name":"Piers", "at":[8, 10, 8], "width":2, "height":24, "depth":2, "color":"#F1D6A9", "accentColor":"#D99844", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"wall", "name":"Cornice", "at":[-10, 34, -10], "width":20, "depth":20, "height":2, "brickLength":20, "color":"#107B79", "accentColor":"#FFEDD4"},
+    {"kind":"tower", "name":"Drum", "center":[0, 36, 0], "radius":8, "height":6, "color":"#FFF8EA", "accentColor":"#D99844"},
+    {"kind":"dome", "name":"Main dome", "center":[0, 42, 0], "radius":10, "height":38, "profile":"onion", "smoothness":"high", "hollow":true, "color":"#137E7F", "accentColor":"#24A095"},
+    {"kind":"wall", "name":"Finial", "at":[-1, 80, -1], "width":2, "depth":2, "height":4, "color":"#E0A449"},
+    {"kind":"wall", "name":"Spire", "at":[0, 84, 0], "width":1, "depth":1, "height":7, "color":"#E0A449"},
+    {"kind":"tower", "name":"Bases", "center":[13, 10, 13], "radius":3, "height":4, "color":"#EFD0A0", "accentColor":"#EFD0A0", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"tower", "name":"Shafts", "center":[13, 14, 13], "radius":3, "height":15, "color":"#FCF2D8", "accentColor":"#E0A449", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"tower", "name":"Belts", "center":[13, 29, 13], "radius":3, "height":2, "color":"#DD9E48", "accentColor":"#DD9E48", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"tower", "name":"Lanterns", "center":[13, 31, 13], "radius":3, "height":13, "color":"#FCF2D8", "accentColor":"#FCF2D8", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"wall", "name":"Balconies", "at":[9, 44, 9], "width":8, "depth":8, "height":2, "color":"#E0A449", "accentColor":"#FCF2D8", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"dome", "name":"Cupolas", "center":[13, 46, 13], "radius":4, "height":15, "profile":"hemisphere", "color":"#147B79", "accentColor":"#24A095", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"wall", "name":"Pinnacles", "at":[12, 61, 12], "width":2, "depth":2, "height":4, "color":"#E0A449", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"wall", "name":"West pilasters", "at":[-7, 10, 10], "width":1, "depth":1, "height":24, "color":"#F4DAAE", "accentColor":"#BA7147", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"wall", "name":"East pilasters", "at":[6, 10, 10], "width":1, "depth":1, "height":24, "color":"#F4DAAE", "accentColor":"#BA7147", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"wall", "name":"Friezes", "at":[-7, 34, 10], "width":14, "depth":1, "height":2, "brickLength":14, "color":"#E0A449", "accentColor":"#147B79", "symmetry":{"center":[0, 0], "copies":4}},
+    {"kind":"wall", "name":"West garden", "at":[-15, 2, 17], "width":9, "depth":8, "height":1, "brickLength":9, "color":"#47945A"},
+    {"kind":"wall", "name":"West border", "at":[-14, 3, 18], "width":7, "depth":6, "height":1, "brickLength":7, "color":"#266146"},
+    {"kind":"wall", "name":"West pool", "at":[-13, 4, 19], "width":5, "depth":4, "height":1, "brickLength":5, "color":"#45BED0"},
+    {"kind":"wall", "name":"West fountain", "at":[-12, 5, 20], "width":2, "depth":2, "height":3, "color":"#60D4D4", "accentColor":"#A2EAEB"},
+    {"kind":"wall", "name":"East garden", "at":[6, 2, 17], "width":9, "depth":8, "height":1, "brickLength":9, "color":"#47945A"},
+    {"kind":"wall", "name":"East border", "at":[7, 3, 18], "width":7, "depth":6, "height":1, "brickLength":7, "color":"#266146"},
+    {"kind":"wall", "name":"East pool", "at":[8, 4, 19], "width":5, "depth":4, "height":1, "brickLength":5, "color":"#45BED0"},
+    {"kind":"wall", "name":"East fountain", "at":[9, 5, 20], "width":2, "depth":2, "height":3, "color":"#60D4D4", "accentColor":"#A2EAEB"}
+  ]
+}

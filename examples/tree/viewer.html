@@ -390,13 +390,15 @@ function show(bytes, state) {
   }
   if(download.hasAttribute('href')) URL.revokeObjectURL(download.href);
   download.hidden=!bytes;
-  if(bytes) download.href=URL.createObjectURL(new Blob([bytes],{type:'model/gltf-binary'}));
+  const file=bytes && new Blob([bytes],{type:'model/gltf-binary'});
+  if(file) download.href=URL.createObjectURL(file);
   else download.removeAttribute('href');
   canvas.hidden=$('footer').hidden=!model;
   if(!bytes) notice('Waiting for the first brick','New bricks will appear here automatically.');
   else if(!gl) notice('This preview needs WebGL 2','Save the GLB to open the model in a 3D viewer.');
   else notice('','');
   display?.(model);
+  return file;
 }
 
 // Standalone files contain their entire model and never start the poller.
@@ -408,14 +410,38 @@ if (embedded) {
   connection.hidden=false;
   $('#status').textContent='Connecting';
   let previous, stale=false;
-  async function get(path) {
-    const response=await fetch(path,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+  async function get(path,headers) {
+    const response=await fetch(path,{headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
     if(!response.ok) throw Error('Preview unavailable');
     return response;
   }
+  // The delta body contains the original GLB headers and all literals.
+  // Fill the omitted ranges from the last successfully displayed snapshot.
+  async function expand(bytes,header) {
+    const {base,length,copies}=JSON.parse(header);
+    const size=new DataView(bytes.buffer).getUint32(8,true);
+    if(base!==previous.revision || length!==previous.file.size ||
+       size>length+bytes.length || copies.length>4) throw Error('Invalid delta base');
+    // Reuse the download Blob instead of retaining a second in-memory GLB.
+    const old=new Uint8Array(await previous.file.arrayBuffer());
+    const result=new Uint8Array(size);
+    let read=0,write=0;
+    for(const [to,from,count] of copies) {
+      const end=read+to-write;
+      if(![to,from,count].every(Number.isSafeInteger) || to<write || from<0 ||
+         count<=0 || from+count>length || end>bytes.length) throw Error('Invalid delta range');
+      result.set(bytes.subarray(read,end),write);
+      result.set(old.subarray(from,from+count),to);
+      read=end;
+      write=to+count;
+    }
+    if(write+bytes.length-read!==size) throw Error('Incomplete delta');
+    result.set(bytes.subarray(read),write);
+    return result;
+  }
   // Schedule after each response so a slow request cannot overwrite a newer one.
   async function poll() {
-    let delay=document.hidden ? 4000 : 800;
+    let delay=document.hidden ? 4000 : 800, incremental=false;
     try {
       const state=await (await get('/state.json')).json();
       if(!Number.isInteger(state.revision) || !Number.isInteger(state.brickCount) ||
@@ -423,7 +449,9 @@ if (embedded) {
       if(!stale && state.revision===previous?.revision) return;
       let bytes=null;
       if(state.brickCount) {
-        const response=await get('/model.glb');
+        incremental=!stale && previous?.file && state.revision===previous.revision+1;
+        const headers=incremental ? {'X-Frustum-Base':String(previous.revision)} : undefined;
+        const response=await get('/model.glb',headers);
         // If a brick changed between requests, read the matching pair next time.
         const revision=response.headers.get('X-Frustum-Revision');
         if(!revision) throw Error('Missing model revision');
@@ -434,14 +462,22 @@ if (embedded) {
           return;
         }
         bytes=new Uint8Array(await response.arrayBuffer());
+        if(response.headers.get('Content-Type')==='application/vnd.frustum.glb-delta') {
+          if(!incremental) throw Error('Unexpected delta');
+          bytes=await expand(bytes,response.headers.get('X-Frustum-Delta'));
+        }
       }
       connection.classList.add('online');
       $('#status').textContent='Live';
-      show(bytes,state);
-      previous=state;
+      previous={...state,file:show(bytes,state)};
       stale=false;
     } catch {
       stale=true;
+      // Retry a failed incremental update once with an unconditional full GLB.
+      if(incremental) {
+        delay=0;
+        return;
+      }
       delay=2000;
       connection.classList.remove('online');
       $('#status').textContent='Reconnecting';

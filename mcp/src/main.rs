@@ -14,11 +14,12 @@ mod glb;
 mod gravity;
 mod preview;
 mod render;
+mod route;
 mod validate;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use blueprint::Model;
-use editor::{figures, groups, tools, Add, Create, Editor, Inspect, Remove, Update};
+use editor::{architecture, figures, groups, tools, Add, Create, Editor, Inspect, Remove, Update};
 use export::Export;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -115,6 +116,85 @@ impl Frustum {
     )]
     async fn add_bricks(&self, Parameters(args): Parameters<Add>) -> CallToolResult {
         self.json(move |e| e.add(args)).await
+    }
+
+    #[tool(
+        description = "Build an open passage with studded piers and a real Arch Brick. Clearance is in Quad layers. Reject collisions. One undoable edit.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn generate_arch(
+        &self,
+        Parameters(args): Parameters<architecture::Arch>,
+    ) -> CallToolResult {
+        self.json(move |e| e.generate(architecture::Component::Arch(args)))
+            .await
+    }
+
+    #[tool(
+        description = "Build a hollow or solid hemisphere or onion dome with sloped bricks. Center is the base grid intersection, height counts Quad layers. Reject collisions. One undoable edit.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn generate_dome(
+        &self,
+        Parameters(args): Parameters<architecture::Dome>,
+    ) -> CallToolResult {
+        self.json(move |e| e.generate(architecture::Component::Dome(args)))
+            .await
+    }
+
+    #[tool(
+        description = "Build interlocked stairs with studded treads for minifigures, ascending towards local -Z. Reject collisions. One undoable edit.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn generate_stairs(
+        &self,
+        Parameters(args): Parameters<architecture::Stairs>,
+    ) -> CallToolResult {
+        self.json(move |e| e.generate(architecture::Component::Stairs(args)))
+            .await
+    }
+
+    #[tool(
+        description = "Build a hollow octagonal or solid round tower with contrasting trim at a base centre. Reject collisions. One undoable edit.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn generate_tower(
+        &self,
+        Parameters(args): Parameters<architecture::Tower>,
+    ) -> CallToolResult {
+        self.json(move |e| e.generate(architecture::Component::Tower(args)))
+            .await
+    }
+
+    #[tool(
+        description = "Build an interlocking wall in offset courses, with optional cap colour. Reject collisions. One undoable edit.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn generate_wall(
+        &self,
+        Parameters(args): Parameters<architecture::Wall>,
+    ) -> CallToolResult {
+        self.json(move |e| e.generate(architecture::Component::Wall(args)))
+            .await
+    }
+
+    #[tool(
+        description = "Generate a recipe of arches, domes, stairs, towers and walls together. Each component becomes a named editable group. Set requireConnected to require one stud-connected assembly. Reject collisions. One undoable edit.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn generate_assembly(
+        &self,
+        Parameters(args): Parameters<architecture::Assembly>,
+    ) -> CallToolResult {
+        self.json(move |e| e.generate(args)).await
+    }
+
+    #[tool(
+        description = "Check minifigure stops, two-foot attachment and optional lift clearance against a fixed assembly, without editing it.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn validate_route(&self, Parameters(args): Parameters<route::Route>) -> CallToolResult {
+        self.json(move |e| route::validate(&e.model, args)).await
     }
 
     #[tool(
@@ -398,6 +478,38 @@ impl Frustum {
     }
 
     #[tool(
+        description = "List saved prefabs in this server's output directory, including earlier sessions.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_prefabs(&self) -> CallToolResult {
+        let dir = self.output_dir.clone();
+        self.json(move |e| e.list_prefabs(&dir)).await
+    }
+
+    #[tool(
+        description = "Insert a prefab by its saved name from list_prefabs, without resending the blueprint. Assign a new group and fresh placement IDs.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn insert_saved_prefab(
+        &self,
+        Parameters(args): Parameters<groups::InsertSavedPrefab>,
+    ) -> CallToolResult {
+        let dir = self.output_dir.clone();
+        self.json(move |e| e.insert_saved_prefab(args, &dir)).await
+    }
+
+    #[tool(
+        description = "Find standard or inverted slope bricks nearest a target angle in degrees from horizontal, with studs and pocket counts.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn suggest_bricks(
+        &self,
+        Parameters(args): Parameters<architecture::Suggest>,
+    ) -> CallToolResult {
+        self.json(move |_| architecture::suggest(args)).await
+    }
+
+    #[tool(
         description = "Try batch removals, updates and additions on a temporary copy. Return validation, counts and a PNG for nonempty results. Leaves the model and undo history unchanged.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -466,7 +578,7 @@ impl ServerHandler for Frustum {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("frustum-mcp",env!("CARGO_PKG_VERSION")))
-            .with_instructions("Edit one Frustum model in this session. Start with get_statistics. Grid positions are [x,y,z] minimum corners. X and Z count studs and Y counts Quad layers (a Full brick is 4). An instanceId identifies one placement. A brickId describes its design. Validate and render after edits. Export before disconnecting to keep the result.")
+            .with_instructions("Edit one Frustum model in this session. Start with get_statistics. Use generate_assembly to compose architecture or generate individual components. Grid positions are [x,y,z] minimum corners except tower and dome centers. X and Z count studs and Y counts Quad layers (a Full brick is 4). An instanceId identifies one placement. A brickId describes its design. Validate and render after edits. Export before disconnecting to keep the result.")
     }
 }
 
