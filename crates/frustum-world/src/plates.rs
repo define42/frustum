@@ -1,4 +1,4 @@
-//! Exposed ground uses the same physical plates in native chunks and Wasm.
+//! Native and Wasm surface samples share a terrain finish.
 //! Level shoreline cells can share one brick while retaining individual physics heights.
 use crate::{cap_layers, terrain, Column, Height};
 use frustum_brick::id::BrickId;
@@ -103,7 +103,7 @@ mod tests {
                 parts: &parts,
             }),
         };
-        assert_eq!(column.count(), 35 + 3 + MAX_FEATURE_PARTS);
-        assert!(column.count() * (PLOTS * PLOTS) as usize <= MAX_PARTS);
+        assert_eq!(column.count(&[]), 35 + 3 + MAX_FEATURE_PARTS);
+        assert!(column.count(&[]) * (PLOTS * PLOTS) as usize <= MAX_PARTS);
     }
 }

@@ -1,12 +1,16 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
-use frustum_content::{Pack, Placement, Registry};
-use frustum_world::{
-    chunk_of, origin, Changes, Edit, Paving, Plan, Plot, Structure, World, GENERATOR_VERSION,
-    MAX_EDITS, PLOTS, PLOT_STUDS,
+use frustum_brick::{
+    architecture::Piece,
+    id::{BrickId, Parameters},
+    Height, Shape,
 };
-use std::collections::BTreeSet;
+use frustum_content::{Asset, Pack, Placement, Registry};
+use frustum_world::{
+    chunk_of, origin, Changes, Chunk, Edit, Paving, Plan, Plot, Structure, World,
+    GENERATOR_VERSION, MAX_EDITS, PLOTS, PLOT_STUDS, STUDS,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -32,6 +36,7 @@ fn check_chunk_queries(world: World) {
     assert_eq!(origin([-1, -2]).unwrap(), [-8, -16]);
     assert!(origin([i32::MIN / PLOTS - 1, 0]).is_err());
     assert!(world.chunk([0, i32::MAX / PLOTS + 1]).is_err());
+    assert!(world.shore_layers([0, i32::MAX / PLOTS + 1]).is_err());
 
     for point in [[-1, -9], [0, 0], [i32::MIN, i32::MAX], [i32::MAX, i32::MIN]] {
         let coord = chunk_of(point);
@@ -483,54 +488,200 @@ fn check_shorelines(mut world: World, plots: [[i32; 2]; 3]) {
         assert!(shore.heights.iter().any(|&y| y > 0));
         assert!(shore.heights.iter().any(|&y| y < 0));
         assert!(visible.plates.len() < 16, "unmerged shore at {p:?}");
-        let plot = world.plot(p).unwrap();
+        for (id, x, z) in visible.plates {
+            if shore.heights[(x / 2 + 4 * (z / 2)) as usize] < 0 {
+                depths.insert(BrickId::try_from(id).unwrap().decode().color);
+            }
+        }
+        let original = check_shore_chunk(&world, chunk_of(p));
+        world.edit_terrain(p, 8).unwrap();
+        let restored = World::restore(world.changes().clone(), pack()).unwrap();
+        check_flat_stack(&restored, p, &restored.plot(p).unwrap());
+        world.regenerate_chunk(chunk_of(p)).unwrap();
+        assert_eq!(world.chunk(chunk_of(p)).unwrap(), original);
+    }
+    assert!(depths.len() > 4);
+}
+
+fn covered_cells(id: u64, x: i32, z: i32, limit: i32) -> impl Iterator<Item = [i32; 2]> {
+    let brick = BrickId::try_from(id).unwrap().brick().unwrap();
+    assert_eq!(brick.shape, Shape::Brick);
+    let [w, d] = Piece::new([0; 3], brick).footprint();
+    assert!([x, z, w, d].iter().all(|n| n % 2 == 0));
+    assert!(w <= PLOT_STUDS && d <= PLOT_STUDS);
+    assert!(x >= 0 && z >= 0 && x + w <= limit && z + d <= limit);
+    (z..z + d)
+        .step_by(2)
+        .flat_map(move |v| (x..x + w).step_by(2).map(move |u| [u, v]))
+}
+
+// Expand both representations into 2×2 cells. Rotation, finish, color and
+// course height must survive changes to the horizontal footprint.
+fn cell_design(id: u64) -> Parameters {
+    let mut design = BrickId::try_from(id).unwrap().decode();
+    design.studs_x = 2;
+    design.studs_z = 2;
+    design
+}
+
+fn reference_courses(world: &World, chunk: &Chunk) -> BTreeMap<[i32; 3], (Parameters, bool)> {
+    let mut expected = BTreeMap::new();
+    for info in &chunk.plots {
+        let Some(shore) = info.shore else { continue };
+        let visible = world.visible_plot(info.coord).unwrap();
+        assert_eq!(visible.shore, Some(shore));
+        let [ox, oz] = info.coord.map(|p| p.rem_euclid(PLOTS) * PLOT_STUDS);
+        let mut tops = [None; 16];
+        for (id, x, z) in visible.plates {
+            let top = shore.heights[(x / 2 + 4 * (z / 2)) as usize];
+            let cap = cell_design(id);
+            for [u, v] in covered_cells(id, x, z, PLOT_STUDS) {
+                assert!(tops[(u / 2 + 4 * (v / 2)) as usize].replace(top).is_none());
+                let mut y = shore.base();
+                while y < top {
+                    let step = if top - y >= 4 { 4 } else { 1 };
+                    let exposed = y + step == top;
+                    let mut course = cap;
+                    course.height = if step == 4 {
+                        Height::Full
+                    } else {
+                        Height::Quad
+                    };
+                    if exposed {
+                        assert_eq!(course, cap);
+                    }
+                    assert!(expected
+                        .insert([ox + u, y, oz + v], (course, exposed))
+                        .is_none());
+                    y += step;
+                }
+            }
+        }
+        assert_eq!(tops, shore.heights.map(Some));
+    }
+    expected
+}
+
+fn check_shore_chunk(world: &World, coord: [i32; 2]) -> Chunk {
+    let chunk = world.chunk(coord).unwrap();
+    let layers = world.shore_layers(coord).unwrap();
+    let mut expected = reference_courses(world, &chunk);
+    let mut parts = chunk.parts.as_slice();
+    let mut keys = BTreeSet::new();
+    assert!(parts.iter().all(|p| keys.insert(&p.key)));
+    for info in &chunk.plots {
+        let (export, rest) = parts.split_at(info.part_count);
+        parts = rest;
+        let owned = layers.owned(info.coord);
+        let Some(shore) = info.shore else {
+            assert!(owned.is_empty());
+            continue;
+        };
+        let plot = world.plot(info.coord).unwrap();
         assert_eq!(plot.shore, Some(shore));
-        let chunk = world.chunk(chunk_of(p)).unwrap();
-        let info = chunk.plots.iter().find(|t| t.coord == p).unwrap();
-        assert_eq!(info.shore, plot.shore);
+        assert_eq!(plot.parts.len(), owned.len() + 1);
         assert_eq!(info.part_count, plot.parts.len());
+        let [ox, oz] = info.coord.map(|p| p.rem_euclid(PLOTS) * PLOT_STUDS);
+        for (local, global) in plot.parts.iter().zip(export) {
+            let [x, y, z] = local.at;
+            assert_eq!(global.at, [ox + x, y, oz + z]);
+            assert_eq!(global.brick_id, local.brick_id);
+            assert_eq!(global.key, local.key);
+        }
+
         let support = &plot.parts[0];
+        let [px, pz] = info.coord;
+        assert_eq!(support.key, format!("tile/{px}/{pz}/ground"));
+        assert_eq!(support.at, [0, shore.base() - 1, 0]);
+        assert!(support.at[1] >= frustum_world::BEDROCK);
+        assert_eq!(support.brick_id, shore.support());
         let base = BrickId::try_from(support.brick_id).unwrap().decode();
         assert_eq!(
             (base.studs_x, base.studs_z, base.height),
             (8, 8, Height::Quad)
         );
-        assert_eq!(support.at, [0, shore.base() - 1, 0]);
-        assert!(support.at[1] >= frustum_world::BEDROCK);
-        let mut tops = [None; 16];
-        let mut count = 1; // One support shared by all stacks.
-        for (id, x, z) in visible.plates {
-            let cap = BrickId::try_from(id).unwrap();
-            let [w, d] = Piece::new([0; 3], cap.brick().unwrap()).footprint();
-            assert!([x, z, w, d].iter().all(|n| n % 2 == 0));
-            assert!(x >= 0 && z >= 0 && x + w <= PLOT_STUDS && z + d <= PLOT_STUDS);
-            let i = (x / 2 + 4 * (z / 2)) as usize;
-            let top = shore.heights[i];
-            count += check_stack(&plot.parts[count..], [x, z], shore.base(), top, id);
-            assert_eq!(
-                plot.parts[count - 1].key,
-                format!("tile/{}/{}/shore/{i}", p[0], p[1])
-            );
-            for v in z / 2..(z + d) / 2 {
-                for u in x / 2..(x + w) / 2 {
-                    assert!(tops[(u + 4 * v) as usize].replace(top).is_none());
-                }
+
+        for (part, brick) in plot.parts[1..].iter().zip(owned) {
+            assert_eq!((part.at, part.brick_id), (brick.at, brick.brick_id));
+            let [x, y, z] = brick.at;
+            assert!((0..PLOT_STUDS).contains(&x) && (0..PLOT_STUDS).contains(&z));
+            let design = cell_design(brick.brick_id);
+            let mut exposed = false;
+            for [u, v] in covered_cells(brick.brick_id, ox + x, oz + z, STUDS) {
+                let (want, visible) = expected
+                    .remove(&[u, y, v])
+                    .unwrap_or_else(|| panic!("unexpected or overlapping brick at {u},{y},{v}"));
+                assert_eq!(design, want);
+                exposed |= visible;
             }
-            if top < 0 {
-                depths.insert(cap.decode().color);
-            }
+            assert_eq!(brick.exposed, exposed);
         }
-        assert_eq!(tops, shore.heights.map(Some));
-        assert_eq!(count, plot.parts.len());
-        let keys: BTreeSet<_> = plot.parts.iter().map(|p| &p.key).collect();
-        assert_eq!(keys.len(), count);
-        world.edit_terrain(p, 8).unwrap();
-        let restored = World::restore(world.changes().clone(), pack()).unwrap();
-        check_flat_stack(&restored, p, &restored.plot(p).unwrap());
-        world.regenerate_chunk(chunk_of(p)).unwrap();
-        assert_eq!(world.plot(p).unwrap(), plot);
     }
-    assert!(depths.len() > 4);
+    assert!(parts.is_empty());
+    assert!(expected.is_empty(), "missing courses in chunk {coord:?}");
+    chunk
+}
+
+#[test]
+fn sand_courses_span_plots_and_split_when_the_neighbor_is_edited() {
+    let mut world = World::new(201, pack()).unwrap();
+    let coord = [1, -1];
+    let original = check_shore_chunk(&world, coord);
+    let layers = world.shore_layers(coord).unwrap();
+    assert!(layers.owned([0, -6]).is_empty()); // Same local index, different chunk.
+
+    // At Z = -42 the sand steps up from one to three exposed Quad layers.
+    for (x, y, width) in [(70, 0, 8), (72, 1, 6), (76, 2, 2)] {
+        let owner = [x / PLOT_STUDS, -6];
+        let at = [x % PLOT_STUDS, y, 6];
+        let mut sand = Parameters::new(width, 2, 0xf3da9f);
+        sand.height = Height::Quad;
+        let id = BrickId::encode(sand).unwrap().raw();
+        assert!(
+            layers
+                .owned(owner)
+                .iter()
+                .any(|b| b.at == at && b.brick_id == id && b.exposed),
+            "missing {width}×2 plate at [{x}, {y}, -42]"
+        );
+    }
+
+    // Cutting the shared plate changes the owner's physical pieces but
+    // leaves that plot's surface and local sampler unchanged.
+    let owner = [8, -6];
+    let before = world.plot(owner).unwrap();
+    let plates = world.visible_plot(owner).unwrap().plates;
+    world.edit_terrain([9, -6], 4).unwrap();
+    let edited = World::restore(world.changes().clone(), pack()).unwrap();
+    let split = check_shore_chunk(&edited, coord);
+    assert_eq!(split, world.chunk(coord).unwrap());
+    let after = edited.plot(owner).unwrap();
+    assert_ne!(before.parts, after.parts);
+    assert_eq!(before.shore, after.shore);
+    assert_eq!(plates, edited.visible_plot(owner).unwrap().plates);
+    world.regenerate_chunk(coord).unwrap();
+    assert_eq!(world.chunk(coord).unwrap(), original);
+}
+
+#[test]
+fn shore_courses_preserve_quarter_turned_ground() {
+    let mut assets: Vec<_> = registry().iter().cloned().collect();
+    let Asset::Brick { brick_id, .. } = assets.iter_mut().find(|a| a.id() == "sand").unwrap()
+    else {
+        unreachable!()
+    };
+    let mut sand = brick_id.parse::<BrickId>().unwrap().decode();
+    sand.direction = 1;
+    sand.roughness = 3;
+    *brick_id = BrickId::encode(sand).unwrap().to_string();
+    let bytes = Registry::new(assets).unwrap().compile().unwrap();
+    let world = World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap();
+    check_shore_chunk(&world, [0, -1]);
+    let layers = world.shore_layers([0, -1]).unwrap();
+    assert!(layers.owned([4, -8]).iter().any(|part| {
+        let design = BrickId::try_from(part.brick_id).unwrap().decode();
+        design.direction == 1 && design.roughness == 3 && design.studs_x != design.studs_z
+    }));
 }
 
 #[test]

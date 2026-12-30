@@ -4,9 +4,16 @@ use crate::render::live;
 pub use crate::render::Triangle;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_brick::{architecture::Piece, id::BrickId, Brick, Height, Shape};
-use frustum_world::{avatar_brick, camera, live::Render, origin, State, World, PLOTS, PLOT_STUDS};
+use frustum_world::{
+    avatar_brick, camera, chunk_of, live::Render, origin, ShoreBrick, State, World, PLOTS,
+    PLOT_STUDS,
+};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Instant,
+};
 
 #[path = "../../crates/frustum-renderer/src/fabric.rs"]
 mod fabric;
@@ -138,6 +145,7 @@ impl Snapshot {
                 }
             }
         }
+        scene.shore_layers(&self.world)?;
         let mut avatars = 0;
         for player in self.players {
             if Some(player.id) == viewer {
@@ -188,11 +196,28 @@ impl Snapshot {
     }
 }
 
+// One bit per requested shore plot in this chunk. The owner of a brick
+// can be outside the camera wedge even when part of its top is visible.
+struct ShoreView {
+    offset: [i32; 2],
+    visible: u64,
+}
+
+impl ShoreView {
+    fn touches(&self, x: i32, z: i32, w: i32, d: i32) -> bool {
+        (z / PLOT_STUDS..=(z + d - 1) / PLOT_STUDS).any(|row| {
+            (x / PLOT_STUDS..=(x + w - 1) / PLOT_STUDS)
+                .any(|col| self.visible & (1 << (row * PLOTS + col)) != 0)
+        })
+    }
+}
+
 struct Scene {
     deadline: Instant,
     submerged: bool,
     faces: Vec<Triangle>,
     meshes: HashMap<u64, Vec<Triangle>>,
+    shores: BTreeMap<[i32; 2], ShoreView>,
 }
 
 impl Scene {
@@ -202,6 +227,7 @@ impl Scene {
             submerged,
             faces: Vec::new(),
             meshes: HashMap::new(),
+            shores: BTreeMap::new(),
         }
     }
 
@@ -234,6 +260,12 @@ impl Scene {
         let mut base = -1;
         if let Some(shore) = tile.shore {
             base = shore.base();
+            let [u, v] = plot.map(|p| p.rem_euclid(PLOTS));
+            let view = self.shores.entry(chunk_of(plot)).or_insert(ShoreView {
+                offset: [x - u * PLOT_STUDS, z - v * PLOT_STUDS],
+                visible: 0,
+            });
+            view.visible |= 1 << (v * PLOTS + u);
         } else if let Some(basin) = tile.basin {
             let at = [x as f32, 0., z as f32];
             if !self.submerged {
@@ -289,10 +321,10 @@ impl Scene {
             let brick = id.brick().map_err(|e| e.to_string())?;
             let [w, d] = Piece::new([0; 3], brick).footprint().map(|n| n as f32);
             let (u, v) = ((x + dx) as f32, (z + dz) as f32);
-            let mut top = y;
             if let Some(shore) = tile.shore {
-                top = shore.heights[(4 * (dz / 2) + dx / 2) as usize];
-                if top < 0 {
+                // Water follows the logical heights. Solid walls and tops
+                // come from the physical layers once all visible plots are known.
+                if shore.heights[(4 * (dz / 2) + dx / 2) as usize] < 0 {
                     self.check(2)?;
                     let water = if self.submerged {
                         0x68d4df
@@ -300,16 +332,14 @@ impl Scene {
                         water_color(shore.water, shore.kind)
                     };
                     self.face([u, 0., v], [w, 0., d], 1, !self.submerged, water, BOX);
-                    if !self.submerged {
-                        continue;
-                    }
                 }
+                continue;
             }
             let color = id.decode().color;
-            self.walls([u, v], [w, d], base, top, color)?;
+            self.walls([u, v], [w, d], base, y, color)?;
             self.check(2)?;
             self.face(
-                [u, top as f32 / 3., v],
+                [u, y as f32 / 3., v],
                 [w, 0., d],
                 1,
                 true,
@@ -359,6 +389,82 @@ impl Scene {
                         ..*t
                     }
                 }));
+            }
+        }
+        Ok(())
+    }
+
+    // Resolve each visible chunk once and release it before the next.
+    // Draw the full footprint of every touching piece to preserve its rims.
+    fn shore_layers(&mut self, world: &World) -> Result<(), String> {
+        for (chunk, view) in std::mem::take(&mut self.shores) {
+            self.check(0)?;
+            let layers = world.shore_layers(chunk)?;
+            let [cx, cz] = origin(chunk)?;
+            for v in 0..PLOTS {
+                for u in 0..PLOTS {
+                    self.shore_bricks(
+                        &view,
+                        [u * PLOT_STUDS, v * PLOT_STUDS],
+                        layers.owned([cx + u, cz + v]),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn shore_bricks(
+        &mut self,
+        view: &ShoreView,
+        [u, v]: [i32; 2],
+        parts: &[ShoreBrick],
+    ) -> Result<(), String> {
+        // Contiguous courses with the same design and footprint
+        // can share their walls. Keep all exposed tops.
+        let mut ordered: Vec<_> = parts.iter().collect();
+        ordered.sort_unstable_by_key(|p| (p.at[0], p.at[2], p.brick_id, p.at[1]));
+        let mut pieces = ordered.into_iter().peekable();
+        while let Some(p) = pieces.next() {
+            let [dx, base, dz] = p.at;
+            let id = BrickId::try_from(p.brick_id).map_err(|e| e.to_string())?;
+            let brick = id.brick().map_err(|e| e.to_string())?;
+            let [w, d] = Piece::new([0; 3], brick).footprint();
+            let x = u + dx;
+            let z = v + dz;
+            if !view.touches(x, z, w, d) {
+                continue;
+            }
+            let h = if brick.height == Height::Full { 4 } else { 1 };
+            let mut top = base + h;
+            let mut exposed = p.exposed;
+            while !exposed && (h == 4 || top - base < 3) {
+                let Some(next) =
+                    pieces.next_if(|q| q.brick_id == p.brick_id && q.at == [dx, top, dz])
+                else {
+                    break;
+                };
+                exposed = next.exposed;
+                top += h;
+            }
+            if !self.submerged && top <= -1 {
+                continue;
+            }
+            let x = (view.offset[0] + x) as f32;
+            let z = (view.offset[1] + z) as f32;
+            let size = [w as f32, d as f32];
+            let color = id.decode().color;
+            self.walls([x, z], size, base, top, color)?;
+            if exposed {
+                self.check(2)?;
+                self.face(
+                    [x, top as f32 / 3., z],
+                    [size[0], 0., size[1]],
+                    1,
+                    true,
+                    color,
+                    PLATE,
+                );
             }
         }
         Ok(())
@@ -589,38 +695,68 @@ mod tests {
         below.plot(&world, bank, [0, 0]).unwrap();
         let tile = world.visible_plot(bank).unwrap();
         let shore = tile.shore.unwrap();
-        assert!(tile.plates.len() < 16);
         above.faces.clear();
         above.plot(&world, bank, [0, 0]).unwrap();
-        for scene in [&above, &below] {
-            let mut covered = [false; 16];
-            let tops = scene
-                .faces
-                .iter()
-                .filter(|t| t.normal[1] > 0.)
-                .collect::<Vec<_>>();
-            assert_eq!(tops.len(), tile.plates.len() * 2);
-            for [face, _] in tops.as_chunks::<2>().0 {
-                let [[x, y, z], [_, _, end_z], [end_x, _, _]] = face.points;
-                for v in z as usize / 2..end_z as usize / 2 {
-                    for u in x as usize / 2..end_x as usize / 2 {
-                        let i = 4 * v + u;
-                        let height = shore.heights[i];
-                        let water = height < 0 && !scene.submerged;
-                        assert!(!covered[i]);
-                        assert_eq!(y, if water { 0. } else { height as f32 / 3. });
-                        assert_eq!(face.part, if water { BOX } else { PLATE });
-                        covered[i] = true;
+        for scene in [&mut above, &mut below] {
+            scene.shore_layers(&world).unwrap();
+            // The top of a spanning piece can be covered in some cells.
+            // Compare the highest face at each logical 2×2 cell centre.
+            let mut covered = [i32::MIN; 16];
+            for t in scene.faces.iter().filter(|t| t.normal[1] > 0.).step_by(2) {
+                let [[x, y, z], [_, _, end_z], [end_x, _, _]] = t.points;
+                let top = (y * 3.).round() as i32;
+                assert_eq!(t.part, if top == 0 { BOX } else { PLATE });
+                for (i, highest) in covered.iter_mut().enumerate() {
+                    let [u, v] = [i % 4, i / 4].map(|p| (p * 2 + 1) as f32);
+                    if (x..end_x).contains(&u) && (z..end_z).contains(&v) {
+                        *highest = (*highest).max(top);
                     }
                 }
             }
-            assert!(covered.into_iter().all(|c| c));
+            assert_eq!(
+                covered,
+                shore
+                    .heights
+                    .map(|h| if scene.submerged { h } else { h.max(0) })
+            );
         }
         let seal = (shore.base() - 1) as f32 / 3.;
         assert!(below.faces.iter().any(|t| t.part == COLUMN
             && t.normal[1] == 0.
             && t.points.iter().any(|p| p[1] < bed)
             && t.points.iter().any(|p| (p[1] - seal).abs() < 1e-5)));
+    }
+
+    #[test]
+    fn spanning_shore_bricks_draw_once_even_with_the_owner_culled() {
+        let mut design = frustum_brick::id::Parameters::new(2, 4, 0xacebee);
+        design.direction = 1;
+        design.height = Height::Full;
+        let brick_id = BrickId::encode(design).unwrap().raw();
+        let pieces = [-4, 0, 4].map(|y| ShoreBrick {
+            brick_id,
+            at: [6, y, 2],
+            exposed: y == 4,
+        });
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), true);
+        for visible in [2, 3, 4] {
+            scene.faces.clear();
+            let view = ShoreView {
+                offset: [-8, 0],
+                visible,
+            };
+            scene.shore_bricks(&view, [0, 0], &pieces).unwrap();
+            if visible == 4 {
+                assert!(scene.faces.is_empty());
+            } else {
+                assert_eq!(scene.faces.len(), 10);
+                assert!(scene.faces[..8].iter().all(|t| t.part == STACK + 12));
+                let top = scene.faces[8];
+                assert_eq!(top.part, PLATE);
+                assert_eq!(top.points[0], [-2., 8. / 3., 2.]);
+                assert_eq!(top.points[2], [2., 8. / 3., 2.]);
+            }
+        }
     }
 
     #[test]

@@ -491,8 +491,8 @@ fn building_parts(world: &World, building: &Structure) -> Result<(Vec<Placement>
     Ok((parts, (width * depth) as usize))
 }
 
-// Check ordinary features against their own plot. Check each whole building
-// only once, including all plots of its level site.
+// Group the chunk's shore bricks so an upper course can connect to a
+// support owned by another plot. Buildings still span whole sites.
 fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
     let data = world.chunk(chunk)?;
     let mut parts = data.parts.as_slice();
@@ -503,12 +503,21 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
     let mut checked = 0;
     let mut plots = 0;
     let mut remaining = 6_000_000;
-    for plot in &data.plots {
+    let mut shores = Vec::new();
+    let last_shore = data.plots.iter().rposition(|p| p.shore.is_some());
+    for (index, plot) in data.plots.iter().enumerate() {
         let (column, rest) = parts.split_at(plot.part_count);
         parts = rest;
         let building = world.building_at(plot.coord);
         let full;
-        let placements = if let Some(b) = building.as_ref() {
+        let placements = if plot.shore.is_some() {
+            plots += 1;
+            shores.extend_from_slice(column);
+            if Some(index) != last_shore {
+                continue;
+            }
+            shores.as_slice()
+        } else if let Some(b) = building.as_ref() {
             if !buildings.insert(b.id.clone()) {
                 continue;
             }
@@ -524,12 +533,19 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
         let (_, triangles) = crate::editor::stats_with_limit(&model, remaining)
             .map_err(|why| format!("Validation stopped at plot {:?}. {why}", plot.coord))?;
         remaining -= triangles;
-        // Flat plots start at the exposed brick, shores at the shared 8×8
-        // support. Everything above must connect through real studs.
+        // Shore supports can sit at different heights. Only those supports
+        // share a foundation, even when a brick above is level with one.
         let foundation: Vec<_> = placements
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| (p.at[1] == placements[0].at[1]).then_some(i))
+            .filter(|(_, p)| {
+                if plot.shore.is_some() {
+                    p.key.ends_with("/ground")
+                } else {
+                    p.at[1] == placements[0].at[1]
+                }
+            })
+            .map(|(i, _)| i)
             .collect();
         let validation = content::grid_validation(&model, placements, &foundation)?;
         if validation["valid"] != true {
@@ -651,7 +667,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Check grid collisions and stud connections for surface bricks, shore stacks and features in a chunk. Checks whole buildings across chunk boundaries and reports up to four failures.",
+        description = "Check grid collisions and stud connections for surface bricks, features and the connected shoreline layers in a chunk. Checks whole buildings across chunk boundaries and reports up to four failures.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_world(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {

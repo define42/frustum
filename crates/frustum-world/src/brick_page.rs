@@ -239,12 +239,27 @@ impl World {
             ..Page::default()
         };
         let mut trees = BTreeMap::new();
+        // Each chunk packs its own layers. Count the same physical pieces
+        // as a close view while drawing only the coarse height field.
+        let mut shores: [crate::shore_layers::Builder; (PAGE_CHUNKS * PAGE_CHUNKS) as usize] =
+            std::array::from_fn(|_| Default::default());
         let last = PAGE_CHUNKS * PLOTS - 1;
         for z in oz..=oz.saturating_add(last) {
             for x in ox..=ox.saturating_add(last) {
                 let plot = [x, z];
                 let col = self.column(plot)?;
-                page.bricks += col.count() as u32;
+                let tone = col.ground_tone(self.seed(), plot)?;
+                if let Some(shore) = col.shore {
+                    let i = (z - oz) / PLOTS * PAGE_CHUNKS + (x - ox) / PLOTS;
+                    shores[i as usize].add(
+                        plot,
+                        shore,
+                        col.surface.water.is_none().then_some(tone),
+                    )?;
+                    page.bricks += 1; // shared support
+                } else {
+                    page.bricks += col.count(&[]) as u32;
+                }
                 let [u, v] = [x - ox, z - oz].map(|a| a * PLOT_STUDS);
                 let y = col.surface.elevation;
                 let material = match col.surface.water {
@@ -257,7 +272,7 @@ impl World {
                     Block {
                         at: [u, -1, v],
                         size: [PLOT_STUDS, y + 1, PLOT_STUDS],
-                        color: design(col.ground_tone(self.seed(), plot)?).color,
+                        color: design(tone).color,
                         material,
                     },
                     compact,
@@ -286,6 +301,7 @@ impl World {
                 }
             }
         }
+        page.bricks += shores.into_iter().map(|s| s.count()).sum::<u32>();
         page.finish(compact)
     }
 }

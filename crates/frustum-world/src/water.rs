@@ -116,7 +116,7 @@ impl Shore {
     // so cells with equal tops always share the same finish.
     // At each unused cell, take the largest level rectangle starting there.
     // Each extra row can only narrow it. Ties keep the wider footprint.
-    fn rectangles(&self) -> impl Iterator<Item = (usize, [u8; 2])> + '_ {
+    pub(super) fn rectangles(&self) -> impl Iterator<Item = (usize, [u8; 2])> + '_ {
         let mut used = [false; 16];
         (0..16).filter_map(move |i| {
             if used[i] {
@@ -144,21 +144,35 @@ impl Shore {
         })
     }
 
-    pub(super) fn plates(&self, land: Option<u64>) -> Result<Vec<(u64, i32, i32)>, String> {
-        let dry = if let Some(id) = land {
+    pub(super) fn dry_design(land: Option<u64>) -> Result<Parameters, String> {
+        Ok(if let Some(id) = land {
             BrickId::try_from(id).map_err(|e| e.to_string())?.decode()
         } else {
             Parameters::new(8, 8, bed_color(0))
-        };
+        })
+    }
+
+    pub(super) fn cell_design(dry: Parameters, top: i32) -> Parameters {
+        if top > 0 {
+            Parameters {
+                studs_x: 2,
+                studs_z: 2,
+                ..dry
+            }
+        } else {
+            Parameters::new(2, 2, bed_color(-top))
+        }
+    }
+
+    // Level rectangles are compact sampling regions for picking, water and
+    // the minimap. Physical bricks are packed independently in shore_layers.
+    pub(super) fn plates(&self, land: Option<u64>) -> Result<Vec<(u64, i32, i32)>, String> {
+        let dry = Self::dry_design(land)?;
         let base = self.base();
         self.rectangles()
             .map(|(i, [w, d])| {
                 let top = self.heights[i];
-                let mut cap = if top > 0 {
-                    dry
-                } else {
-                    Parameters::new(w, d, bed_color(-top))
-                };
+                let mut cap = Self::cell_design(dry, top);
                 [cap.studs_x, cap.studs_z] = if cap.direction % 2 == 0 {
                     [w, d]
                 } else {
@@ -187,40 +201,27 @@ impl Shore {
         brick(8, 8, bed_color(-self.base()), Height::Quad)
     }
 
-    pub(super) fn count(&self) -> usize {
-        let base = self.base();
-        1 + self
-            .rectangles()
-            .map(|(i, _)| super::stack_count(self.heights[i] - base))
-            .sum::<usize>()
-    }
-
     pub(super) fn append(
         &self,
         prefix: &str,
         [u, v]: [i32; 2],
-        plates: Vec<(u64, i32, i32)>,
+        layers: &[crate::ShoreBrick],
         out: &mut Vec<Placement>,
-    ) -> Result<(), String> {
-        let base = self.base();
+    ) {
         out.push(Placement {
             key: format!("{prefix}/ground"),
-            at: [u, base - 1, v],
+            at: [u, self.base() - 1, v],
             brick_id: self.support(),
         });
-        for (cap, dx, dz) in plates {
-            let i = (4 * (dz / 2) + dx / 2) as usize;
-            let top = self.heights[i];
-            let y = top - super::cap_layers(top - base);
-            let key = format!("{prefix}/shore/{i}");
-            super::append_fill(&key, [u + dx, base, v + dz], y, cap, out)?;
+        for brick in layers {
+            let [dx, y, dz] = brick.at;
+            let cell = 4 * (dz / 2) + dx / 2;
             out.push(Placement {
-                key,
+                key: format!("{prefix}/shore/{cell}/{y}"),
                 at: [u + dx, y, v + dz],
-                brick_id: cap,
+                brick_id: brick.brick_id,
             });
         }
-        Ok(())
     }
 }
 
@@ -351,36 +352,35 @@ mod tests {
     }
 
     #[test]
-    fn merged_stacks_align_above_the_support_and_keep_their_first_cell_keys() {
+    fn merged_layers_align_above_the_support_and_keep_unique_keys() {
         let bank = shore([-1, -1, 9, 9, -1, -1, 9, 9, 2, 2, 2, 2, 2, 2, 2, 2]);
+        let mut builder = crate::shore_layers::Builder::default();
+        builder.add([1, 2], bank, None).unwrap();
+        let layers = builder.finish([0, 0]);
         let mut parts = Vec::new();
-        bank.append("p", [8, 16], bank.plates(None).unwrap(), &mut parts)
-            .unwrap();
-        assert_eq!(parts.len(), bank.count());
-        let courses: Vec<_> = parts
+        bank.append("p", [8, 16], layers.owned([1, 2]), &mut parts);
+        let mut courses: Vec<_> = parts
             .iter()
             .map(|part| {
                 let b = BrickId::try_from(part.brick_id).unwrap().brick().unwrap();
                 (part.at, Piece::new(part.at, b).footprint(), b.height)
             })
             .collect();
+        courses.sort_by_key(|&(at, _, _)| at);
         assert_eq!(
             courses,
             [
                 ([8, -3, 16], [8, 8], Quad),
                 ([8, -2, 16], [4, 4], Quad),
-                // Eleven layers from -2 to 9, with three Quads above two Full bricks.
+                ([8, -2, 20], [8, 4], Full),
                 ([12, -2, 16], [4, 4], Full),
                 ([12, 2, 16], [4, 4], Full),
                 ([12, 6, 16], [4, 4], Quad),
                 ([12, 7, 16], [4, 4], Quad),
                 ([12, 8, 16], [4, 4], Quad),
-                ([8, -2, 20], [8, 4], Full),
             ]
         );
         assert_eq!(parts[0].key, "p/ground");
-        assert_eq!(parts[1].key, "p/shore/0");
-        assert_eq!(parts[6].key, "p/shore/2");
-        assert_eq!(parts[7].key, "p/shore/8");
+        assert_eq!(parts.last().unwrap().key, "p/shore/2/8");
     }
 }

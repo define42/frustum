@@ -241,6 +241,9 @@ function stream(cx, cz, radius, lod) {
       live.add(key);
       if (!cache.has(key)) cache.set(key, sceneChunk(x, z));
       const { tiles } = cache.get(key);
+      // A piece may span multiple plots. Switch the entire chunk together
+      // when any part of it can reach the 155-stud detail range.
+      const layered = lod > 0 && Math.hypot(dx*64,dz*64) < 155 + Math.SQRT2*32;
       for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
         bricks += t.count;
@@ -256,9 +259,24 @@ function stream(cx, cz, radius, lod) {
             const h = heights[j];
             if (h < 0) instance(0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
           }
-          for (const brick of t.plates) {
-            const h = heights[brick[2]*2 + brick[1]/2];
-            terrain(brick,u,v,h,t.base,exact,exact || (lod > 0 && distance < 155 && h > 0));
+          for (const [hex, ox, oz] of t.plates) {
+            const top = heights[oz*2 + ox/2], sample = design(hex);
+            // Material 8 keeps the height for picking and foam only.
+            instance(0,sample.color,u+ox,bottom/3,v+oz,sample.size[0],(top-bottom)/3,sample.size[2],layered ? 8 : 1);
+          }
+          if (layered) {
+            const foundation = t.layers[0];
+            const skirt = foundation[2] - bottom;
+            if (skirt > 0) instance(0,design(foundation[0]).color,u,bottom/3,v,8,skirt/3,8);
+            for (const [hex, ox, y, oz, exposed] of t.layers) {
+              const brick = design(hex);
+              if (exposed && exact) {
+                instance(geometry(brick),brick.color,u+ox,y/3,v+oz,1,1,1,brick.material);
+              } else {
+                const studs = exposed && distance < 155 && y/3 + brick.size[1] > 0;
+                instance(0,brick.color,u+ox,y/3,v+oz,...brick.size,studs ? 3 : brick.material);
+              }
+            }
           }
           continue;
         }

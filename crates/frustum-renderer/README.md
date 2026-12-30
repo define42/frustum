@@ -23,6 +23,8 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 
 `Scene::build` draws a merged support up to the underside of the top brick. It reserves a Full brick when the stack height divides evenly by four Quad layers and a Quad otherwise. The [shader](src/world.wgsl) measures up from the base in groups of four layers, then one layer at a time for any remaining Quads at the top. The extension to bedrock has no extra joints. The shader measures the pixel footprint before repeating these distances, so each joint uses the same rounded edges, highlights and distance fade as individual bricks.
 
+At close range, shore plots draw the [physical layer placements](../frustum-world/README.md#detailed-shores) once per owning plot. A brick can extend beneath a step and span several plots. A mesh-0 input record with material 8 adds the original level rectangle to the picking and water depth calculations. The scene builder discards the record before drawing. The viewer switches an entire chunk to the simpler column view together so that both ends of a spanning piece change detail in the same frame.
+
 ## Water
 
 The browser draws water after the opaque scene, avatars and sky. A mesh-0 instance with material 4 (ocean), 5 (lake) or 6 (river) draws a two-sided transparent quad at the top of its box. Set the box bottom at the bed and its height to the water depth in studs. The bed and its features are ordinary opaque geometry. At sea level the whole water column remains pickable. A raised spring uses the same surface, with a material-7 waterfall running down the middle of its box along the wider horizontal axis. These decorative sheets leave picking to the underlying plot.

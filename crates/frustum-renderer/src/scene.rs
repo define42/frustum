@@ -44,7 +44,8 @@ pub struct Instance {
     /// Terrain uses 1 for a whole column, 2 under separate plates and
     /// 3 for a box plate with shader studs at medium distance. 4–6 select
     /// ocean, lake and river surfaces. 7 is a vertical sheet of falling water.
-    /// Opaque supports use [crate::stack_material].
+    /// Input material 8 marks a bounds-only shoreline sample. It is removed
+    /// before draw batching. Opaque supports use [crate::stack_material].
     pub material: f32,
 }
 
@@ -208,10 +209,16 @@ impl Scene {
             );
             let pool =
                 water && instance.material != 7. && instance.offset[1] + instance.scale[1] == 0.;
-            if layers > 0. || instance.material == 1. || instance.material == 2. || pool {
+            // Physical bricks can span multiple heights and plots. Retain the
+            // original sampled columns solely for picking and bank depth.
+            let sample = row[0] == 0. && instance.material == 8.;
+            if sample || layers > 0. || instance.material == 1. || instance.material == 2. || pool {
                 let mut bounds = Bounds::EMPTY;
                 bounds.extend(meshes[0], instance);
                 scene.columns.push(bounds);
+                if sample {
+                    continue;
+                }
                 // Picking and optical depth need the original surface. Only
                 // shorten the draw instance by the height of the real cap.
                 if layers > 0. || instance.material == 2. {
@@ -320,6 +327,25 @@ mod tests {
         assert_eq!(scene.pick(vp, 0., 0.), Some([-1, 0]));
         assert_eq!(scene.pick(vp, 0.5, 0.), Some([0, 0]));
         assert_eq!(scene.pick(vp, -0.5, 0.), None);
+    }
+
+    #[test]
+    fn shore_samples_pick_and_mask_foam_without_drawing_extra_boxes() {
+        let scene = Scene::build(
+            [
+                [0., 8., -3., 0., 6., 4., 8., 1., 1., 1., 8.],
+                [0., 0., -3., 0., 8., 3., 8., 1., 1., 1., 5.],
+            ]
+            .as_flattened(),
+            &[Bounds::from_vertices(&cube())],
+            true,
+        );
+        assert!(scene.batches.is_empty());
+        assert_eq!(scene.columns.len(), 2);
+        assert_eq!(scene.instances.len(), 1);
+        assert_eq!(scene.instances[0].material, 5. + 16.);
+        let (vp, _) = explorer(Vec3::new(11., 1., 4.), 0., 1.4, 32., 32.);
+        assert_eq!(scene.pick(vp, 0., 0.), Some([1, 0]));
     }
 
     #[test]
