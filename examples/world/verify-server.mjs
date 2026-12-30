@@ -191,6 +191,56 @@ async function player(token) {
   return client;
 }
 
+// Use a real server snapshot as the physics seed. Predict before the
+// server can receive any input, then compare the same ticks on both sides.
+async function verifyPrediction(a,b) {
+  const wasm = (await WebAssembly.instantiate(await readFile(
+    'target/wasm32-unknown-unknown/release/frustum_world.wasm'))).instance.exports;
+  function upload(bytes) {
+    const ptr = wasm.reserve_input(bytes.length);
+    new Uint8Array(wasm.memory.buffer,ptr,bytes.length).set(bytes);
+  }
+  function read(ptr) {
+    const data = JSON.parse(Buffer.from(wasm.memory.buffer,ptr,wasm.output_len()).toString());
+    assert.ifError(data?.error);
+    return data;
+  }
+  const pack = await readFile('target/world/world.frcp');
+  upload(Buffer.concat([pack,Buffer.from(JSON.stringify(a.changes))]));
+  read(wasm.init_world(0,pack.length));
+  function sync(reset=false) {
+    const snapshot = {state:a.self(),...a.snapshot.prediction};
+    upload(Buffer.from(JSON.stringify(snapshot)));
+    assert.equal(read(wasm.reconcile_player(reset,false)),true);
+  }
+  sync(true);
+  const startZ = a.self().position[2];
+  const local = read(wasm.predict_player(1,0,-1,false,false,6));
+  assert.ok(local.position[2] < startZ && a.self().position[2] === startZ);
+  sync();
+  assert.deepEqual(read(wasm.predict_player(1,0,-1,false,false,0)),local);
+  a.send({type:'input',seq:1,movement:[0,-1],jump:false,sprint:false});
+  await a.until(s => s.prediction.seq === 1 && s.prediction.held >= 6);
+  const {held} = a.snapshot.prediction;
+  assert.ok(held <= 60);
+  // Advance through additional server ticks even on a busy test machine.
+  for (let i=6; i<held; i+=10) read(wasm.predict_player(1,0,-1,false,false,Math.min(10,held-i)));
+  if (held <= 24) {
+    const same = read(wasm.predict_player(1,0,-1,false,false,0));
+    assert.ok(Math.abs(same.position[2]-a.self().position[2]) < 1e-8);
+  }
+  sync();
+  assert.equal(b.snapshot.prediction.seq,0);
+  assert.ok(!b.snapshot.players.some(p => 'controller' in p || 'prediction' in p));
+  await a.until(() => a.self().position[2] <= startZ-4);
+  a.send({type:'input',seq:2,movement:[0,0],jump:false,sprint:false});
+  await a.until(s => s.prediction.seq === 2 && a.self().grounded && a.self().velocity[2] === 0);
+  sync();
+  assert.equal(a.self().respawns,0);
+  assert.equal(read(wasm.predict_player(2,0,0,false,false,1)).velocity[2],0);
+  console.log('Predicted movement before sending, verified server ticks, private acknowledgments and stopping.');
+}
+
 async function verifyFreshWorld() {
   await start(remoteToken,'fresh');
   await remoteRpc('initialize',init);
@@ -213,12 +263,7 @@ async function verifyFreshWorld() {
     assert.equal(plot.surface.water,null);
     if (client === a) assert.equal(plot.feature,null);
   }
-  const startZ = a.self().position[2];
-  a.send({type:'input',movement:[0,-1],jump:false,sprint:false});
-  await a.until(() => a.self().position[2] <= startZ-4);
-  a.send({type:'input',movement:[0,0],jump:false,sprint:false});
-  await a.until(() => a.self().grounded && a.self().velocity[2] === 0);
-  assert.equal(a.self().respawns,0);
+  await verifyPrediction(a,b);
   // Restore the original generated house at its historical coordinates.
   const legacy = await remoteCall('replace_live_world',{revision:a.snapshot.revision,
     changes:{...a.changes,seed:26289,generatorVersion:1}});

@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+const source = readFileSync(new URL('../client/multiplayer.mjs',import.meta.url),'utf8');
+
+function client() {
+  let socket, heartbeat, now = 0, size;
+  const sent = [], steps = [], sync = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { socket = this; }
+    send(data) { sent.push(JSON.parse(data)); }
+  }
+  const memory = new WebAssembly.Memory({initial:1});
+  const api = {
+    memory,
+    reserve_input(n) { size = n; return 8; },
+    reconcile_player(reset,edited) {
+      const frame = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer,8,size)));
+      sync.push({reset,edited,frame});
+      return true;
+    },
+    predict_player(...args) { steps.push(args); return {}; },
+  };
+  const page = {
+    api, read:result=>result, pack:{}, TextEncoder, URL, WebSocket:Socket,
+    window:{location:{href:'https://example.test/'}}, history:{},
+    document:{addEventListener(){},querySelector:()=>({})},
+    $:()=>({classList:{add(){}},querySelector:()=>({})}),
+    performance:{now:()=>now}, setInterval(fn) { heartbeat=fn; },
+    notify(){}, lighting:{resync(){}}, createCrowd:()=>({sync(){}}),
+    player:{}, current:{seed:201}, avatar:null, firstPerson:false, enterWalk(){},
+    clamp:(n,min,max)=>Math.max(min,Math.min(max,n)),
+  };
+  const online = runInNewContext(source+'\nconnectMultiplayer()',page);
+  const receive = message => socket.onmessage({data:JSON.stringify(message)});
+  receive({type:'welcome',id:1});
+  const state = {id:1,position:[0,0,0],distance:0,respawns:0};
+  const snapshot = prediction => receive({type:'snapshot',players:[state],revision:1,online:1,prediction});
+  const move = (x,z,ticks=1) => online.move(x,z,false,false,now+=17,ticks);
+  return {sent,steps,sync,move,snapshot,heartbeat};
+}
+
+test('predict exactly what was sent, including a one-frame press, turns and heartbeats', () => {
+  const {sent,steps,sync,move,snapshot,heartbeat} = client();
+  snapshot({seq:0,held:0});
+  assert.equal(sync[0].reset,true);
+  move(0,0,9);
+  move(1,0);
+  move(0,1);
+  move(0,0);
+  assert.deepEqual(steps,[
+    [1,0,0,false,false,1], [2,1,0,false,false,1],
+    [2,1,0,false,false,1], [3,0,0,false,false,1],
+  ]);
+  assert.equal(sent.length,3);
+  assert.deepEqual(sent[1],{type:'input',seq:2,movement:[1,0],jump:false,sprint:false});
+  move(0,1);
+  heartbeat();
+  move(0,1);
+  assert.equal(sent.at(-1).seq,5);
+  assert.equal(steps.at(-1)[0],5);
+});
+
+test('wait for walking-region data after Explore and accept legacy snapshots', () => {
+  const {sent,steps,sync,move,snapshot} = client();
+  snapshot();
+  move(0,0);
+  assert.ok(!('seq' in sent[0]));
+  snapshot({seq:0,held:2});
+  move(0,1);
+  snapshot({seq:1,held:1});
+  snapshot();
+  move(0,0);
+  assert.equal(steps.length,1);
+  snapshot({seq:0,held:1});
+  move(0,0);
+  assert.deepEqual(sync.map(s=>s.reset),[true,false,true]);
+  assert.equal(steps.length,2);
+  assert.equal(steps[1][0],sent.at(-1).seq);
+});

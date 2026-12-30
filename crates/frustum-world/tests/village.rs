@@ -245,7 +245,7 @@ fn from_street_through_the_doors_and_up_to_a_view_of_the_harbor() {
     }
     assert!(tested);
     let state = p.state();
-    assert_eq!(state.position, [4., 37. / 3., -4.5]);
+    assert_eq!(state.position, [4., 37. / 3., -5.]);
     assert_eq!(state.respawns, 0);
     let view = camera::first_person(state.position, 0., 0.);
     assert!(!view.show_avatar);
@@ -255,4 +255,90 @@ fn from_street_through_the_doors_and_up_to_a_view_of_the_harbor() {
     w.visit([4., -10.], [4., state.position[2]], &mut |c| {
         assert!(c.max[1] < view.eye[1] || c.min[1] > view.eye[1], "{c:?}");
     });
+}
+
+#[test]
+fn stairs_follow_each_rotated_flight_continuously_in_both_directions() {
+    use frustum_physics::Player;
+    let mut w = World::new(201, pack()).unwrap();
+    for kind in [Kind::House, Kind::Shop, Kind::Tower] {
+        for direction in 0..4 {
+            let mut building = house("test", [-1, -1]);
+            building.plan.kind = kind;
+            building.plan.direction = direction;
+            w.place_building(building).unwrap();
+            let width = if kind == Kind::Tower { 16. } else { 24. };
+            let depth = if kind == Kind::House { 24. } else { 16. };
+            for upper in [false, true] {
+                if upper && kind != Kind::Tower {
+                    continue;
+                }
+                let (mut x, mut z, mut dz, layer) = if upper {
+                    (4., 3., 1., 28)
+                } else {
+                    (width / 2., depth - 4., -1., 4)
+                };
+                let (mut dx, mut d, mut a) = (0., depth, width);
+                for _ in 0..direction {
+                    (x, z) = (d - z, x);
+                    (dx, dz) = (-dz, dx);
+                    (d, a) = (a, d);
+                }
+                let base = f64::from(9 + layer) / 3.;
+                let start = [x - 8., base, z - 8.];
+                let mut p = Player::spawn(&w, start).unwrap();
+                for sign in [1., -1.] {
+                    let input = Input {
+                        movement: [sign * dx, sign * dz],
+                        sprint: true,
+                        jump: false,
+                    };
+                    let end = if sign > 0. { base + 8. } else { base };
+                    let mut rises = 0;
+                    for _ in 0..80 {
+                        let y = p.state().position[1];
+                        p.step(&w, input);
+                        let state = p.state();
+                        let rise = sign * (state.position[1] - y);
+                        assert!(state.grounded && p.has_clearance(&w), "{state:?}");
+                        assert!(
+                            (-1e-8..0.38).contains(&rise),
+                            "{kind:?} {direction} {state:?}"
+                        );
+                        rises += usize::from(rise > 0.);
+                        if (state.position[1] - end).abs() < 1e-8 {
+                            break;
+                        }
+                    }
+                    assert!(rises >= 20);
+                    assert!((p.state().position[1] - end).abs() < 1e-8);
+                    // Stop on the landing before turning around.
+                    for _ in 0..12 {
+                        p.step(&w, Input::default());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn old_stair_checkpoint_keeps_horizontal_position_and_dry_spawn() {
+    use frustum_physics::Player;
+    let mut w = World::new(201, pack()).unwrap();
+    w.place_building(house("home", [0, 0])).unwrap();
+    let start = [12., 13. / 3., 20.];
+    // Center of the soles just past the nose of the first physical tread.
+    let old = [12., 17. / 3., 17.75];
+    assert!(Player::spawn(&w, old).is_err());
+    let mut p = Player::resume(&w, start, old).unwrap();
+    let [x, y, z] = p.state().position;
+    assert_eq!([x, z], [old[0], old[2]]);
+    assert!(y > start[1] && y < old[1]);
+    let restored = Player::resume(&w, start, [x, y, z]).unwrap();
+    assert_eq!(restored.state(), p.state());
+    // An unsupported position cannot use migration to bypass validation.
+    assert!(Player::resume(&w, start, [x, old[1] + 0.1, z]).is_err());
+    p.respawn();
+    assert_eq!(p.state().position, start);
 }

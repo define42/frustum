@@ -844,15 +844,13 @@ impl Renderer {
         gait: &AvatarGait,
         remote: bool,
     ) {
-        self.avatar(
+        self.push_avatar(
             id,
-            x,
-            y,
-            z,
-            yaw,
+            [x, y, z, yaw],
             &gait.weights,
             remote,
             gait.hip_turn as f32,
+            gait.lean,
         );
     }
 
@@ -868,21 +866,7 @@ impl Renderer {
         remote: bool,
         hip_turn: f32,
     ) {
-        let Some(poses) = &self.poses else { return };
-        self.people.push(Player::new(
-            id,
-            [x, y, z, yaw],
-            weights,
-            poses.rows,
-            hip_turn,
-        ));
-        if remote {
-            if let Some(label) = self.labels.get(&id) {
-                let [w, h] = label.size;
-                self.nameplates.push([x, y + 6.05, z, w, h]);
-                self.visible_labels.push(id);
-            }
-        }
+        self.push_avatar(id, [x, y, z, yaw], weights, remote, hip_turn, 0.);
     }
 
     pub fn label(&mut self, id: u32, width: u32, height: u32, pixels: &[u8]) {
@@ -945,6 +929,29 @@ impl Renderer {
 }
 
 impl Renderer {
+    fn push_avatar(
+        &mut self,
+        id: u32,
+        transform: [f32; 4],
+        weights: &[f32],
+        remote: bool,
+        hip_turn: f32,
+        lean: f32,
+    ) {
+        let Some(poses) = &self.poses else { return };
+        self.people.push(Player::new(
+            id, transform, weights, poses.rows, hip_turn, lean,
+        ));
+        if remote {
+            if let Some(label) = self.labels.get(&id) {
+                let [x, y, z, _] = transform;
+                let [w, h] = label.size;
+                self.nameplates.push([x, y + 6.05, z, w, h]);
+                self.visible_labels.push(id);
+            }
+        }
+    }
+
     fn begin_chunks(&mut self) {
         if !self.chunked {
             self.chunks.clear();

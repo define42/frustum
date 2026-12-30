@@ -768,6 +768,7 @@ struct Figure {
     @location(8) fifth: vec2f,
     @location(9) yaw_influence: f32,
     @location(10) hip_turn: f32,
+    @location(11) lean: vec2f,
 }
 
 @vertex fn figure(v: Figure, @builtin(vertex_index) index: u32) -> Surface {
@@ -784,6 +785,14 @@ struct Figure {
         let normal = textureLoad(poses,coord+vec2i(1,0),0).xyz;
         p += weights[i]*(position-v.position);
         n += weights[i]*(normal-v.normal);
+    }
+    // Lean forward from the belt without tipping the planted boots. Use
+    // the same precomputed rotation for the jacket, arms, head and hair.
+    if v.yaw_influence < 1.0 && v.lean.x != 0.0 {
+        let pitch = mat2x2f(v.lean.y,v.lean.x,-v.lean.x,v.lean.y);
+        let belt = vec2f(2.0,0.0);
+        p = vec3f(p.x, belt + pitch * (p.yz - belt));
+        n = vec3f(n.x, pitch * n.yz);
     }
     // Turn the morphed parts about the vertical axis through the boot midpoint.
     let yaw = v.transform.w + v.hip_turn * v.yaw_influence;

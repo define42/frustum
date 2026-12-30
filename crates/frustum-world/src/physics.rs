@@ -1,11 +1,12 @@
 //! World coordinates in studs. Query borrowed plot data directly so walking
 //! never builds a chunk, expands a stack of ground bricks or generates a mesh.
-use crate::{World, PLOT_STUDS};
+use crate::{homestead, World, PLOT_STUDS};
 use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
-use frustum_physics::{Collider, Player, Scene, RADIUS};
+use frustum_physics::{Collider, Player, Scene, Uphill};
 
 const SIDE: f64 = PLOT_STUDS as f64;
 const EDGE: f64 = -(i32::MIN as f64) * SIDE;
+const SPAWN_MARGIN: f64 = 1.75; // Leave room for both arms at a new or restored spawn.
 const OVERHANG: f64 = 1.125; // Seated feet past the front of a 2 × 1 mounting grid.
 
 fn body(id: u64, x: f64, layer: i32, z: f64) -> Collider {
@@ -52,24 +53,72 @@ impl Scene for World {
     /// Local collision queries only. Oversized requests fail closed as solid,
     /// as do the outer edges of the signed plot grid.
     fn visit(&self, min: [f64; 2], max: [f64; 2], emit: &mut dyn FnMut(Collider)) {
+        self.contacts(min, max, false, &mut |c, _| emit(c));
+    }
+
+    fn visit_player(
+        &self,
+        min: [f64; 2],
+        max: [f64; 2],
+        emit: &mut dyn FnMut(Collider, Option<Uphill>),
+    ) {
+        self.contacts(min, max, true, emit);
+    }
+}
+
+impl World {
+    // Architecture splits every course at plot boundaries. Reassemble the
+    // continuous stair surface from the plan without expanding a building.
+    fn flights(&self, feature: &str, coord: [i32; 2], top: i32) -> [Option<(Collider, Uphill)>; 2] {
+        let mut flights = [None; 2];
+        let Some(id) = feature.strip_prefix(homestead::NATURAL) else {
+            return flights;
+        };
+        let building = if id.is_empty() {
+            self.home_at(coord).map(|h| (h.plot, h.plan()))
+        } else {
+            self.structure(id).map(|b| (b.plot, b.plan.clone()))
+        };
+        let Some((plot, plan)) = building else {
+            return flights;
+        };
+        let [u, v] = plot.map(|p| f64::from(p) * SIDE);
+        let point =
+            |[a, h, b]: [i32; 3]| [u + f64::from(a), f64::from(top + h) / 3., v + f64::from(b)];
+        for (slot, f) in flights.iter_mut().zip(plan.flights()) {
+            let bounds = Collider::solid(point(f.min), point(f.max));
+            let uphill = [Uphill::North, Uphill::East, Uphill::South, Uphill::West]
+                [usize::from(f.direction)];
+            *slot = Some((bounds, uphill));
+        }
+        flights
+    }
+
+    fn contacts(
+        &self,
+        min: [f64; 2],
+        max: [f64; 2],
+        smooth_stairs: bool,
+        emit: &mut dyn FnMut(Collider, Option<Uphill>),
+    ) {
         let [x0, z0] = min.map(|v| (((v - OVERHANG) / SIDE).ceil() - 1.) as i64);
         let [x1, z1] = max.map(|v| ((v + OVERHANG) / SIDE).floor() as i64);
         let wall = |x, z, u, v| Collider::solid([x, -EDGE, z], [u, EDGE, v]);
         if x1.abs_diff(x0) >= 128 || z1.abs_diff(z0) >= 128 {
-            emit(wall(min[0], min[1], max[0], max[1]));
+            emit(wall(min[0], min[1], max[0], max[1]), None);
             return;
         }
-        let mut visible = |c: Collider| {
+        let mut visible = |c: Collider, uphill: Option<Uphill>| {
             if c.max[0] >= min[0] && c.min[0] <= max[0] && c.max[2] >= min[1] && c.min[2] <= max[1]
             {
-                emit(c);
+                emit(c, uphill);
             }
         };
         for j in z0..=z1 {
             for i in x0..=x1 {
                 let [x, z] = [i, j].map(|n| n as f64 * SIDE);
                 let [Ok(px), Ok(pz)] = [i, j].map(i32::try_from) else {
-                    visible(wall(x, z, x + SIDE, z + SIDE));
+                    visible(wall(x, z, x + SIDE, z + SIDE), None);
                     continue;
                 };
                 let column = self
@@ -78,12 +127,18 @@ impl Scene for World {
                 let mut ground = |x: f64, z: f64, side: f64, top: i32| {
                     let floor = f64::from(top) / 3.;
                     // Seal the sides of each column below the deepest adjacent bed.
-                    visible(Collider::solid(
-                        [x, f64::from(crate::BEDROCK) / 3., z],
-                        [x + side, floor, z + side],
-                    ));
+                    visible(
+                        Collider::solid(
+                            [x, f64::from(crate::BEDROCK) / 3., z],
+                            [x + side, floor, z + side],
+                        ),
+                        None,
+                    );
                     if top < 0 {
-                        visible(Collider::water([x, floor, z], [x + side, 0., z + side]));
+                        visible(
+                            Collider::water([x, floor, z], [x + side, 0., z + side]),
+                            None,
+                        );
                     }
                 };
                 if let Some(shore) = &column.shore {
@@ -96,22 +151,46 @@ impl Scene for World {
                 ground(x, z, SIDE, top);
                 if let Some(feature) = column.feature {
                     let [ox, oz] = feature.offset;
+                    let flights = if smooth_stairs {
+                        self.flights(feature.id, [px, pz], top)
+                    } else {
+                        [None; 2]
+                    };
+                    // A flight can span several plots. Emit it once at the
+                    // northwest corner shared by its bounds and the query.
+                    for &(bounds, uphill) in flights.iter().flatten() {
+                        let a = bounds.min[0].max(min[0]);
+                        let b = bounds.min[2].max(min[1]);
+                        if (x..x + SIDE).contains(&a) && (z..z + SIDE).contains(&b) {
+                            visible(bounds, Some(uphill));
+                        }
+                    }
                     for p in feature.parts {
                         let [dx, dy, dz] = p.at;
-                        visible(body(
+                        let c = body(
                             p.brick_id,
                             x + f64::from(ox + dx),
                             top + dy,
                             z + f64::from(oz + dz),
-                        ));
+                        );
+                        // Only the five enclosed tread courses are replaced.
+                        // Leave the deck, newels and any ceilings as exact boxes.
+                        if flights.iter().flatten().any(|(f, _)| {
+                            c.max[1] < f.max[1]
+                                && c.min[1] >= f.min[1]
+                                && [0, 2]
+                                    .into_iter()
+                                    .all(|i| c.min[i] >= f.min[i] && c.max[i] <= f.max[i])
+                        }) {
+                            continue;
+                        }
+                        visible(c, None);
                     }
                 }
             }
         }
     }
-}
 
-impl World {
     /// Find a nearby dry start in absolute X/Z studs. Search up to 128 plots
     /// outward, with at most 4,096 clearance tests. Keep the entire footprint
     /// on a single plot and prefer the nearest safe candidate to `near`.
@@ -139,8 +218,8 @@ impl World {
                     // around obstacles. Allow a little room for swinging arms.
                     let candidates = |plot: i32, target: f64| {
                         let start = f64::from(plot) * SIDE;
-                        let lo = start + RADIUS + 0.25;
-                        let hi = start + SIDE - RADIUS - 0.25;
+                        let lo = start + SPAWN_MARGIN;
+                        let hi = start + SIDE - SPAWN_MARGIN;
                         [target.clamp(lo, hi), lo, start + SIDE / 2., hi]
                     };
                     let indoors =

@@ -1,6 +1,9 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+mod follow;
+
+pub use follow::Follow;
 use frustum_physics::Scene;
 use serde::Serialize;
 

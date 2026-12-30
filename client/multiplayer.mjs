@@ -15,6 +15,8 @@ function connectMultiplayer() {
   const key = 'frustum.player';
   let token, socket, id, revision, latest, previous, received, lastView, lastRegion;
   let regionPack = pack;
+  let prediction = false, fresh = false, inputSeq = 0;
+  const encoder = new TextEncoder();
   let input, lastSent = -Infinity, retry = 500, connected = false;
   let supportsLook, gaze, sentLook, lastLookAt;
   let interval, reports, seq = 0;
@@ -71,20 +73,38 @@ function connectMultiplayer() {
     if (!connected) return;
     const now = performance.now();
     const sameButtons = input && jump === input.jump && sprint === input.sprint;
-    if (sameButtons && ((input.movement[0] === dx && input.movement[1] === dz)
-        || (now-lastSent < 25 && (dx || dz)))) return;
+    if (sameButtons) {
+      const [x,z] = input.movement;
+      if (x === dx && z === dz) return;
+      // Coalesce turns only. Starting and stopping must reach the next tick.
+      if ((x || z) && (dx || dz) && now-lastSent < 25) return;
+    }
     input = {type:'input',movement:[dx,dz],jump,sprint};
+    if (prediction) input.seq = ++inputSeq;
     lastSent = now;
     send(input);
   }
 
   function stop() { steer(0,0,false,false); }
   setInterval(() => {
-    if (input && (input.movement[0] || input.movement[1] || input.jump || input.sprint)) send(input);
+    if (!input || !(input.movement[0] || input.movement[1] || input.jump || input.sprint)) return;
+    // Give a long hold a fresh timing reference after a slow browser frame.
+    if (prediction) input.seq = ++inputSeq;
+    send(input);
   },200);
 
-  function move(dx,dz,jump,sprint,now) {
+  function move(dx,dz,jump,sprint,now,ticks) {
+    if (!connected) return latest;
     steer(dx,dz,jump,sprint);
+    if (prediction) {
+      // Replay exactly the command that went on the wire, including any
+      // coalesced joystick events. Positions never leave the browser here.
+      // A fresh snapshot already accounts for elapsed time before a reconnect.
+      if (fresh) ticks = Math.min(ticks,1);
+      fresh = false;
+      return read(api.predict_player(input.seq,...input.movement,input.jump,input.sprint,ticks));
+    }
+    // A previous server version can still run the viewer after a rollback.
     if (!previous || latest.respawns !== previous.respawns) return latest;
     // Interpolate the camera and local avatar over one snapshot interval.
     const t = clamp((now-received)/50,0,1);
@@ -138,6 +158,19 @@ function connectMultiplayer() {
         previousAvatar.free();
       }
     }
+    // Explorer snapshots omit prediction until we have the walking region
+    // again, including any buildings near the player.
+    if (data.prediction) {
+      const reset = !prediction || !connected || refresh || !player || document.hidden || $('guide').open ||
+        performance.now() - received > 400 || self.respawns !== latest?.respawns;
+      fresh ||= reset;
+      if (!prediction || refresh || self.respawns !== latest?.respawns) input = null;
+      const bytes = encoder.encode(JSON.stringify({state:self,...data.prediction}));
+      const ptr = api.reserve_input(bytes.length);
+      new Uint8Array(api.memory.buffer,ptr,bytes.length).set(bytes);
+      read(api.reconcile_player(reset, revision !== data.revision));
+    }
+    prediction = Boolean(data.prediction);
     previous = connected && !refresh ? latest : null;
     latest = self;
     received = performance.now();

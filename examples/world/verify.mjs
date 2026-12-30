@@ -79,6 +79,28 @@ function verifyControls() {
 
 verifyControls();
 
+function verifyChase(position) {
+  // Turn away from the Harbor Row wall without moving the player.
+  const blocked = 3*Math.PI/4;
+  const follow = (yaw, time, reduced = false) =>
+    output(wasm.follow_camera(...position,yaw,0,19,time,reduced));
+  const reach = ({frame}) => Math.hypot(...frame.eye.map((v,i) => v-frame.target[i]));
+  const open = output(wasm.camera_at(...position,false,0,0,19));
+  const near = follow(blocked,0);
+  assert.ok(near.frame.showAvatar && reach(near) < 6);
+  const extending = follow(0,16);
+  assert.ok(extending.settling && reach(near) < reach(extending) && reach(extending) < reach(open));
+  let final = extending;
+  for (let t = 32; t <= 1000 && final.settling; t += 16) final = follow(0,t);
+  assert.equal(final.settling,false);
+  assert.deepEqual(final.frame,open.frame);
+  assert.deepEqual(follow(blocked,1024).frame,near.frame);
+  assert.deepEqual(follow(0,1040,true).frame,open.frame);
+  follow(blocked,1056);
+  wasm.reset_walk_input();
+  assert.deepEqual(follow(0,1072).frame,open.frame);
+}
+
 for (const shapeType of [...Array(ARCH_BRICK + 1).keys(), MINIFIGURE]) {
   const [x,z] = shapeType === MINIFIGURE ? [2,1] : [4,3];
   const id = encodeBrickId(x,z,'full',0xff0000,{shapeType, direction:1});
@@ -303,7 +325,7 @@ try {
   // Climb one brick at a time, stop at each boulder, then jump on top.
   const start = await spawnPlayer();
   assert.deepEqual(start.position,[4,8/3,4]);
-  for (const [steps,z] of [[120,-17.5],[100,-41.5]]) {
+  for (const [steps,z] of [[120,-18],[100,-42]]) {
     const blocked = await run(steps);
     assert.equal(blocked.position[2],z);
     assert.ok(blocked.grounded);
@@ -399,7 +421,7 @@ try {
     const report = await call('validate_world', {chunk});
     assert.ok(report.valid, JSON.stringify(report.failures));
   }
-  const route = { near:[4,36], target:[4,-4.5], targetY:37/3, tolerance:.01,
+  const route = { near:[4,36], target:[4,-5], targetY:37/3, tolerance:.01,
     inputs:[{movement:[0,-1],sprint:true,steps:210}] };
   assert.ok((await call('check_route',route)).reached);
   samePlayer(output(wasm.spawn_player(4,36)),await call('spawn_player',{near:route.near}));
@@ -408,12 +430,12 @@ try {
   assert.equal(chase.door,null);
   assert.ok(chase.frame.showAvatar && chase.frame.eye[2] > 36);
   const landing = await run(210);
-  assert.deepEqual(landing.position,[4,37/3,-4.5]);
+  assert.deepEqual(landing.position,[4,37/3,-5]);
   const first = camera(true).frame;
   assert.equal(first.showAvatar,false);
-  assert.deepEqual(first.eye,[4,37/3+4.65,-4.5]);
+  assert.deepEqual(first.eye,[4,37/3+4.65,-5]);
   assert.ok(first.target[2] < first.eye[2]);
-  output(wasm.spawn_player(4,20));
+  verifyChase(output(wasm.spawn_player(4,20)).position);
   assert.equal(camera(false).door,true);
   assert.equal(output(wasm.toggle_door()).plan.open,false);
   assert.equal(camera(false).door,false);
@@ -434,7 +456,7 @@ try {
     const north = plan.direction === 0;
     const center = 8*x + (tower ? 8 : 12);
     const near = [center-(tower ? 1.75 : 0),8*z+(north ? depth+4 : -4)];
-    const target = [center,8*z+(north ? 3.5 : depth-3.5)];
+    const target = [center,8*z+(north ? 3 : depth-3)];
     const inputs = [];
     if (tower) inputs.push({movement:[1,0],steps:12},{steps:8});
     inputs.push({movement:[0,north ? -1 : 1],steps:210});

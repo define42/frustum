@@ -147,7 +147,7 @@ fn step_up_and_down_but_respect_overhangs_and_high_walls() {
     }
     assert!(heights.contains(&STEP_HEIGHT));
     assert_eq!(heights.last(), Some(&0.));
-    let roof = Collider::solid([-2., HEIGHT + 0.5, -3.], [2., HEIGHT + 1., 3.]);
+    let roof = Collider::solid([-2., HEIGHT + 0.5, -3.], [2.5, HEIGHT + 1., 3.]);
     let tall = Collider::solid(step.min, [8., STEP_HEIGHT + 0.01, 3.]);
     for scene in [vec![FLOOR, step, roof], vec![FLOOR, tall]] {
         let mut p = Player::spawn(&scene[..], [0.; 3]).unwrap();
@@ -236,4 +236,76 @@ fn jump_grace_and_landing_buffer_expire_after_a_few_ticks() {
         let state = advance(scene, &mut p, before_landing, forward);
         assert_eq!(state.velocity[1] > 0., launches);
     }
+}
+
+#[test]
+fn two_stud_passage_is_walkable_but_a_narrower_one_is_blocked() {
+    for half_width in [1., 0.99] {
+        let scene = [
+            FLOOR,
+            Collider::solid([-3., 0., 4.], [-half_width, 8., 10.]),
+            Collider::solid([half_width, 0., 4.], [3., 8., 10.]),
+        ];
+        let mut p = Player::spawn(&scene[..], [0.; 3]).unwrap();
+        let state = advance(&scene, &mut p, 100, walk([0., 1.]));
+        assert!(p.has_clearance(&scene[..]));
+        if half_width == 1. {
+            assert!(state.position[2] > 11.);
+        } else {
+            assert!(state.position[2] < 4.);
+        }
+    }
+}
+
+#[test]
+fn climbing_stairs_respects_the_ceiling_and_jumps_leave_the_slope() {
+    use frustum_physics::{Scene, Uphill};
+
+    struct Stairs(bool);
+    impl Scene for Stairs {
+        fn visit(&self, _: [f64; 2], _: [f64; 2], emit: &mut dyn FnMut(Collider)) {
+            emit(FLOOR);
+            if self.0 {
+                emit(Collider::solid(
+                    [3., HEIGHT + 2., -4.],
+                    [6., HEIGHT + 2.1, 4.],
+                ));
+            }
+        }
+
+        fn visit_player(
+            &self,
+            min: [f64; 2],
+            max: [f64; 2],
+            emit: &mut dyn FnMut(Collider, Option<Uphill>),
+        ) {
+            self.visit(min, max, &mut |c| emit(c, None));
+            emit(
+                Collider::solid([1., 0., -2.], [9., 8., 2.]),
+                Some(Uphill::East),
+            );
+        }
+    }
+
+    let mut p = Player::spawn(&Stairs(true), [-1., 0., 0.]).unwrap();
+    for _ in 0..60 {
+        p.step(&Stairs(true), walk([1., 0.]));
+        assert!(p.has_clearance(&Stairs(true)));
+    }
+    let [x, y, _] = p.state().position;
+    assert!((1.85..=2.).contains(&x) && (x - y).abs() < 1e-8);
+    let mut p = Player::spawn(&Stairs(false), [x, y, 0.]).unwrap();
+    p.step(
+        &Stairs(false),
+        Input {
+            jump: true,
+            ..walk([0., 0.])
+        },
+    );
+    assert!(!p.state().grounded && p.state().position[1] > y);
+    for _ in 0..60 {
+        p.step(&Stairs(false), Input::default());
+    }
+    assert!(p.state().grounded);
+    assert_eq!(p.state().position, [x, y, 0.]);
 }

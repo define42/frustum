@@ -265,9 +265,9 @@ In a fresh world, build a house with a path outside the front door. Check the sa
 | `create_world` | `{"seed":17427}` |
 | `place_building` | `{"id":"home","plot":[7,-1],"elevation":12,"plan":{"kind":"house","open":false}}` |
 | `pave_street` | `{"from":[7,2],"to":[9,2],"elevation":12,"paving":"path"}` |
-| `check_route` | `{"near":[68,19],"target":[68,-4.5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":210}]}` |
+| `check_route` | `{"near":[68,19],"target":[68,-5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":210}]}` |
 | `set_door` | `{"id":"home","open":true}` |
-| `check_route` | `{"near":[68,19],"target":[68,-4.5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":210}]}` |
+| `check_route` | `{"near":[68,19],"target":[68,-5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":210}]}` |
 | `validate_world` | `{"chunk":[0,-1]}` |
 | `remove_building` | `{"id":"home"}` |
 

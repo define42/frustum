@@ -67,6 +67,43 @@ pub struct Building {
     pub parts: Vec<Placement>,
 }
 
+/// Local bounds of the five treads below a landing. The upper Y coordinate
+/// includes the sixth rise onto the deck. Units match `Building::parts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flight {
+    pub min: [i32; 3],
+    pub max: [i32; 3],
+    /// Clockwise quarter turns from climbing north.
+    pub direction: u8,
+}
+
+impl Kind {
+    fn dimensions(self) -> [i32; 2] {
+        match self {
+            Kind::House => [24, 24],
+            Kind::Shop => [24, 16],
+            Kind::Tower => [16, 16],
+        }
+    }
+
+    fn flights(self) -> (Flight, Option<Flight>) {
+        let [width, depth] = self.dimensions();
+        let side = if width == 16 { 6 } else { 8 };
+        let (low, high) = if depth == 24 { (8, 18) } else { (5, 10) };
+        let first = Flight {
+            min: [side, 4, low],
+            max: [width - side, 28, high],
+            direction: 0,
+        };
+        let second = (self == Kind::Tower).then_some(Flight {
+            min: [2, 28, low],
+            max: [6, 52, high],
+            direction: 2,
+        });
+        (first, second)
+    }
+}
+
 const OAK: u32 = 0x78432c;
 const GOLD: u32 = 0xf6b13f;
 const CREAM: u32 = 0xfff0cc;
@@ -193,11 +230,12 @@ impl Builder {
 
     // Leave the stairwell open through the deck. A single flight gains
     // six Full courses; the landing itself is the sixth tread.
-    fn flight(&mut self, y: i32, left: i32, right: i32, south: bool) {
+    fn flight(&mut self, flight: Flight) {
         let (w, d) = (self.width, self.depth);
-        let run = if d == 24 { 2 } else { 1 };
-        let low = if d == 24 { 8 } else { 5 };
-        let high = low + 5 * run;
+        let [left, y, low] = flight.min;
+        let [right, _, high] = flight.max;
+        let run = (high - low) / 5;
+        let south = flight.direction == 2;
         for i in 0..5 {
             let z = if south { low + i * run } else { low };
             self.block(
@@ -211,7 +249,7 @@ impl Builder {
         }
         let h = y + 20;
         if south {
-            // Clear the whole three-stud cylinder before the first rise.
+            // Leave room to approach the first rise under the deck.
             let opening = low - 3;
             self.block(0, h, 0, right, opening, FLOOR);
             self.block(0, h, opening, left, high - opening, FLOOR);
@@ -320,8 +358,6 @@ impl Builder {
     }
 
     fn tower(&mut self) {
-        self.storey(28, None);
-        self.flight(28, 2, 6, true);
         for y in [52, 56] {
             let c = if y == 52 { self.trim } else { self.wall };
             for z in [0, 14] {
@@ -346,6 +382,24 @@ impl Builder {
 }
 
 impl Plan {
+    /// Stair volumes follow the same dimensions and rotation as the brickwork.
+    pub fn flights(&self) -> impl Iterator<Item = Flight> {
+        let (kind, turns) = (self.kind, self.direction);
+        let (first, second) = kind.flights();
+        std::iter::once(first).chain(second).map(move |mut f| {
+            let mut size = kind.dimensions();
+            for _ in 0..turns {
+                let [x, y, z] = f.min;
+                let [u, h, v] = f.max;
+                f.min = [size[1] - v, y, x];
+                f.max = [size[1] - z, h, u];
+                f.direction = (f.direction + 1) % 4;
+                size.swap(0, 1);
+            }
+            f
+        })
+    }
+
     /// Wall, post, roof and trim paints as 24-bit sRGB, including tower stone.
     pub fn colors(&self) -> [u32; 4] {
         let mut colors = match self.palette {
@@ -367,11 +421,7 @@ pub fn generate(plan: &Plan) -> Result<Building, String> {
     if plan.direction > 3 {
         return Err("Building direction must be 0–3".into());
     }
-    let [width, depth] = match plan.kind {
-        Kind::House => [24, 24],
-        Kind::Shop => [24, 16],
-        Kind::Tower => [16, 16],
-    };
+    let [width, depth] = plan.kind.dimensions();
     let [wall, post, roof, trim] = plan.colors();
     let mut b = Builder {
         width,
@@ -384,8 +434,12 @@ pub fn generate(plan: &Plan) -> Result<Building, String> {
     };
     b.block(0, 0, 0, width, depth, STONE);
     b.storey(4, Some(plan.open));
-    let side = if width == 16 { 6 } else { 8 };
-    b.flight(4, side, width - side, false);
+    let (first, second) = plan.kind.flights();
+    b.flight(first);
+    if let Some(second) = second {
+        b.storey(second.min[1], None);
+        b.flight(second);
+    }
     match plan.kind {
         Kind::House => b.house(),
         Kind::Shop => b.shop(),

@@ -42,10 +42,12 @@ Wading and swimming use the same movement vector as walking, at up to six studs 
 
 ## Collision contract
 
-The upright body has a radius of 1.5 studs and a height of 5.75 studs. While grounded it can step up or down one Full brick (4/3 stud). Each tick sweeps horizontally along X then Z and resolves vertical contacts. The body stays upright even when its visual pose changes.
+The upright body has a radius of one stud and a height of 5.75 studs. A centered player can pass through a two-stud gap. On dry ground the player automatically steps up or down two studs (six Quad layers). Higher obstacles require a jump. Each tick sweeps horizontally along X then Z and resolves vertical contacts. The body stays upright even when its visual pose changes.
+
+By default, `Scene::visit_player` uses the solid boxes from `Scene::visit`. To make a flight of stairs continuous, replace its treads in `visit_player` with a solid box and the `Uphill` direction from the foot of the stairs to the landing. The leading edge of the player's footprint follows the incline in either direction. Keep the deck and ceiling as separate boxes. Camera queries still see the individual steps through `visit`.
 
 Return all solid and water boxes touching the X/Z query rectangle in `Scene::visit`. Use finite coordinates and ordered minima and maxima. Supply a `Collider::water` volume from the bed to the surface and a separate solid floor at the bed. The center of the feet determines which volume applies. Override `Scene::current` to supply X/Z drift in studs per second. The default is still water.
 
-Keep the scene stable between steps and spawn a new player after changing the ground or obstacles. Spawn and resume points must be dry. Each player owns its own motion state. The crate does not simulate forces between players or loose bricks.
+Keep the scene stable between steps and spawn a new player after changing the ground or obstacles. Spawn and resume points must be dry. When resuming an older save on a stair tread, the controller checks the old tread and moves the feet vertically onto the new incline if both surfaces are safe. Each player owns its own motion state. The crate does not simulate forces between players or loose bricks.
 
 Run `cargo test --locked -p frustum-physics` from the repository root.

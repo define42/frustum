@@ -40,7 +40,7 @@ Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1
 
 <img src="../docs/harbor-window.png" alt="The view from the upstairs window across the water to the lookout tower and ferry house" width="640">
 
-The [camera](../crates/frustum-camera/README.md) moves closer when a wall blocks the view. In a tight space it switches temporarily to eye level. Drag to rotate.
+The [camera](../crates/frustum-camera/README.md) moves closer when a wall blocks the view. In a tight space it switches temporarily to eye level. When the path clears, it eases back to the requested distance. The system’s reduced motion setting makes this return immediate. Drag to rotate.
 
 In chase or first person, **double-click the scene** to capture your mouse. Move it to look around without holding a button. Press **Esc** to release the cursor and stay in the same camera view. A second press returns to the explorer. If your browser blocks mouse capture, drag the scene to look around.
 
@@ -71,7 +71,11 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 
 Choose **? → Walk the riverside trail** or open [the trail directly](http://127.0.0.1:4173/web/world.html#walk). Walk north with **W**. The steps are one Full brick high. Keep moving and press **Space** at each of the two granite boulders. At the top, the flowers mark the far side of the chunk boundary. Going south from the start leads into the river. Press **R** to return to the trailhead.
 
-In an offline world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
+In an offline world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. The feet stay level during contact, then lift for the next step. The figure shifts weight between feet, shortens its stride when backing up and leans forward at a sprint.
+
+**? → Sound** controls footsteps and splashes for you and nearby players. They start after a key press or tap, follow foot contact and stop while airborne or swimming. The browser remembers this setting when local storage is available.
+
+In multiplayer, the browser runs the same Rust controller immediately for your own character. It replays up to 24 unconfirmed ticks against the latest server position. The server decides where you can move and saves the checkpoint. Other players use delayed snapshots to smooth movement between updates.
 
 Choose **? → Visit Riverbank village** to inspect [15 original plot edits](../examples/world/riverbank.json) made through MCP.
 

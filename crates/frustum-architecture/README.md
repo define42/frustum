@@ -28,4 +28,6 @@ Place the northwest corner at a plot boundary on level terrain. Each placement u
 
 For a direction-zero house, start at local X = 12 and Z = 27. Walk north through the six-stud entrance and keep walking to the upper window. The lower floor is at layer 4 and the landing at layer 28. In the tower, go west from this landing to X = 4, then south up the return flight to layer 52.
 
+`Plan::flights()` gives the rotated stair footprints in the same coordinates as the building parts. Frustum World uses these bounds to support continuous movement on the stairs. The individual treads remain in the model for rendering and camera collision.
+
 Run `cargo test --locked -p frustum-architecture` to check plot boundaries, seating, clearances and walking routes with the Frustum player.

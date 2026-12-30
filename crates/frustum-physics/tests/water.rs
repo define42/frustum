@@ -1,6 +1,8 @@
 use frustum_physics::{
-    Collider, Input, Player, Scene, State, FLOAT_DEPTH, HEIGHT, RADIUS, STEP_HEIGHT, SWIM_SPEED,
+    Collider, Input, Player, Scene, State, FLOAT_DEPTH, HEIGHT, RADIUS, SWIM_SPEED,
 };
+
+const BANK_HEIGHT: f64 = 4. / 3.;
 
 struct Pool {
     boxes: Vec<Collider>,
@@ -21,7 +23,7 @@ impl Pool {
     fn new(depth: f64) -> Self {
         Self {
             boxes: vec![
-                Collider::solid([-20., -depth - 1., -40.], [0., STEP_HEIGHT, 40.]),
+                Collider::solid([-20., -depth - 1., -40.], [0., BANK_HEIGHT, 40.]),
                 Collider::water([0., -depth, -40.], [48., 0., 40.]),
                 Collider::solid([0., -depth - 1., -40.], [48., -depth, 40.]),
             ],
@@ -72,8 +74,20 @@ fn wade_or_swim_across_water_and_climb_back_onto_a_full_brick_bank() {
         }
         let dry = pool.tick(&mut p, 180, walk(-1.));
         assert!(dry.grounded && dry.position[0] < -RADIUS);
-        assert_eq!(dry.position[1], STEP_HEIGHT);
+        assert_eq!(dry.position[1], BANK_HEIGHT);
         assert_eq!(dry.velocity[2], 0.);
+    }
+}
+
+#[test]
+fn the_higher_dry_step_does_not_raise_the_automatic_climb_out_of_water() {
+    for depth in [1., 12.] {
+        let mut pool = Pool::new(depth);
+        pool.boxes[0].max[1] = 5. / 3.;
+        let mut p = pool.enter();
+        let stopped = pool.tick(&mut p, 180, walk(-1.));
+        assert_eq!(stopped.position[0], RADIUS);
+        assert!(stopped.position[1] < 0.);
     }
 }
 

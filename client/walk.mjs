@@ -1,6 +1,6 @@
 // Browser events feed the Rust walk controller. Both local physics and
 // multiplayer consume the same camera-relative input from Wasm.
-let player, avatar, spawnXZ, orbit, lastPose;
+let player, avatar, spawnXZ, orbit, lastPose, poseDistance = 0;
 let firstPerson = false, paused, armLength = 19, lens = 1;
 const stick = { pointer: null };
 const rise = { id:'leap', pointer:null }, dive = { id:'dive', pointer:null };
@@ -52,6 +52,7 @@ function enterWalk(x, z, first = false) {
     if (overview()) $('mapView').click();
     if (!player) orbit = { span:view.span, yaw:view.yaw, pitch:view.pitch };
     player = start;
+    poseDistance = start.distance;
     if (!resume) {
       spawnXZ = [start.position[0],start.position[2]];
       armLength = 19;
@@ -242,18 +243,25 @@ function advancePlayer(elapsed, time, right, down) {
   const [dx,dz,leap,run,ticks] = new Float64Array(api.memory.buffer,ptr,5);
   // The multiplayer protocol requires JSON booleans.
   const jump = Boolean(leap), sprint = Boolean(run);
-  const next = online ? online.move(dx,dz,jump,sprint,time) : read(api.step_player(dx,dz,jump,sprint,ticks));
+  const next = online ? online.move(dx,dz,jump,sprint,time,ticks) : read(api.step_player(dx,dz,jump,sprint,ticks));
   if (player.respawns !== next.respawns) {
     notify('Back on dry land');
     dirty = true;
   }
-  const moving = next.distance !== player.distance;
+  // A server correction can revise accumulated distance in either direction.
+  // Time online footfalls to visible travel, excluding teleports and settling.
+  const dxMoved = next.position[0] - player.position[0], dzMoved = next.position[2] - player.position[2];
+  const moved = dxMoved !== 0 || dzMoved !== 0;
+  const moving = online ? moved && player.respawns === next.respawns &&
+    (next.velocity[0] !== 0 || next.velocity[2] !== 0) : next.distance > player.distance;
+  if (!online) poseDistance = next.distance;
+  else if (moving) poseDistance += Math.hypot(dxMoved,dzMoved);
   // Buoyancy settles asymptotically. A floating player is never grounded,
   // but a stationary first-person camera can still idle between wave frames.
   const floating = !next.grounded && next.position[1] < 0 &&
     Math.abs(next.position[1]-player.position[1]) < 1e-6;
   const poseInterval = floating && !reducedMotion.matches ? 1000/24 : 200;
-  dirty ||= moving || player.grounded !== next.grounded || (!next.grounded && !floating) ||
+  dirty ||= moved || (next.position[1] !== player.position[1] && !floating) || player.grounded !== next.grounded || (!next.grounded && !floating) ||
     (!firstPerson && (avatar.settling || time-lastPose >= poseInterval));
   player = next;
   view.x = next.position[0];
@@ -261,13 +269,16 @@ function advancePlayer(elapsed, time, right, down) {
   if (dirty) {
     lastPose = time;
     avatar.yaw = Math.PI + view.yaw*rad;
-    avatar.update(player.distance,player.grounded,player.velocity,moving,player.position[1],time);
+    avatar.update(poseDistance,player.grounded,player.velocity,moving,player.position[1],time);
+    if (avatar.footfall && player.grounded && moving) footsteps?.play(player.velocity,player.position[1]);
   }
 }
 
 function followPlayer(cx,cz,aspect) {
-  const args = [firstPerson,view.yaw*rad,view.pitch*rad,armLength];
-  const {frame,door} = read(online ? api.camera_at(...player.position,...args) : api.camera_frame(...args));
+  const yaw = view.yaw*rad, pitch = view.pitch*rad;
+  const {frame,door,settling} = read(firstPerson
+    ? api.camera_at(...player.position,true,yaw,pitch,armLength)
+    : api.follow_camera(...player.position,yaw,pitch,armLength,lastFrame,reducedMotion.matches));
   online?.look(frame.eye,frame.target);
   $('door').hidden = door === null;
   if (door !== null) $('door').querySelector('span').textContent = door ? 'Close door' : 'Open door';
@@ -282,6 +293,7 @@ function followPlayer(cx,cz,aspect) {
     target: local(frame.target),
     fov: (aspect < 1 ? 82 : 68) * (firstPerson ? lens : 1) * Math.PI / 180,
     shift: frame.showAvatar ? .24 : 0,
+    settling,
     foot,
   };
 }

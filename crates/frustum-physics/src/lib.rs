@@ -1,12 +1,15 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const DT: f64 = 1.0 / 60.0;
 pub const HEIGHT: f64 = 5.75;
-pub const RADIUS: f64 = 1.5;
-pub const STEP_HEIGHT: f64 = 4.0 / 3.0;
+/// The two-stud torso sets the minimum clear passage. Arm poses are visual.
+pub const RADIUS: f64 = 1.0;
+/// Six Quad layers on land. A swimmer still needs to pull up on high banks.
+pub const STEP_HEIGHT: f64 = 2.0;
+const BANK_HEIGHT: f64 = 4.0 / 3.0;
 pub const WALK_SPEED: f64 = 8.5;
 pub const SPRINT_SPEED: f64 = 14.0;
 pub const SWIM_SPEED: f64 = 6.0;
@@ -60,10 +63,61 @@ impl Collider {
     }
 }
 
+/// Direction from the bottom of a flight of stairs to its landing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Uphill {
+    North,
+    East,
+    South,
+    West,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Contact {
+    bounds: Collider,
+    uphill: Option<Uphill>,
+}
+
+impl Contact {
+    // Sample the highest point reached by the circular footprint on a solid
+    // ramp. The front rim reaches the landing as its collider comes into reach.
+    // Use the rounded cross-section at either side, just like a wall sweep.
+    fn at(self, p: [f64; 3]) -> Collider {
+        let mut c = self.bounds;
+        if let Some(uphill) = self.uphill {
+            let axis = match uphill {
+                Uphill::East | Uphill::West => 0,
+                Uphill::North | Uphill::South => 2,
+            };
+            let gap = c.gap(p, 2 - axis);
+            let reach = (RADIUS * RADIUS - gap * gap).max(0.).sqrt();
+            let run = match uphill {
+                Uphill::East | Uphill::South => p[axis] - c.min[axis],
+                Uphill::West | Uphill::North => c.max[axis] - p[axis],
+            };
+            let fraction = ((run + reach) / (c.max[axis] - c.min[axis])).clamp(0., 1.);
+            c.max[1] = c.min[1] + fraction * (c.max[1] - c.min[1]);
+        }
+        c
+    }
+}
+
 /// Supply every collider intersecting an inclusive horizontal query rectangle.
 /// The controller performs the precise contact tests, including vertical bounds.
 pub trait Scene {
     fn visit(&self, min: [f64; 2], max: [f64; 2], emit: &mut dyn FnMut(Collider));
+
+    /// Player contacts default to the exact scene boxes. A scene may replace
+    /// stair treads by a single solid ramp reaching the top of the landing.
+    /// Keep the original boxes in `visit` for line of sight and camera queries.
+    fn visit_player(
+        &self,
+        min: [f64; 2],
+        max: [f64; 2],
+        emit: &mut dyn FnMut(Collider, Option<Uphill>),
+    ) {
+        self.visit(min, max, &mut |c| emit(c, None));
+    }
 
     /// Horizontal flow in studs per second. Still water is the default.
     fn current(&self, _xz: [f64; 2]) -> [f64; 2] {
@@ -89,7 +143,7 @@ pub struct Input {
     pub sprint: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -99,6 +153,17 @@ pub struct State {
     pub respawns: u32,
 }
 
+/// Private to the owning browser. The public avatar state alone cannot
+/// reconstruct a held jump, a buffered tap or the grace period off a ledge.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControllerState {
+    start: [f64; 3],
+    jump_held: bool,
+    jump_buffer: u8,
+    grace: u8,
+}
+
 #[derive(Clone, Debug)]
 pub struct Player {
     state: State,
@@ -106,7 +171,7 @@ pub struct Player {
     jump_held: bool,
     jump_buffer: u8,
     grace: u8,
-    nearby: Vec<Collider>,
+    nearby: Vec<Contact>,
 }
 
 impl Player {
@@ -118,10 +183,11 @@ impl Player {
         let [x, y, z] = position;
         let mut supported = false;
         let mut blocked = false;
-        scene.visit(
+        scene.visit_player(
             [x - RADIUS, z - RADIUS],
             [x + RADIUS, z + RADIUS],
-            &mut |c| {
+            &mut |bounds, uphill| {
+                let c = Contact { bounds, uphill }.at(position);
                 if !c.under(position) {
                     return;
                 }
@@ -157,13 +223,61 @@ impl Player {
         position: [f64; 3],
     ) -> Result<Self, String> {
         Self::spawn(scene, start)?;
-        let mut player = Self::spawn(scene, position)?;
+        let mut player = Self::spawn(scene, position).or_else(|err| {
+            // Older checkpoints can be on a physical tread. Adjust only Y
+            // and only if both that tread and the new surface are safe.
+            let [x, y, z] = position;
+            if !position.into_iter().all(f64::is_finite) {
+                return Err(err);
+            }
+            let mut height = None;
+            scene.visit_player([x, z], [x, z], &mut |bounds, uphill| {
+                if uphill.is_some()
+                    && (bounds.min[1]..bounds.max[1]).contains(&y)
+                    && bounds.gap(position, 0) <= EPS
+                    && bounds.gap(position, 2) <= EPS
+                {
+                    height = Some(Contact { bounds, uphill }.at(position).max[1]);
+                }
+            });
+            let Some(h) = height else { return Err(err) };
+            let mut boxes = Vec::new();
+            scene.visit(
+                [x - RADIUS, z - RADIUS],
+                [x + RADIUS, z + RADIUS],
+                &mut |c| boxes.push(c),
+            );
+            Self::spawn(&boxes[..], position)?;
+            Self::spawn(scene, [x, h, z])
+        })?;
         player.start = start;
         Ok(player)
     }
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    pub fn controller_state(&self) -> ControllerState {
+        ControllerState {
+            start: self.start,
+            jump_held: self.jump_held,
+            jump_buffer: self.jump_buffer,
+            grace: self.grace,
+        }
+    }
+
+    /// Continue a server simulation locally, including airborne and wet states.
+    /// The authoritative server never accepts these values from a client.
+    pub fn from_snapshot(state: State, controller: ControllerState) -> Self {
+        Self {
+            state,
+            start: controller.start,
+            jump_held: controller.jump_held,
+            jump_buffer: controller.jump_buffer,
+            grace: controller.grace,
+            nearby: Vec::new(),
+        }
     }
 
     /// True if the current body and its respawn point remain free of solids
@@ -174,10 +288,11 @@ impl Player {
             .all(|position| {
                 let [x, y, z] = position;
                 let mut clear = true;
-                scene.visit(
+                scene.visit_player(
                     [x - RADIUS, z - RADIUS],
                     [x + RADIUS, z + RADIUS],
-                    &mut |c| {
+                    &mut |bounds, uphill| {
+                        let c = Contact { bounds, uphill }.at(position);
                         if c.intersects_height(y) && c.under(position) {
                             clear = false;
                         }
@@ -205,10 +320,10 @@ impl Player {
         let [x, y, z] = before;
         let extent = RADIUS + SPRINT_SPEED * DT + EPS;
         self.nearby.clear();
-        scene.visit(
+        scene.visit_player(
             [x - extent, z - extent],
             [x + extent, z + extent],
-            &mut |c| self.nearby.push(c),
+            &mut |bounds, uphill| self.nearby.push(Contact { bounds, uphill }),
         );
 
         let water = immersion(&self.nearby, before);
@@ -270,6 +385,11 @@ impl Player {
         let factor = (accel * DT / (dx * dx + dz * dz).sqrt().max(EPS)).min(1.);
         // A step reaches one brick above water. Holding jump also lets a
         // swimmer pull onto a bank as high as a normal jump (ten layers).
+        let step_height = if water.is_some() {
+            BANK_HEIGHT
+        } else {
+            STEP_HEIGHT
+        };
         let surface = water.filter(|w| w.surface - y <= FLOAT_DEPTH + 0.25);
         for (axis, change, intent) in [(0, dx, mx), (2, dz, mz)] {
             let v = &mut s.velocity[axis];
@@ -280,10 +400,10 @@ impl Player {
             }
             // Keep the lift budget relative to the beginning of the tick.
             // Only climb toward the input, never just from current drift.
-            let mut max_y = if s.grounded { y + STEP_HEIGHT } else { y };
+            let mut max_y = if s.grounded { y + step_height } else { y };
             if let Some(w) = &surface {
                 if intent * delta > 0. {
-                    max_y = w.surface + if input.jump { 10. / 3. } else { STEP_HEIGHT };
+                    max_y = w.surface + if input.jump { 10. / 3. } else { BANK_HEIGHT };
                 }
             }
             let moved = horizontal(&self.nearby, &mut s.position, axis, delta, max_y);
@@ -317,7 +437,8 @@ impl Player {
         let target = sole + s.velocity[1] * DT;
         let mut floor = f64::NEG_INFINITY;
         let mut ceiling = f64::INFINITY;
-        for &c in &self.nearby {
+        for contact in &self.nearby {
+            let c = contact.at(s.position);
             if c.water || !c.under(s.position) {
                 continue;
             }
@@ -330,7 +451,7 @@ impl Player {
         // Sweep from the current sole to the proposed height. Follow small
         // down-steps while walking, but preserve ballistic motion off ledges.
         s.grounded = s.velocity[1] <= 0.
-            && (target <= floor + EPS || (s.grounded && sole - floor <= STEP_HEIGHT + EPS));
+            && (target <= floor + EPS || (s.grounded && sole - floor <= step_height + EPS));
         if s.grounded {
             s.position[1] = floor;
             s.velocity[1] = 0.;
@@ -353,9 +474,10 @@ struct Immersion {
 
 // Match floor-based plot lookup at shared edges, regardless of collider order.
 // The bed and waterline themselves still count as immersed.
-fn immersion(scene: &[Collider], p: [f64; 3]) -> Option<Immersion> {
+fn immersion(scene: &[Contact], p: [f64; 3]) -> Option<Immersion> {
     scene
         .iter()
+        .map(|c| c.bounds)
         .find(|c| {
             c.water
                 && (c.min[0]..c.max[0]).contains(&p[0])
@@ -371,11 +493,19 @@ fn immersion(scene: &[Collider], p: [f64; 3]) -> Option<Immersion> {
 // Sweep a cylinder along one axis. Expanding each rectangle by the radius
 // gives a rounded corner whose cross section depends on the other axis.
 // Resolving X and Z separately keeps tangential motion along walls.
-fn sweep(scene: &[Collider], p: [f64; 3], axis: usize, delta: f64) -> f64 {
+fn sweep(scene: &[Contact], p: [f64; 3], axis: usize, delta: f64) -> f64 {
     let mut allowed = delta;
-    for &c in scene {
+    let mut target = p;
+    target[axis] += delta;
+    for contact in scene {
+        let c = contact.at(target);
         if !c.intersects_height(p[1]) {
             continue;
+        }
+        // While already on a flight the next rise lies inside its bounds.
+        // Route it through the same step-up and headroom checks as a box.
+        if contact.uphill.is_some() && c.under(p) && c.under(target) {
+            return 0.;
         }
         let gap = c.gap(p, 2 - axis);
         if gap >= RADIUS - EPS {
@@ -393,13 +523,14 @@ fn sweep(scene: &[Collider], p: [f64; 3], axis: usize, delta: f64) -> f64 {
     allowed
 }
 
-fn horizontal(scene: &[Collider], pos: &mut [f64; 3], axis: usize, delta: f64, max_y: f64) -> f64 {
+fn horizontal(scene: &[Contact], pos: &mut [f64; 3], axis: usize, delta: f64, max_y: f64) -> f64 {
     let flat = sweep(scene, *pos, axis, delta);
     if max_y > pos[1] && (flat - delta).abs() > EPS {
         let mut target = *pos;
         target[axis] += delta;
         let mut raised = pos[1];
-        for &c in scene {
+        for contact in scene {
+            let c = contact.at(target);
             if !c.water && c.under(target) && c.max[1] <= max_y + EPS {
                 raised = raised.max(c.max[1]);
             }
@@ -409,7 +540,8 @@ fn horizontal(scene: &[Collider], pos: &mut [f64; 3], axis: usize, delta: f64, m
         // A climb can lift the feet higher than the head started. Check
         // the whole ascent for thin ceilings, then sweep across the tread.
         if raised > pos[1] + EPS
-            && !scene.iter().any(|c| {
+            && !scene.iter().any(|contact| {
+                let c = contact.at(*pos);
                 !c.water
                     && c.min[1] < raised + HEIGHT - EPS
                     && c.max[1] > pos[1] + EPS

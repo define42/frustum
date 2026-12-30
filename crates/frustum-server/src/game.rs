@@ -77,6 +77,9 @@ pub enum Command {
         reconnect: bool,
     },
     Input {
+        // An opaque label for replay, never a request to advance time.
+        #[serde(default)]
+        seq: u32,
         movement: [f64; 2],
         jump: bool,
         sprint: bool,
@@ -115,6 +118,9 @@ struct Guest {
     input: Input,
     jump_pending: bool,
     last_input: u64,
+    input_seq: u32,
+    applied_seq: u32,
+    held_ticks: u32,
     door_ready: u64,
     view: Option<Region>,
     reports: performance::History,
@@ -131,6 +137,9 @@ impl Guest {
             input: Input::default(),
             jump_pending: false,
             last_input: tick,
+            input_seq: 0,
+            applied_seq: 0,
+            held_ticks: 0,
             door_ready: tick,
             view: None,
             reports: performance::History::default(),
@@ -167,6 +176,13 @@ impl Guest {
                 if tick - self.last_input >= 60 {
                     self.input = Input::default();
                 }
+                // Acknowledge only commands the simulation has actually used.
+                // Repeating a label does not restart its age.
+                if self.applied_seq != self.input_seq {
+                    self.applied_seq = self.input_seq;
+                    self.held_ticks = 0;
+                }
+                self.held_ticks = self.held_ticks.saturating_add(1);
                 let mut input = self.input;
                 input.jump |= std::mem::take(&mut self.jump_pending);
                 input
@@ -474,11 +490,13 @@ impl Game {
                 return Ok(Some(seq));
             }
             Command::Input {
+                seq,
                 movement,
                 jump,
                 sprint,
             } => {
                 check_movement(movement)?;
+                guest.input_seq = seq;
                 guest.jump_pending |= jump && !guest.input.jump;
                 guest.input = Input {
                     movement,
@@ -862,6 +880,13 @@ impl Game {
             .collect();
         let mut result = json!({"type":"snapshot","tick":self.tick,"online":self.guests.len(),
             "revision":self.revision,"center":region.center,"radius":region.radius,"players":players});
+        // Explorer edits can omit the floor under the player. Resume local
+        // simulation only once this snapshot carries the walking region.
+        if g.view.is_none() {
+            result["prediction"] = json!({
+                "seq":g.applied_seq, "held":g.held_ticks, "controller":g.player.controller_state(),
+            });
+        }
         if previous != Some(key) {
             result["changes"] = json!(edits.changes(&self.world));
             // A slow socket can skip the switch frame and see a later edit.
@@ -893,6 +918,63 @@ mod tests {
             [4., 4.],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn movement_acknowledges_only_simulated_input_and_never_accepts_client_time() {
+        let mut game = game();
+        let (id, _) = game.join(None, false).unwrap();
+        let input = |seq| Command::Input {
+            seq,
+            movement: [1., 0.],
+            jump: false,
+            sprint: false,
+        };
+        let prediction = |g: &Game| {
+            let frame: Value = serde_json::from_str(&g.snapshot(id, None).0).unwrap();
+            let ack = &frame["prediction"];
+            (ack["seq"].as_u64().unwrap(), ack["held"].as_u64().unwrap())
+        };
+        game.play(id, input(100)).unwrap();
+        game.play(id, input(200)).unwrap();
+        assert_eq!(prediction(&game), (0, 0));
+        assert_eq!(game.guests[&id].player.state().distance, 0.);
+        game.step();
+        assert_eq!(prediction(&game), (200, 1));
+        game.play(id, input(200)).unwrap();
+        game.step();
+        assert_eq!(prediction(&game), (200, 2));
+        game.play(id, input(u32::MAX)).unwrap();
+        assert_eq!(prediction(&game), (200, 2));
+        game.step();
+        assert_eq!(prediction(&game), (u32::MAX as u64, 1));
+        assert!(game.guests[&id].player.state().distance < 0.2);
+        let fake = json!({"type":"input","seq":5,"movement":[1.,0.],
+            "jump":false,"sprint":false,"held":120});
+        assert!(serde_json::from_value::<Command>(fake).is_err());
+
+        game.play(
+            id,
+            Command::View {
+                chunk: Some([100, 100]),
+                radius: 2,
+            },
+        )
+        .unwrap();
+        let (explorer, key) = game.snapshot(id, None);
+        let explorer: Value = serde_json::from_str(&explorer).unwrap();
+        assert!(explorer.get("prediction").is_none());
+        game.play(
+            id,
+            Command::View {
+                chunk: None,
+                radius: 2,
+            },
+        )
+        .unwrap();
+        let walking: Value = serde_json::from_str(&game.snapshot(id, Some(key)).0).unwrap();
+        assert!(walking.get("changes").is_some());
+        assert!(walking.get("prediction").is_some());
     }
 
     #[test]
@@ -1267,6 +1349,7 @@ mod tests {
                     game.play(
                         id,
                         Command::Input {
+                            seq: 0,
                             movement,
                             sprint,
                             jump: false,
@@ -1307,6 +1390,7 @@ mod tests {
         game.play(
             id,
             Command::Input {
+                seq: 0,
                 movement: [-1., 0.],
                 jump: false,
                 sprint: true,

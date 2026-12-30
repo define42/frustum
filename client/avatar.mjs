@@ -21,6 +21,7 @@ function createAvatar(api) {
   let id = 1;
   const body = {
     settling: false, x: 0, y: 0, z: 0, yaw: 0, visible: false,
+    get footfall() { return gait.footfall; },
     setPlayerId(value = 1) { id = value; },
     draw(remote) {
       if (body.visible) renderer.animated_avatar(id, body.x, body.y, body.z, body.yaw, gait, remote);
@@ -158,6 +159,7 @@ function createCrowd(api) {
       velocity[2] = state.velocity[2];
       const moving = Math.hypot(velocity[0], velocity[2]) > .1;
       avatar.update(lerp(from.distance, to.distance, t), state.grounded, velocity, moving, feet, now);
+      if (state.grounded && avatar.footfall) footsteps?.play(velocity, feet, [x + cx*64, z + cz*64]);
       entry.lastPose = now;
       redraw = true;
     }

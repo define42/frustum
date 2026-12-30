@@ -1,6 +1,6 @@
 use super::*;
 use frustum_brick::architecture::Piece;
-use frustum_physics::{Collider, Input, Player};
+use frustum_physics::{Collider, Input, Player, RADIUS};
 use std::collections::HashSet;
 
 #[test]
@@ -117,9 +117,9 @@ fn walking_from_the_door_to_the_landing() {
                     && c.min[2] < z));
             }
             let (height, stop) = if open {
-                (28. / 3., 3.5)
+                (28. / 3., 2. + RADIUS)
             } else {
-                (4. / 3., d + 0.5)
+                (4. / 3., d - 1. + RADIUS)
             };
             assert!(
                 (y - height).abs() < 0.001 && (z - stop).abs() < 0.001,
@@ -137,7 +137,7 @@ fn tower_return_flight_reaches_the_battlements() {
     })
     .unwrap();
     let scene = boxes(&b);
-    let mut player = Player::spawn(scene.as_slice(), [8., 28. / 3., 3.5]).unwrap();
+    let mut player = Player::spawn(scene.as_slice(), [8., 28. / 3., 2. + RADIUS]).unwrap();
     for (movement, ticks) in [([-1., 0.], 31), ([0., 1.], 120)] {
         for _ in 0..ticks {
             player.step(

@@ -13,7 +13,9 @@ struct Session {
     world: Option<World>,
     landscape: Option<crate::Landscape>,
     player: Option<Player>,
+    predictor: Option<crate::prediction::Predictor>,
     controls: WalkControls,
+    chase: crate::camera::Follow,
     control_output: [f64; 5],
     input: Vec<u8>,
     output: Vec<u8>,
@@ -301,7 +303,10 @@ pub extern "C" fn spawn_player(x: f64, z: f64) -> *const u8 {
 // immediately, before the next call. Region updates leave held input intact.
 #[no_mangle]
 pub extern "C" fn reset_walk_input() {
-    SESSION.with_borrow_mut(|s| s.controls = WalkControls::default());
+    SESSION.with_borrow_mut(|s| {
+        s.controls = WalkControls::default();
+        s.chase = crate::camera::Follow::default();
+    });
 }
 
 #[no_mangle]
@@ -369,6 +374,46 @@ pub extern "C" fn walk_zoom(first: bool, current: f64, factor: f64) -> f64 {
     controls::zoom(first, current, factor)
 }
 
+/// The JS adapter supplies only the local avatar and its private snapshot
+/// metadata. A region-only init_world must preserve pending movement.
+#[no_mangle]
+pub extern "C" fn reconcile_player(reset: bool, edited: bool) -> *const u8 {
+    output(|s| {
+        let snapshot = serde_json::from_slice(&s.input).map_err(|e| e.to_string())?;
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        match &mut s.predictor {
+            Some(predictor) if !reset => predictor.reconcile(world, snapshot, edited),
+            _ => s.predictor = Some(crate::prediction::Predictor::new(snapshot)),
+        }
+        Ok(b"true".to_vec())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn predict_player(
+    seq: u32,
+    dx: f64,
+    dz: f64,
+    jump: bool,
+    sprint: bool,
+    ticks: u32,
+) -> *const u8 {
+    output(|s| {
+        if ticks > 10 || ![dx, dz].iter().all(|n| (-1.0..=1.0).contains(n)) {
+            return Err("Invalid prediction request".into());
+        }
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        let predictor = s.predictor.as_mut().ok_or("Missing server snapshot")?;
+        let input = Input {
+            movement: [dx, dz],
+            jump,
+            sprint,
+        };
+        let state = predictor.advance(world, seq, input, ticks);
+        serde_json::to_vec(&state).map_err(|e| e.to_string())
+    })
+}
+
 /// Run a bounded batch with one held input.
 #[no_mangle]
 pub extern "C" fn step_player(dx: f64, dz: f64, jump: bool, sprint: bool, ticks: u32) -> *const u8 {
@@ -397,11 +442,10 @@ pub extern "C" fn tick_duration() -> f64 {
 
 #[no_mangle]
 pub extern "C" fn camera_frame(first: bool, yaw: f64, pitch: f64, distance: f64) -> *const u8 {
-    camera_for(None, first, yaw, pitch, distance)
+    camera_for(None, first, yaw, pitch, distance, None)
 }
 
-/// Use the server's authoritative position without creating or stepping a
-/// second physics player in the viewer.
+/// A single camera sample at an explicit position, including a predicted pose.
 #[no_mangle]
 pub extern "C" fn camera_at(
     x: f64,
@@ -412,7 +456,30 @@ pub extern "C" fn camera_at(
     pitch: f64,
     distance: f64,
 ) -> *const u8 {
-    camera_for(Some([x, y, z]), first, yaw, pitch, distance)
+    camera_for(Some([x, y, z]), first, yaw, pitch, distance, None)
+}
+
+/// Render chase at the same position as the local avatar. Return whether
+/// the camera needs further redraws after the player stops.
+#[no_mangle]
+pub extern "C" fn follow_camera(
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f64,
+    pitch: f64,
+    distance: f64,
+    time_ms: f64,
+    reduced: bool,
+) -> *const u8 {
+    camera_for(
+        Some([x, y, z]),
+        false,
+        yaw,
+        pitch,
+        distance,
+        Some((time_ms, reduced)),
+    )
 }
 
 fn camera_for(
@@ -421,6 +488,7 @@ fn camera_for(
     yaw: f64,
     pitch: f64,
     distance: f64,
+    follow: Option<(f64, bool)>,
 ) -> *const u8 {
     output(|s| {
         if !yaw.is_finite() || !(-1.55..=1.55).contains(&pitch) || !(2.0..=48.).contains(&distance)
@@ -436,12 +504,24 @@ fn camera_for(
         }
         let frame = if first {
             crate::camera::first_person(position, yaw, pitch)
+        } else if let Some((time_ms, reduced)) = follow {
+            s.chase.frame(
+                world,
+                position,
+                yaw,
+                pitch,
+                distance,
+                (!reduced).then_some(time_ms),
+            )
         } else {
             crate::camera::chase(world, position, yaw, pitch, distance)
         };
         let door = world.nearby_door(position).map(|b| b.plan.open);
-        serde_json::to_vec(&serde_json::json!({"frame":frame,"door":door}))
-            .map_err(|e| e.to_string())
+        let mut reply = serde_json::json!({"frame":frame,"door":door});
+        if follow.is_some() {
+            reply["settling"] = s.chase.settling().into();
+        }
+        serde_json::to_vec(&reply).map_err(|e| e.to_string())
     })
 }
 

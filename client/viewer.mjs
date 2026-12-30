@@ -329,7 +329,7 @@ function draw(cx,cz) {
   }
   lastDraw = lastFrame;
   location(x,z,yaw);
-  dirty = false;
+  dirty = camera?.settling ?? false;
   return true;
 }
 
@@ -644,6 +644,7 @@ try {
   preload = createPreload(world.module, payload.chunkWorker);
   const multiplayer = document.documentElement.hasAttribute('data-multiplayer');
   lighting = setupLighting(multiplayer);
+  footsteps = setupFootsteps();
   if (multiplayer) {
     setupWalking();
     online = connectMultiplayer();

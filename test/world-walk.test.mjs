@@ -28,7 +28,7 @@ function walker(multiplayer = false) {
   // Simulate a wall that blocks all requested Z movement.
   function step(...args) {
     calls.step = args;
-    return { position:[4,0,0], velocity:[.8,0,0], grounded:true, distance:4, respawns:0 };
+    return calls.next || { position:[4,0,0], velocity:[.8,0,0], grounded:true, distance:4, respawns:0 };
   }
   if (!multiplayer) api.step_player = step;
   class AvatarGait {
@@ -59,14 +59,14 @@ for (const multiplayer of [false,true]) {
     calls.result = [.1,-.9,1,1,2];
     advancePlayer(.035,100,1,-1);
     assert.deepEqual(calls.input,[.035,-1,1,-1,false,true,false]);
-    assert.deepEqual(calls.step,[.1,-.9,true,true,multiplayer ? 100 : 2]);
+    assert.deepEqual(calls.step,[.1,-.9,true,true,...(multiplayer ? [100,2] : [2])]);
     assert.deepEqual(view,{x:4,z:0,yaw:-1,pitch:8});
     assert.deepEqual(calls.gait,[1,Math.PI-rad,4,true,.8,0,0,true,0,100]);
     assert.equal(avatar.settling,true);
     keys.clear();
     calls.result = [0,0,0,0,1];
     advancePlayer(.015,115,0,0);
-    assert.deepEqual(calls.step,[0,0,false,false,multiplayer ? 115 : 1]);
+    assert.deepEqual(calls.step,[0,0,false,false,...(multiplayer ? [115,1] : [1])]);
   });
 }
 
@@ -99,4 +99,18 @@ test('each avatar draws with the same Wasm gait until it is freed', () => {
   assert.equal(calls.draw[5],gait);
   avatar.free();
   assert.equal(calls.freed,gait);
+});
+
+test('a revised server distance cannot repeat a footstep or animate a stopped player', () => {
+  const {calls,advancePlayer} = walker(true);
+  calls.result = [1,0,0,0,1];
+  advancePlayer(.017,17,1,0);
+  calls.next = {position:[4.1,0,0], velocity:[6,0,0], grounded:true, distance:3.98, respawns:0};
+  advancePlayer(.017,34,1,0);
+  assert.equal(calls.gait[2],4.1);
+  assert.equal(calls.gait[7],true);
+  calls.next = {...calls.next,position:[4.2,0,0],velocity:[0,0,0],distance:4.3};
+  advancePlayer(.017,51,0,0);
+  assert.equal(calls.gait[2],4.1);
+  assert.equal(calls.gait[7],false);
 });

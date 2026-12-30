@@ -28,11 +28,17 @@ Chase aims at chest height, 3.25 studs above the feet. It sweeps a box with
 0.4 studs of clearance from there to the requested eye, so even thin walls
 between the player and camera pull the view inward. Water blocks the camera while the player is on dry ground. Once the
 feet submerge, the camera can follow the player through the surface. In a tunnel or near the ground the camera tries a shallower angle,
-keeping the original horizontal reach when clear. Each call visits the scene
+keeping the original horizontal reach when clear. Each call to `chase` visits the scene
 at most twice and allocates no storage. The maximum reach is 64 studs.
 Below 4.5 studs of usable distance the camera switches to first person.
 
-Supply a valid player position with standing clearance. The library is
-stateless. Smooth inputs before computing a frame so the final camera still
-respects occlusion. Interpolating directly between two clear eye points can
-cross a wall.
+Supply a valid player position with standing clearance. For a single frame
+use `chase`. For animation, keep a `Follow::default()` per viewer and call
+`Follow::frame` with the current animation timestamp in milliseconds. Use
+`None` for reduced motion. Continue drawing while `settling()` is true even
+if the player stops moving. Reset the camera when switching views.
+
+The camera pulls in immediately and eases back along the current clear
+sightline. It waits for 5.25 studs of clearance before leaving eye level
+to avoid flicker near doorways. During that transition it checks the ray
+from the moving pivot once more. Turning still updates the view immediately.

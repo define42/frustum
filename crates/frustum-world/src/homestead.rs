@@ -27,7 +27,7 @@ struct Candidate {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Home {
-    plot: [i32; 2],
+    pub plot: [i32; 2],
     pub elevation: i32,
     direction: u8,
     palette: usize,
@@ -44,7 +44,7 @@ impl Home {
         (x..=x + 2).contains(&px) && (z..=z + 2).contains(&pz)
     }
 
-    fn plan(self) -> Plan {
+    pub fn plan(self) -> Plan {
         Plan {
             direction: self.direction,
             palette: PALETTES[self.palette],

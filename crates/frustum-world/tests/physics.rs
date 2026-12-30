@@ -136,9 +136,9 @@ fn rotated_buildings_offer_indoor_starts_clear_of_moving_panels() {
 }
 
 #[test]
-fn walking_across_negative_chunk_boundary_steps_up_one_full_brick_then_stops() {
+fn walking_across_negative_chunk_boundary_steps_up_six_quads_then_stops() {
     let mut w = world(42);
-    for (x, height) in [(-9, 8), (-8, 12), (-7, 17)] {
+    for (x, height) in [(-9, 6), (-8, 12), (-7, 19)] {
         w.edit_terrain([x, -1], height).unwrap();
     }
     let mut player = w.spawn_player([-68., -4.]).unwrap();

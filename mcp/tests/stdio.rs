@@ -1609,7 +1609,7 @@ fn world_buildings_across_chunks_validate_as_one_and_routes_leave_player_unchang
     assert_eq!(far["features"]["paving.path"], 2);
 
     let start = s.run("spawn_player", json!({"near":[68,19]}));
-    let route = json!({"near":[68,19],"target":[68,-4.5],"targetY":40./3.,
+    let route = json!({"near":[68,19],"target":[68,-5],"targetY":40./3.,
         "inputs":[{"movement":[0,-1],"steps":210}]});
     let blocked = s.run("check_route", route.clone());
     assert_eq!(blocked["reached"], false, "{blocked}");

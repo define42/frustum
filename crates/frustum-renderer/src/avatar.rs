@@ -65,6 +65,7 @@ pub struct Player {
     pub weights: [f32; 4],
     pub fifth: [f32; 2],
     pub hip_turn: f32,
+    pub lean: [f32; 2],
 }
 
 impl Player {
@@ -74,6 +75,7 @@ impl Player {
         weights: &[f32],
         rows_per_pose: u32,
         hip_turn: f32,
+        lean: f32,
     ) -> Self {
         let (jacket, sleeve) = fabric(id);
         let mut player = Self {
@@ -85,6 +87,7 @@ impl Player {
             fifth: [0.; 2],
             // Omitted scalar arguments arrive from JavaScript as NaN.
             hip_turn: if hip_turn.is_finite() { hip_turn } else { 0. },
+            lean: [lean.sin(), lean.cos()],
         };
         for (i, (pose, &weight)) in weights
             .iter()
@@ -127,7 +130,8 @@ mod tests {
         assert_eq!(pose.len(), WIDTH);
         assert_eq!(pose[4], [1., 2., 3., 0.]);
         assert_eq!(pose[5], [0., 0., 1., 0.]);
-        let player = Player::new(2, [1., 2., 3., 4.], &[], 1, f32::NAN);
+        let player = Player::new(2, [1., 2., 3., 4.], &[], 1, f32::NAN, 0.);
+        assert_eq!(player.lean, [0., 1.]);
         assert_eq!(player.hip_turn, 0.);
         assert_eq!(player.transform, [1., 2., 3., 4.]);
         assert_eq!(player.jacket, rgb(JACKETS[1]));
@@ -141,12 +145,13 @@ mod tests {
         for i in [0, 7, 9, 10, 12] {
             weights[i] = 0.125;
         }
-        let player = Player::new(1, [0.; 4], &weights, 48, -1.2);
+        let player = Player::new(1, [0.; 4], &weights, 48, -1.2, 0.12);
+        assert_eq!(player.lean, [0.12_f32.sin(), 0.12_f32.cos()]);
         assert_eq!(player.hip_turn, -1.2);
         assert_eq!(player.rows, [0., 336., 432., 480.]);
         assert_eq!(player.weights, [0.125; 4]);
         assert_eq!(player.fifth, [576., 0.125]);
-        assert_eq!(size_of::<Player>(), 84);
+        assert_eq!(size_of::<Player>(), 92);
     }
 
     #[test]

@@ -12,6 +12,8 @@ mod landscape;
 pub mod live;
 mod physics;
 mod plates;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod prediction;
 mod settlement;
 mod shore_layers;
 mod terrain;
