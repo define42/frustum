@@ -20,8 +20,8 @@ pub mod tools;
 type Groups = BTreeMap<String, Vec<u64>>;
 type Snapshot = (Model, Groups);
 const HISTORY: usize = 32;
-const MAX_PARTS: usize = 10_000;
-const MAX_TRIANGLES: usize = 1_000_000;
+const MAX_PARTS: usize = 1_000_000;
+const MAX_TRIANGLES: usize = 500_000_000;
 const MAX_ID: u64 = (1 << 53) - 1;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -705,6 +705,36 @@ pub(crate) fn unique_ids(values: &[u64]) -> Result<HashSet<u64>, String> {
 mod tests {
     use super::*;
     use serde_json::from_value;
+
+    #[test]
+    #[ignore = "allocates a million placements"]
+    fn accepts_both_model_limits_and_rejects_excess_independently() {
+        // A 1×20 brick has exactly 500 display triangles. The editor counts
+        // each placement while computing mesh statistics only once.
+        let mut model = Create::default().model().unwrap();
+        model.palette.push(("Red".into(), 0xff0000));
+        model.parts.reserve_exact(1_000_001);
+        for i in 0..1_000_000 {
+            model.parts.push(Part {
+                brick: Brick::new(1, 20),
+                pos: [i % 1000, 0, (i / 1000) * 20],
+                color: 0,
+                instance_id: None,
+            });
+        }
+        let summary = stats(&model).unwrap();
+        assert_eq!(summary["brickCount"], 1_000_000);
+        assert_eq!(summary["triangleCount"], 500_000_000);
+
+        model.parts.push(model.parts[0].clone());
+        assert_eq!(stats(&model).unwrap_err(), "Limit is 1000000 bricks");
+        model.parts.pop();
+        model.parts[0].brick = Brick::new(1, 21);
+        assert_eq!(
+            stats(&model).unwrap_err(),
+            "Preview limit is 500000000 triangles"
+        );
+    }
 
     #[test]
     fn undo_preserves_ids_and_failed_batches_do_not_consume_them() {

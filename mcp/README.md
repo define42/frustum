@@ -107,7 +107,7 @@ You can also call any generator directly. Each example below assumes an empty mo
 
 **Editing.** Set a unique `name` or let Frustum choose `wall`, `wall-2` and so on. `color` accepts a palette name or hex colour and defaults to `#FFF7E4`. Optional `accentColor` highlights details such as ribs, caps or alternating steps. Use `get_model` with a `group` to inspect its bricks, or `save_prefab` to keep it. The response includes `instanceIds`, `addedCount`, `connectedComponents` and a summary per component with its group, minimum corner `at` and exclusive upper bound `endExclusive`.
 
-**Validation.** Every generator checks the entire result for collisions. `generate_assembly` accepts 1–128 components and checks them together. Set `requireConnected` to true to reject disconnected assemblies, including any previously placed bricks. It defaults to false so you can build separate sections. A rejected request leaves the model, groups, history and next ID unchanged. The editor limits the whole model to 10,000 parts and 1,000,000 display triangles. Use `analyze_support` to check support from below.
+**Validation.** Every generator checks the entire result for collisions. `generate_assembly` accepts 1–128 components and checks them together. Set `requireConnected` to true to reject disconnected assemblies, including any previously placed bricks. It defaults to false so you can build separate sections. A rejected request leaves the model, groups, history and next ID unchanged. The [model limits](#edit-on-the-grid) apply to the entire result. Use `analyze_support` to check support from below.
 
 To select a custom slope, call `suggest_bricks` with `{"angleDegrees":25,"width":1,"maxLength":8,"limit":3}`. It ranks actual slope profiles by angular error from horizontal, including the flat stud row in the footprint. A 1 × 3 Full Slope matches 25°. Use `inverted:true` for Inverted Slopes and `height:"quad"` for Quad bodies. Omitted width, maximum length and result limit default to 1, 32 and 3. This tool leaves the model unchanged.
 
@@ -130,7 +130,8 @@ To make a two-piece stack, first call `create_model` with `{"name":"Stack"}`, th
 - `size` is the world footprint after rotation, 1–32 cells on each axis. `direction` counts clockwise quarter-turns from above, 0–3. A turn alone keeps the local dimensions and the minimum corner.
 - `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope`, `invertedInnerCorner`, `ridgeTile`, `roundBrick`, `archBrick` and `minifigure`. New parts default to `brick`, `full` and direction 0.
 - `color` accepts a palette name or a six-digit sRGB value such as `#2461DB`. The ID stores the nearest RGB666 colour. The server uses the blueprint format's standard nonmetallic finish.
-- A batch either succeeds completely or leaves the model and undo history unchanged. Each success advances the revision. The last 32 edits are undoable. The editor supports up to 10,000 parts and 1,000,000 display triangles.
+- A batch either succeeds completely or leaves the model and undo history unchanged. Each success advances the revision. The last 32 edits are undoable.
+- The editor accepts up to **1,000,000 bricks** and **500,000,000 display triangles** per model. Each placement counts toward both limits, even when bricks share a mesh. Large previews, validation and exports can exhaust available memory before reaching these limits.
 
 To build a corner overhang, place a 2 × 2 `invertedInnerCorner` on a 2 × 2 `innerCorner` with the same direction. Three pockets seat on the lower part’s L-shaped stud pattern. The top has all four studs.
 
@@ -215,7 +216,7 @@ Continue with the slope from the previous example. Each copy tool leaves the ori
 | `fill_region` | `{"at":[-4,8,-1],"size":[8,2],"brickSize":[4,2],"height":"quad","color":"#0077CC"}` |
 | `duplicate_group` | `{"group":"middle","offset":[0,5,0],"name":"secondRow"}` |
 
-`get_model` lists the session's named selections in `groups`. Select one using `group` or filter by `instanceIds`. Removing a placement also removes its memberships. Empty groups disappear. Undo restores both geometry and membership. Names are unique within the model and may use up to 64 bytes. The session supports 40,000 total memberships across all groups.
+`get_model` lists the session's named selections in `groups`. Select one using `group` or filter by `instanceIds`. Removing a placement also removes its memberships. Empty groups disappear. Undo restores both geometry and membership. Names are unique within the model and may use up to 64 bytes. The session supports 4,000,000 total memberships across all groups.
 
 `mirror_group` reflects the footprint and slope orientation across the specified X or Z grid line. A brick covering X from −4 to −2 moves to X from 2 to 4 when mirrored about zero. `repeat_group` adds `count` copies at successive multiples of `step`. Like ordinary additions, copies may overlap or float while editing. Check them with `validate_model`. `fill_region` fills a single course, trims end pieces and rejects any result with collisions.
 

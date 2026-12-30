@@ -33,7 +33,7 @@ pub struct Repeat {
     /// Translation per copy [studs, layers, studs].
     step: [i16; 3],
     /// Number of additional copies.
-    #[schemars(range(min = 1, max = 9999))]
+    #[schemars(range(min = 1, max = MAX_PARTS - 1))]
     count: usize,
     /// Optional new group containing all the copies.
     name: Option<String>,
@@ -258,6 +258,11 @@ impl Editor {
         for copy in 1..=args.count as i32 {
             for mut part in source.iter().cloned() {
                 part.pos = std::array::from_fn(|i| part.pos[i] + copy * i32::from(args.step[i]));
+                // Stop at the first out-of-grid copy, before a long run of
+                // large steps could overflow the coordinate calculation.
+                if !super::in_grid(part.pos) {
+                    return Err("Placement outside blueprint grid".into());
+                }
                 parts.push(part);
             }
         }
@@ -586,6 +591,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn long_repeats_respect_the_model_budget_and_grid() {
+        let mut e = source();
+        let repeat = |step, count| Repeat {
+            group: "span".into(),
+            step: [step, 0, 0],
+            count,
+            name: None,
+        };
+        assert!(e.repeat(repeat(i16::MAX, 70_000)).is_err());
+        let result = e.repeat(repeat(3, 10_000)).unwrap();
+        assert_eq!(result["brickCount"], 10_001);
+        assert!(result["triangleCount"].as_u64().unwrap() > 1_000_000);
     }
 
     #[test]
