@@ -353,10 +353,14 @@ export function viewport(canvas, axes, onManual) {
     brick.material=next.material;
     const m=brick.material;
     plastic = m.metalness === 0 && m.transmission === 0;
-    // The articulated mesh has its own normals and vertex colours. Only the
-    // triangle overlay is shared with the brick-specific shading.
-    if (next.figure || next.door) m.onBeforeCompile = shader => showTriangleEdges(shader,triangleScale);
-    else (plastic ? lightPlastic : lightReflective)(m,next,part.geometry,rotation,triangleScale);
+    if (next.figure || next.door) {
+      // Keep the material's vertex-painted emission alongside the overlay.
+      const paint = m.onBeforeCompile;
+      m.onBeforeCompile = shader => {
+        paint(shader);
+        showTriangleEdges(shader,triangleScale);
+      };
+    } else (plastic ? lightPlastic : lightReflective)(m,next,part.geometry,rotation,triangleScale);
     const [w,l,h]=next.size;
     const extent=Math.max(w,l,h);
     brick.rotation.y=next.yaw;

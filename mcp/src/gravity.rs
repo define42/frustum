@@ -1,6 +1,9 @@
 //! Vertical settling on the Quad grid, without changing the model.
 
-use crate::{blueprint::Model, validate::ordered_cells};
+use crate::{
+    blueprint::Model,
+    validate::{door_links, ordered_cells},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -54,6 +57,13 @@ pub fn simulate(model: &Model, args: Gravity) -> Result<Value, String> {
         }
     }
 
+    // A clipped leaf and its wall must drop by the same amount, even
+    // without a threshold underneath. Include both ends of a fixed lintel.
+    door_links(model, |a, b| {
+        edges[a].push((b, 0));
+        edges[b].push((a, 0));
+    });
+
     // Ground gives each part an initial upper bound. The shortest paths from
     // these bounds give the greatest simultaneous drops satisfying all edges.
     let mut drops: Vec<_> = parts.iter().map(|p| p.pos[1] - ground).collect();
@@ -84,7 +94,7 @@ pub fn simulate(model: &Model, args: Gravity) -> Result<Value, String> {
         .collect();
     Ok(json!({
         "groundLayer": ground, "moveCount": changes.len(), "changes": changes,
-        "limitations": "Vertical Quad-grid motion only. Treats seated connections as rigid and counts inclined bodies, arch openings and partially covered round edges as full cells. Ignores rotation, mass, friction and tipping. No changes applied."
+        "limitations": "Vertical Quad-grid motion only. Treats seated connections, door hinges and paired-door lintels as rigid. Counts inclined bodies, arch openings and partially covered round edges as full cells. Ignores rotation, mass, friction and tipping. No changes applied."
     }))
 }
 
@@ -117,6 +127,66 @@ mod tests {
 
     fn run(m: &Model) -> Result<Value, String> {
         simulate(m, from_value(json!({})).unwrap())
+    }
+
+    #[test]
+    fn a_hung_door_stays_with_its_wall_in_every_orientation() {
+        use frustum_brick::architecture::Piece;
+        let one = Brick::new(1, 1);
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        // The wall overhangs its support. Nothing lies beneath the leaf.
+        let frame = model(vec![
+            part(1, -2, 0, one),
+            part(2, -2, 4, Brick::new(2, 1)),
+            part(7, 0, 4, door),
+            part(3, -1, 8, one),
+            part(4, -1, 12, one),
+            part(5, -1, 16, one),
+            part(6, -1, 20, one),
+        ]);
+        for turns in 0..4 {
+            let mut scene = frame.clone();
+            for p in &mut scene.parts {
+                let turned = Piece::new(p.pos, p.brick).turned(turns);
+                p.pos = turned.at;
+                p.brick = turned.brick;
+            }
+            assert_eq!(run(&scene).unwrap()["moveCount"], 0);
+            let mut editor = Editor::new(scene.clone()).unwrap();
+            assert_eq!(editor.validate().unwrap()["valid"], true);
+            let fall = simulate(
+                &scene,
+                Gravity {
+                    ground_layer: Some(-3),
+                },
+            )
+            .unwrap();
+            editor
+                .update(from_value(json!({"changes":fall["changes"]})).unwrap())
+                .unwrap();
+            assert_eq!(editor.validate().unwrap()["valid"], true);
+            assert!(editor
+                .model
+                .parts
+                .iter()
+                .zip(&scene.parts)
+                .all(|(p, q)| p.pos[1] == q.pos[1] - 3));
+
+            // The rigid link also stops the top clip sliding down the leaf
+            // when the course immediately beneath that clip is removed.
+            scene.parts.remove(5);
+            assert_eq!(run(&scene).unwrap()["moveCount"], 0);
+
+            // Removing the upper clip leaves only a side contact.
+            scene.parts.pop();
+            let loose = run(&scene).unwrap();
+            assert_eq!(loose["moveCount"], 1);
+            assert_eq!(loose["changes"][0]["instanceId"], 7);
+            assert_eq!(loose["changes"][0]["at"][1], 0);
+        }
     }
 
     #[test]

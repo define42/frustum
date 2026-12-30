@@ -7,6 +7,7 @@ mod avatar;
 mod brick_page;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod controls;
+mod door;
 mod homestead;
 mod landscape;
 pub mod live;
@@ -249,6 +250,29 @@ impl World {
 
     /// Select the saved generator before checking any site, edit or building.
     pub fn restore(changes: Changes, pack: Pack) -> Result<Self, String> {
+        let mut world = Self::restore_region(changes, pack)?;
+        // Before clearance checks, saves could have doors through walls. Once
+        // all sites exist, close only blocked leaves, preserving each finish
+        // and preferred swing. Closing one can obstruct a facing doorway.
+        loop {
+            let blocked: Vec<_> = world
+                .blocked_doors()
+                .map(|(id, leaf)| (id.to_owned(), leaf))
+                .collect();
+            if blocked.is_empty() {
+                return Ok(world);
+            }
+            for (id, leaf) in blocked {
+                let mut building = world.structure(&id).unwrap().clone();
+                building.set_leaf(leaf, false, None)?;
+                world.install_building(building)?;
+            }
+        }
+    }
+
+    // A streamed region can omit terrain edits immediately beyond its edge.
+    // The full world has already checked clearance for its doors.
+    fn restore_region(changes: Changes, pack: Pack) -> Result<Self, String> {
         // Only this bundled update replaces pairs of bark bricks with a
         // single 2×2. Saves reference whole templates, whose footprints,
         // occupied cells and IDs are unchanged. Re-save with the new pack ID.
@@ -284,7 +308,7 @@ impl World {
             if world.structure(&building.id).is_some() {
                 return Err("Duplicate building in save".into());
             }
-            world.place_building(building)?;
+            world.install_building(building)?;
         }
         Ok(world)
     }
@@ -371,31 +395,37 @@ impl World {
 
     /// Set land height, replacing any water or feature at the plot.
     pub fn edit_terrain(&mut self, plot: [i32; 2], elevation: i32) -> Result<(), String> {
-        self.replace(Edit {
-            plot,
-            elevation: Some(elevation),
-            template: None,
-            paving: None,
+        self.change_site(false, |world| {
+            world.replace(Edit {
+                plot,
+                elevation: Some(elevation),
+                template: None,
+                paving: None,
+            })
         })
     }
 
     /// Center an 8 × 8 or smaller template on dry land, replacing any feature.
     pub fn place_structure(&mut self, plot: [i32; 2], template: &str) -> Result<(), String> {
         let elevation = self.edit(plot).and_then(|e| e.elevation);
-        self.replace(Edit {
-            plot,
-            elevation,
-            template: Some(template.into()),
-            paving: None,
+        self.change_site(false, |world| {
+            world.replace(Edit {
+                plot,
+                elevation,
+                template: Some(template.into()),
+                paving: None,
+            })
         })
     }
 
     /// Discard plot edits in this chunk and whole buildings that intersect it.
     pub fn regenerate_chunk(&mut self, chunk: [i32; 2]) -> Result<(), String> {
         origin(chunk)?;
-        self.clear_sites(chunk);
-        self.changes.edits.retain(|e| chunk_of(e.plot) != chunk);
-        Ok(())
+        self.change_site(false, |world| {
+            world.clear_sites(chunk);
+            world.changes.edits.retain(|e| chunk_of(e.plot) != chunk);
+            Ok(())
+        })
     }
 
     fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {

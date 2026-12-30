@@ -99,7 +99,7 @@ Metal reflects the environment through the brick's color. Emission adds the line
 
 Opacity zero skips the piece. Lower opacity or positive transmission sends any shape to the blended pass after water. It tests depth without writing it, leaves studs underneath visible and stays out of the shadow map. Transmission reveals the existing scene with more tint on rough or grazing surfaces. This approximation keeps straight sight lines through windows and requires no refraction texture.
 
-The browser draws a vertical stack of matching rectangular bricks or tiles at transmission 7 as one box to avoid tinting internal faces. The detailed chunk window sorts different tints back to front by instance center. Matching windows stay batched. Distant pages omit clear, non-emissive, nonmetallic window boxes and draw other transparent pieces in mesh batches.
+The browser draws a vertical stack of matching rectangular bricks or tiles at transmission 7 as one box to avoid tinting internal faces. The detailed chunk window sorts different tints back to front by instance center. Matching window boxes stay batched. Transparent doors and figures are sorted even when the body colors match because individual details can have different colors. Distant pages omit clear, non-emissive, nonmetallic window boxes and draw other transparent pieces in mesh batches.
 
 Live GPU screenshots use the same shader and sort transparent triangles by their centers. The CPU fallback approximates reflections per face and blends only the nearest transparent layer.
 

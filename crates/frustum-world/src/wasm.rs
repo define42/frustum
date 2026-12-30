@@ -53,13 +53,27 @@ fn output(f: impl FnOnce(&mut Session) -> Result<Vec<u8>, String>) -> *const u8 
 
 #[no_mangle]
 pub extern "C" fn init_world(seed: u32, pack_len: usize) -> *const u8 {
+    initialize(seed, pack_len, World::restore)
+}
+
+/// Consume a region already checked by the server or the main viewer.
+#[no_mangle]
+pub extern "C" fn init_region(seed: u32, pack_len: usize) -> *const u8 {
+    initialize(seed, pack_len, World::restore_region)
+}
+
+fn initialize(
+    seed: u32,
+    pack_len: usize,
+    restore: fn(crate::Changes, Pack) -> Result<World, String>,
+) -> *const u8 {
     output(|s| {
         let (bytes, save) = s.input.split_at_checked(pack_len).ok_or("Missing pack")?;
         let pack = Pack::from_bytes(bytes)?;
         let world = if save.is_empty() {
             World::new(seed, pack)?
         } else {
-            World::restore(
+            restore(
                 serde_json::from_slice(save).map_err(|e| e.to_string())?,
                 pack,
             )?

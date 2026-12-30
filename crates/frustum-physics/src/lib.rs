@@ -58,6 +58,11 @@ impl Collider {
         self.gap(p, 0).powi(2) + self.gap(p, 2).powi(2) < (RADIUS - EPS).powi(2)
     }
 
+    /// Test the standing player cylinder at a foot position against this solid.
+    pub fn blocks_player(self, position: [f64; 3]) -> bool {
+        self.intersects_height(position[1]) && self.under(position)
+    }
+
     fn intersects_height(self, y: f64) -> bool {
         !self.water && self.max[1] > y + EPS && self.min[1] < y + HEIGHT - EPS
     }
@@ -260,14 +265,14 @@ impl Player {
         [self.state.position, self.start]
             .into_iter()
             .all(|position| {
-                let [x, y, z] = position;
+                let [x, _, z] = position;
                 let mut clear = true;
                 scene.visit_player(
                     [x - RADIUS, z - RADIUS],
                     [x + RADIUS, z + RADIUS],
                     &mut |bounds, uphill| {
                         let c = Contact { bounds, uphill }.at(position);
-                        if c.intersects_height(y) && c.under(position) {
+                        if c.blocks_player(position) {
                             clear = false;
                         }
                     },

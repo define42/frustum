@@ -14,7 +14,7 @@ const SPAWN_MARGIN: f64 = 1.75; // Leave room for both arms at a new or restored
 const QUERY_MARGIN: f64 = 2.35;
 const OVERHANG: f64 = 1.125; // Seated feet past the front of a 2 × 1 mounting grid.
 
-fn body(part: &Placement, x: f64, layer: i32, z: f64) -> Collider {
+pub(super) fn body(part: &Placement, x: f64, layer: i32, z: f64) -> Collider {
     let brick = BrickId::try_from(part.brick_id)
         .expect("validated pack ID")
         .brick()
@@ -63,7 +63,7 @@ impl Scene for World {
     /// Local collision queries only. Oversized requests fail closed as solid,
     /// as do the outer edges of the signed plot grid.
     fn visit(&self, min: [f64; 2], max: [f64; 2], emit: &mut dyn FnMut(Collider)) {
-        self.contacts(min, max, false, &mut |c, _| emit(c));
+        self.contacts(min, max, false, None, &mut |c, _| emit(c));
     }
 
     fn visit_player(
@@ -72,7 +72,7 @@ impl Scene for World {
         max: [f64; 2],
         emit: &mut dyn FnMut(Collider, Option<Uphill>),
     ) {
-        self.contacts(min, max, true, emit);
+        self.contacts(min, max, true, None, emit);
     }
 }
 
@@ -104,11 +104,12 @@ impl World {
         flights
     }
 
-    fn contacts(
+    pub(super) fn contacts(
         &self,
         min: [f64; 2],
         max: [f64; 2],
         smooth_stairs: bool,
+        skip_building: Option<&str>,
         emit: &mut dyn FnMut(Collider, Option<Uphill>),
     ) {
         // Natural houses always open inward. Only saved plans can project
@@ -143,6 +144,11 @@ impl World {
                     || z + SIDE + OVERHANG < min[1]
                     || z - OVERHANG > max[1])
                     && !self.lots.contains_key(&[px, pz])
+                {
+                    continue;
+                }
+                if skip_building
+                    .is_some_and(|id| self.lots.get(&[px, pz]).is_some_and(|lot| lot.id() == id))
                 {
                     continue;
                 }
@@ -256,7 +262,10 @@ impl World {
                         for z in candidates(pz, near[1]) {
                             let d = (x - near[0]).powi(2) + (z - near[1]).powi(2);
                             // Keep the respawn point clear of either door position.
-                            if d >= distance || (indoors && self.nearby_door([x, y, z]).is_some()) {
+                            if d >= distance
+                                || (indoors && self.nearby_door([x, y, z]).is_some())
+                                || self.door_blocks_respawn([x, y, z])
+                            {
                                 continue;
                             }
                             if let Ok(player) = Player::spawn(self, [x, y, z]) {

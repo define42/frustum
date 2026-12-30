@@ -7,7 +7,7 @@ function workerWorld({module, seed, content, save}) {
   const input = new Uint8Array(world.memory.buffer, ptr, content.length + save.length);
   input.set(content);
   input.set(save, content.length);
-  const result = world.init_world(seed, content.length);
+  const result = world.init_region(seed, content.length);
   const json = new Uint8Array(world.memory.buffer, result, world.output_len());
   const {error} = JSON.parse(new TextDecoder().decode(json));
   if (error) throw Error(error);

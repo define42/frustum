@@ -217,7 +217,7 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
 // Side clips require solid wall faces at the bottom and top of the hinge.
 // Query just these cells and the underside of any lintel. Rebuild the links
 // from the current model even when the editor reused its vertical contacts.
-fn connect_doors(model: &Model, neighbors: &mut [Vec<usize>]) {
+pub(crate) fn door_links(model: &Model, mut link: impl FnMut(usize, usize)) {
     let mut probes = HashMap::new();
     let mut doors = Vec::new();
     for (i, p) in model.parts.iter().enumerate() {
@@ -256,10 +256,6 @@ fn connect_doors(model: &Model, neighbors: &mut [Vec<usize>]) {
     }
 
     let mut lintels = HashMap::new();
-    let mut link = |a: usize, b: usize| {
-        neighbors[a].push(b);
-        neighbors[b].push(a);
-    };
     for (i, keys) in doors {
         let [Some(lower), Some(upper), beam] = keys.map(|key| probes[&key]) else {
             continue;
@@ -291,6 +287,13 @@ fn connect_doors(model: &Model, neighbors: &mut [Vec<usize>]) {
             link(beam, right);
         }
     }
+}
+
+fn connect_doors(model: &Model, neighbors: &mut [Vec<usize>]) {
+    door_links(model, |a, b| {
+        neighbors[a].push(b);
+        neighbors[b].push(a);
+    });
 }
 
 // Report components relative to the largest one, breaking ties in model order.

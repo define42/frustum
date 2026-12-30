@@ -1,8 +1,30 @@
-import { Mesh } from 'three';
+import { Color, Mesh } from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 import { shapeNames } from './parameters.mjs';
+
+// glTF applies COLOR_0 to the base colour only. Our triangles have one
+// paint each, so share their attributes and emit one primitive per paint.
+function groupEmissivePaint(brick) {
+  const { geometry, material } = brick;
+  const colors = geometry.getAttribute('color');
+  const groups = new Map(), paint = new Color();
+  for (let i = 0; i < colors.count; i += 3) {
+    const rgb = paint.fromBufferAttribute(colors, i).getHex();
+    if (!groups.has(rgb)) groups.set(rgb, []);
+    groups.get(rgb).push(i, i + 1, i + 2);
+  }
+  geometry.setIndex([...groups.values()].flat());
+  let start = 0;
+  brick.material = Array.from(groups, ([rgb, indices], index) => {
+    geometry.addGroup(start, indices.length, index);
+    start += indices.length;
+    const finish = material.clone();
+    finish.emissive.multiply(paint.setHex(rgb));
+    return finish;
+  });
+}
 
 export async function encodeBrick(kind, mesh, settings, canvas) {
   if (kind === 'png') {
@@ -40,6 +62,7 @@ export async function encodeBrick(kind, mesh, settings, canvas) {
     material.emissive.multiplyScalar(material.emissiveIntensity);
     material.emissiveIntensity = 1;
   }
+  if (material.vertexColors && mesh.material.emissiveIntensity > 0) groupEmissivePaint(brick);
   const data = await new GLTFExporter().parseAsync(brick, { binary: true, onlyVisible: false });
   return new Blob([data], { type: 'model/gltf-binary' });
 }

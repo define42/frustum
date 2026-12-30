@@ -24,11 +24,11 @@ function output(ptr) {
   return data;
 }
 
-function init(changes) {
+function init(changes, initialize = wasm.init_world) {
   const input = changes ? Buffer.concat([pack, Buffer.from(JSON.stringify(changes))]) : pack;
   const ptr = wasm.reserve_input(input.length);
   new Uint8Array(wasm.memory.buffer, ptr, input.length).set(input);
-  return output(wasm.init_world(changes ? 0 : seed, pack.length));
+  return output(initialize(changes ? 0 : seed, pack.length));
 }
 
 // Copy each result before Wasm reuses its output buffer. Level 0 must
@@ -227,6 +227,15 @@ try {
     clientInfo: { name: 'world-parity', version: '1' } });
   await rpc('notifications/initialized', {}, true);
   await call('create_world', { seed });
+  // A complete save can repair an old obstructed leaf. A region can omit
+  // the terrain edit just beyond its edge and must keep the server's pose.
+  const region = {...meadow, buildings:[{id:'door', plot:[0,5], elevation:1,
+    plan:{kind:'house', direction:0, open:true, outward:true, palette:'classic'}}]};
+  const complete = {...region, edits:[{plot:[1,8], elevation:1}]};
+  assert.deepEqual(init(complete), complete);
+  assert.equal(init(region).buildings[0].plan.open, false);
+  assert.deepEqual(init(region, wasm.init_region), region);
+
   const original = init();
   assert.equal(original.generatorVersion, 2);
   assert.throws(() => init({...original, generatorVersion:0}), /Unsupported world generator version/);

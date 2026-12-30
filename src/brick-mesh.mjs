@@ -13,19 +13,35 @@ export const MATERIAL_VALUES = Object.freeze({
   ior: IOR_VALUES,
 });
 
+// Keep the paint shader when Three.js clones a material.
+class PaintedMaterial extends MeshPhysicalMaterial {
+  // Three applies vertex paint only to the base colour. Use the same linear
+  // RGB for emission so that trim can glow even when the body is black.
+  onBeforeCompile(shader) {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `
+      #include <emissivemap_fragment>
+      #ifdef USE_COLOR
+        totalEmissiveRadiance *= vColor.rgb;
+      #endif
+    `);
+  }
+}
+
 function materialFor(part) {
   const { color, roughness, metalness, transmission, opacity, iorCode, emission } = part;
   const alpha = MATERIAL_VALUES.opacity[opacity];
   const vertexColors = part.shapeType === MINIFIGURE || part.shapeType === DOOR;
-  return new MeshPhysicalMaterial({
-    color: vertexColors ? 0xffffff : color,
+  const paint = vertexColors ? 0xffffff : color;
+  const Material = vertexColors ? PaintedMaterial : MeshPhysicalMaterial;
+  return new Material({
+    color: paint,
     vertexColors,
     roughness: ROUGHNESS_VALUES[roughness],
     metalness: MATERIAL_VALUES.metalness[metalness],
     transmission: MATERIAL_VALUES.transmission[transmission],
     opacity: alpha,
     ior: IOR_VALUES[iorCode],
-    emissive: emission > 0 ? color : 0,
+    emissive: emission > 0 ? paint : 0,
     emissiveIntensity: MATERIAL_VALUES.emissiveIntensity[emission],
     transparent: alpha < 1,
     depthWrite: alpha === 1,

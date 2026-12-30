@@ -206,7 +206,7 @@ export function build(part, previous) {
   }
   const base = Object.fromEntries(Object.keys(properties).map(k => [k, material[k]]));
   Object.assign(material, overrides);
-  if (material.emissiveIntensity > 0) material.emissive.set(door ? studioColor(color) : material.color);
+  if (material.emissiveIntensity > 0) material.emissive.copy(material.color);
   else material.emissive.set(0);
   material.transparent = material.opacity < 1;
   material.depthWrite = material.opacity === 1;

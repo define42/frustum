@@ -207,7 +207,7 @@ async function verifyPrediction(a,b) {
   }
   const pack = await readFile('target/world/world.frcp');
   upload(Buffer.concat([pack,Buffer.from(JSON.stringify(a.changes))]));
-  read(wasm.init_world(0,pack.length));
+  read(wasm.init_region(0,pack.length));
   function sync(reset=false) {
     const snapshot = {state:a.self(),...a.snapshot.prediction};
     upload(Buffer.from(JSON.stringify(snapshot)));
@@ -523,7 +523,7 @@ async function compareChunks(client,forestGround) {
     const input = Buffer.concat([pack,Buffer.from(JSON.stringify(client.changes))]);
     const ptr = wasm.reserve_input(input.length);
     new Uint8Array(wasm.memory.buffer,ptr,input.length).set(input);
-    const restored = read(wasm.init_world(0,pack.length));
+    const restored = read(wasm.init_region(0,pack.length));
     assert.ifError(restored.error);
     assert.equal(restored.generatorVersion,client.changes.generatorVersion);
     const tiles = read(wasm.read_chunk(...chunk));

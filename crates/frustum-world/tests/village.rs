@@ -305,6 +305,171 @@ fn single_doors_only_accept_whole_entrance_actions() {
 }
 
 #[test]
+fn outward_swings_respect_other_buildings_in_either_placement_order() {
+    // At z=64 the leaf and the wall belong to different chunks.
+    let mut w = World::new(201, pack()).unwrap();
+    let mut front = house("front", [0, 5]);
+    front.plan.open = false;
+    let back = house("back", [0, 8]);
+    w.place_building(front.clone()).unwrap();
+    w.place_building(back.clone()).unwrap();
+    let inside = Player::spawn(&w, [12., 13. / 3., 60.]).unwrap();
+    let before = w.changes().clone();
+    assert!(w.use_door(&inside).unwrap_err().contains("blocked"));
+    assert_eq!(w.changes(), &before);
+    assert!(w.use_door_leaf(&inside, DoorLeaf::Both, true).is_ok());
+    w.remove_building("back").unwrap();
+    w.edit_terrain([1, 8], 9).unwrap();
+    w.set_door_leaf("front", DoorLeaf::Left, true, Some(true))
+        .unwrap();
+    let before = w.changes().clone();
+    for edit in [
+        w.edit_terrain([1, 8], 35),
+        w.pave([0, 8], [2, 8], 15, Paving::Path),
+        // The middle of the arc reaches this roof even though the final
+        // open panel itself fits beside the cottage.
+        w.place_structure([1, 8], "cottage"),
+    ] {
+        assert!(edit.unwrap_err().contains("blocked"));
+        assert_eq!(w.changes(), &before);
+    }
+
+    // With no plot edit on the approach, the neighbouring building must
+    // also respect the existing door even though its lots are disjoint.
+    let mut bare = World::new(201, pack()).unwrap();
+    front.elevation = 144;
+    front.plan.outward = true;
+    front.plan.open = true;
+    bare.place_building(front).unwrap();
+    let mut neighbour = back;
+    neighbour.elevation = 144;
+    let before = bare.changes().clone();
+    assert!(bare
+        .place_building(neighbour)
+        .unwrap_err()
+        .contains("blocked"));
+    assert_eq!(bare.changes(), &before);
+}
+
+#[test]
+fn blocked_tower_leaf_does_not_change_its_neighbour() {
+    let mut w = World::new(201, pack()).unwrap();
+    let mut tower = house("watch", [0, 0]);
+    tower.plan.kind = Kind::Tower;
+    tower.plan.open = false;
+    tower.plan.handle_color = 6;
+    w.edit_terrain([0, 2], 30).unwrap();
+    w.edit_terrain([1, 2], 9).unwrap();
+    w.place_building(tower).unwrap();
+    let old = w.changes().clone();
+    assert!(w
+        .set_door_leaf("watch", DoorLeaf::Both, true, Some(true))
+        .is_err());
+    assert_eq!(w.changes(), &old);
+    w.set_door_leaf("watch", DoorLeaf::Right, true, Some(true))
+        .unwrap();
+    let open = w.building_at([0, 0]).unwrap();
+    assert!(open.door_open(DoorLeaf::Right));
+    assert!(!open.door_open(DoorLeaf::Left));
+
+    // Pre-fix saves could have a leaf inside raised terrain.
+    let mut legacy = old;
+    legacy.buildings[0].plan.open = true;
+    legacy.buildings[0].plan.outward = true;
+    let restored = World::restore(legacy, pack()).unwrap();
+    let fixed = restored.building_at([0, 0]).unwrap();
+    assert!(!fixed.door_open(DoorLeaf::Left));
+    assert_eq!(fixed.plan.right_door, open.plan.right_door);
+    assert_eq!(fixed.plan.handle_color, 6);
+    assert!(fixed.plan.outward);
+    assert_eq!(
+        World::restore(restored.changes().clone(), pack())
+            .unwrap()
+            .changes(),
+        restored.changes()
+    );
+}
+
+#[test]
+fn old_facing_entrances_are_repaired_in_one_load_in_either_order() {
+    let w = World::new(201, pack()).unwrap();
+    let mut a = house("a", [0, 0]);
+    a.plan.door_layout = DoorLayout::Left;
+    a.plan.outward = true;
+    let mut b = house("b", [0, 3]);
+    b.plan.outward = true;
+    b.plan.direction = 2;
+    // The pair is initially obstructed by the single entrance's side walls.
+    // Once the pair closes, its panels block the opposite leaf too.
+    let mut old = w.changes().clone();
+    old.buildings = vec![a, b];
+    let repaired = World::restore(old.clone(), pack())
+        .unwrap()
+        .changes()
+        .clone();
+    assert!(repaired
+        .buildings
+        .iter()
+        .all(|b| !b.plan.open && b.plan.right_door.is_none()));
+    old.buildings.reverse();
+    for save in [old, repaired.clone()] {
+        assert_eq!(World::restore(save, pack()).unwrap().changes(), &repaired);
+    }
+}
+
+#[test]
+fn a_tower_spawn_beyond_interaction_distance_clears_the_inward_swing() {
+    let mut w = World::new(201, pack()).unwrap();
+    let mut tower = house("tower", [0, 0]);
+    tower.plan.kind = Kind::Tower;
+    tower.plan.open = false;
+    w.place_building(tower).unwrap();
+    assert!(w.nearby_door([3.5, 13. / 3., 9.9]).is_none());
+    let p = w.spawn_player([3.5, 9.9]).unwrap();
+    w.set_door("tower", true).unwrap();
+    assert!(p.has_clearance(&w));
+}
+
+#[test]
+fn street_spawns_clear_single_doors_in_both_hinge_layouts() {
+    for direction in 0..4 {
+        for (door_layout, x) in [(DoorLayout::Left, -2.), (DoorLayout::Right, 2.)] {
+            let (mut w, _, _) = closed_house(Plan {
+                direction,
+                door_layout,
+                ..Plan::default()
+            });
+            let requested = entrance_point(direction, x, 14.);
+            assert!(w.door_blocks_respawn([requested[0], 3., requested[1]]));
+            let p = w.spawn_player(requested).unwrap();
+            let [u, _, v] = p.state().position;
+            assert_ne!(requested, [u, v]);
+            assert_eq!(w.spawn_player([u, v]).unwrap().state(), p.state());
+            assert!(
+                w.use_door_leaf(&p, DoorLeaf::Both, true)
+                    .unwrap()
+                    .plan
+                    .outward
+            );
+            assert!(p.has_clearance(&w));
+        }
+    }
+
+    for (id, near) in [("orchard-house", [58., 18.]), ("ferry-house", [22., -62.])] {
+        let mut w = harbor();
+        let p = w.spawn_player(near).unwrap();
+        assert_eq!(w.nearby_door(p.state().position).unwrap().id, id);
+        assert!(!w.use_door(&p).unwrap().plan.open);
+        assert!(
+            w.use_door_leaf(&p, DoorLeaf::Both, true)
+                .unwrap()
+                .plan
+                .outward
+        );
+    }
+}
+
+#[test]
 fn editing_one_plot_suppresses_the_whole_generated_home_until_regeneration() {
     check_home_regeneration(World::new_with_version(26_289, pack(), 1).unwrap());
     check_home_regeneration(World::new(201, pack()).unwrap());

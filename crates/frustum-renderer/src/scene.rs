@@ -364,10 +364,13 @@ impl Prepared {
                 }
                 if surface == Surface::Glass {
                     let tint = Vec3::from(instance.paint).extend(instance.material);
+                    // Only the shared pane box guarantees uniform instance paint.
+                    // Door trim and figure details can differ even when their
+                    // instances have identical colours and finishes.
                     if scene.glass_centers.is_empty() {
                         scene.glass_start = start as usize;
-                        scene.glass_tint = Some(tint);
-                    } else if scene.glass_tint != Some(tint) {
+                        scene.glass_tint = (mesh == 0).then_some(tint);
+                    } else if mesh != 0 || scene.glass_tint != Some(tint) {
                         scene.glass_tint = None;
                     }
                     let model = meshes[mesh];
@@ -552,6 +555,27 @@ mod tests {
             assert_eq!(scene.glass.len(), 1);
             assert_eq!(scene.glass[0].count, 2);
             assert_eq!(scene.glass[0].start, size_of::<Instance>() as u64);
+            assert_eq!(scene.glass_tint, Some(Vec3::ONE.extend(glass)));
+        }
+    }
+
+    #[test]
+    fn transparent_designs_need_sorting_even_with_identical_instance_paint() {
+        let meshes = [Bounds::from_vertices(&cube()); 3];
+        let finish = crate::packed_material(4 << 14);
+        let pane = |mesh, z| [mesh, 0., 0., z, 1., 1., 1., 1., 1., 1., finish];
+        // Different trim colours live in the meshes, not in these records.
+        // A single painted leaf can overlap a pane in a neighbouring chunk.
+        for records in [
+            vec![pane(1., 0.)],
+            vec![pane(1., 0.), pane(2., -1.)],
+            vec![pane(0., 0.), pane(1., -1.)],
+        ] {
+            for walking in [false, true] {
+                let scene = Scene::build(records.as_flattened(), &meshes, walking);
+                assert!(scene.glass_tint.is_none());
+                assert_eq!(scene.glass_centers.len(), records.len());
+            }
         }
     }
 

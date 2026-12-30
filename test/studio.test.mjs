@@ -317,7 +317,13 @@ async function glbData(t, part, model) {
   const offset = scene.bufferViews[colors.bufferView].byteOffset + (colors.byteOffset ?? 0);
   const rgb = new Float32Array(bytes, end + 8 + offset, colors.count * 3);
   assert.deepEqual(rgb, model.geometry.attributes.color.array);
-  return { scene, rgb };
+  function indices(primitive) {
+    const accessor = scene.accessors[primitive.indices];
+    const view = scene.bufferViews[accessor.bufferView];
+    const Type = accessor.componentType === 5123 ? Uint16Array : Uint32Array;
+    return new Type(bytes, end + 8 + view.byteOffset + (accessor.byteOffset ?? 0), accessor.count);
+  }
+  return { scene, rgb, indices };
 }
 
 test('door GLB keeps the selected design, handle color, direction, ID and vertex paint', async t => {
@@ -325,6 +331,7 @@ test('door GLB keeps the selected design, handle color, direction, ID and vertex
   const model = build(part);
   const { scene } = await glbData(t, part, model);
   assert.equal(scene.nodes.length, 1);
+  assert.equal(scene.meshes[0].primitives.length, 1);
   const { extras, matrix } = scene.nodes[0];
   assert.equal(extras.brickId, '0x1730402CA7E88203');
   assert.equal(extras.doorDesign, 3);
@@ -332,6 +339,44 @@ test('door GLB keeps the selected design, handle color, direction, ID and vertex
   assert.equal(extras.direction, 2);
   assert.equal(matrix[0], -1);
   assert.equal(matrix[10], -1);
+});
+
+test('Studio and GLB apply emission to each paint at both coded and custom intensities', async t => {
+  const french = { ...door(2, 16), color: '#000000', metalness: 1 };
+  const off = build(french);
+  for (const part of [withCode(french, 'emission', 7), withPhysical(french, 'emissiveIntensity', .375),
+    withCode(minifigure('waving'), 'emission', 2)]) {
+    const model = build(part, off);
+    const intensity = part.overrides.emissiveIntensity ?? part.emission * 2 / 7;
+    assert.equal(model.material.emissiveIntensity, intensity);
+    assert.equal(model.material.emissive.getHex(), 0xffffff);
+    if (model.door) assert.equal(model.geometry, off.geometry);
+    const { scene, rgb, indices } = await glbData(t, part, model);
+    const primitives = scene.meshes[0].primitives;
+    const seen = new Set(), swatches = new Set();
+    for (const primitive of primitives) {
+      const m = scene.materials[primitive.material];
+      assert.equal(m.pbrMetallicRoughness.metallicFactor, part.metalness);
+      const strength = m.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1;
+      const emitted = (m.emissiveFactor ?? [0,0,0]).map(c => c * strength);
+      const vertices = indices(primitive);
+      swatches.add(new Color().fromArray(rgb, 3 * vertices[0]).getHex());
+      for (const i of vertices) {
+        assert.ok(!seen.has(i));
+        seen.add(i);
+        for (let k = 0; k < 3; k++) assert.ok(Math.abs(emitted[k] - intensity * rgb[3*i+k]) < 1e-6);
+      }
+    }
+    assert.equal(seen.size, rgb.length / 3);
+    assert.equal(swatches.size, primitives.length);
+    if (model.door) assert.deepEqual(swatches, new Set([0, 0xcc3032, 0x24455d]));
+    assert.equal(model.geometry.index, null);
+    assert.deepEqual(model.geometry.groups, []);
+    assert.equal(model.material.emissiveIntensity, intensity);
+  }
+  const dark = build(withCode(french, 'emission', 0), off);
+  assert.equal(dark.material.emissive.getHex(), 0);
+  assert.equal(dark.material.emissiveIntensity, 0);
 });
 
 test('Minifigure GLB carries each vertex color and the current pose', async t => {

@@ -48,7 +48,7 @@ impl Structure {
         }
     }
 
-    fn set_leaf(
+    pub(super) fn set_leaf(
         &mut self,
         leaf: DoorLeaf,
         open: bool,
@@ -83,10 +83,11 @@ pub(crate) struct Lot {
     size: [i32; 2],
     door: [i32; 2],
     parts: Vec<Placement>,
+    pub(super) doors: Vec<crate::door::StreetDoor>,
 }
 
 impl Lot {
-    fn id(&self) -> &str {
+    pub(super) fn id(&self) -> &str {
         &self.name["building.".len()..]
     }
 
@@ -125,6 +126,13 @@ impl World {
     /// Reusing an id moves or edits a building. Commit only after validating
     /// the complete new footprint, including any plots across a chunk edge.
     pub fn place_building(&mut self, building: Structure) -> Result<(), String> {
+        let opening_outward = std::iter::once(building.plan.primary_door())
+            .chain(building.plan.right_door)
+            .any(|d| d.open && d.outward);
+        self.change_site(opening_outward, |world| world.install_building(building))
+    }
+
+    pub(super) fn install_building(&mut self, building: Structure) -> Result<(), String> {
         let id = &building.id;
         if id.is_empty()
             || id.len() > 64
@@ -178,10 +186,18 @@ impl World {
                         size,
                         door: design.door,
                         parts: Vec::new(),
+                        doors: Vec::new(),
                     },
                 );
             }
         }
+        // Index the actual mount positions once, including entrances split
+        // over two plots. The northwest lot owns the index for this building.
+        lots.get_mut(&building.plot).unwrap().doors = design
+            .parts
+            .iter()
+            .filter_map(|p| crate::door::StreetDoor::from_part(&building, p))
+            .collect();
         for mut part in design.parts {
             let [x, _, z] = part.at;
             let lot = lots
@@ -230,6 +246,7 @@ impl World {
             let y = crate::terrain::sample(next.generator, home.plot, &next.pack).elevation;
             next.edit_terrain(home.plot, y)?;
         }
+        next.check_doors()?;
         *self = next;
         Ok(())
     }
@@ -405,10 +422,12 @@ impl World {
         if count > MAX_EDITS {
             return Err("Street exceeds plot edit limit".into());
         }
-        for edit in edits {
-            self.replace(edit)?;
-        }
-        Ok(())
+        self.change_site(false, |world| {
+            for edit in edits {
+                world.replace(edit)?;
+            }
+            Ok(())
+        })
     }
 }
 

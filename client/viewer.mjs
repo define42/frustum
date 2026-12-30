@@ -68,7 +68,13 @@ function loadRegion(seed, changes, content = pack) {
   const bytes = new Uint8Array(api.memory.buffer, ptr, content.length + save.length);
   bytes.set(content);
   bytes.set(save, content.length);
-  refreshRegion(read(api.init_world(seed, content.length)), content, save);
+  const init = online ? api.init_region : api.init_world;
+  const result = init(seed, content.length);
+  const next = read(result);
+  // Workers must receive the corrected poses when importing an older save.
+  const snapshot = !online && changes
+    ? new Uint8Array(api.memory.buffer, result, api.output_len()).slice() : save;
+  refreshRegion(next, content, snapshot);
 }
 
 function refreshRegion(next, content, save) {

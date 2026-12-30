@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, Color, Raycaster, Vector3 } from 'three';
+import { Box3, Color, Raycaster, ShaderLib, Vector3 } from 'three';
 import {
   CONVEX_CORNER, CONVEX_INVERTED_SLOPE, DOOR, DOOR_DESIGNS, HANDLE_COLORS, encodeBrickId, INVERTED_INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, TILE,
 } from '../src/brick-id.mjs';
@@ -95,6 +95,18 @@ test('emission uses the expanded RGB666 color including explicit black', () => {
     assert.equal(material.emissive.getHex(), expanded);
     assert.equal(material.emissiveIntensity, 2);
     assert.equal(createBrickMaterial(id).emissive.getHex(), expanded);
+  }
+});
+
+test('a black French door emits the vertex paint of its red trim', () => {
+  const id = encodeBrickId(4, 1, 'full', 0, { shapeType: DOOR, doorDesign: 2, handleColor: 16, emission: 7 });
+  const mesh = createBrickMesh(id);
+  for (const material of [mesh.material, mesh.material.clone(), createBrickMaterial(id)]) {
+    assert.equal(material.emissive.getHex(), 0xffffff);
+    assert.equal(material.emissiveIntensity, 2);
+    const shader = { ...ShaderLib.physical };
+    material.onBeforeCompile(shader);
+    assert.match(shader.fragmentShader, /totalEmissiveRadiance \*= vColor\.rgb;/);
   }
 });
 

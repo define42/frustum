@@ -291,6 +291,7 @@ impl Game {
         let saved_pack = store.saved_pack()?;
         let pack = Pack::from_bytes(saved_pack.as_deref().unwrap_or(bundled_pack))?;
         let saved_checksum = changes.content_checksum;
+        let saved_buildings = changes.buildings.clone();
         let world = World::restore(changes, pack)?;
         world.spawn_player(spawn)?;
         // Persist a recognized bundled upgrade once, after all checks pass.
@@ -301,6 +302,14 @@ impl Game {
             }
             revision = revision.checked_add(1).ok_or("Revision overflow")?;
             store.replace(revision, world.changes(), &[], None, false)?;
+        } else if saved_buildings.iter().any(|b| {
+            world
+                .building_at(b.plot)
+                .is_some_and(|restored| restored.plan != b.plan)
+        }) {
+            // Persist legacy door repairs once, retaining the pinned pack.
+            revision = revision.checked_add(1).ok_or("Revision overflow")?;
+            store.save(revision, Some(world.changes()), &[])?;
         }
         Ok(Self {
             world: Arc::new(world),
@@ -378,10 +387,18 @@ impl Game {
             _ => None,
         };
         let resumed = saved.as_ref().and_then(|c| {
-            Player::resume(&*self.world, c.spawn, c.position)
-                .or_else(|_| Player::spawn(&*self.world, c.spawn))
+            // A pre-upgrade checkpoint can be on the street in the path of a
+            // closed door. Move just the respawn point if the player walked on.
+            let [x, _, z] = c.spawn;
+            let spawn = if self.world.door_blocks_respawn(c.spawn) {
+                self.world.spawn_player([x, z]).ok()?.state().position
+            } else {
+                c.spawn
+            };
+            Player::resume(&*self.world, spawn, c.position)
+                .or_else(|_| Player::spawn(&*self.world, spawn))
                 .ok()
-                .map(|p| (p, c.spawn))
+                .map(|p| (p, spawn))
         });
         let (player, spawn) = match resumed {
             Some(pair) => pair,
@@ -573,6 +590,7 @@ impl Game {
         let mut players = Vec::new();
         for g in self.guests.values() {
             if !g.player.has_clearance(&candidate)
+                || candidate.door_blocks_respawn(g.owner.spawn())
                 || Player::spawn(&candidate, g.owner.spawn()).is_err()
             {
                 return Err("Edit would block a player or their respawn point".into());
@@ -1250,6 +1268,86 @@ mod tests {
         game.admin(Operation::Leave { controller }).unwrap();
         assert_eq!(reply.try_recv(), Err(TryRecvError::Closed));
         assert!(game.guests.is_empty());
+    }
+
+    #[test]
+    fn opening_the_server_repairs_a_blocked_legacy_door_only_once() {
+        use frustum_world::{Plan, Structure};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("doors.sqlite");
+        let current = game();
+        let mut old = current.world.changes().clone();
+        for (id, z) in [("front", 1), ("back", 4)] {
+            old.buildings.push(Structure {
+                id: id.into(),
+                plot: [0, z],
+                elevation: 9,
+                plan: Plan {
+                    outward: z == 1,
+                    ..Default::default()
+                },
+            });
+        }
+        let open = || Game::open(&db, &current.bundled_pack, || Ok(old.clone()), [4., 4.]).unwrap();
+        for _ in 0..2 {
+            let game = open();
+            assert_eq!(game.revision, 2);
+            assert!(!game.world.building_at([0, 1]).unwrap().plan.open);
+            assert!(game.world.building_at([0, 4]).unwrap().plan.open);
+            assert_eq!(&game.store.reload().unwrap(), game.world.changes());
+        }
+    }
+
+    #[test]
+    fn reconnect_moves_a_legacy_respawn_out_of_the_door_but_keeps_progress() {
+        use frustum_world::{DoorLayout, DoorLeaf, Plan, Structure};
+        let mut game = game();
+        game.edit(
+            1,
+            vec![
+                WorldAction::Terrain {
+                    plot: [1, 4],
+                    elevation: 9,
+                },
+                WorldAction::Building {
+                    building: Structure {
+                        id: "home".into(),
+                        plot: [0, 1],
+                        elevation: 9,
+                        plan: Plan {
+                            door_layout: DoorLayout::Left,
+                            open: false,
+                            ..Default::default()
+                        },
+                    },
+                },
+            ],
+        )
+        .unwrap();
+        let checkpoint = Checkpoint {
+            token: "2".repeat(64),
+            position: [12.5, 3., 34.],
+            spawn: [10.15, 3., 34.],
+        };
+        game.store
+            .save(2, None, std::slice::from_ref(&checkpoint))
+            .unwrap();
+        let (id, token) = game.join(Some(checkpoint.token), true).unwrap();
+        let saved = game.store.load(&token).unwrap().unwrap();
+        assert_eq!(saved.position, checkpoint.position);
+        assert_ne!(saved.spawn, checkpoint.spawn);
+        game.play(
+            id,
+            Command::Door {
+                revision: 2,
+                leaf: DoorLeaf::Both,
+                reverse: true,
+            },
+        )
+        .unwrap();
+        assert!(game.world.building_at([0, 1]).unwrap().plan.outward);
+        game.play(id, Command::Respawn {}).unwrap();
+        assert_eq!(game.guests[&id].player.state().position, saved.spawn);
     }
 
     #[test]

@@ -268,7 +268,7 @@ Lower roughness gives sharper reflections and clearer transmitted images. Higher
 
 In Brick Studio, choose **Non-metal** (0) for plastic or glass and **Metal** (1) for gold, aluminium or chrome. Metalness accepts only these two values. Fractional settings are invalid, including in JSON overrides.
 
-Emission 0 adds no light to the surface. Code 7 gives an emissive intensity of 2 in the brick’s color.
+Emission 0 adds no light to the surface. Code 7 gives an emissive intensity of 2 in the brick’s color. On a door or minifigure, each painted surface emits its own color. For example, red trim still glows on a black door.
 
 ### Opacity and transmission
 
