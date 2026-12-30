@@ -8,6 +8,9 @@ struct Frame {
     viewport: vec4f, // width, height, water phase, dry / water / resolved water
     landscape: vec4f, // xyz are chunk offsets, w is fog reach (zero until ready)
     brick_origin: vec4f, // xyz are wrapped studs, w is the brick radius
+    sun: vec4f,   // active light direction, geometry shadows
+    orbit: vec4f, // solar direction, cloud occlusion
+    cycle: vec4f, // day, twilight, night, direct strength
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow: texture_depth_2d;
@@ -15,6 +18,8 @@ struct Frame {
 @group(0) @binding(3) var badge: texture_2d<f32>;
 @group(0) @binding(4) var badge_sampler: sampler;
 @group(0) @binding(5) var scenery: texture_2d<f32>;
+@group(0) @binding(6) var clouds: texture_2d<f32>;
+@group(0) @binding(7) var cloud_sampler: sampler;
 
 struct Brick {
     @location(0) position: vec3f,
@@ -33,8 +38,6 @@ struct Surface {
     @location(3) @interpolate(flat) material: vec3f, // roughness, F0, surface type
     @location(4) rims: vec4f,
 }
-const HORIZON = vec3f(0.61, 0.79, 0.86);
-const SUN = vec3f(-185.0,325.0,145.0);
 fn encode(c: vec3f) -> vec3f {
     // Surface formats vary between browser backends.
     if frame.foot.w == 0.0 { return c; }
@@ -140,15 +143,83 @@ fn studded(finish: Finish, p: vec2f, px: vec2f, sunlight: vec3f, view: vec3f) ->
 
     // Project the cap onto the deck. Real mesh studs cast these shadows
     // in the close view, but the medium plate is a box in the shadow map.
-    let projected = abs(st + 0.22 * sunlight.xz / sunlight.y);
+    let projected = abs(st + 0.22 * sunlight.xz / max(sunlight.y,0.07));
     let shade = 1.0 - smoothstep(vec2f(0.26)-half_pixel,vec2f(0.26)+half_pixel,projected);
     let deck = 1.0 - max(base.x*base.y,cap.x*cap.y);
     let shadowed = shade.x * shade.y * deck * min(visible.x,visible.y);
-    return Finish(normal, finish.occlusion * (1.0-0.38*shadowed));
+    return Finish(normal, finish.occlusion * (1.0-0.38*shadowed*frame.sun.w*frame.cycle.w));
 }
 
-fn sky_color(elevation: f32) -> vec3f {
-    return mix(HORIZON,vec3f(0.082,0.333,0.79),smoothstep(-0.05,0.72,elevation));
+// The same blend weights drive the horizon, ambient bounce and highlights.
+fn palette(day: vec3f, twilight: vec3f, night: vec3f) -> vec3f {
+    return day*frame.cycle.x + twilight*frame.cycle.y + night*frame.cycle.z;
+}
+
+fn ambient_tint() -> vec3f {
+    return palette(vec3f(1.0), vec3f(0.68,0.46,0.54), vec3f(0.16,0.24,0.46));
+}
+
+fn sky_color(ray: vec3f) -> vec3f {
+    let toward = max(dot(ray,frame.orbit.xyz),0.0);
+    let sunset = mix(vec3f(0.54,0.29,0.40),vec3f(1.0,0.44,0.13),toward*toward);
+    let horizon = palette(vec3f(0.61,0.79,0.86),sunset,vec3f(0.045,0.085,0.18));
+    let zenith = palette(vec3f(0.082,0.333,0.79),vec3f(0.058,0.092,0.29),vec3f(0.003,0.008,0.035));
+    return mix(horizon,zenith,smoothstep(-0.05,0.72,ray.y));
+}
+
+// Project both view and light rays onto one deck 240 studs above sea level.
+// The 1024-stud tile divides the wrapped chunk origin exactly.
+fn cloud_sample(p: vec3f, ray: vec3f) -> vec4f {
+    let origin = p.xz + frame.brick_origin.xz % vec2f(1024.0);
+    let hit = origin + ray.xz*((240.0-p.y)/max(0.05,ray.y));
+    return textureSampleLevel(clouds,cloud_sampler,hit/1024.0,0.0);
+}
+
+fn cloud_light(p: vec3f, to_eye: vec3f) -> f32 {
+    if frame.orbit.w == 0.0 || p.y >= 240.0 { return 1.0; }
+    let distance = select(0.0,length(to_eye),frame.eye.w > 0.5);
+    if distance >= 2007.0 { return 1.0; }
+    let fade = 1.0-smoothstep(1606.0,2007.0,distance);
+    return 1.0 - fade*frame.orbit.w*cloud_sample(p,frame.sun.xyz).r;
+}
+
+fn geometry_light(point: vec3f) -> f32 {
+    if frame.sun.w == 0.0 || frame.cycle.w == 0.0 { return 1.0; }
+    let light = (frame.light * vec4f(point,1.0)).xyz;
+    let uv = light.xy * vec2f(0.5,-0.5) + 0.5;
+    let lit = textureSampleCompare(shadow,shadow_sampler,uv,light.z - 0.00015);
+    return mix(lit,1.0,smoothstep(0.92,1.0,max(abs(light.x),abs(light.y))));
+}
+
+fn cloud_layer(point: vec3f, ray: vec3f, sky: vec3f) -> vec3f {
+    if ray.y <= 0.05 || point.y >= 240.0 { return sky; }
+    let cell = cloud_sample(point,ray);
+    let n = 2.0*cell.ba - 1.0;
+    let normal = vec3f(n.x,sqrt(max(0.0,1.0-dot(n,n))),n.y);
+    let facing = max(0.0,dot(normal,frame.sun.xyz))*frame.cycle.w;
+    let shade = palette(vec3f(0.42,0.55,0.72),vec3f(0.19,0.14,0.26),vec3f(0.018,0.031,0.083));
+    let bright = palette(vec3f(1.0,0.98,0.93),vec3f(1.0,0.51,0.23),vec3f(0.12,0.17,0.29));
+    let color = mix(shade,bright,0.08 + 0.54*facing + 0.36*cell.g);
+    let opacity = (0.92-0.44*frame.cycle.z)*smoothstep(0.05,0.26,ray.y);
+    return mix(sky,color,cell.r*opacity);
+}
+
+fn stars(ray: vec3f) -> f32 {
+    if ray.y <= 0.0 || frame.cycle.z == 0.0 { return 0.0; }
+    // A direction-only stereographic grid keeps stars still while walking.
+    let p = ray.xz*(155.0/(1.0+ray.y));
+    var h = fract(floor(p).xyx * vec3f(0.1031,0.1030,0.0973));
+    h += dot(h,h.yzx + 33.33);
+    let r = fract((h.xxy + h.yzz)*h.zyx);
+    let d = length(fract(p)-0.25-0.5*r.xy);
+    return frame.cycle.z*smoothstep(0.0,0.34,ray.y)*smoothstep(0.95,1.0,r.z)
+           * (1.0-smoothstep(0.025,0.19,d));
+}
+
+fn disc(cosine: f32, tint: vec3f) -> vec3f {
+    let edge = smoothstep(0.9988,0.9991,cosine);
+    let glow = exp2(75.0*(cosine-1.0)) + 1.5*exp2(560.0*(cosine-1.0));
+    return tint*(edge + 0.26*glow);
 }
 
 fn schlick(cosine: f32, f0: f32, grazing: f32) -> f32 {
@@ -159,11 +230,13 @@ fn schlick(cosine: f32, f0: f32, grazing: f32) -> f32 {
 
 fn daylight(n: vec3f, sun: f32) -> vec3f {
     let ambient = mix(vec3f(0.29,0.255,0.24), vec3f(0.54,0.61,0.71), n.y*0.5+0.5);
-    return ambient + vec3f(0.69,0.60,0.48)*sun;
+    let beam = palette(vec3f(0.69,0.60,0.48),vec3f(0.92,0.37,0.16),vec3f(0.10,0.15,0.25));
+    return ambient*ambient_tint() + beam*sun;
 }
 
-fn environment(elevation: f32) -> vec3f {
-    return mix(vec3f(0.12,0.085,0.06),sky_color(elevation),smoothstep(-0.40,0.18,elevation));
+fn environment(ray: vec3f) -> vec3f {
+    let ground = vec3f(0.12,0.085,0.06)*ambient_tint();
+    return mix(ground,sky_color(ray),smoothstep(-0.40,0.18,ray.y));
 }
 
 // A 256-stud period and integer harmonics preserve phase as the chunk
@@ -188,15 +261,15 @@ fn immersion(color: vec3f, point: vec3f, to_eye: vec3f) -> vec3f {
     let transmission = exp(-mix(path,4.0,overhead())*vec3f(0.115,0.046,0.031));
     var radiance = color;
     if point.y < 0.0 && path < 48.0 {
-        let projected = mix(SUN.xz/SUN.y,to_eye.xz/max(0.1,to_eye.y),overhead());
+        let projected = mix(frame.sun.xz/max(frame.sun.y,0.12),to_eye.xz/max(0.1,to_eye.y),overhead());
         let p = water_phase(point.xz - point.y*projected);
         let t = frame.viewport.z;
         let rays = sin(73.0*p.x + 13.0*t + sin(51.0*p.y - 17.0*t)) +
                    cos(64.0*p.y - 20.0*t + sin(34.0*p.x + 12.0*t));
         let focus = 1.0-smoothstep(0.0,0.27,abs(rays));
-        radiance *= 1.0 + 0.52*focus*(1.0-smoothstep(12.0,48.0,path));
+        radiance *= 1.0 + 0.52*focus*frame.cycle.w*(1.0-0.9*frame.cycle.z)*(1.0-smoothstep(12.0,48.0,path));
     }
-    return mix(DEEP, radiance, transmission);
+    return mix(DEEP*ambient_tint(), radiance, transmission);
 }
 
 fn haze(color: vec3f, to_eye: vec3f, depth: f32) -> vec3f {
@@ -205,7 +278,7 @@ fn haze(color: vec3f, to_eye: vec3f, depth: f32) -> vec3f {
     }
     if frame.eye.w == 0.0 { return color; }
     if frame.landscape.w == 0.0 {
-        return mix(color,HORIZON,smoothstep(56.0,128.0,depth));
+        return mix(color,sky_color(-to_eye/max(length(to_eye),0.001)),smoothstep(56.0,128.0,depth));
     }
     // Sample the height-dependent air density along the horizontal path.
     // At 6 studs density is 1. Its excess above 0.18 halves every 80 studs.
@@ -217,7 +290,7 @@ fn haze(color: vec3f, to_eye: vec3f, depth: f32) -> vec3f {
     let distance = length(to_eye);
     let fade = smoothstep(0.70*frame.brick_origin.w,0.98*frame.landscape.w,distance);
     let visibility = (1.0-fade) * exp(-0.00085*path*density);
-    return mix(sky_color(-to_eye.y/distance),color,visibility);
+    return mix(sky_color(-to_eye/distance),color,visibility);
 }
 
 // GGX microfacets with height-correlated Smith visibility. The caller
@@ -245,7 +318,7 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
     if normal.y > 0.9 {
         let st = fract(p.xz) - 0.5;
         let stud = 1.0 - smoothstep(0.29 - px*0.5, 0.29 + px*0.5, max(abs(st.x),abs(st.y)));
-        let relief = clamp((st.y - st.x)*2.5,-1.0,1.0);
+        let relief = clamp(dot(st,frame.sun.xz)*6.0*frame.cycle.w,-1.0,1.0);
         let edge = abs(fract(p.xz/8.0) - 0.5)*8.0;
         return (1.0 + (0.09-0.29*relief)*stud*(1.0-smoothstep(0.15,0.55,px))) *
                (1.0 - 0.14*smoothstep(3.92-px*0.4,4.0,max(edge.x,edge.y)));
@@ -264,7 +337,7 @@ fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
 
 @fragment fn shade(v: Surface) -> @location(0) vec4f {
     let face = normalize(v.normal);
-    let sunlight = normalize(SUN);
+    let sunlight = frame.sun.xyz;
     let pixel = fwidth(v.point);
     let px = max(vec2f(0.001), pixel.xz);
     let to_eye = frame.eye.xyz - v.point;
@@ -289,11 +362,8 @@ fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
         gloss = max(detail,1.0-blur);
     }
     let n = finish.normal;
-    let light = (frame.light * vec4f(v.point + face * 0.09,1.0)).xyz;
-    let uv = light.xy * vec2f(0.5,-0.5) + 0.5;
-    let lit = textureSampleCompare(shadow,shadow_sampler,uv,light.z - 0.00015);
-    let fade = smoothstep(0.92,1.0,max(abs(light.x),abs(light.y)));
-    let sun = max(dot(n,sunlight),0.0) * mix(lit,1.0,fade);
+    let visibility = geometry_light(v.point + face*0.09)*cloud_light(v.point,to_eye)*frame.cycle.w;
+    let sun = max(dot(n,sunlight),0.0) * visibility;
     var color = v.albedo * daylight(n,sun);
     if v.material.z == COLUMN {
         color *= courses(v.point,face,max(px.x,px.y));
@@ -303,23 +373,24 @@ fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
         let nv = clamp(dot(n,view),0.0,1.0);
         // Trade diffuse colour for reflected light at grazing angles.
         // The broad sky reflection stays visible as fine bevels fade.
-        let elevation = reflect(-view,n).y;
-        color = mix(color, environment(elevation), schlick(nv, f0, max(1.0 - roughness, f0)));
+        let reflected = reflect(-view,n);
+        color = mix(color, environment(reflected), schlick(nv, f0, max(1.0 - roughness, f0)));
         if sun > 0.0 && nv > 0.0 && gloss > 0.0 {
             let glint = 2.4 * sun * ggx(n,view,sunlight,nv,roughness,f0);
             // Compress the direct reflection into the display range.
-            color = mix(color, vec3f(1.0,0.97,0.91), gloss * glint / (1.0 + glint));
+            let highlight = palette(vec3f(1.0,0.97,0.91),vec3f(1.0,0.68,0.40),vec3f(0.19,0.28,0.48));
+            color = mix(color, highlight, gloss * glint / (1.0 + glint));
         }
     }
     color *= finish.occlusion;
     if frame.viewport.w > 0.0 && v.point.y < 0.0 && v.material.z == COLUMN {
-        color = mix(color,0.92*v.albedo,0.65*overhead());
+        color = mix(color,0.92*v.albedo*ambient_tint(),0.65*overhead());
     }
     let gap = frame.foot.y - v.point.y;
     if gap > -0.12 && gap < 6.0 {
-        let delta = v.point.xz - frame.foot.xz - vec2f(0.45,-0.35)*(gap+0.6);
+        let delta = v.point.xz - frame.foot.xz + sunlight.xz*(gap+0.6)/max(0.24,sunlight.y);
         let contact = 1.0 - smoothstep(0.5, 2.3+0.24*gap, length(delta*vec2f(0.9,1.15)));
-        color *= 1.0 - 0.48*contact*(1.0-gap/6.0);
+        color *= 1.0 - 0.48*contact*visibility*frame.sun.w*(1.0-gap/6.0);
     }
     return opaque_color(color,to_eye,1.0/v.clip.w);
 }
@@ -377,11 +448,11 @@ fn linear_rgb(rgb: vec3f) -> vec3f {
 // sampling the local shadow map or resolving highlights on individual studs.
 fn distant_color(v: Distant, albedo: vec3f) -> vec4f {
     let n = normalize(v.normal);
-    let sun = max(dot(n,normalize(SUN)),0.0);
     let to_eye = frame.eye.xyz - v.point;
+    let sun = max(dot(n,frame.sun.xyz),0.0)*cloud_light(v.point,to_eye)*frame.cycle.w;
     let view = normalize(to_eye);
     let gloss = schlick(clamp(dot(n,view),0.0,1.0),0.04,0.56);
-    let color = mix(albedo * daylight(n,sun),environment(reflect(-view,n).y),gloss);
+    let color = mix(albedo * daylight(n,sun),environment(reflect(-view,n)),gloss);
     return opaque_color(color,to_eye,1.0/v.clip.w);
 }
 
@@ -523,11 +594,10 @@ fn transmission(v: Water, origin: vec4f, view: vec3f, normal: vec3f, dist: f32) 
     let ortho = vec3f(frame.view_proj[0].z,frame.view_proj[1].z,frame.view_proj[2].z);
     let view = normalize(select(-ortho,to_eye,frame.eye.w > 0.5));
     let pixel = length(fwidth(v.point));
-    let light = (frame.light * vec4f(v.point,1.0)).xyz;
-    let lit = textureSampleCompare(shadow,shadow_sampler,light.xy*vec2f(0.5,-0.5)+0.5,light.z-0.00015);
-    let sun = mix(lit,1.0,smoothstep(0.92,1.0,max(abs(light.x),abs(light.y))));
+    let sky_light = cloud_light(v.point,to_eye)*frame.cycle.w;
+    let sun = geometry_light(v.point)*sky_light;
     let t = frame.viewport.z;
-    let white = vec3f(0.85,0.97,1.0)*(0.57+0.43*sun);
+    let white = vec3f(0.85,0.97,1.0)*ambient_tint()*(0.57+0.43*sun);
     if v.kind_depth.x == 7.0 {
         // Falling streaks, with a denser white boil at the foot.
         let u = v.edges.x;
@@ -535,7 +605,7 @@ fn transmission(v: Water, origin: vec4f, view: vec3f, normal: vec3f, dist: f32) 
         let ripple = sin(2.9*y + 318.0*t + sin(9.0*u + 19.0*t));
         let jets = 0.5 + 0.5*sin(14.0*u + ripple + 0.6*sin(5.0*u - t*23.0));
         let foam = 1.0-smoothstep(0.1,1.3,y+0.28*ripple);
-        let fall = mix(v.albedo,white,0.23 + 0.7*max(jets,foam));
+        let fall = mix(v.albedo*ambient_tint(),white,0.23 + 0.7*max(jets,foam));
         return vec4f(encode(haze(fall,to_eye,1.0/v.clip.w)),0.64+0.32*max(jets,foam));
     }
 
@@ -555,9 +625,9 @@ fn transmission(v: Water, origin: vec4f, view: vec3f, normal: vec3f, dist: f32) 
               * select(0.65,1.0,v.kind_depth.x == 4.0) * (1.0-smoothstep(1.0,5.0,pixel));
     let n = normalize(vec3f(slope.x,1.0,slope.y));
     let reflected = reflect(-view,n);
-    let glint = pow(max(0.0,dot(reflected,normalize(SUN))),180.0)*sun;
+    let glint = pow(max(0.0,dot(reflected,frame.sun.xyz)),180.0)*sun;
     let depth = smoothstep(0.0,12.0,water_depth(v));
-    let tint = mix(vec3f(0.012,0.62,0.56),v.albedo*0.68,depth)*(0.55+0.45*sun);
+    let tint = mix(vec3f(0.012,0.62,0.56),v.albedo*0.68,depth)*ambient_tint()*(0.55+0.45*sun);
     let nearest = min(min(v.edges.x,v.edges.y),min(v.edges.z,v.edges.w));
     let wash = nearest - (0.32+0.18*swell.x+0.15*ripple.y+0.075*fine*chop.x);
     let bubbles = smoothstep(-0.74,0.64,ripple.x+0.62*swell.y+0.48*fine*chop.y);
@@ -566,7 +636,10 @@ fn transmission(v: Water, origin: vec4f, view: vec3f, normal: vec3f, dist: f32) 
     let fresnel = schlick(facing,0.055,0.77) + 0.12*(1.0-facing);
     let far = select(0.0,smoothstep(70.0,116.0,length(to_eye.xz)),frame.eye.w > 0.5);
     let origin = frame.view_proj * vec4f(v.point,1.0);
-    var reflection = sky_color(reflected.y);
+    var reflection = sky_color(reflected);
+    if view.y >= 0.0 && far < 1.0 {
+        reflection = cloud_layer(v.point,reflected,reflection);
+    }
     if frame.viewport.w > 1.5 && view.y > 0.0 && view.y < 0.88 && far < 1.0 {
         let mirror = reflect(-view,normalize(vec3f(slope.x*0.45,1.0,slope.y*0.45)));
         if mirror.y > 0.0 { reflection = mirror_ray(origin,to_eye,mirror,reflection); }
@@ -580,13 +653,13 @@ fn transmission(v: Water, origin: vec4f, view: vec3f, normal: vec3f, dist: f32) 
     if view.y < 0.0 {
         // Total internal reflection beyond the cone of light from above.
         let mirror = 1.0-smoothstep(0.61,0.71,-dot(n,view));
-        color = mix(vec3f(0.12,0.65,0.74),DEEP,mirror);
+        color = mix(vec3f(0.12,0.65,0.74),DEEP,mirror)*ambient_tint();
         opacity = mix(0.23,0.97,mirror);
     } else if frame.eye.w > 0.5 {
         // Match the opaque distant brick layer before its nearest boundary.
         let gloss = schlick(view.y,0.04,0.56);
-        let base = v.albedo * daylight(vec3f(0,1,0),normalize(SUN).y);
-        color = mix(color,mix(base,environment(view.y),gloss),far);
+        let base = v.albedo * daylight(vec3f(0,1,0),frame.sun.y*sky_light);
+        color = mix(color,mix(base,environment(vec3f(-view.x,view.y,-view.z)),gloss),far);
         opacity = mix(opacity,1.0,far);
     }
     color = haze(color,to_eye,1.0/v.clip.w);
@@ -607,12 +680,17 @@ struct Sky {
     return Sky(vec4f(xy,1.0,1.0),point.xyz/point.w - frame.eye.xyz);
 }
 @fragment fn atmosphere(v: Sky) -> @location(0) vec4f {
-    let elevation = normalize(v.ray).y;
-    var color = sky_color(elevation);
+    let ray = normalize(v.ray);
+    let alignment = dot(ray,frame.orbit.xyz);
+    var color = sky_color(ray) + vec3f(stars(ray));
+    let sun = mix(vec3f(1.0,0.91,0.65),vec3f(1.0,0.58,0.18),frame.cycle.y);
+    color += disc(alignment,sun) * smoothstep(-0.065,0.0,frame.orbit.y);
+    color += disc(-alignment,vec3f(0.57,0.72,0.96)) * smoothstep(0.0,0.10,-frame.orbit.y);
+    color = cloud_layer(frame.eye.xyz,ray,min(color,vec3f(1.0)));
     if frame.viewport.w > 0.0 && frame.eye.y < 0.0 {
         // The distant surface has no geometry underneath it. Fill any
         // horizon gap with the same deep colour as the submerged landscape.
-        color = mix(DEEP,color,smoothstep(0.0,0.64,elevation));
+        color = mix(DEEP*ambient_tint(),color,smoothstep(0.0,0.64,ray.y));
     }
     return vec4f(encode(color),1.0);
 }

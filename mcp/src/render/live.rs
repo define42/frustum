@@ -184,6 +184,7 @@ fn studs(p: V, view: V, light: V, footprint: f32) -> f32 {
 
 pub(crate) fn draw(
     scene: &[Triangle],
+    origin: [f64; 2],
     width: u32,
     height: u32,
     perspective: Option<Perspective>,
@@ -201,6 +202,7 @@ pub(crate) fn draw(
     let camera = Camera::new(scene, w, h, perspective)?;
     let view = &camera.view;
     if let Some(rgb) = accelerated(Frame {
+        origin,
         scene,
         width,
         height,
@@ -372,7 +374,8 @@ mod tests {
         for (z, dominant) in [(-1., 0), (1., 2)] {
             let pose = ([0.; 3], [0., 0., z], FORWARD.2);
             let deadline = Instant::now() + Duration::from_secs(3);
-            let (png, eye, target) = draw(&scene, 96, 72, Some(pose), deadline, |_| None).unwrap();
+            let (png, eye, target) =
+                draw(&scene, [0.; 2], 96, 72, Some(pose), deadline, |_| None).unwrap();
             assert_eq!((eye, target), (pose.0, pose.1));
             let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
             let mut data = vec![0; reader.output_buffer_size().unwrap()];
@@ -389,14 +392,14 @@ mod tests {
     fn isometric_eye_is_on_the_diagonal_and_expired_jobs_stop() {
         let scene = [wall(-2., 0xff0000)];
         let deadline = Instant::now() + Duration::from_secs(3);
-        let (_, eye, target) = draw(&scene, 96, 72, None, deadline, |_| None).unwrap();
+        let (_, eye, target) = draw(&scene, [0.; 2], 96, 72, None, deadline, |_| None).unwrap();
         let delta: V = std::array::from_fn(|i| eye[i] - target[i]);
         assert!(delta[0] > 0.);
         for d in delta {
             assert!((d - delta[0]).abs() < 1e-4);
         }
         assert_eq!(
-            draw(&scene, 96, 72, None, Instant::now(), |_| None).unwrap_err(),
+            draw(&scene, [0.; 2], 96, 72, None, Instant::now(), |_| None).unwrap_err(),
             TIMEOUT
         );
     }

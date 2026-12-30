@@ -14,10 +14,18 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 
 1. [viewer.mjs](../../client/viewer.mjs) reads chunk data from the independent world Wasm module. It converts world positions to coordinates relative to the center chunk before reducing them to 32-bit floats. One stud is one world unit. Y points up.
 2. The viewer registers each distinct mesh once with `mesh`. Mesh 0 is a unit cube. Each `scene` update replaces the visible instances. Each record contains eleven floats in order — mesh index, offset XYZ, scale XYZ, linear RGB and a [material value](#brick-edges-and-finishes). Zero selects standard plastic. Terrain columns use 1 for a filled column and 2 for a column with separate surface plates. A medium-distance plate uses 3 for shader-generated studs, seams and plastic highlights. Picking always uses the full column bounds.
-3. [scene.rs](src/scene.rs) groups instances by mesh and location. The renderer tests each group's bounding box against the six clip planes. The light and camera use independent visibility tests. The sun depth map survives until the next scene update.
+3. [scene.rs](src/scene.rs) groups instances by mesh and location. The renderer tests each group's bounding box against the six clip planes. The light and camera use independent visibility tests. The sun depth map survives camera moves until the scene or the light direction changes.
 4. `explore` supplies an orthographic camera. `pick` unprojects screen coordinates into this same view and returns a chunk-relative plot. `walk` uses the collision-aware perspective camera from [frustum-camera](../frustum-camera).
 5. A neutral type-42 mesh and fifteen generated poses are uploaded once. Each player's [`AvatarGait`](src/gait.rs) tracks stride, hip turn and pose weights in Wasm. `animated_avatar` reads these weights directly. Each player contributes an 84-byte instance containing a transform, hip angle, fabric colors and up to five active pose weights and offsets. The legs follow the full hip turn, the torso and arms follow 60%, and the head follows the view. The [vertex shader](src/world.wgsl) blends the poses using the vertex index to fetch matching positions and normals. Remote players also have depth-tested name labels.
 6. `render` draws the scene and clears the per-frame player list. A surface timeout or reconfiguration requests a retry. Full device loss pauses input and offers a reload.
+
+## Daylight and shadows
+
+The [client clock](../../client/lighting.mjs) supplies `setSolarTick` with one of 9,600 ticks in a repeating 20-minute day. Tick 0 is sunrise. [Rust](src/lighting.rs) computes the sun and moon directions, a blend between day, twilight and night, and the light projection. [WGSL](src/world.wgsl) uses those values for the sky, fog, surfaces and water. The browser only needs another depth pass when the scene or active light changes. Disabling sun shadows with `setShadows` skips this pass.
+
+[Cloud generation](src/clouds.rs) runs once per renderer. A 512 × 512 RGBA8 texture (1 MiB) stores coverage, edge brightness and two normal components. Both camera rays and rays toward the light intersect the same horizontal layer 240 studs above sea level. The texture repeats every 1,024 studs, an exact divisor of the wrapped world origin. Cloud shadows fade at low light angles and in distant haze. Disabling cloud shadows leaves the sky and its water reflections intact.
+
+To compare synchronized frame times on a fixed test scene, run `python3 examples/world/benchmark-sky.py` after `npm run world`. Use `--baseline path/to/previous.html` to include an earlier build. The benchmark simulates an 8 Hz sun at 32 FPS and counts shadow passes. It uses Chromium SwiftShader and includes synchronization costs. Measure real device performance separately.
 
 ## Water
 

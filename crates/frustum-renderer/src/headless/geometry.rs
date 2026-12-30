@@ -5,6 +5,8 @@ use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub struct View {
+    /// World XZ coordinates of the local origin in studs.
+    pub origin: [f64; 2],
     pub eye: [f32; 3],
     pub target: [f32; 3],
     /// Vertical field of view in radians, or None for orthographic projection.

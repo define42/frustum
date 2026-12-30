@@ -32,6 +32,12 @@ async function start(token,fixture = 'harbor') {
   url = new URL(line.match(/http:\/\/\S+/)[0]);
   reader.close();
   assert.ok((await fetch(new URL('health',url))).ok);
+  const before = Date.now();
+  const clock = await fetch(new URL('clock',url));
+  assert.ok(clock.ok);
+  assert.equal(clock.headers.get('cache-control'),'no-store');
+  const {unixMs} = await clock.json();
+  assert.ok(Number.isSafeInteger(unixMs) && before <= unixMs && unixMs <= Date.now());
 }
 
 async function stop() {

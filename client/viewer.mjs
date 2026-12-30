@@ -8,7 +8,7 @@ const view = { x: 4, z: 4, yaw: 25, pitch: 42, span: 215 };
 const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
 const decoder = new TextDecoder();
-let api, pack, finishes, renderer, landscape, anchor, current, previousView, message;
+let api, pack, finishes, renderer, landscape, lighting, anchor, current, previousView, message;
 let width, height, dirty = true, stopped = false;
 
 function notify(text, transient = true) {
@@ -653,6 +653,8 @@ addEventListener('blur', releaseControls);
 addEventListener('pagehide', releaseControls);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) releaseControls();
+  else lighting?.resync();
+  lastFrame = undefined;
   metrics = null;
 });
 $('showStats').onchange = () => {
@@ -688,13 +690,15 @@ function measureFrame(start, now, rendered, submitted) {
 
 function frame(time) {
   if (stopped) return;
+  if (document.hidden) return requestAnimationFrame(frame);
   try {
     if (renderer.lost) return stopRendering();
     checkCaptures();
     const start = performance.now();
+    if (current) lighting.update(start);
     landscape.upload();
     const rendered = advance(time);
-    if (!document.hidden && (!$('telemetry').hidden || online?.reports)) {
+    if (!$('telemetry').hidden || online?.reports) {
       const now = rendered ? performance.now() : start;
       const triangles = rendered ? renderer.triangles : 0;
       if (!$('telemetry').hidden) measureFrame(start, now, rendered, triangles);
@@ -716,7 +720,7 @@ function advance(time) {
     pan(right*speed,down*speed);
   }
   if (online?.crowd.draw(Math.floor(view.x/64),Math.floor(view.z/64),time)) dirty = true;
-  if (!document.hidden && !reducedMotion.matches && renderer.waterVisible && time-lastDraw >= 1000/24) dirty = true;
+  if (!reducedMotion.matches && renderer.waterVisible && time-lastDraw >= 1000/24) dirty = true;
   return dirty && current && draw();
 }
 
@@ -728,7 +732,9 @@ try {
   api = world.instance.exports;
   landscape = createLandscape(world.module);
   await initRenderer(parseBytes(payload.renderer));
-  if (document.documentElement.hasAttribute('data-multiplayer')) {
+  const multiplayer = document.documentElement.hasAttribute('data-multiplayer');
+  lighting = setupLighting(multiplayer);
+  if (multiplayer) {
     setupWalking();
     online = connectMultiplayer();
   } else {

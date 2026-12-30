@@ -205,6 +205,7 @@ pub async fn serve(
             }),
         )
         .route("/health", get(|| async { Json(json!({"ok":true})) }))
+        .route("/clock", get(city_clock))
         .route("/ws", get(upgrade))
         .route("/api/live", post(live))
         .with_state(server.clone());
@@ -219,6 +220,18 @@ pub async fn serve(
     let _ = stop.send(());
     simulation.await.map_err(|e| e.to_string())??;
     result
+}
+
+// Solar time is shared across servers and restarts, independent of simulation ticks.
+async fn city_clock() -> impl IntoResponse {
+    let ms = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_millis();
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"unixMs":ms})),
+    )
 }
 
 fn error(status: StatusCode, message: &str) -> Response {

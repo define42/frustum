@@ -63,6 +63,9 @@ def check_wall(page, args, backend):
       document.body.append(wall);
       const r = await wasm_bindgen.Renderer.create(wall);
       r.resize(384, 256, 1);
+      // Isolate material, optics and terrain tests from cloud cover.
+      r.setSolarTick(3200);
+      r.setShadows(true, false);
       if (r.renderWidth !== 384 || r.renderHeight !== 256 || ![1, 4].includes(r.samples)) {
         throw Error('Incorrect render dimensions or sample count');
       }
@@ -109,6 +112,69 @@ def check_wall(page, args, backend):
     check_water_depth(renderer, wall)
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
+    check_sky(renderer, wall)
+
+
+def check_sky(renderer, wall):
+    """Check sky orientation, world anchoring and light on a matte floor."""
+    renderer.evaluate("""r => {
+      r.scene(new Float32Array(), 3);
+      r.landscape(new Uint8Array());
+    }""")
+
+    def capture():
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    def difference(a, b):
+        return max(ImageStat.Stat(ImageChops.difference(a, b)).mean)
+
+    def sky(tick, chunk=0, x=0, clouds=True):
+        renderer.evaluate("""(r, [tick,chunk,x,clouds]) => {
+          r.setSolarTick(tick);
+          r.setShadows(false,clouds);
+          r.brickCenter(chunk,0);
+          r.walk([x,8,0],[x+1,8.35,0],1.2,1.5,0,[0,-100,0]);
+          if (!r.render() || r.shadowTriangles) throw Error('Unexpected shadow pass');
+        }""", [tick, chunk, x, clouds])
+        return capture()
+
+    dawn, dusk = sky(0), sky(4800)
+    # Face east. The rising sun should light the horizon in front of us.
+    assert dawn.getpixel((192,196))[0] > dusk.getpixel((192,196))[0] + 30
+    noon = sky(2400)
+    assert difference(noon, sky(7200)) > 80
+    assert difference(noon, sky(2400, clouds=False)) < 1  # Clouds remain visible.
+    assert difference(noon, sky(2400, -1, 64)) < 1      # Same eye after rebasing.
+    assert difference(noon, sky(2400, -1, 0)) > 5       # Actually walk 64 studs.
+
+    renderer.evaluate("""r => {
+      r.brickCenter(0,0);
+      r.scene(new Float32Array([0,-180,-1,-180, 424,1,424, .65,.65,.65,-33]), 1);
+      r.explore([32,0,32],0,1.5,384,256);
+    }""")
+
+    def ground(tick, sun, clouds, refresh=False):
+        triangles = renderer.evaluate("""(r,[tick,sun,clouds]) => {
+          r.setSolarTick(tick);
+          r.setShadows(sun,clouds);
+          if (!r.render()) throw Error('Skipped ground draw');
+          return r.shadowTriangles;
+        }""", [tick, sun, clouds])
+        assert triangles == (12 if refresh else 0), (tick, sun, clouds, triangles)
+        return capture()
+
+    clear = ground(2400, False, False)
+    shaded = ground(2400, False, True)
+    assert difference(clear, shaded) > 5
+    # Compare shadow patterns at equal light heights on either side of noon.
+    assert difference(ground(1800, False, True), ground(3000, False, True)) > 5
+    ground(2400, True, True, refresh=True)
+    ground(2400, True, False)
+    ground(2401, True, False, refresh=True)
+    ground(2402, False, True)
+    ground(2402, True, True, refresh=True)
+    ground(4800, True, True)
+    print("Verified solar cycle, cloud anchoring, moving shade and shadow cache", flush=True)
 
 
 def check_water(renderer, wall):
@@ -387,8 +453,10 @@ def check_plastic(renderer, wall):
 
     # Rotate away from the reflected sun at constant elevation. The rough
     # tile should have a lower peak and retain a larger fraction of its shine.
-    yaw = math.atan2(185, -145)
-    pitch = math.atan2(325, math.hypot(185, 145))
+    angle = math.tau * 3200 / 9600
+    tilt = math.radians(63)
+    yaw = math.atan2(-math.cos(angle), -math.sin(angle) * math.cos(tilt))
+    pitch = math.asin(math.sin(angle) * math.sin(tilt))
     peak, shoulder, base = [sample(angle, pitch) for angle in (yaw, yaw - 0.75, yaw - 1.9)]
 
     def highlight(x):

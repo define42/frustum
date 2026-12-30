@@ -47,6 +47,7 @@ impl Device {
             kind: t.part,
         });
         let view = View {
+            origin: frame.origin,
             width: frame.width,
             height: frame.height,
             eye: frame.eye,

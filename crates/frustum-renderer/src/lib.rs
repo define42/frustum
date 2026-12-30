@@ -9,12 +9,16 @@ mod fabric;
 mod avatar;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod bevel;
+#[cfg(any(test, target_arch = "wasm32", feature = "headless"))]
+mod clouds;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod gait;
 #[cfg(target_arch = "wasm32")]
 mod gpu;
 #[cfg(all(feature = "headless", not(target_arch = "wasm32")))]
 pub mod headless;
+#[cfg(any(test, target_arch = "wasm32", feature = "headless"))]
+mod lighting;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod page;
 #[cfg(any(target_arch = "wasm32", feature = "headless"))]

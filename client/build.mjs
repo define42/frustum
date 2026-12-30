@@ -50,7 +50,7 @@ try {
     return fresh.contentChecksum === save.contentChecksum ? initialize(save) : null;
   };
   const village = example('riverbank'), trail = example('trail'), harbor = example('harbor');
-  const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'landscape', 'viewer'].map(name => read('client/' + name + '.mjs'));
+  const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'landscape', 'lighting', 'viewer'].map(name => read('client/' + name + '.mjs'));
   // Encode the ID's finish in the existing instance float. For nonstandard
   // IORs, store roughness in whole percent and Fresnel F0 in the fraction.
   const finishes = IOR_VALUES.map((ior, code) => {

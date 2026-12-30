@@ -1,6 +1,7 @@
 use crate::{
     avatar::{self, Player},
     gait::AvatarGait,
+    lighting::{Lighting, DAY},
     page,
     pipeline::{self, Frame, Pipelines, Targets},
     scene::{self, Bounds, Instance, Scene, Vertex},
@@ -42,8 +43,8 @@ fn vertex_buffer(device: &w::Device, label: &str, data: &[u8]) -> w::Buffer {
     })
 }
 
-// Reuse the avatar and label buffers as players move. The static meshes,
-// instances and sun depth pass only change when the chunk window changes.
+// Reuse the avatar and label buffers as players move. Lighting updates
+// leave static meshes and instance buffers intact.
 struct Stream(w::Buffer);
 
 impl Stream {
@@ -89,6 +90,10 @@ pub struct Renderer {
     brick_center: IVec2,
     pages: HashMap<IVec2, (w::Buffer, page::Page)>,
     shadow_dirty: bool,
+    shadow_extent: f32,
+    solar_tick: u32,
+    sun_shadows: bool,
+    cloud_shadows: bool,
     poses: Option<Poses>,
     people: Vec<Player>,
     bodies: Stream,
@@ -160,7 +165,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         device.push_error_scope(w::ErrorFilter::Validation);
-        let pipelines = Pipelines::new(&device, config.format, samples, &uniform);
+        let pipelines = Pipelines::new(&device, &queue, config.format, samples, &uniform);
         if let Some(e) = device.pop_error_scope().await {
             return Err(error(e));
         }
@@ -189,6 +194,10 @@ impl Renderer {
             pages: HashMap::new(),
             lost,
             shadow_dirty: true,
+            shadow_extent: 110.,
+            solar_tick: DAY / 4,
+            sun_shadows: true,
+            cloud_shadows: true,
             poses: None,
             people: Vec::new(),
             bodies: Stream::new(&device, 4),
@@ -199,6 +208,7 @@ impl Renderer {
             device,
             queue,
         };
+        renderer.update_lighting();
         renderer.add_mesh(&scene::cube());
         renderer.brick_center(0, 0);
         Ok(renderer)
@@ -231,6 +241,23 @@ impl Renderer {
     #[wasm_bindgen(js_name = waterTime)]
     pub fn water_time(&mut self, seconds: f64) {
         self.frame.viewport[2] = (seconds.rem_euclid(128.) * std::f64::consts::TAU / 128.) as f32;
+    }
+
+    /// One day lasts 9,600 ticks. Repeated frames within a tick share the map.
+    #[wasm_bindgen(js_name = setSolarTick)]
+    pub fn set_solar_tick(&mut self, tick: u32) {
+        let tick = tick % DAY;
+        if self.solar_tick != tick {
+            self.solar_tick = tick;
+            self.update_lighting();
+        }
+    }
+
+    #[wasm_bindgen(js_name = setShadows)]
+    pub fn set_shadows(&mut self, sun: bool, clouds: bool) {
+        self.sun_shadows = sun;
+        self.cloud_shadows = clouds;
+        self.update_lighting();
     }
 
     #[wasm_bindgen(getter)]
@@ -348,15 +375,11 @@ impl Renderer {
             "World instances",
             cast_slice(&self.scene.instances),
         );
-        let extent = match lod {
+        self.shadow_extent = match lod {
             0 => 320.,
             1 => 220.,
             _ => 110.,
         };
-        let center = Vec3::new(32., 0., 32.);
-        let light = Mat4::orthographic_rh(-extent, extent, -extent, extent, 10., 1000.)
-            * Mat4::look_at_rh(center + Vec3::new(-185., 325., 145.), center, Vec3::Y);
-        self.frame.light = light.to_cols_array_2d();
         self.shadow_dirty = true;
     }
 
@@ -570,6 +593,12 @@ impl Renderer {
 }
 
 impl Renderer {
+    fn update_lighting(&mut self) {
+        let light = Lighting::new(self.solar_tick, self.sun_shadows, self.cloud_shadows);
+        self.shadow_dirty |= self.frame.lighting.sun != light.sun;
+        self.frame.lighting = light;
+    }
+
     fn add_mesh(&mut self, vertices: &[Vertex]) -> u32 {
         let index = self.meshes.len() as u32;
         self.bounds.push(Bounds::from_vertices(vertices));
@@ -708,6 +737,14 @@ impl Renderer {
         } else {
             f32::from(self.water_visible)
         };
+        let refresh_shadow =
+            self.shadow_dirty && self.sun_shadows && self.frame.lighting.cycle[3] > 0.;
+        if refresh_shadow {
+            self.frame.light = self
+                .frame
+                .lighting
+                .projection(Vec3::new(32., 0., 32.), self.shadow_extent);
+        }
         self.queue
             .write_buffer(&self.uniform, 0, bytes_of(&self.frame));
         self.bodies
@@ -717,7 +754,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let pipelines = &self.pipelines;
         let mut triangles = 0;
-        if self.shadow_dirty {
+        if refresh_shadow {
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("Sun"),
                 depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),

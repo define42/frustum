@@ -1,6 +1,9 @@
 //! Single-sample, off-screen screenshots using the browser's world shader.
 //! All coordinates, including the camera and sun, are chunk-relative studs.
-use crate::pipeline::{self, Frame, Pass, Pipelines};
+use crate::{
+    lighting::{Lighting, DAY},
+    pipeline::{self, Frame, Pass, Pipelines},
+};
 use bytemuck::{bytes_of, cast_slice};
 use glam::{Mat4, Vec3};
 use std::{
@@ -62,12 +65,16 @@ impl Frame {
         if !inverse.is_finite() {
             return Err("Invalid live camera".into());
         }
-        let sun = center + Vec3::new(-185., 325., 145.);
-        let light = Mat4::orthographic_rh(-extent, extent, -extent, extent, 10., 1000.)
-            * Mat4::look_at_rh(sun, center, Vec3::Y);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let tick = ((now.as_millis() / 125) % u128::from(DAY)) as u32;
+        let lighting = Lighting::new(tick, true, true);
+        let [x, z] = view.origin.map(|v| v.rem_euclid(16384.) as f32);
         Ok(Self {
             view_proj: vp.to_cols_array_2d(),
-            light: light.to_cols_array_2d(),
+            light: lighting.projection(center, extent),
+            lighting,
             inverse: inverse.to_cols_array_2d(),
             eye: eye.extend(f32::from(view.vertical_fov.is_some())).into(),
             // No local avatar contact shadow. The attachment encodes sRGB.
@@ -75,7 +82,7 @@ impl Frame {
             viewport: [w, h, 0., 0.],
             // Screenshots use local geometry and the shader's short-range fog.
             landscape: [0.; 4],
-            brick_origin: [0.; 4],
+            brick_origin: [x, 0., z, 0.],
         })
     }
 }
@@ -132,7 +139,7 @@ impl Renderer {
             contents: bytes_of(&IDENTITY),
             usage: w::BufferUsages::VERTEX,
         });
-        let pipelines = Pipelines::new(&device, FORMAT, 1, &uniform);
+        let pipelines = Pipelines::new(&device, &queue, FORMAT, 1, &uniform);
         if let Some(error) = device.pop_error_scope().await {
             return Err(error.to_string());
         }
@@ -329,6 +336,7 @@ mod tests {
     #[test]
     fn perspective_matches_the_game_camera() {
         let view = View {
+            origin: [-64., 16384. * 1_000_000. + 128.],
             width: 641,
             height: 480,
             eye: [3., 9., 7.],
@@ -346,11 +354,13 @@ mod tests {
         );
         assert_eq!(frame.view_proj, expected.to_cols_array_2d());
         assert_eq!(frame.eye[3], 1.);
+        assert_eq!(frame.brick_origin, [16320., 0., 128., 0.]);
     }
 
     #[test]
     fn orthographic_projection_preserves_the_fitted_scale() {
         let view = View {
+            origin: [0.; 2],
             width: 640,
             height: 480,
             eye: [99., 102., 97.],

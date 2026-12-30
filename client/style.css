@@ -50,7 +50,9 @@ kbd{padding:2px 4px;font:600 10px Inter,sans-serif;letter-spacing:.5px;border-ra
 #telemetry svg{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;margin-right:6px;color:white}
 #position{color:white;overflow-wrap:anywhere}
 #telemetry span:not(#position){padding-left:10px;margin-left:10px;border-left:1px solid #ffffff42;white-space:nowrap}
-#showStats,#shareStats{accent-color:var(--green);margin:0 4px 0 0;vertical-align:middle}
+#guide input[type=checkbox]{accent-color:var(--green);margin:0 4px 0 0;vertical-align:middle}
+.shadows{display:flex;flex-wrap:wrap;gap:4px 16px}
+.shadows label{display:flex;align-items:center;gap:4px;min-height:44px}
 #reportSetting[hidden]+dd{display:none}
 #status{justify-self:center;padding:12px 17px}
 @media(max-width:1280px){

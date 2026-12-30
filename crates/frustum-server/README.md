@@ -107,6 +107,7 @@ Walking keeps nearby players in a 5 × 5 chunk window. Sparse edits and building
 ## Session and network behavior
 
 - `GET /` serves the game. `GET /health` checks the HTTP listener. Open a same-origin WebSocket at `/ws` and send `{"type":"join"}` within five seconds.
+- The browser samples `GET /clock` on connection, on tab resume and every 15 seconds while visible. The uncached response contains `unixMs`, the server’s Unix time in milliseconds. One solar tick lasts 125 ms and the cycle repeats every 9,600 ticks. The sky clock runs independently of the 60 Hz simulation and persists across world changes.
 - The private `welcome` reply includes a public player ID, a random reconnect token and the server's `clientVersion` string. The browser stores the token in tab session storage. An automatic reconnect requests the checkpoint with `{"type":"join","token":"…","reconnect":true}`. Reloading the tab normally preserves its checkpoint. Closing it can discard the credential. Player IDs and shirt colors can change after reconnecting.
 - The server steps [physics](../frustum-physics/README.md) at 60 Hz. Send `{"type":"input","movement":[0,-1],"jump":false,"sprint":true}` for world X/Z movement. Input expires after one second without an update. Clients cannot submit positions or simulation time. Players collide with the landscape and buildings and can pass through each other.
 - When `welcome.supportsLook` is true, the browser sends a changed camera direction at most ten times per second as `{"type":"look","yaw":0,"pitch":0}`. Angles are in radians. Zero faces −Z, positive yaw turns toward −X and positive pitch looks down. The server bounds yaw to ±π and pitch to ±89°. The live screenshot follows this direction. Nearby browsers use the horizontal angle for the avatar’s gaze and its velocity for the direction of its steps. Looking around never refreshes movement input.
@@ -158,6 +159,8 @@ Both live PNG tools run entirely on the game server. The first request selects a
 | `auto` (native default) | Use wgpu with a Vulkan GPU, otherwise the built-in CPU renderer. |
 | `wgpu` (Docker default) | Prefer hardware and also allow a software Vulkan adapter such as Mesa Lavapipe. This runs the game shader on the CPU and uses more memory. |
 | `cpu` | Skip Vulkan entirely and use the built-in CPU renderer. |
+
+The wgpu renderer uses the same solar time and cloud positions as the multiplayer game. The built-in CPU renderer uses fixed lighting.
 
 The Docker image includes the Vulkan loader and Mesa drivers. It sets `LP_NUM_THREADS=1` to limit software rasterization on small instances. Hardware acceleration needs a compatible device and driver exposed to the server. If wgpu initialization or rendering fails, the worker can still draw the same snapshot with the CPU renderer within the remaining deadline. Read `renderer` in each reply to check the actual backend. The server logs its device selection.
 

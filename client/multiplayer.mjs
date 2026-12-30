@@ -97,6 +97,7 @@ function connectMultiplayer() {
     if (data.type === 'error') { notify(data.error); return; }
     if (data.type === 'performanceAck') { reports?.acknowledge(data.seq); return; }
     if (data.type === 'welcome') {
+      lighting.resync();
       id = data.id;
       token = data.token;
       supportsLook = data.supportsLook === true;

@@ -26,6 +26,7 @@ pub const PLATE: u32 = 3;
 /// Shared local coordinates and camera for the server's native renderer.
 /// A backend returns packed RGB8, or None to use the CPU renderer.
 pub struct Frame<'a> {
+    pub origin: [f64; 2],
     pub scene: &'a [Triangle],
     pub width: u32,
     pub height: u32,
@@ -156,6 +157,7 @@ impl Snapshot {
         let mut backend = "cpu";
         let (png, eye, target) = live::draw(
             &scene.faces,
+            [cx, cz],
             width,
             height,
             perspective,

@@ -4,6 +4,7 @@ use super::{
     avatar,
     scene::{Instance, Vertex, LANDSCAPE_STRIDE},
 };
+use crate::clouds;
 use wgpu as w;
 
 // Keep browser and headless uniforms in sync with Frame in world.wgsl.
@@ -18,6 +19,7 @@ pub(super) struct Frame {
     pub(super) viewport: [f32; 4],
     pub(super) landscape: [f32; 4],
     pub(super) brick_origin: [f32; 4],
+    pub(super) lighting: crate::lighting::Lighting,
 }
 
 pub const DEPTH: w::TextureFormat = w::TextureFormat::Depth24Plus;
@@ -135,6 +137,8 @@ impl WaterTargets {
                     (1, w::BindingResource::TextureView(&pipes.shadow_map)),
                     (2, w::BindingResource::Sampler(&pipes.shadow_sampler)),
                     source,
+                    (6, w::BindingResource::TextureView(&pipes.cloud_map)),
+                    (7, w::BindingResource::Sampler(&pipes.cloud_filter)),
                 ],
             ),
             pipeline: pipes.water.clone(),
@@ -161,6 +165,10 @@ pub struct Pipelines {
     pub copy: w::RenderPipeline,
     #[cfg(target_arch = "wasm32")]
     pub shadow_sampler: w::Sampler,
+    #[cfg(target_arch = "wasm32")]
+    pub cloud_map: w::TextureView,
+    #[cfg(target_arch = "wasm32")]
+    pub cloud_filter: w::Sampler,
     #[cfg(target_arch = "wasm32")]
     pub pages: Pass,
     #[cfg(target_arch = "wasm32")]
@@ -200,6 +208,7 @@ pub fn bindings(
 impl Pipelines {
     pub fn new(
         device: &w::Device,
+        queue: &w::Queue,
         format: w::TextureFormat,
         samples: u32,
         frame: &w::Buffer,
@@ -307,6 +316,46 @@ impl Pipelines {
             min_filter: w::FilterMode::Linear,
             ..Default::default()
         });
+        // Upload once. The sky, the land and water all sample the same layer.
+        let clouds = texture(
+            device,
+            "Clouds",
+            w::TextureFormat::Rgba8Unorm,
+            clouds::SIZE,
+            clouds::SIZE,
+            1,
+            w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            clouds.as_image_copy(),
+            &clouds::generate(),
+            w::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * clouds::SIZE),
+                rows_per_image: None,
+            },
+            clouds.size(),
+        );
+        let cloud_map = clouds.create_view(&Default::default());
+        let cloud_filter = device.create_sampler(&w::SamplerDescriptor {
+            address_mode_u: w::AddressMode::Repeat,
+            address_mode_v: w::AddressMode::Repeat,
+            mag_filter: w::FilterMode::Linear,
+            min_filter: w::FilterMode::Linear,
+            ..Default::default()
+        });
+        let outdoor = |pipeline| Pass {
+            group: bindings(
+                device,
+                &pipeline,
+                &[
+                    (0, frame.as_entire_binding()),
+                    (6, w::BindingResource::TextureView(&cloud_map)),
+                    (7, w::BindingResource::Sampler(&cloud_filter)),
+                ],
+            ),
+            pipeline,
+        };
         let simple = |pipeline| Pass {
             group: bindings(device, &pipeline, &[(0, frame.as_entire_binding())]),
             pipeline,
@@ -319,6 +368,8 @@ impl Pipelines {
                     (0, frame.as_entire_binding()),
                     (1, w::BindingResource::TextureView(&shadow_map)),
                     (2, w::BindingResource::Sampler(&sampler)),
+                    (6, w::BindingResource::TextureView(&cloud_map)),
+                    (7, w::BindingResource::Sampler(&cloud_filter)),
                 ],
             );
             Pass { pipeline, group }
@@ -336,7 +387,7 @@ impl Pipelines {
                 Some(w::BlendState::ALPHA_BLENDING),
             ),
             #[cfg(target_arch = "wasm32")]
-            pages: simple(create(
+            pages: outdoor(create(
                 "page_brick",
                 Some("page_surface"),
                 &bricks,
@@ -344,7 +395,7 @@ impl Pipelines {
                 None,
             )),
             #[cfg(target_arch = "wasm32")]
-            faces: simple(create(
+            faces: outdoor(create(
                 "page_face",
                 Some("page_surface"),
                 &faces,
@@ -352,10 +403,10 @@ impl Pipelines {
                 None,
             )),
             #[cfg(target_arch = "wasm32")]
-            landscape: simple(create("terrain", Some("landscape"), &terrain, true, None)),
+            landscape: outdoor(create("terrain", Some("landscape"), &terrain, true, None)),
             #[cfg(target_arch = "wasm32")]
             people: shaded(create("figure", Some("shade"), &figures, true, None)),
-            sky: simple(create("sky", Some("atmosphere"), &[], false, None)),
+            sky: outdoor(create("sky", Some("atmosphere"), &[], false, None)),
             shadow: simple(create("shadow_vertex", None, &bricks, true, None)),
             #[cfg(target_arch = "wasm32")]
             label: create(
@@ -368,6 +419,10 @@ impl Pipelines {
             shadow_map,
             #[cfg(target_arch = "wasm32")]
             shadow_sampler: sampler,
+            #[cfg(target_arch = "wasm32")]
+            cloud_map,
+            #[cfg(target_arch = "wasm32")]
+            cloud_filter,
             #[cfg(target_arch = "wasm32")]
             samples,
         }

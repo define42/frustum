@@ -86,13 +86,21 @@ For a lake with a small island, jump to `[53,41]` from the reef tour. The shorel
 
 The [water shader](../crates/frustum-renderer/README.md#water) blends turquoise shallows into deeper blue water. Walk mode adds reflections of nearby scenery and refraction over the reef. Explore uses sky reflections. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
 
+## Sun, moon and clouds
+
+A full day lasts 20 minutes. The sun rises in the east, reaches 63° above the horizon at noon and sets in the west. Clouds stay over the same ground while the shadows move with the sun and moon. In multiplayer, everyone shares the server clock. Offline tours start at noon. Reduced motion holds the offline sky at noon.
+
+For a fixed offline time, put the hour before the tour name, as in `index.html?time=17.5#village` for 5:30 pm at Harbor Row. Hours from 0 up to 24 (exclusive) override the offline clock, including reduced motion.
+
+Under **? → Shadows**, **Sun shadows** controls shadows cast by solid objects in sunlight and moonlight. **Cloud shadows** controls the shade that clouds cast on the world. The sky stays visible with either setting off. Both start enabled and the browser remembers your choices when local storage is available. If you need a faster view, try switching off **Sun shadows** first to skip the shadow map pass.
+
 ## Position and performance
 
 The strip at the top left shows **X, Y, Z** rounded to whole studs. It follows the figure’s feet while walking and the camera’s focus on the terrain while exploring. The minimap still shows plot coordinates for the jump form. In multiplayer, the player badge shows how many people are online.
 
 The strip identifies the active graphics backend and updates the following measurements about once a second.
 
-- **FPS** counts frames the renderer successfully submitted. A still view can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS. Animated water requests up to 24 redraws per second when idle.
+- **FPS** counts frames the renderer successfully submitted. The sky requests up to 8 redraws per second. A still view with a fixed sky can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS. Animated water requests up to 24 redraws per second when idle.
 - **Peak** is the longest gap between consecutive rendered frames. It includes deliberate pauses between redraws.
 - **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
 - **tri/s** counts submitted triangles per second after culling, including instances, distant landscape, characters, sky, labels and any shadow map refresh.
@@ -121,7 +129,7 @@ To inspect the horizon, open [the riverside trail](http://127.0.0.1:4173/web/wor
 
 The browser selects a [brick mesh level](../rust/README.md#levels-of-detail) for each plot based on its distance from the centre of the current chunk. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain plates and groups of distant trees use the separate optimizations described above.
 
-The viewer caches each mesh by design and detail level. Rust batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. A change to the scene refreshes the sun shadow map. Animated players share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.
+The viewer caches each mesh by design and detail level. Rust batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. The renderer refreshes the shadow map when the light moves or the scene changes, and reuses it between updates. Animated players share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.
 
 In close views, highlights trace the edges of each piece and its tapered studs. The [renderer](../crates/frustum-renderer/README.md#brick-edges-and-finishes) reads both roughness and refractive index from each brick ID. Roughness controls the width of the sun highlight. Fresnel reflections grow stronger as you look along a surface, especially on smooth plastic. This shading leaves exported meshes, triangle counts and collisions unchanged.
 
@@ -150,7 +158,7 @@ Run `node examples/world/benchmark-brick-pages.mjs` after the default build to c
 
 To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
 
-The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It checks all six face directions against unmerged boxes, compares terrain and water colors, and verifies that evicting a page reveals the landscape. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles.
+The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It checks all six face directions against unmerged boxes, compares terrain and water colors, and verifies that evicting a page reveals the landscape. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles. It also checks the day and night sky, cloud alignment across chunk boundaries, moving shade and independent shadow controls.
 
 ```sh
 python3 examples/world/verify-renderer.py
