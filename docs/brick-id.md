@@ -114,7 +114,7 @@ The green **2 × 2 Full Inverted Inner Corner** (`0x1730001C08D38021`) has four 
 
 The terracotta **3 × 3 Full Ridge Tile** (`0x17300023058A8042`) has two smooth roof faces, no studs and nine underside pockets. The Quad ID is `0x17300023058A8442`. Both versions of the [Ridge Tile](../SPEC.md#ridge-tile) place the crest halfway between the two eaves.
 
-The blue **3 × 3 Full Round Brick** (`0x1730002497708042`) has five studs and five pockets in a cross. Its Quad ID is `0x1730002497708442`. Both counts describe the bounding grid. The [Round Brick](../SPEC.md#round-brick) omits cells where a square connector would cross the rim.
+The blue **3 × 3 Full Round Brick** (`0x1730002497708042`) has five studs and five full pockets in a cross. Its Quad ID is `0x1730002497708442`. Both counts describe the bounding grid. The [Round Brick](../SPEC.md#round-brick) also has four partial pockets at the rim for clearance over plate studs. The footprint determines these cuts automatically.
 
 The amber **4 × 1 Full Arch Brick** (`0x1730002B9AD48003`) has four studs and two pockets. Its Quad ID is `0x1730002B9AD48403`. Both versions of the [Arch Brick](../SPEC.md#arch-brick) have a 20 mm wide opening. The feet have pockets only when `studsX ≥ 3`.
 

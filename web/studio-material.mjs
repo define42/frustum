@@ -1,14 +1,15 @@
-import { Vector2, Vector3, Vector4 } from 'three';
+import { Vector3, Vector4 } from 'three';
 
 // Lighting and the stud grid use the oriented bounds, without preview translation.
 const positionedVertex = '#include <begin_vertex>\npartPosition = mat3(modelMatrix) * position;';
 
 // Use the same square and ellipse as the generator for contact shading.
 // The grid is already rotated into the placed footprint by partPosition.
-function roundCell(model, geometry) {
+export function roundCell(model, geometry) {
   const { baseSize, includeBottomPockets, pocketBaseSize } = geometry;
   const width = Math.max(baseSize, includeBottomPockets ? pocketBaseSize : 0);
-  return new Vector2(width / 2, model.round?.radiusLimit ?? 0);
+  const partial = model.round?.partialPocketCount ? model.round.partialPocketSize : 0;
+  return new Vector4(width / 2, model.round?.radiusLimit ?? 0, partial / 2, geometry.clearance / 2);
 }
 
 function archProfile(model) {
@@ -16,13 +17,19 @@ function archProfile(model) {
   return new Vector3(radiusX, rise, Math.round(Math.abs(Math.sin(model.yaw))));
 }
 
-const cellMask = `
-  uniform vec2 roundCell;
+export const roundMask = `
+  uniform vec4 roundCell;
+  vec2 cellOffset(vec2 p, vec2 halfSpan, float pitch) {
+    return mod(p + halfSpan + roundCell.w, pitch) - .5 * pitch;
+  }
   bool hasConnector(vec2 center, vec2 halfSpan) {
     if (roundCell.y == 0.) return true;
     vec2 corner = (abs(center) + roundCell.x) / halfSpan;
     return dot(corner,corner) < roundCell.y * roundCell.y;
   }
+`;
+
+const cellMask = roundMask + `
   // The cross-section lies in XY, or ZY after a quarter turn.
   uniform vec3 arch;
   vec2 section(vec3 p) { return arch.z == 0. ? p.xy : p.zy; }
@@ -95,10 +102,14 @@ export function lightReflective(material, model, geometry, rotation, triangleSca
     ` + shader.fragmentShader.replace('#include <normal_fragment_maps>', `
       #include <normal_fragment_maps>
       if (roundCell.y > 0.) {
-        vec2 uv = partPosition.xz / (.5 * bodySize.xz);
+        vec2 halfSpan = .5 * bodySize.xz;
+        vec2 uv = partPosition.xz / halfSpan;
         vec3 n = inverseTransformDirection(normal,viewMatrix);
         // Smooth only the outer wall, keeping square connector walls flat.
-        if (abs(n.y) < .01 && length(uv) >= roundCell.y) {
+        vec2 d = abs(cellOffset(partPosition.xz, halfSpan, studPitch));
+        float eps = .00001 * studPitch;
+        bool cut = roundCell.z > 0. && partPosition.y <= studRise + eps && max(d.x,d.y) < roundCell.z + eps;
+        if (!cut && abs(n.y) < .01 && length(uv) >= roundCell.y) {
           vec2 side = normalize(uv / bodySize.xz);
           normal = normalize(mat3(viewMatrix) * vec3(side.x,0.,side.y)) * sign(dot(n.xz,side));
           nonPerturbedNormal = normal;
@@ -122,8 +133,7 @@ export function lightReflective(material, model, geometry, rotation, triangleSca
       float y = p.y-bodySize.y;
       float elevation = clamp(p.y/bodySize.y,0.,1.);
       float rise = studWidth > 0. ? clamp(y/studRise,0.,1.) : 0.;
-      vec2 gridOrigin = ceil(2.*halfSpan/studPitch-.000001)*(.5*studPitch);
-      vec2 cell = mod(p.xz+gridOrigin,studPitch)-studPitch*.5;
+      vec2 cell = cellOffset(p.xz,halfSpan,studPitch);
       float contact = length(max(abs(cell)-vec2(studWidth*.5),0.));
       float ao = 1.;
       if(studWidth>0. && abs(y)<.00015*studPitch && abs(n.y)>.99){
@@ -166,7 +176,7 @@ export function lightReflective(material, model, geometry, rotation, triangleSca
 // For plastic, bend the lighting normal in a narrow strip at
 // each molded edge. Keep the exact, flat-sided mesh for fitting and export.
 export function lightPlastic(material, model, geometry, rotation, triangleScale) {
-  const { pitch, clearance, studHeight, baseSize, angleDegrees, pocketBaseSize, includeBottomPockets } = geometry;
+  const { pitch, studHeight, baseSize, angleDegrees, pocketBaseSize, includeBottomPockets } = geometry;
   const angle = angleDegrees * Math.PI / 180;
   // Signed plane distance in the same oriented coordinates as partPosition.
   // Each plane spans the full face, independent of how the grid divides it.
@@ -194,7 +204,6 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
       crossPlane: { value: crossRoof },
       convexCorner: { value: !!(model.slope?.convex || model.slope?.ridgeTile) },
       studioTurn: rotation,
-      trim: { value: clearance / 2 },
       studRise: { value: studHeight },
       studHalf: { value: model.hasStuds ? baseSize / 2 : 0 },
       socketHalf: { value: includeBottomPockets && model.arch?.pocketCount !== 0 ? pocketBaseSize / 2 : 0 },
@@ -209,11 +218,11 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
       uniform vec3 bodySize, slope;
       uniform vec4 roofPlane, crossPlane;
       uniform bool convexCorner;
-      uniform float studioTurn, studPitch, trim, studRise, studHalf, socketHalf;
+      uniform float studioTurn, studPitch, studRise, studHalf, socketHalf;
       vec3 roundedNormal(vec3 p, vec3 fallback, out float occlusion) {
         float body = bodySize.y;
         vec2 halfSpan = bodySize.xz * .5;
-        vec2 cell = mod(p.xz + halfSpan + trim, studPitch) - .5 * studPitch;
+        vec2 cell = cellOffset(p.xz,halfSpan,studPitch);
         bool activeCell = hasConnector(p.xz-cell, halfSpan);
         vec2 d = abs(cell);
         // Combine the nearest face normals within about 0.2 mm on the standard grid.
@@ -226,15 +235,18 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
           (convexCorner || crossPlane.y == 0. ? max(along, across) : min(along, across)) > 0.;
         if (abs(section(p).x) < arch.x) overhang = true;
         bool stud = studHalf > 0. && p.y > body + eps;
-        bool pocket = activeCell && !overhang && socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
+        float opening = activeCell ? socketHalf : roundCell.z;
+        bool pocket = !overhang && opening > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < opening + eps;
         if (stud || pocket) {
           float h = stud ? p.y - body : p.y;
-          float span = (stud ? studHalf : socketHalf) - h * slope.z;
+          // Partial pockets open onto the curved rim and have straight walls.
+          vec3 taper = activeCell ? slope : vec3(1.,0.,0.);
+          float span = (stud ? studHalf : opening) - h * taper.z;
           radius = max(eps, min(radius, min(.16 * studRise, .38 * span)));
-          vec2 sides = clamp(1. - (span - d) * slope.x / radius, 0., 1.);
+          vec2 sides = clamp(1. - (span - d) * taper.x / radius, 0., 1.);
           float cap = max(0., 1. - (studRise - h) / radius);
           float root = .65 * max(0., 1. - h / (.58 * radius));
-          vec3 n = vec3(sign(cell.x) * sides.x * slope.x, (sides.x + sides.y) * slope.y + cap + root, sign(cell.y) * sides.y * slope.x);
+          vec3 n = vec3(sign(cell.x) * sides.x * taper.x, (sides.x + sides.y) * taper.y + cap + root, sign(cell.y) * sides.y * taper.x);
           occlusion = stud ? 1. - .54 * exp(-h / (.055 * studPitch)) : .75 - .35 * h / studRise;
           return dot(n,n) > 0. ? normalize(n) * (stud ? 1. : -1.) : fallback;
         }
@@ -269,7 +281,7 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
         if (p.y > body - eps || p.y < eps) {
           // Blend the deck into the foot of a stud or the lip of a socket.
           bool deck = p.y > body - eps;
-          float width = activeCell ? (deck ? studHalf : socketHalf) : 0.;
+          float width = deck ? (activeCell ? studHalf : 0.) : opening;
           float gap = length(max(d - width, 0.));
           occlusion = deck && width > 0. ? 1. - .6 * exp(-gap / (.048 * studPitch)) : 1.;
           if (width > 0. && gap < .58 * radius) {

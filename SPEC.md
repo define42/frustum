@@ -348,7 +348,9 @@ The **Round Brick** (shape type 9) has a circular footprint when both counts mat
 
 ### Reference 3 × 3 Round Brick
 
-The 29.80 mm diameter body has a centre stud and four more at X = ±10 mm or Z = ±10 mm on the two axes. The five underside pockets match them. A second 3 × 3 Round Brick seats on all five. A rectangular base studded in all nine cells would interfere with the underside at the four corners.
+The 29.80 mm diameter body has a centre stud and four more at X = ±10 mm or Z = ±10 mm on the two axes. Five tapered pockets match these studs. Four partial pockets at (±10, ±10) mm open through the rim. They let a Round Brick sit directly on a fully studded plate while preserving the five connections in a round column.
+
+On a 9 × 9 plate, align the centres at row 5, column 5, counting from 1. The five studs in the central cross engage the tapered pockets. The studs at rows 4 and 6 in columns 4 and 6 enter the partial pockets. They provide clearance only. The [assembly validator](mcp/README.md) counts five connections.
 
 | Height | Body (mm) | With studs (mm) | Blue Round Brick ID |
 | --- | ---: | ---: | --- |
@@ -366,9 +368,18 @@ radiusLimit = cos(π / 64) − 0.00001
 keep the cell if u² + v² < radiusLimit²
 ```
 
-At standard dimensions, a 1 × 1 has one stud and pocket with about 0.13 mm of material at the pocket corners. A 1 × 2, 2 × 1 or 2 × 2 has no studs or pockets. Reducing the stud base to 3.80 mm and the pocket opening to 3.75 mm lets four connectors fit on each face of a 2 × 2. These custom sizes require matching parts.
+### Partial pockets
 
-Both decks share the same perimeter. Additional vertices at populated row centres and midway between adjacent rows let the triangles meet edge to edge, including in the preview. The 3 × 3 uses 72 wall segments and 444 triangles with pockets. The JavaScript generator reports the actual stud count in `geometry.userData.studCount` and stores `radiusLimit`, `segments` and `pocketCount` in `geometry.userData.round`.
+For every other cell, cut the part of the clearance square that overlaps the actual faceted rim. The cut has straight walls and extends from the base to the stud height. Its standard width is 7.00 mm and its depth is 2.20 mm, giving 0.10 mm of clearance on each side of the 6.80 mm stud base. The width allowance is limited to half the available gap between adjacent squares. Disabling bottom pockets removes both types of pocket and leaves a flat underside.
+
+```text
+width = max(stud base width, pocket opening width)
+partial pocket width = width + min(clearance, (pitch − width) / 2)
+```
+
+At standard dimensions, a 1 × 1 has one stud and pocket with about 0.13 mm of material at the pocket corners. A 1 × 2 or 2 × 1 has two partial pockets. A 2 × 2 has four. These three sizes have no top studs or gripping pockets. Reducing the stud base to 3.80 mm and the pocket opening to 3.75 mm lets four connectors fit on each face of a 2 × 2. These custom sizes require matching parts.
+
+Extra rim vertices at populated row centres and midway between adjacent rows keep the top edges matched. On the underside the pocket edges split the wall facets, keeping the mesh closed. The 3 × 3 uses 72 perimeter segments at the top and 628 triangles with pockets, or 366 without. The JavaScript generator reports the actual stud count in `geometry.userData.studCount`. In `geometry.userData.round`, `pocketCount` counts full pockets, `partialPocketCount` counts clearance cuts and `partialPocketSize` gives their nominal width. The same object includes `radiusLimit` and `segments`.
 
 ## Arch Brick
 

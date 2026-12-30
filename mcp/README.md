@@ -92,7 +92,7 @@ To build a corner overhang, place a 2 × 2 `invertedInnerCorner` on a 2 × 2 `in
 
 To cap a roof, use `ridgeTile`. It has a pocket under every cell and a smooth top with no studs. The central ridge runs along X for directions 0 and 2, or along Z for directions 1 and 3.
 
-For a column, stack 3 × 3 `roundBrick` parts. Each has five studs and five pockets in a cross. A rectangular base with studs in all nine cells would interfere at the four corners. Unequal dimensions give an elliptical footprint. Sizes 1 × 2, 2 × 1 and 2 × 2 have no connectors, so `find_placements` returns no matches for them.
+To centre a column on a fully studded 9 × 9 Quad brick at `[0,0,0]`, place a 3 × 3 `roundBrick` at `[3,1,3]`. Five studs seat in a cross. Open cutouts along the rim clear the four corner studs without connecting to them. Unequal dimensions give an elliptical footprint. Sizes 1 × 2, 2 × 1 and 2 × 2 can rest on a plate but have no connectors, so `validate_model` reports them as disconnected and `find_placements` returns no matches.
 
 For a semicircular opening, place a Full 4 × 1 `archBrick` on a 4 × 1 brick. The outer two studs seat in the feet. The middle two clear the opening without connecting. The Quad arch is lower and would hit those middle studs. Use separate supports under its feet. Arches spanning one or two cells have no pockets. Every size has a fully studded top.
 

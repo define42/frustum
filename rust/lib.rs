@@ -191,8 +191,10 @@ pub struct Mesh {
     pub uvs: Vec<[f32; 2]>,
     /// Number of raised studs.
     pub stud_count: usize,
-    /// Number of recessed pockets.
+    /// Number of full tapered pockets that accept a stud connection.
     pub pocket_count: usize,
+    /// Number of straight-sided recesses that provide stud clearance only.
+    pub partial_pocket_count: usize,
     /// Local profile for slopes and corners.
     pub slope: Option<Slope>,
 }

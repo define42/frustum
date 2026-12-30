@@ -1,8 +1,8 @@
-import { ellipseDistance, lightReflective, lightPlastic } from "./studio-material.mjs";
+import { ellipseDistance, lightReflective, lightPlastic, roundCell, roundMask } from "./studio-material.mjs";
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-function highlightEdges({ geometry, round, arch, body }) {
+function highlightEdges({ geometry, round, arch, body }, { studsX, studsZ, geometry: { pitch } }) {
   // The walls and inclines trace every rim. Including flat strips would make
   // EdgesGeometry highlight their unmatched T-junctions as well.
   const { position, normal } = geometry.attributes;
@@ -17,9 +17,14 @@ function highlightEdges({ geometry, round, arch, body }) {
     // At the narrow ends of an ellipse adjacent facets can exceed 8°.
     // Keep the rim highlights without drawing seams down the curved wall.
     const lines = edges.attributes.position, visible = [];
+    const offset = (v, cells) => Math.abs((v / pitch + cells / 2) % 1 - .5) * pitch;
     for (let i = 0; i < lines.count; i += 2) {
       const a = lines.getY(i), b = lines.getY(i+1);
-      if (round && Math.min(a,b) === 0 && Math.max(a,b) === Math.fround(body)) continue;
+      if (round && a !== b && Math.max(a,b) <= Math.fround(body)) {
+        // Below the shoulder, keep the corners of square cuts and sockets.
+        const d = Math.max(offset(lines.getX(i), studsX), offset(lines.getZ(i), studsZ));
+        if (Math.max(a,b) === Math.fround(body) || d > round.partialPocketSize / 2 + pitch * 1e-5) continue;
+      }
       if (arch && a === b && a > 0 && a <= Math.fround(arch.rise) && lines.getX(i) === lines.getX(i+1) &&
           Math.abs(lines.getX(i)) < arch.radiusX) continue;
       visible.push(i,i+1);
@@ -83,7 +88,7 @@ function workplane() {
     transparent: true, depthWrite: false,
     uniforms: {
       halfSize: { value: new T.Vector2() }, scale: { value: 1 }, pitch: { value: 10 },
-      baseCenter: { value: new T.Vector2() }, innerBase: { value: false }, roundBase: { value: false },
+      baseCenter: { value: new T.Vector2() }, innerBase: { value: false }, roundCell: { value: new T.Vector4() },
       tunnel: { value: new T.Vector2() },
       grid: { value: 1 }, alpha: { value: 1 }, light: { value: 0 }, fade: { value: 1 },
     },
@@ -97,11 +102,20 @@ function workplane() {
     fragmentShader: `
       varying vec2 floorPos;
       uniform vec2 halfSize, baseCenter, tunnel;
-      uniform bool innerBase, roundBase;
+      uniform bool innerBase;
       uniform float scale, pitch, grid, alpha, light, fade;
       ${ellipseDistance}
+      ${roundMask}
       float baseDistance(vec2 p) {
-        if (roundBase) return max(ellipseDistance(p, halfSize), 0.);
+        if (roundCell.y > 0.) {
+          float rim = ellipseDistance(p, halfSize);
+          // A partial pocket lifts the rim away from the workplane.
+          vec2 cell = cellOffset(p, halfSize, pitch);
+          if (roundCell.z > 0. && !hasConnector(p - cell, halfSize)) {
+            rim = max(rim, roundCell.z - max(abs(cell.x), abs(cell.y)));
+          }
+          return max(rim, 0.);
+        }
         // An arch casts a contact shadow only under its two feet.
         vec2 corner = max(max(abs(p - baseCenter) - halfSize, tunnel - abs(p)), vec2(0.));
         if (!innerBase) return length(corner);
@@ -286,7 +300,7 @@ export function viewport(canvas, axes, onManual) {
       if (edge) {
         brick.remove(edge);edge.geometry.dispose();edge.material.dispose();
       }
-      edge = new T.LineSegments(highlightEdges(next), new T.LineBasicMaterial({
+      edge = new T.LineSegments(highlightEdges(next,part), new T.LineBasicMaterial({
         transparent:true, depthWrite:false, color:0xffffff,
       }));
       brick.add(edge);
@@ -305,7 +319,7 @@ export function viewport(canvas, axes, onManual) {
     shadow.scale.setScalar(extent*10);
     // Centre the contact shadow on the flat base, leaving the grid in place.
     const underside = next.slope?.inverted ? next.slope : null;
-    u.roundBase.value = !!next.round;
+    u.roundCell.value = roundCell(next, part.geometry);
     u.innerBase.value = underside?.runX !== undefined && !underside.convex;
     const dx = (underside?.runX ?? 0) / 2, dz = (underside?.run ?? 0) / 2;
     const cos = Math.cos(next.yaw), sin = Math.sin(next.yaw);

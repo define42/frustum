@@ -113,7 +113,11 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
             let (stud, pocket) = connectors(b, x, z);
             let blocks_stud = !pocket
                 && match b.shape {
-                    Shape::RoundBrick => round_intersects(b, x, z, b.dimensions.base_size),
+                    // The open rim cutouts clear studs without seating them.
+                    Shape::RoundBrick => {
+                        !b.dimensions.include_bottom_pockets
+                            && round_intersects(b, x, z, b.dimensions.base_size)
+                    }
                     Shape::ArchBrick => !arch_clear,
                     _ => !clears_stud(b, underside, x, z),
                 };
@@ -371,13 +375,18 @@ mod tests {
             part([0, 0, 0], Brick::new(1, 1)),
             part([0, 4, 0], round(6)),
         ]);
-        // The 6 × 6 disc reaches into the corner cell but misses the stud.
+        // Even a solid 6 × 6 disc reaches into the corner cell but misses the stud.
+        stack.parts[1].brick.dimensions.include_bottom_pockets = false;
         let report = validate(&stack, &[1, 2]).unwrap();
         assert_eq!(report["connectedComponents"], 2);
         assert_eq!(report["collisions"], json!([]));
         stack.parts[0].pos[0] = 1;
         let report = validate(&stack, &[1, 2]).unwrap();
         assert_eq!(report["collisions"][0]["kind"], "studInterference");
+        stack.parts[1].brick.dimensions.include_bottom_pockets = true;
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"], json!([]));
+        assert_eq!(report["connectedComponents"], 2);
         stack.parts[0].pos = [0, 4, 0];
         let report = validate(&stack, &[1, 2]).unwrap();
         assert_eq!(report["collisions"][0]["kind"], "bodyOverlap");

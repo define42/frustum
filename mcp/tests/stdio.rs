@@ -272,6 +272,51 @@ fn round_column_connects_on_five_studs_and_exports() {
 }
 
 #[test]
+fn round_brick_settles_on_a_fully_studded_plate_without_gripping_at_the_rim() {
+    let mut server = Server::start(false);
+    initialize(&mut server);
+    server.run(
+        "add_bricks",
+        json!({"bricks":[{"at":[0,0,0],"size":[9,9],"height":"quad","color":"#555555"}]}),
+    );
+    let result = server.run(
+        "find_placements",
+        json!({"size":[3,3],"shape":"roundBrick","at":[4,1,4]}),
+    );
+    assert!(result["placements"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"at":[3,1,3],"supportCount":5,"aboveCount":0})));
+    let added = server.run(
+        "add_bricks",
+        json!({"bricks":[{"at":[3,6,3],"size":[3,3],"shape":"roundBrick","color":"#ff0000"}]}),
+    );
+    let id = &added["instanceIds"][0];
+    let settled = server.run("simulate_gravity", json!({}));
+    assert_eq!(settled["changes"], json!([{"instanceId":id,"at":[3,1,3]}]));
+    server.run("update_bricks", json!({"changes":settled["changes"]}));
+    assert_eq!(server.run("validate_model", json!({}))["valid"], true);
+    let links = server.run("get_neighbors", json!({"instanceId":id}));
+    assert_eq!(links["below"][0]["studCount"], 5);
+    assert_eq!(
+        server.run("analyze_support", json!({}))["supportedCount"],
+        2
+    );
+
+    // At 2 × 2 all four cutouts are open. Nothing joins the two pieces.
+    server.run(
+        "update_bricks",
+        json!({"changes":[{"instanceId":id,"size":[2,2]}]}),
+    );
+    let report = server.run("validate_model", json!({}));
+    assert_eq!(report["collisions"], json!([]));
+    assert_eq!(report["connectedComponents"], 2);
+    let support = server.run("analyze_support", json!({}));
+    assert_eq!(support["unsupportedInstanceIds"], json!([id]));
+    assert_eq!(server.run("simulate_gravity", json!({}))["moveCount"], 0);
+}
+
+#[test]
 fn full_arch_bridges_a_studded_base_while_the_quad_needs_clearance() {
     let mut server = Server::start(false);
     initialize(&mut server);

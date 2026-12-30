@@ -222,6 +222,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         uvs: Vec::with_capacity(capacity),
         stud_count,
         pocket_count,
+        partial_pocket_count: 0,
         slope,
     };
     let mut builder = Builder {

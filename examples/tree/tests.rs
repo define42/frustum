@@ -165,6 +165,9 @@ fn names_are_data_in_the_viewer_and_glb() {
 // For the standard taper and slopes the closest point on a stud is its
 // +X,+Z tip corner in the upper part's local frame.
 fn clears_stud(upper: Brick, x: i32, z: i32, lower: Brick) -> bool {
+    if upper.shape == Shape::RoundBrick {
+        return upper.dimensions.include_bottom_pockets;
+    }
     if upper.shape == Shape::ArchBrick {
         return upper.arch_clears_stud(x as u8);
     }

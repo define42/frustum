@@ -144,7 +144,7 @@ test('every shape exports the rotated print mesh and leaves its compact preview 
     [INNER_CORNER]: [188, 226], [INVERTED_INNER_CORNER]: [188, 226],
     [SLOPE]: [148, 176], [INVERTED_SLOPE]: [148, 176],
     [CONVEX_CORNER]: [138, 162], [CONVEX_INVERTED_SLOPE]: [138, 162],
-    [ROUND_BRICK]: [396, 396], [ARCH_BRICK]: [248, 272],
+    [ROUND_BRICK]: [626, 626], [ARCH_BRICK]: [248, 272],
   };
   for (const shapeType of SUPPORTED_SHAPES) {
     const settings = { ...part, shapeType };
@@ -294,15 +294,20 @@ test('Round Brick keeps the connector grid and overall height through rotation a
   assert.equal(blue.shapeType, ROUND_BRICK);
   assert.equal(shapeNames[blue.shapeType], 'Round Brick');
   assert.equal(blue.color, '#2475C2');
-  assert.equal(build(blue).triangleCount, 444);
+  assert.equal(build(blue).triangleCount, 628);
   for (const height of ['full', 'quad']) {
     const body = height === 'full' ? 40 / 3 : 10 / 3;
-    for (const [studsX, studsZ, count] of [[1, 1, 1], [1, 2, 0], [2, 1, 0], [2, 2, 0], [3, 3, 5], [2, 4, 4]]) {
+    for (const [studsX, studsZ, count, partials] of [
+      [1, 1, 1, 0], [1, 2, 0, 2], [2, 1, 0, 2], [2, 2, 0, 4],
+      [3, 3, 5, 4], [2, 4, 4, 4], [6, 6, 24, 8],
+    ]) {
       const part = { ...blue, studsX, studsZ, height };
       const model = build(part);
       assert.equal(model.slope, undefined);
       assert.equal(model.studCount, count);
       assert.equal(model.round.pocketCount, count);
+      assert.equal(model.round.partialPocketCount, partials);
+      if (partials) assert.equal(model.round.partialPocketSize, 7);
       const turned = { ...part, direction: 1 };
       const rotated = build(fromFile(JSON.parse(JSON.stringify(turned))), model);
       assert.equal(rotated.geometry, model.geometry);
@@ -317,13 +322,20 @@ test('Round Brick recalculates the cells that fit after changing either connecto
   const resize = (edit, previous) => build({ ...part, geometry: { ...defaults, ...edit } }, previous);
   const narrow = resize({ baseSize: 3.8 });
   assert.equal(narrow.studCount, 0);
+  assert.equal(narrow.round.partialPocketCount, 4);
+  assert.equal(narrow.round.partialPocketSize, 6.95);
   const paired = resize({ baseSize: 3.8, pocketBaseSize: 3.8 }, narrow);
   assert.equal(paired.studCount, 4);
   assert.equal(paired.round.pocketCount, 4);
+  assert.equal(paired.round.partialPocketCount, 0);
   const solid = resize({ baseSize: 3.8, includeBottomPockets: false }, paired);
   assert.equal(solid.id, null);
   assert.equal(solid.studCount, 4);
   assert.equal(solid.round.pocketCount, 0);
+  assert.equal(solid.round.partialPocketCount, 0);
+  const smooth = resize({ includeBottomPockets: false }, narrow);
+  assert.equal(smooth.studCount, 0);
+  assert.equal(smooth.round.partialPocketCount, 0);
 });
 
 test('Arch Brick rotates its tunnel and keeps the end columns for pockets', () => {

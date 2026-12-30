@@ -1,10 +1,16 @@
-//! Round Brick decks and walls use the same rim to keep every edge matched.
+//! Round Brick decks and walls share a rim, subdivided where cutouts reach the edge.
+
+mod clearance;
 
 use super::{point, Axis, Brick, Builder, Point, Shape};
 use std::{f64::consts::PI, ops::Range};
 
 const SIDES: usize = 64;
 const MARGIN: f64 = 1e-5;
+
+fn radius_limit() -> f64 {
+    (PI / SIDES as f64).cos() - MARGIN
+}
 
 impl Brick {
     /// Does this Round Brick carry a stud and, if enabled, a pocket here?
@@ -27,7 +33,7 @@ impl Brick {
         };
         let u = extent(self.studs_x, x as usize);
         let v = extent(self.studs_z, z as usize);
-        let limit = (PI / SIDES as f64).cos() - MARGIN;
+        let limit = radius_limit();
         u * u + v * v < limit * limit
     }
 }
@@ -122,6 +128,10 @@ impl Builder {
             .map(|p| point(p.x, self.height, p.z))
             .collect();
         self.round_deck(false, &top, &profile.rows);
+        if self.d.include_bottom_pockets && self.mesh.pocket_count < self.x.count * self.z.count {
+            self.round_clearance(profile, &top);
+            return;
+        }
         self.round_deck(true, bottom, &profile.rows);
         for i in 0..bottom.len() {
             let j = (i + 1) % bottom.len();
