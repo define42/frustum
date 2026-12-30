@@ -6,6 +6,8 @@ const stick = { x: 0, z: 0, pointer: null };
 
 function releaseControls() {
   keys.clear();
+  pointers.clear();
+  clickAt = null;
   online?.stop();
   course = null;
   jumpPending = false;
@@ -16,8 +18,6 @@ function releaseControls() {
 
 function walkingUI(active) {
   releaseControls();
-  pointers.clear();
-  clickAt = null;
   document.body.classList.toggle('walking',active);
   $('walk').setAttribute('aria-pressed',String(active));
   $('walk').querySelector('span').textContent = active ? 'Explore' : 'Walk';
@@ -165,7 +165,7 @@ function setupWalking(trail,harbor) {
     move(e);
   };
   pad.onpointermove = move;
-  pad.onlostpointercapture = e => {
+  pad.onpointerup = pad.onpointercancel = pad.onlostpointercapture = e => {
     if (stick.pointer !== e.pointerId) return;
     stick.pointer = null;
     stick.x = stick.z = 0;

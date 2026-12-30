@@ -23,8 +23,6 @@ function stopRendering(error) {
   if (stopped) return;
   stopped = true;
   releaseControls(); // Also sends a final stop to the multiplayer server.
-  pointers.clear();
-  clickAt = null;
   if (error) console.error(error);
   $('status').hidden = true;
   const prompt = document.createElement('dialog');
@@ -322,9 +320,15 @@ function gesture() {
   return {x:(a.x+b.x)/2, y:(a.y+b.y)/2, gap:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
 }
 
+// Safari also emits native gesture events for pinches. Keep those on the
+// game surface, where the canvas handles camera zoom through pointer events.
+const game = $('game');
+for (const type of ['gesturestart','gesturechange']) {
+  game.addEventListener(type, e => e.preventDefault(), { passive:false });
+}
 canvas.oncontextmenu = e => e.preventDefault();
 canvas.onpointerdown = e => {
-  canvas.focus();
+  canvas.focus({preventScroll:true});
   canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId,{ x:e.clientX, y:e.clientY });
   clickAt = pointers.size === 1 && e.button === 0 ? [e.clientX,e.clientY] : null;
@@ -350,11 +354,13 @@ canvas.onpointermove = e => {
   }
 };
 canvas.onpointerup = e => {
-  pointers.delete(e.pointerId);
+  if (!pointers.delete(e.pointerId)) return;
   if (!player && clickAt && anchor) tap(e);
   clickAt = null;
 };
-canvas.onlostpointercapture = e => pointers.delete(e.pointerId);
+canvas.onpointercancel = canvas.onlostpointercapture = e => {
+  if (pointers.delete(e.pointerId)) clickAt = null;
+};
 canvas.onwheel = e => {
   e.preventDefault();
   zoom(Math.exp(clamp(e.deltaY * (e.deltaMode ? .035 : .0013),-.4,.4)));
@@ -439,6 +445,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 addEventListener('blur', releaseControls);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseControls(); });
 addEventListener('resize', () => {
   if (renderer && !stopped) {
     try { resize(); } catch (error) { stopRendering(error); }

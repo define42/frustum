@@ -86,7 +86,9 @@ node examples/world/verify.mjs
 
 The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
 
-To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal.
+To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
+
+The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal.
 
 ```sh
 python3 examples/world/verify-renderer.py

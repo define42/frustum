@@ -39,7 +39,6 @@ function connectMultiplayer() {
   }
 
   function stop() { steer(0,0,false,false); }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseControls(); });
   setInterval(() => {
     if (input && (input.movement[0] || input.movement[1] || input.jump)) send(input);
   },200);

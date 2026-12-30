@@ -92,6 +92,42 @@ def check_wall(page, args, backend):
     print(path, "brick joints and flat face verified", flush=True)
 
 
+def check_touch_controls(page):
+    """Spread two fingers across the HUD, where the canvas has no effect."""
+    # Native touch input exercises browser zoom. Scripted DOM events do not.
+    session = page.context.new_cdp_session(page)
+
+    def touch(kind, points):
+        session.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+
+    def center(selector, finger):
+        box = page.locator(selector).bounding_box()
+        return {
+            "id": finger,
+            "x": box["x"] + box["width"] / 2,
+            "y": box["y"] + box["height"] / 2,
+        }
+
+    try:
+        for a, b, axis in [("#cameraMode", "#walk", "x"), ("#compass", "#minus", "y")]:
+            fingers = [center(a, 1), center(b, 2)]
+            touch("touchStart", fingers[:1])
+            touch("touchStart", fingers)
+            for _ in range(8):
+                fingers[0][axis] -= 10
+                fingers[1][axis] += 10
+                touch("touchMove", fingers)
+            touch("touchEnd", [])
+            page.evaluate(
+                "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+            )
+            scale = page.evaluate("visualViewport.scale")
+            assert abs(scale - 1) < 0.01, f"Browser zoomed to {scale} on {a} and {b}"
+    finally:
+        session.detach()
+    print("Touch controls kept the page at 1×", flush=True)
+
+
 def exercise(page, args, backend):
     previous = None
 
@@ -140,6 +176,8 @@ def exercise(page, args, backend):
     page.keyboard.press("v")
     camera("First person")
     shot("first")
+    if backend == "webgl2":
+        check_touch_controls(page)
 
     start = page.locator("#coords").inner_text()
     page.keyboard.down("w")
@@ -214,7 +252,10 @@ def check(pw, args, backend):
             print(backend, msg.text[:500], flush=True)
 
     try:
-        page = browser.new_page(viewport={"width": 960, "height": 600})
+        touch = backend == "webgl2"
+        page = browser.new_page(
+            viewport={"width": 960, "height": 600}, is_mobile=touch, has_touch=touch
+        )
         page.set_default_timeout(60000)
         page.on("pageerror", report)
         page.on("console", console)
