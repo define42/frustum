@@ -24,7 +24,7 @@ struct Rectangle {
 }
 
 // Match the entire shared edge of parts in the same layer with the same
-// shape, height and colour. Joining them preserves each stud and pocket.
+// shape, height, colour and finish. Joining them preserves each stud and pocket.
 fn sweep(rectangles: &mut Vec<Rectangle>, model: &Model, axis: usize) {
     let span = |r: &Rectangle| {
         let p = &r.part;
@@ -33,6 +33,7 @@ fn sweep(rectangles: &mut Vec<Rectangle>, model: &Model, axis: usize) {
             p.brick.shape as u8,
             p.brick.height as u8,
             model.palette[p.color].1,
+            p.finish,
             p.pos[2 * (1 - axis)],
             footprint(p.brick)[1 - axis],
         )
@@ -204,6 +205,7 @@ mod tests {
 
     fn part(id: u64, pos: [i32; 3], width: u8) -> Part {
         Part {
+            finish: Default::default(),
             brick: Brick::new(width, 1),
             color: 0,
             pos,

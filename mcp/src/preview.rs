@@ -184,6 +184,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(z, &width)| Part {
+                finish: Default::default(),
                 brick: Brick::new(width, 1),
                 pos: [0, 0, z as i32],
                 color: 0,

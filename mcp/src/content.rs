@@ -11,7 +11,6 @@ use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, to
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 const PREVIEW_TRIANGLES: usize = 1_000_000;
 
@@ -102,9 +101,7 @@ fn summary(asset: &Asset) -> Value {
     json!({"id":asset.id(), "kind":asset.kind(), "version":asset.version()})
 }
 
-// Preserve the packed geometry, pose and RGB666 colour. The editor uses a
-// single material finish, so surface-code changes are explicitly reported.
-pub(crate) fn model(placements: &[Placement]) -> Result<(Model, usize), String> {
+pub(crate) fn model(placements: &[Placement]) -> Result<Model, String> {
     if placements.is_empty() {
         return Err("Content resolved to an empty model".into());
     }
@@ -115,25 +112,21 @@ pub(crate) fn model(placements: &[Placement]) -> Result<(Model, usize), String> 
         palette: Vec::new(),
         parts: Vec::with_capacity(placements.len()),
     };
-    let mut colors = HashMap::new();
-    let mut normalized = 0;
+    let mut colors = crate::blueprint::Palette::new(&mut model.palette)?;
     for placement in placements {
         let id = BrickId::try_from(placement.brick_id).map_err(|e| e.to_string())?;
-        let rgb = id.decode().color;
-        let color = *colors.entry(rgb).or_insert_with(|| {
-            model.palette.push((format!("#{rgb:06X}"), rgb));
-            model.palette.len() - 1
-        });
+        let parameters = id.decode();
+        let color = colors.rgb(parameters.color, None);
         let part = Part {
+            finish: parameters.into(),
             brick: id.brick().map_err(|e| e.to_string())?,
             pos: placement.at,
             color,
             instance_id: None,
         };
-        normalized += usize::from(part.id(&model.palette) != id);
         model.parts.push(part);
     }
-    Ok((model, normalized))
+    Ok(model)
 }
 
 // Validation reports at most 32 collision pairs and 64 separated parts.
@@ -168,10 +161,9 @@ fn preview(
     camera: Option<render::Camera>,
     revision: u64,
 ) -> Result<CallToolResult, String> {
-    let (model, normalized) = model(placements)?;
+    let model = model(placements)?;
     let (mut report, _) = stats_with_limit(&model, PREVIEW_TRIANGLES)?;
     report["validation"] = grid_validation(&model, placements, &[])?;
-    report["normalizedMaterialCount"] = json!(normalized);
     report["revision"] = json!(revision);
     let png = render::camera(&model, camera.unwrap_or_default())?;
     let mut result = CallToolResult::structured(report);
@@ -347,10 +339,8 @@ impl Frustum {
     )]
     async fn insert_content(&self, Parameters(args): Parameters<Insert>) -> CallToolResult {
         self.json(move |e| {
-            let (prefab, normalized) = model(store(e)?.registry().resolve(&args.id)?)?;
-            let mut result = e.insert_model(prefab, args.at, args.name)?;
-            result["normalizedMaterialCount"] = json!(normalized);
-            Ok(result)
+            let prefab = model(store(e)?.registry().resolve(&args.id)?)?;
+            e.insert_model(prefab, args.at, args.name)
         })
         .await
     }

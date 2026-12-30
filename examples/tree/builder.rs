@@ -1,6 +1,6 @@
 //! Expand one blueprint in file order using a single seeded sequence.
 //! Coordinates count world X/Z cells and Quad layers along Y.
-use super::blueprint::Part;
+use super::blueprint::{Finish, Part};
 use frustum_brick::{Brick, Height, Shape};
 use Height::{Full, Quad};
 use Shape::{ConvexCorner, ConvexInvertedSlope, InvertedSlope, Slope};
@@ -33,7 +33,7 @@ impl Builder {
         shape: Shape,
         direction: u8,
         color: usize,
-    ) -> &mut Brick {
+    ) -> &mut Part {
         let [w, d] = size;
         let (x, z) = if direction % 2 == 0 { (w, d) } else { (d, w) };
         let brick = Brick {
@@ -46,9 +46,10 @@ impl Builder {
             brick,
             pos,
             color,
+            finish: Finish::default(),
             instance_id: None,
         });
-        &mut self.parts.last_mut().unwrap().brick
+        self.parts.last_mut().unwrap()
     }
 
     fn block(&mut self, pos: [i32; 3], size: [u8; 2], color: usize) {
@@ -59,7 +60,8 @@ impl Builder {
         self.put(pos, size, Quad, Shape::Brick, 0, color);
     }
 
-    pub fn crown(&mut self, [x, y, z]: [i32; 3], r: i32, colors: [usize; 6]) {
+    pub fn crown(&mut self, [x, y, z]: [i32; 3], r: i32, colors: [usize; 6], finish: Finish) {
+        let first = self.parts.len();
         // Spread from the branch into a dark, tapered 5 × 5 underside.
         self.plate([x - 1, y, z - 1], [3, 3], colors[0]);
         self.block([x, y + 1, z], [1, 1], colors[0]);
@@ -157,6 +159,9 @@ impl Builder {
                 }
                 dx += w;
             }
+        }
+        for part in &mut self.parts[first..] {
+            part.finish = finish;
         }
     }
 }

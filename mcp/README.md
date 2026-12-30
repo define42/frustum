@@ -89,11 +89,40 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 
 ### Start and inspect a model
 
-`create_model` replaces the current model. Use `{"name":"Tower"}` to start empty, select the `maple` or `sapling` template, or supply a complete JSON object as `blueprint`. Templates and editable groups accept `seed` and `season` overrides. The generator expands groups into placements before editing begins.
+`create_model` replaces the current model. Use `{"name":"Tower"}` to start empty, select the `maple` or `sapling` template, or supply a complete JSON object as `blueprint`. Templates and editable groups accept `seed` and `season` overrides. The generator expands groups into placements before editing begins. Resolved blueprints can omit the palette. For example, `{"blueprint":{"version":1,"name":"Glass","parts":[{"brickId":"0x17600703FFFF2061","at":[0,0,0]}]}}` derives its colour and finish from the ID.
 
 `get_model` returns the resolved `blueprint`, or `null` for an empty model. Omit filters to read the entire assembly. To inspect specific placements, supply `instanceIds`. For large models use `limit` and `offset` and continue at `nextOffset` until it is null. A filtered blueprint contains only the requested placements. Use `details: true` to include readable sizes, shapes, turns, colours and positions.
 
 A **brickId** is a 64-bit design ID represented as a hex string. Two identical bricks share it. A numeric **instanceId** identifies one placement. Moving or recolouring a brick preserves its instance ID. Use the actual IDs returned by `add_bricks` or `get_model`. A full JSON export preserves them for the next session.
+
+### Use a Brick ID or edit a material
+
+This `add_bricks` request places a crystal glass brick and a gold brick side by side. The first uses a complete ID and the second uses individual fields.
+
+```json
+{
+  "bricks": [
+    {"at": [0, 0, 0], "brickId": "0x17600703FFFF2061"},
+    {"at": [2, 0, 0], "size": [2, 4], "color": "#FFD700",
+     "material": {"roughness": 7, "metalness": 1}}
+  ]
+}
+```
+
+`add_bricks`, `update_bricks` and `find_placements` accept a complete v1 `brickId` in place of the individual design fields. A minifigure can also include `figure` for secondary colours and joint angles. Hair and sitting state must agree with the ID. Use `get_model` with `{"details":true}` to read the exact ID and decoded material for each placement.
+
+To frost the glass, pass `{"changes":[{"instanceId":1,"material":{"roughness":12}}]}` to `update_bricks` using the returned instance ID. Only the supplied codes change. The same edits work in `preview_edits`. New designs use the [v1 defaults](../docs/brick-id.md#material-properties).
+
+| Integer code | Range | Default |
+| --- | --- | --- |
+| `roughness` | 0–15 | 8 |
+| `iorCode` | 0–7 | 3 |
+| `metalness` | 0–1 | 0 |
+| `transmission` | 0–7 | 0 |
+| `opacity` | 0–7 | 7 |
+| `emission` | 0–7 | 0 |
+
+`fill_region`, `add_minifigure`, editable blueprint pieces and architecture components also accept `material`. Set `accentMaterial` on a component to override individual codes for its trim. Invisible bricks still take up space and participate in connections.
 
 ### Edit a live multiplayer world
 
@@ -235,7 +264,7 @@ The three previews return a PNG, counts and grid `validation` for a temporary mo
 
 All previews accept an optional `camera` with the same fields as `render_model`. For a brick or template use `preview_template`. For a fixed biome use `preview_biome`, or let `preview_region` choose by climate. Both default to seed 42, origin `[0,0]` and size `[2,2]`. Origin and size use 8 × 8 stud plots, with 1–16 plots per axis.
 
-`insert_content` places the minimum corner of a brick or expanded template at `[x,layer,z]` as one undoable group with fresh instance IDs. Run `validate_model` to check the fit. Previews and insertions use the editor’s standard nonmetallic finish and report the number of adjusted placements as `normalizedMaterialCount`. The library retains the original IDs.
+`insert_content` places the minimum corner of a brick or expanded template at `[x,layer,z]` as one undoable group with fresh instance IDs. Run `validate_model` to check the fit. Previews and insertions preserve all six material codes, including when a template rotates the brick.
 
 `publish_content` saves an immutable numbered local pack in `.frustum/` and returns its `release`. `rollback_content` switches the published pointer to an existing release. Both leave the working definitions and active model unchanged. Previews and insertions always use the loaded working definitions.
 
@@ -365,7 +394,7 @@ To make a two-piece stack, first call `create_model` with `{"name":"Stack"}`, th
 - `at` is the minimum corner `[x,y,z]`. Each coordinate ranges from −32800 to 32800. X and Z count 10 mm cells. Y counts Quad layers of 10/3 mm. A `full` body adds four layers and a `quad` adds one.
 - `size` is the world footprint after rotation, 1–32 cells on each axis. `direction` counts clockwise quarter-turns from above, 0–3. A turn alone keeps the local dimensions and the minimum corner.
 - `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope`, `invertedInnerCorner`, `ridgeTile`, `roundBrick`, `archBrick` and `minifigure`. New parts default to `brick`, `full` and direction 0.
-- `color` accepts a palette name or a six-digit sRGB value such as `#2461DB`. The ID stores the nearest RGB666 colour. The server uses the blueprint format's standard nonmetallic finish.
+- `color` accepts a palette name or a six-digit sRGB value such as `#2461DB`. In MCP edits, a valid hex colour takes precedence over a palette name with the same spelling. The ID stores the nearest RGB666 colour. Bricks sharing one palette entry can have different finishes.
 - A batch either succeeds completely or leaves the model and undo history unchanged. Each success advances the revision. The last 32 edits are undoable.
 - The editor accepts up to **1,000,000 bricks** and **500,000,000 display triangles** per model. Each placement counts toward both limits, even when bricks share a mesh. Large previews, validation and exports can exhaust available memory before reaching these limits.
 
@@ -396,7 +425,7 @@ Shape 42 uses a fixed local 2 × 1 Full foot grid. Omit `size` to infer the worl
 
 `standing`, `waving` and `cheering` accept two studs. `walking` plants the right foot. `sitting` has no planted feet, so use a smooth tile and expect the figure to be reported as disconnected. Calling `pose_minifigure` with a name sets all five joints. An object changes just the supplied angles, in whole degrees. Use −90 to 90 for `head`, −90 to 180 for `leftArm` and `rightArm`, and −60 to 90 for `leftLeg` and `rightLeg`. Positive limb angles swing forward. `mirror_group` swaps left and right limbs and reverses the head turn.
 
-The torso uses `color`. Optional `headColor`, `armColor`, `handColor` and `legColor` take exact `#RRGGBB` colours. The sleeves follow the torso by default. Use `"torso"` to restore this after an override. Pass these fields and `pose` directly to `add_minifigure`, or nest them in `figure` for `add_bricks`, `update_bricks` and `find_placements`. The 64-bit `brickId` stores the shirt colour, hairstyle, hair shade and sitting state. Both legs at 90° set the sitting bit. Changing these fields preserves the `instanceId`. JSON records the complete pose and other colours.
+The torso uses `color`. Optional `headColor`, `armColor`, `handColor` and `legColor` take exact `#RRGGBB` colours. The sleeves follow the torso by default. Use `"torso"` to restore this after an override. Pass these fields and `pose` directly to `add_minifigure`, or nest them in `figure` for `add_bricks`, `update_bricks` and `find_placements`. The 64-bit `brickId` stores the shirt colour, material codes, direction, hairstyle, hair shade and sitting state. Both legs at 90° set the sitting bit. Changing these fields preserves the `instanceId`. JSON records the complete pose and other colours.
 
 Use `hairStyle` with `short`, `none`, `swept`, `bob` or `bun`. The server snaps `hairColor` to the closest shade in the 32-colour palette. `list_poses` returns the full palette and style names. `get_minifigure` returns the chosen shade.
 
@@ -482,7 +511,7 @@ Sessions sharing the same `--output-dir` can reuse prefabs by name. `save_prefab
 - `get_inventory` counts exact design IDs, including colour and orientation.
 - `analyze_support` treats the lowest occupied layer as the base and follows seated studs downward. It flags unsupported pieces and overhangs beyond the outer rows and columns carrying each part. Internal gaps and loads are outside this check.
 - `simulate_gravity` suggests downward grid moves for a collision-free assembly. Seated connections stay rigid. The floor defaults to the lowest occupied layer. Inspect the returned `changes` with `preview_edits` or pass them to `update_bricks`. This calculation ignores rotation, friction and tipping.
-- `optimize_bricks` proposes full-edge merges of standard bricks or tiles at the same layer with matching colour, height and shape. It preserves studs and pockets, skips named groups and keeps the lowest ID per merge. Supply `instanceIds` to limit the search. Review `replacements` before using `apply:true` to commit one undoable edit. The greedy search can leave further possible savings.
+- `optimize_bricks` proposes full-edge merges of standard bricks or tiles at the same layer with matching colour, material codes, height and shape. It preserves studs and pockets, skips named groups and keeps the lowest ID per merge. Supply `instanceIds` to limit the search. Review `replacements` before using `apply:true` to commit one undoable edit. The greedy search can leave further possible savings.
 
 ### Check the result and save
 
@@ -494,8 +523,8 @@ Sessions sharing the same `--output-dir` can reuse prefabs by name. `save_prefab
 
 | Format | Contents |
 | --- | --- |
-| `json` | Resolved v1 placements, palette, instance IDs and brick IDs, ready for `--input` or `create_model`. |
-| `glb` | Y-up scene in metres with one node per placement. The node's `extras` include both IDs. Figures also carry vertex colours and `extras.figure`. |
+| `json` | Resolved v1 placements, palette, instance IDs, exact brick IDs including material codes, and figure settings. Reload with `--input` or `create_model`. |
+| `glb` | Y-up scene in metres with one node per placement. Node `extras` include both IDs and any `figure` settings. PBR materials carry colour, roughness, metalness, alpha and emission. Viewers need the corresponding glTF extensions for transmission, custom IOR and emissive strength above 1. |
 | `stl` | Z-up binary STL in millimetres. Each brick contributes its own closed print mesh at its assembly position. Shells remain separate, with no colours or IDs. Posed limbs overlap at the joints and do not move in the print. |
 
 ## Development

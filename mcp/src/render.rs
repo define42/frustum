@@ -1,9 +1,11 @@
 //! CPU software rasterizer. No window system, GPU or installed fonts needed.
 pub(crate) mod live;
+mod transparency;
 use crate::{
     blueprint::Model,
     editor::{origin_mm, unique_ids},
 };
+use frustum_brick::id::{IOR_VALUES, ROUGHNESS_VALUES};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -127,10 +129,26 @@ pub struct Triangle {
     pub rgb: u32,
 }
 
+// A hidden placement cannot move the camera or reduce precision for visible
+// parts. Keep the original indices so picks and selections still identify them.
+fn origin(model: &Model) -> Result<[f64; 3], String> {
+    let first = model.parts.first().ok_or("cannot render an empty model")?;
+    Ok(origin_mm(
+        model
+            .parts
+            .iter()
+            .find(|p| p.finish.opacity != 0)
+            .unwrap_or(first),
+    ))
+}
+
 fn triangles(model: &Model) -> Result<Vec<Triangle>, String> {
-    let origin = origin_mm(model.parts.first().ok_or("cannot render an empty model")?);
+    let origin = origin(model)?;
     let mut scene = Vec::new();
     for (part_index, part) in model.parts.iter().enumerate() {
+        if part.finish.opacity == 0 {
+            continue;
+        }
         let mesh = part.brick.mesh().map_err(|e| e.to_string())?;
         let rgb = model.palette.get(part.color).ok_or("missing paint")?.1;
         // Remove the world offset before converting to single precision.
@@ -188,8 +206,12 @@ impl View {
         }
     }
 
+    fn project_axis(&self, p: V, axis: usize) -> f32 {
+        dot(self.axes[axis], p) * self.scale + self.offset[axis]
+    }
+
     fn project(&self, p: V) -> V {
-        std::array::from_fn(|i| dot(self.axes[i], p) * self.scale + self.offset[i])
+        std::array::from_fn(|i| self.project_axis(p, i))
     }
 
     fn world(&self, [x, y, z]: V) -> V {
@@ -242,7 +264,13 @@ struct Shadow {
 }
 
 impl Shadow {
-    fn new(scene: &[Triangle], size: usize, yaw: f64, pitch: f64) -> Self {
+    fn new(
+        scene: &[Triangle],
+        size: usize,
+        yaw: f64,
+        pitch: f64,
+        opaque: impl Fn(&Triangle) -> bool,
+    ) -> Self {
         // Light from the viewer's left. Illuminate the pockets for underside views.
         let view = View::fit(
             scene,
@@ -252,11 +280,11 @@ impl Shadow {
             if pitch < 0. { -54. } else { 54. },
             0.02,
         );
-        Self::build(scene, size, view, || false).unwrap()
+        Self::build(scene.iter().filter(|t| opaque(t)), size, view, || false).unwrap()
     }
 
-    fn build(
-        scene: &[Triangle],
+    fn build<'a>(
+        scene: impl IntoIterator<Item = &'a Triangle>,
         size: usize,
         view: View,
         expired: impl Fn() -> bool,
@@ -344,14 +372,34 @@ fn blur(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
     }
 }
 
+const HORIZON: V = [0.61, 0.79, 0.86];
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn mix(a: V, b: V, w: f32) -> V {
+    std::array::from_fn(|i| a[i] + w * (b[i] - a[i]))
+}
+
+/// Perceptual roughness and normal-incidence dielectric reflectance.
+pub fn reflectance(bits: u32) -> (f32, f32) {
+    let index = IOR_VALUES[((bits >> 4) & 7) as usize];
+    let f0 = ((index - 1.) / (index + 1.)).powi(2);
+    (ROUGHNESS_VALUES[(bits & 15) as usize], f0)
+}
+
 struct Paint {
     normal: V,
     shade: V,
     light: V,
+    glow: V,
+    alpha: f32,
 }
 
 impl Paint {
-    fn new(t: &Triangle, camera: &View, sun: V) -> Self {
+    fn plain(t: &Triangle, camera: &View, sun: V) -> Self {
         let normal = camera.axes.map(|axis| dot(axis, t.normal));
         let key = dot(sun, t.normal).max(0.);
         let half = std::array::from_fn(|i| sun[i] + camera.axes[2][i]);
@@ -368,9 +416,69 @@ impl Paint {
         let base = [16, 8, 0].map(|s| (((t.rgb >> s) & 255) as f32 / 255.).powf(2.2));
         Self {
             normal,
+            glow: [0.; 3],
+            alpha: 1.,
             shade: base.map(|v| 0.88 * v * fill + rim),
             light: base.map(|v| (0.54 * v + 0.014) * key + 0.11 * gloss),
         }
+    }
+
+    // Resolve the ID once per triangle (per visible span in live screenshots).
+    // Both paths share the roughness, Fresnel F0 and emission scales from
+    // the world shader, with a simple sky reflection for software rendering.
+    fn new(t: &Triangle, view: &View, light: V, bits: u32) -> Self {
+        if bits == 0 {
+            return Self::plain(t, view, light);
+        }
+        let (roughness, f0) = reflectance(bits);
+        let metal = bits & (1 << 7) != 0;
+        let emission = ((bits >> 8) & 7) as f32 * (2. / 7.);
+        let transmission = ((bits >> 11) & 7) as f32 / 7.;
+        let opacity = (bits >> 14) as f32 / 7.;
+        let base = [16, 8, 0].map(|s| (((t.rgb >> s) & 255) as f32 / 255.).powf(2.2));
+        let normal = view.axes.map(|axis| dot(axis, t.normal));
+        let facing = normal[2].clamp(0., 1.);
+        let fresnel = if metal || f0 == 0. {
+            0.
+        } else {
+            f0 + (1. - roughness - f0).max(0.) * (1. - facing).powi(5)
+        };
+        let elevation = 2. * facing * t.normal[1] - view.axes[2][1];
+        let sky = mix([0.24, 0.21, 0.18], HORIZON, smooth(0.5 + elevation));
+        let specular = if metal { base } else { [fresnel; 3] };
+        let diffuse = if metal { 0. } else { 1. - fresnel };
+        let up = if light[1] > 0. {
+            t.normal[1]
+        } else {
+            -t.normal[1]
+        };
+        let fill = 0.37 + 0.09 * up + 0.10 * normal[0].max(0.) + 0.05 * facing;
+        let sun = dot(light, t.normal).max(0.);
+        let half = std::array::from_fn(|i| light[i] + view.axes[2][i]);
+        let gloss = (dot(t.normal, half) / dot(half, half).sqrt().max(1e-6))
+            .clamp(0., 1.)
+            .powf(2. / (0.01 + roughness * roughness));
+        let shade = std::array::from_fn(|i| {
+            base[i] * fill * diffuse + sky[i] * specular[i] * (1. - 0.55 * roughness)
+        });
+        let key = std::array::from_fn(|i| {
+            sun * (0.54 * base[i] * diffuse + gloss * (1. - roughness) * 3. * specular[i])
+        });
+        // A frosted or grazing pane keeps more of its own tint.
+        let clear = (0.84 - 0.55 * roughness) * (1. - fresnel);
+        Self {
+            normal,
+            shade,
+            light: key,
+            glow: base.map(|c| c * emission),
+            alpha: opacity * (1. - transmission * clear),
+        }
+    }
+
+    fn shade(&self, sun: f32, ao: f32, edge: f32) -> V {
+        std::array::from_fn(|i| {
+            ao * (self.shade[i] + sun * self.light[i]) + 0.034 * edge + self.glow[i]
+        })
     }
 }
 
@@ -483,6 +591,10 @@ pub fn pick(model: &Model, args: Pick) -> Result<Value, String> {
         return Err("Pixel lies outside the image".into());
     }
     let scene = triangles(model)?;
+    let miss = || json!({"instanceId":null,"brickId":null,"at":null,"pointMm":null});
+    if scene.is_empty() {
+        return Ok(miss());
+    }
     let view = frame.view(&scene);
     let (sx, sy) = (args.x as usize * 2, args.y as usize * 2);
     let mut depth = f32::NEG_INFINITY;
@@ -503,13 +615,13 @@ pub fn pick(model: &Model, args: Pick) -> Result<Value, String> {
         }
     }
     let Some((index, p)) = hit else {
-        return Ok(json!({"instanceId":null,"brickId":null,"at":null,"pointMm":null}));
+        return Ok(miss());
     };
     let part = &model.parts[index as usize];
     let id = part
         .instance_id
         .ok_or("Hit placement is missing its instance ID")?;
-    let origin = origin_mm(&model.parts[0]);
+    let origin = origin(model)?;
     let local = view.world(p);
     let point = [0, 1, 2].map(|i| origin[i] + f64::from(local[i]));
     Ok(
@@ -538,7 +650,7 @@ pub fn highlight(model: &Model, args: Highlight) -> Result<Vec<u8>, String> {
             0x657484 + ((r + 2 * g + b) / 14) * 0x010101
         };
     }
-    draw(&scene, frame)
+    draw(&scene, frame, model)
 }
 
 pub fn layers(model: &Model, args: Layers) -> Result<Vec<u8>, String> {
@@ -655,7 +767,7 @@ pub fn section(model: &Model, args: Section) -> Result<Vec<u8>, String> {
         Keep::Lower => 1.,
         Keep::Upper => -1.,
     };
-    let origin = origin_mm(model.parts.first().ok_or("cannot render an empty model")?);
+    let origin = origin(model)?;
     let at = (args.at * [10., 10. / 3., 10.][axis] - origin[axis]) as f32;
     if !at.is_finite() {
         return Err("Use a finite cut coordinate".into());
@@ -679,11 +791,11 @@ pub fn section(model: &Model, args: Section) -> Result<Vec<u8>, String> {
             cut_part(part, axis, at, sign, &mut kept);
         }
     }
-    if kept.is_empty() {
+    if kept.is_empty() && !scene.is_empty() {
         return Err("No geometry on the requested side of the cut".into());
     }
     drop(scene);
-    draw(&kept, frame)
+    draw(&kept, frame, model)
 }
 
 impl Direction {
@@ -722,7 +834,7 @@ pub fn views(model: &Model, args: Views) -> Result<Vec<(&'static str, Vec<u8>)>,
         .into_iter()
         .map(|d| {
             let (name, yaw, pitch) = d.angles();
-            Ok((name, draw(&scene, Frame::new(w, h, yaw, pitch)?)?))
+            Ok((name, draw(&scene, Frame::new(w, h, yaw, pitch)?, model)?))
         })
         .collect()
 }
@@ -736,13 +848,27 @@ pub fn render(
     pitch: f64,
 ) -> Result<Vec<u8>, String> {
     let frame = Frame::new(width, height, yaw, pitch)?;
-    draw(&triangles(model)?, frame)
+    draw(&triangles(model)?, frame, model)
 }
 
-fn draw(scene: &[Triangle], frame: Frame) -> Result<Vec<u8>, String> {
+fn draw(scene: &[Triangle], frame: Frame, model: &Model) -> Result<Vec<u8>, String> {
     let (w, h) = (frame.w, frame.h);
+    if scene.is_empty() {
+        // A nonempty model containing only hidden parts has no bounds to fit.
+        return rgb_png((w / 2) as u32, (h / 2) as u32, &vec![248; w * h * 3 / 4]);
+    }
+    let opaque = |t: &Triangle| {
+        let finish = model.parts[t.part as usize].finish;
+        finish.opacity == 7 && finish.transmission == 0
+    };
     let camera = frame.view(scene);
-    let shadow = Shadow::new(scene, w.max(h).clamp(512, 2048), frame.yaw, frame.pitch);
+    let shadow = Shadow::new(
+        scene,
+        w.max(h).clamp(512, 2048),
+        frame.yaw,
+        frame.pitch,
+        opaque,
+    );
     let bottom = scene
         .iter()
         .flat_map(|t| t.points)
@@ -757,21 +883,35 @@ fn draw(scene: &[Triangle], frame: Frame) -> Result<Vec<u8>, String> {
         w * h
     ];
     let mut paints = Vec::new();
-    for t in scene {
+    let mut previous = None;
+    let mut glass = transparency::Layers::new(scene, &camera);
+    for (index, t) in scene.iter().enumerate() {
         if dot(t.normal, camera.axes[2]) > 0. {
-            let paint = paints.len() as u32;
-            paints.push(Paint::new(t, &camera, shadow.view.axes[2]));
-            raster(
-                t.points.map(|p| camera.project(p)),
-                0..w,
-                0..h,
-                |x, y, z| {
-                    let i = y * w + x;
-                    if z > depth[i].depth {
-                        depth[i] = Pixel { depth: z, paint };
-                    }
-                },
-            );
+            let finish = model.parts[t.part as usize].finish;
+            // Coplanar faces (especially the two halves of a quad) share
+            // lighting without putting an extra material on every triangle.
+            let key = (t.normal, t.rgb, finish);
+            if previous != Some(key) {
+                paints.push(Paint::new(
+                    t,
+                    &camera,
+                    shadow.view.axes[2],
+                    finish.material_bits(),
+                ));
+                previous = Some(key);
+            }
+            let paint = (paints.len() - 1) as u32;
+            if !opaque(t) {
+                glass.add(index, paint);
+                continue;
+            }
+            let points = t.points.map(|p| camera.project(p));
+            raster(points, 0..w, 0..h, |x, y, z| {
+                let i = y * w + x;
+                if z > depth[i].depth {
+                    depth[i] = Pixel { depth: z, paint };
+                }
+            });
         }
     }
 
@@ -782,6 +922,7 @@ fn draw(scene: &[Triangle], frame: Frame) -> Result<Vec<u8>, String> {
         .round()
         .max(1.) as isize;
     for y in (0..h).step_by(2) {
+        let translucent = glass.prepare(y, w, &depth);
         for x in (0..w).step_by(2) {
             let u = x as f32 / w as f32 - 0.5;
             let v = y as f32 / h as f32 - 0.4;
@@ -790,18 +931,18 @@ fn draw(scene: &[Triangle], frame: Frame) -> Result<Vec<u8>, String> {
             let mut rgb = [0.; 3];
             for (sx, sy) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
                 let sample = depth[sy * w + sx];
-                let color = if sample.depth.is_finite() {
+                let mut color = if sample.depth.is_finite() {
                     let p = &paints[sample.paint as usize];
                     let pos = camera.world([sx as f32, sy as f32, sample.depth]);
                     let key = shadow.visibility(pos);
                     let (ao, edge) = ambient(&depth, w, h, [sx, sy], p.normal, r, 1.);
-                    std::array::from_fn(|i| {
-                        ao * (p.shade[i] + key * p.light[i]) * (1. - 0.12 * v - 0.075 * u)
-                            + 0.034 * edge
-                    })
+                    p.shade(key, ao * (1. - 0.12 * v - 0.075 * u), edge)
                 } else {
                     [bg, bg - 0.008, bg - 0.036]
                 };
+                if translucent {
+                    color = glass.blend([sx, sy], w, color, &shadow, &paints);
+                }
                 for i in 0..3 {
                     rgb[i] += color[i];
                 }
@@ -827,7 +968,7 @@ pub(crate) fn rgb_png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blueprint::Part;
+    use crate::blueprint::{Finish, Part};
     use frustum_brick::Brick;
 
     fn sample() -> Model {
@@ -841,9 +982,167 @@ mod tests {
                     brick: Brick::new(1, 1),
                     pos: [0, 0, color as i32],
                     color,
+                    finish: Default::default(),
                     instance_id: Some(781 + color as u64),
                 })
                 .collect(),
+        }
+    }
+
+    fn center(png: Vec<u8>) -> [u8; 3] {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut data).unwrap();
+        let i = (info.height / 2 * info.width + info.width / 2) as usize * 3;
+        data[i..i + 3].try_into().unwrap()
+    }
+
+    fn front_pick(model: &Model) -> Value {
+        let args =
+            serde_json::from_value(json!({"width":96,"height":80,"yaw":0,"pitch":0,"x":48,"y":40}))
+                .unwrap();
+        pick(model, args).unwrap()
+    }
+
+    #[test]
+    fn hidden_parts_leave_no_pick_shadow_or_framing_offset() {
+        let mut model = sample();
+        model.parts[1].finish.opacity = 0;
+        assert_eq!(front_pick(&model)["instanceId"], 781);
+        model.parts[1].pos = [30000, 0, 0];
+        model.parts.reverse();
+        let image = render(&model, 96, 80, 31., 18.).unwrap();
+        let hit = front_pick(&model);
+        model.parts.remove(0);
+        assert_eq!(image, render(&model, 96, 80, 31., 18.).unwrap());
+        assert_eq!(hit, front_pick(&model));
+        model.parts[0].finish.opacity = 0;
+        assert!(front_pick(&model)["instanceId"].is_null());
+        assert_eq!(center(render(&model, 96, 80, 0., 0.).unwrap()), [248; 3]);
+    }
+
+    #[test]
+    fn overlapping_translucent_bricks_blend_in_depth_order_and_remain_pickable() {
+        let mut model = sample();
+        let mut front = model.parts[1].clone();
+        front.pos[2] += 1;
+        front.instance_id = Some(783);
+        front.color = 2;
+        front.finish.opacity = 3;
+        model.palette.push(("green".into(), 0x00ff00));
+        model.parts.push(front);
+        model.parts[1].finish.transmission = 5;
+        let hit = front_pick(&model);
+        assert_eq!(hit["instanceId"], 783);
+        assert_eq!(
+            hit["brickId"],
+            model.parts[2].id(&model.palette).to_string()
+        );
+        let pixel = |model: &Model| center(render(model, 96, 80, 0., 0.).unwrap());
+        let color = pixel(&model);
+        assert!(color.into_iter().all(|c| c > 60), "{color:?}");
+        model.parts.reverse();
+        assert_eq!(pixel(&model), color);
+        model.parts[0].finish.opacity = 7;
+        let [red, green, blue] = pixel(&model);
+        assert!(green > red + 80 && green > blue + 80);
+    }
+
+    #[test]
+    fn editor_shading_uses_all_six_finish_codes() {
+        let mut model = sample();
+        model.palette[1].1 = 0xa06040;
+        let base = Finish::default();
+        let reference = render(&model, 96, 80, 0., 0.).unwrap();
+        for finish in [
+            Finish {
+                roughness: 15,
+                ..base
+            },
+            Finish {
+                ior_code: 7,
+                ..base
+            },
+            Finish {
+                metalness: 1,
+                ..base
+            },
+            Finish {
+                emission: 7,
+                ..base
+            },
+            Finish {
+                transmission: 5,
+                ..base
+            },
+            Finish { opacity: 4, ..base },
+        ] {
+            model.parts[1].finish = finish;
+            assert!(
+                render(&model, 96, 80, 0., 0.).unwrap() != reference,
+                "{finish:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn layers_sections_highlights_and_named_views_keep_the_finish() {
+        let camera = Camera {
+            width: Some(64),
+            height: Some(64),
+            yaw: Some(0.),
+            pitch: Some(0.),
+        };
+        let previews = |model: &Model| {
+            let front = views(
+                model,
+                Views {
+                    views: Some(vec![Direction::Front]),
+                    width: camera.width,
+                    height: camera.height,
+                },
+            )
+            .unwrap()
+            .remove(0)
+            .1;
+            let layer = layers(
+                model,
+                Layers {
+                    min_layer: Some(0),
+                    max_layer: None,
+                    camera,
+                },
+            )
+            .unwrap();
+            let cut = section(
+                model,
+                Section {
+                    axis: Axis::Z,
+                    at: 1.5,
+                    keep: Keep::Lower,
+                    camera,
+                },
+            )
+            .unwrap();
+            let selected = highlight(
+                model,
+                Highlight {
+                    instance_ids: vec![782],
+                    camera,
+                },
+            )
+            .unwrap();
+            assert_eq!(front, layer);
+            [front, cut, selected].map(center)
+        };
+        let mut model = sample();
+        let solid = previews(&model);
+        model.parts[1].finish.opacity = 2;
+        let faded = previews(&model);
+        for (a, b) in solid.into_iter().zip(faded) {
+            assert_ne!(a, b);
         }
     }
 

@@ -189,6 +189,41 @@ fn initialize(server: &mut Server) {
 }
 
 #[test]
+fn omitted_material_codes_and_figures_do_not_advertise_null_defaults() {
+    let list = handshake(&mut Server::start(false));
+    let tools = list["tools"].as_array().unwrap();
+    let schema = |name: &str| &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+    // Schema-driven clients may send defaults verbatim. Omitted patch
+    // fields keep the current value, while explicit nulls are rejected.
+    for (name, path) in [
+        ("add_bricks", "/$defs/NewBrick"),
+        ("update_bricks", "/$defs/Change"),
+        ("find_placements", ""),
+        ("validate_route", ""),
+    ] {
+        let figure = &schema(name).pointer(path).unwrap()["properties"]["figure"];
+        assert!(
+            figure.is_object() && figure.get("default").is_none(),
+            "{name}: {figure}"
+        );
+    }
+    let material = &schema("update_bricks")["$defs"]["Material"];
+    assert!(material.get("required").is_none());
+    for key in [
+        "roughness",
+        "iorCode",
+        "metalness",
+        "transmission",
+        "opacity",
+        "emission",
+    ] {
+        let field = &material["properties"][key];
+        assert_eq!(field["type"], "integer");
+        assert!(field.get("default").is_none(), "{key}: {field}");
+    }
+}
+
+#[test]
 fn saved_wall_prefab_can_be_reused_in_a_new_session() {
     let mut first = Server::start(false);
     initialize(&mut first);
@@ -529,6 +564,223 @@ fn check_outputs(server: &mut Server, parts: &Value) {
     assert!(!server.dir.join("escape.json").exists());
 }
 
+#[test]
+fn packed_designs_and_material_edits_round_trip_through_json_and_glb() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let glass = "0x17600703FFFF2061";
+    let gold = "0x17301003FD407061";
+    let finish =
+        json!({"roughness":15,"metalness":0,"iorCode":7,"transmission":5,"opacity":4,"emission":7});
+    let added = s.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[0,0,0],"brickId":glass},
+            {"at":[2,0,0],"brickId":gold},
+            {"at":[4,0,0],"size":[2,4],"color":"#FFFFFF","material":finish}
+        ]}),
+    );
+    assert_eq!(added["uniqueDesigns"], 3);
+    let get = |s: &mut Server| s.run("get_model", json!({"details":true}));
+    let original = get(&mut s);
+    let details = &original["details"];
+    assert_eq!(
+        details[0]["material"],
+        json!({
+            "roughness":2,"metalness":0,"iorCode":6,"transmission":7,"opacity":7,"emission":0
+        })
+    );
+    assert_eq!(details[1]["brickId"], gold);
+    assert_eq!(details[2]["material"], finish);
+    assert_eq!(details[2]["brickId"], "0x14770503FFFFF061");
+    let placements = s.run("find_placements", json!({"brickId":glass,"at":[0,4,0]}));
+    assert_eq!(placements["placements"][0]["supportCount"], 8);
+    let changes = json!({"changes":[
+        {"instanceId":1,"material":{"roughness":12},"direction":1},
+        {"instanceId":2,"brickId":glass}
+    ]});
+    s.run(
+        "preview_edits",
+        json!({"update":changes,"camera":{"width":96,"height":64}}),
+    );
+    assert_eq!(get(&mut s), original);
+    s.run("update_bricks", changes);
+    let modified = get(&mut s);
+    assert_eq!(modified["details"][0]["brickId"], "0x17602703FFFFC061");
+    assert_eq!(modified["details"][1]["brickId"], glass);
+    s.run("undo", json!({}));
+    assert_eq!(get(&mut s)["blueprint"], original["blueprint"]);
+
+    let export = |s: &mut Server, format: &str| {
+        let saved = s.run("export_model", json!({"format":format}));
+        fs::read(saved["path"].as_str().unwrap()).unwrap()
+    };
+    let blueprint: Value = serde_json::from_slice(&export(&mut s, "json")).unwrap();
+    assert_eq!(blueprint, original["blueprint"]);
+    let bytes = export(&mut s, "glb");
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let gltf: Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+    for (i, node) in gltf["nodes"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(node["extras"]["brickId"], details[i]["brickId"]);
+        assert_eq!(node["extras"]["instanceId"], details[i]["instanceId"]);
+    }
+    let surface = |i: usize| {
+        let mesh = gltf["nodes"][i]["mesh"].as_u64().unwrap() as usize;
+        let material = gltf["meshes"][mesh]["primitives"][0]["material"]
+            .as_u64()
+            .unwrap() as usize;
+        &gltf["materials"][material]
+    };
+    assert_eq!(
+        surface(0)["extensions"]["KHR_materials_transmission"]["transmissionFactor"],
+        1.0
+    );
+    assert_eq!(surface(1)["pbrMetallicRoughness"]["metallicFactor"], 1);
+    assert_eq!(surface(2)["alphaMode"], "BLEND");
+    assert_eq!(
+        surface(2)["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],
+        2.0
+    );
+    s.run("create_model", json!({"blueprint":blueprint}));
+    assert_eq!(get(&mut s)["details"], *details);
+    assert_eq!(export(&mut s, "glb"), bytes);
+
+    // Resolved IDs provide their own palette, even when a named swatch
+    // elsewhere in the blueprint happens to look like a different RGB.
+    let mut minimal = blueprint;
+    minimal.as_object_mut().unwrap().remove("palette");
+    s.run("create_model", json!({"blueprint":minimal}));
+    assert_eq!(export(&mut s, "glb"), bytes);
+    minimal["palette"] = json!([{"name":"#FFFFFF","rgb":"#000000"}]);
+    s.run("create_model", json!({"blueprint":minimal}));
+    assert_eq!(get(&mut s)["details"], *details);
+    let restored = get(&mut s)["blueprint"].clone();
+    s.run("create_model", json!({"blueprint":restored}));
+    assert_eq!(get(&mut s)["details"], *details);
+    // Reusing the decoded fields must also retain the exact ID even if the
+    // imported palette has a black swatch named "#FFFFFF".
+    let mut copy = details[0].clone();
+    copy.as_object_mut().unwrap().remove("brickId");
+    copy.as_object_mut().unwrap().remove("instanceId");
+    copy["at"] = json!([6, 0, 0]);
+    s.run("add_bricks", json!({"bricks":[copy]}));
+    assert_eq!(get(&mut s)["details"][3]["brickId"], glass);
+}
+
+#[test]
+fn invalid_designs_and_materials_leave_the_batch_unchanged() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let glass = "0x17600703FFFF2061";
+    s.run(
+        "add_bricks",
+        json!({"bricks":[{"at":[0,0,0],"brickId":glass}]}),
+    );
+    let before = s.run("get_model", json!({}));
+    for bad in [
+        json!({"brickId":"0x1234"}),
+        json!({"brickId":"0x27600703FFFF2061"}),
+        json!({"brickId":"0x17600703FFFF2861"}),
+        json!({"brickId":"0x1760072FFFFF2061"}),
+        json!({"brickId":"0x173000AB6249801F"}),
+        json!({"brickId":"0x173000AB62498001","figure":{"pose":"sitting"}}),
+        json!({"brickId":glass,"color":"#FFFF00"}),
+        json!({"brickId":glass,"material":{"opacity":1}}),
+        json!({"material":{"roughness":16}}),
+        json!({"material":{"metalness":2}}),
+        json!({"material":{"transmission":8}}),
+        json!({"material":{"opacity":8}}),
+        json!({"material":{"iorCode":8}}),
+        json!({"material":{"emission":8}}),
+        json!({"material":{"opacity":null}}),
+        json!({"material":{"ior":1.5}}),
+        json!({"material":[0,0,0,0,0,0]}),
+    ] {
+        let mut bad = bad;
+        bad["at"] = json!([6, 0, 0]);
+        if bad.get("brickId").is_none() {
+            bad["size"] = json!([2, 4]);
+            bad["color"] = json!("#FFFFFF");
+        }
+        let reply = s.call(
+            "add_bricks",
+            json!({"bricks":[{"at":[2,0,0],"brickId":glass},bad]}),
+        );
+        assert_eq!(reply["isError"], true, "{bad} yielded {reply}");
+    }
+    assert_eq!(s.run("get_model", json!({})), before);
+    assert_eq!(
+        s.run(
+            "add_bricks",
+            json!({"bricks":[{"at":[2,0,0],"brickId":glass}]})
+        )["instanceIds"],
+        json!([2])
+    );
+}
+
+#[test]
+fn same_colour_different_materials_remain_separate_across_edits_and_merges() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    s.run(
+        "fill_region",
+        json!({"at":[0,0,0],"size":[3,1],"brickSize":[1,1],
+        "color":"#FFFFFF","material":{"roughness":2,"transmission":7,"iorCode":6}}),
+    );
+    s.run(
+        "update_bricks",
+        json!({"changes":[{"instanceId":3,"material":{"transmission":0}}]}),
+    );
+    let plan = s.run("optimize_bricks", json!({"apply":true}));
+    assert_eq!(plan["savedCount"], 1);
+    assert_eq!(
+        s.run("get_inventory", json!({}))["byBrickId"],
+        json!({
+            "0x17600703FFFF2001":1, "0x17600003FFFF2000":1
+        })
+    );
+    s.run(
+        "generate_arch",
+        json!({"at":[0,0,3],"span":4,"name":"gate",
+        "material":{"roughness":9},"accentMaterial":{"metalness":1}}),
+    );
+    let arch = s.run("get_model", json!({"group":"gate","details":true}));
+    let parts = arch["details"].as_array().unwrap();
+    assert!(parts.iter().all(|p| p["material"]["roughness"] == 9));
+    for metal in [0, 1] {
+        assert!(parts.iter().any(|p| p["material"]["metalness"] == metal));
+    }
+}
+
+#[test]
+fn replacing_a_figure_id_keeps_independent_joint_angles_and_colours() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let added = s.run(
+        "add_minifigure",
+        json!({"at":[0,0,0],"color":"#D92323",
+        "material":{"emission":5},"pose":{"head":36},"handColor":"#AB9876"}),
+    );
+    assert_eq!(added["material"]["emission"], 5);
+    let seated = "0x156315AB62498462";
+    s.run(
+        "update_bricks",
+        json!({"changes":[{"instanceId":1,"brickId":seated}]}),
+    );
+    let figure = s.run("get_minifigure", json!({"instanceId":1}));
+    assert_eq!(figure["brickId"], seated);
+    assert_eq!(figure["figure"]["hairStyle"], "swept");
+    assert_eq!(figure["figure"]["handColor"], "#AB9876");
+    assert_eq!(figure["angles"]["head"], 36);
+    assert_eq!(figure["angles"]["leftLeg"], 90);
+    let blueprint = s.run("get_model", json!({}))["blueprint"].clone();
+    s.run("create_model", json!({"blueprint":blueprint}));
+    assert_eq!(
+        s.run("get_minifigure", json!({"instanceId":1}))["figure"],
+        figure["figure"]
+    );
+}
+
 fn preview_get(url: &str, path: &str) -> (String, Vec<u8>) {
     let host = url.strip_prefix("http://").unwrap().trim_end_matches('/');
     assert!(host.starts_with("127.0.0.1:"));
@@ -798,7 +1050,7 @@ fn minifigure_mounts_on_two_studs_and_keeps_its_design_when_waving() {
     );
     assert_eq!(placed["size"], json!([2, 1]));
     assert_eq!(placed["figure"]["pose"], "standing");
-    assert_eq!(placed["brickId"], "0x173000AB6249B001");
+    assert_eq!(placed["brickId"], "0x173000AB62498001");
     let id = &placed["instanceId"];
     let stats = s.run("get_statistics", json!({}));
     assert_eq!(stats["byShape"]["minifigure"], 1);
@@ -931,9 +1183,9 @@ fn figure_hair_and_posture_round_trip_in_the_id_alone() {
         }),
     );
     assert_eq!(standing["figure"]["hairColor"], "#663D2A");
-    assert_eq!(standing["brickId"], "0x173000AB6249B062");
+    assert_eq!(standing["brickId"], "0x173000AB62498062");
     let seated = s.run("pose_minifigure", json!({"instanceId":1,"pose":"sitting"}));
-    assert_eq!(seated["brickId"], "0x173000AB6249B462");
+    assert_eq!(seated["brickId"], "0x173000AB62498462");
     let mut bp = s.run("get_model", json!({}))["blueprint"].clone();
     bp["parts"][0].as_object_mut().unwrap().remove("figure");
     s.run("create_model", json!({"blueprint":bp}));
@@ -1204,7 +1456,7 @@ fn content_previews_are_isolated_and_insertion_is_one_prefab_edit() {
     );
     for asset in [
         json!({"kind":"brick","id":"grass","version":1,"brickId":"0x173000015891B4E7"}),
-        json!({"kind":"brick","id":"clay","version":1,"brickId":"0x17300002A6588001"}),
+        json!({"kind":"brick","id":"clay","version":1,"brickId":"0x16341502A6585001"}),
         draft,
         json!({"kind":"biome","id":"meadow","version":1,"ground":"grass","temperature":[0,30],
            "moisture":[0,100],"density":100,"vegetation":[{"template":"post","weight":1}]}),
@@ -1270,7 +1522,10 @@ fn content_previews_are_isolated_and_insertion_is_one_prefab_edit() {
     let entry = json!({"id":"post","at":[7,2,-9],"name":"lamp"});
     let inserted = s.run("insert_content", entry.clone());
     assert_eq!(inserted["instanceIds"], json!([2, 3]));
-    assert_eq!(inserted["normalizedMaterialCount"], 2);
+    assert_eq!(
+        s.run("get_inventory", json!({}))["byBrickId"]["0x16343502A6585001"],
+        2
+    );
     let post = s.run("get_model", json!({"group":"lamp","details":true}));
     assert_eq!(post["details"][0]["at"], json!([7, 2, -9]));
     assert_eq!(post["details"][1]["at"], json!([7, 6, -9]));

@@ -78,7 +78,7 @@ const $ = selector => document.querySelector(selector);
 const embedded = 'TREE_DATA';
 const live = !embedded && (location.protocol==='http:' || location.protocol==='https:');
 const canvas = $('canvas'), download = $('#download');
-const gl = canvas.getContext('webgl2',{antialias:true,premultipliedAlpha:false});
+const gl = canvas.getContext('webgl2',{antialias:true,premultipliedAlpha:true});
 
 // Read only the fixed GLB layout written by Frustum. Finish decoding before
 // replacing the visible model so a failed update leaves the last one usable.
@@ -92,18 +92,41 @@ function prepare(bytes, expected) {
   model.nodes.sort((a,b)=>a.translation[1]-b.translation[1]);
   function attribute(index) {
     const {bufferView, count} = model.accessors[index];
-    return new Float32Array(bytes.buffer, jsonEnd + 8 + model.bufferViews[bufferView].byteOffset, count*3);
+    const offset=jsonEnd + 8 + model.bufferViews[bufferView].byteOffset;
+    return model.accessors[index].type==='SCALAR'
+      ? new Uint32Array(bytes.buffer,offset,count) : new Float32Array(bytes.buffer,offset,count*3);
   }
-  // Fit the translated part bounds before uploading positions at GPU precision.
+  // Two RGBA texels per material keep all eight physical values at float
+  // precision without repeating them on every vertex of a large model.
+  const finishes=new Float32Array(1024*4*Math.ceil(model.materials.length/512));
+  model.materials.forEach(({pbrMetallicRoughness:p,extensions:e,emissiveFactor},i)=>{
+    const strength=e?.KHR_materials_emissive_strength?.emissiveStrength ?? 1;
+    finishes.set([p.roughnessFactor,p.metallicFactor,e?.KHR_materials_transmission?.transmissionFactor ?? 0,
+      e?.KHR_materials_ior?.ior ?? 1.5,...(emissiveFactor ?? [0,0,0]).map(c=>c*strength),p.baseColorFactor[3]],i*8);
+  });
+  // Glowing figure primitives partition one position stream by paint.
+  // The entire placement has a single opacity and transmission.
+  const geometry=model.meshes.map(({primitives})=>{
+    const {attributes,material}=primitives[0];
+    const {min,max,count}=model.accessors[attributes.POSITION];
+    const transmission=finishes[8*material+2], alpha=finishes[8*material+7];
+    return {min,max,count,alpha,transmission,blend:transmission>0 || alpha<1};
+  });
+  // An invisible placement stays in the build layers and download but
+  // doesn't affect the framing. Use one box if the whole model is hidden.
+  const first=model.nodes.find(node=>geometry[node.mesh].alpha>0) ?? model.nodes[0];
   const lo=[Infinity,Infinity,Infinity], hi=lo.map(()=>-Infinity);
   const baseLo=lo.slice(), baseHi=hi.slice();
-  let floor=0, baseArea=0;
-  const boxes=model.nodes.map(({mesh,translation})=>{
-    const {min,max,count}=model.accessors[model.meshes[mesh].primitives[0].attributes.POSITION];
-    floor+=count;
+  let floor=0, solid=0, baseArea=0;
+  const boxes=model.nodes.map(node=>{
+    const {mesh,translation}=node;
+    const {min,max,count,alpha,transmission,blend}=geometry[mesh];
+    if(!alpha && node!==first) return null;
+    if(!blend) solid+=count;
+    if(alpha) floor+=count;
     const a=min.map((v,i)=>v+translation[i]), b=max.map((v,i)=>v+translation[i]);
-    const firstLayer=translation[1]===model.nodes[0].translation[1];
-    if(firstLayer) baseArea+=(b[0]-a[0])*(b[2]-a[2]);
+    const firstLayer=translation[1]===first.translation[1];
+    if(firstLayer) baseArea+=(b[0]-a[0])*(b[2]-a[2])*alpha*(1-transmission);
     for(let i=0;i<3;i++) {
       lo[i]=Math.min(lo[i],a[i]);
       hi[i]=Math.max(hi[i],b[i]);
@@ -116,40 +139,64 @@ function prepare(bytes, expected) {
   });
   const center=lo.map((v,i)=>(v+hi[i])/2);
   let radius=0, horizontal=0;
-  for(const [a,b] of boxes) {
+  for(const box of boxes) {
+    if(!box) continue;
+    const [a,b]=box;
     const [x,y,z]=center.map((v,i)=>Math.max(v-a[i],b[i]-v));
     radius=Math.max(radius,Math.hypot(x,y,z));
     horizontal=Math.max(horizontal,Math.hypot(x,z));
   }
   const halfY=(hi[1]-lo[1])/(2*radius), halfXZ=horizontal/radius;
 
-  // Batch the triangles in build order so each layer is one draw range.
-  const layers = [];
-  const data = new Float32Array((floor+6)*9);
-  let at=0;
+  // Each layer has a single opaque draw range. Translucent pieces follow
+  // the solid stream and can be reordered without repacking the triangles.
+  const layers = [], translucent=[];
+  const data = new Float32Array((floor+6)*10);
+  let opaque=0, clear=solid, count=0, triangles=0, layer;
   for (const node of model.nodes) {
-    const {attributes, material} = model.meshes[node.mesh].primitives[0];
-    const [r,g,b] = model.materials[material].pbrMetallicRoughness.baseColorFactor;
-    const p = attribute(attributes.POSITION), n = attribute(attributes.NORMAL);
-    const colors = attributes.COLOR_0 === undefined ? null : attribute(attributes.COLOR_0);
-    const [x,y,z] = node.translation.map((v,i)=>v-center[i]);
-    for (let i=0; i<p.length; i+=3) {
-      data[at++]=(p[i]+x)/radius; data[at++]=(p[i+1]+y)/radius; data[at++]=(p[i+2]+z)/radius;
-      data[at++]=n[i]; data[at++]=n[i+1]; data[at++]=n[i+2];
-      data[at++]=r*(colors?.[i] ?? 1);
-      data[at++]=g*(colors?.[i+1] ?? 1);
-      data[at++]=b*(colors?.[i+2] ?? 1);
+    const yLevel=node.translation[1];
+    if(layer?.y!==yLevel) {
+      layer={y:yLevel,vertices:opaque,blended:translucent.length};
+      layers.push(layer);
     }
-    if (layers.at(-1)?.y !== y) layers.push({y, count:0});
-    layers.at(-1).vertices = at/9;
-    layers.at(-1).count++;
+    const {alpha,blend,count:size}=geometry[node.mesh];
+    triangles+=size/3;
+    layer.count=++count;
+    layer.triangles=triangles;
+    if(!alpha) continue;
+    const start=blend ? clear : opaque;
+    let at=start*10;
+    const [x,y,z] = node.translation.map((v,i)=>v-center[i]);
+    for (const {attributes,indices,material} of model.meshes[node.mesh].primitives) {
+      const [red,green,blue]=model.materials[material].pbrMetallicRoughness.baseColorFactor;
+      const p=attribute(attributes.POSITION), n=attribute(attributes.NORMAL);
+      const colors=attributes.COLOR_0===undefined ? null : attribute(attributes.COLOR_0);
+      const faces=indices===undefined ? null : attribute(indices);
+      const size=faces?.length ?? p.length/3;
+      for (let j=0; j<size; j++) {
+        const i=(faces ? faces[j] : j)*3;
+        data[at++]=(p[i]+x)/radius; data[at++]=(p[i+1]+y)/radius; data[at++]=(p[i+2]+z)/radius;
+        data[at++]=n[i]; data[at++]=n[i+1]; data[at++]=n[i+2];
+        data[at++]=red*(colors?.[i] ?? 1);
+        data[at++]=green*(colors?.[i+1] ?? 1);
+        data[at++]=blue*(colors?.[i+2] ?? 1);
+        data[at++]=material;
+      }
+    }
+    if(blend) {
+      const [a,b]=boxes[count-1];
+      clear=at/10;
+      translucent.push({start,count:clear-start,min:a,max:b,center:a.map((v,i)=>(v+b[i])/2)});
+    } else opaque=at/10;
+    layer.vertices=opaque;
+    layer.blended=translucent.length;
   }
-  for (let i=1;i<layers.length;i++) layers[i].count+=layers[i-1].count;
   // Fade the contact shadow when the first layer has wide gaps.
   const coverage=Math.min(1,baseArea/((baseHi[0]-baseLo[0])*(baseHi[2]-baseLo[2])));
+  let at=floor*10;
   for (const [x,z] of [[-2,-2],[-2,2],[2,2],[-2,-2],[2,2],[2,-2]]) {
-    data.set([x,-halfY-.0001,z,0,1,0,-1,coverage,0],at);
-    at+=9;
+    data.set([x,-halfY-.0001,z,0,1,0,-1,coverage,0,0],at);
+    at+=10;
   }
 
   const base = [
@@ -157,7 +204,60 @@ function prepare(bytes, expected) {
     (baseHi[0]-baseLo[0])/(2*radius), (baseHi[2]-baseLo[2])/(2*radius)
   ];
   const initialYaw = hi[2]-lo[2]>1.6*(hi[0]-lo[0]) ? -1.07 : .50;
-  return {data,base,floor,layers,halfY,halfXZ,initialYaw};
+  return {data,base,floor,layers,halfY,halfXZ,initialYaw,finishes,translucent};
+}
+
+// A long window's centre may be closer than a brick in front of one end.
+// Split once per layer selection along gaps between bounding boxes. With
+// orthographic projection the viewing direction orders entire disjoint bands.
+function partitionGlass(pieces, axes=[0,2,1]) {
+  if(pieces.length<2) return pieces;
+  for(const axis of axes) {
+    pieces.sort((a,b)=>a.min[axis]-b.min[axis]);
+    let end=-Infinity;
+    const bands=[];
+    for(const piece of pieces) {
+      if(piece.min[axis]>=end) bands.push([]);
+      bands.at(-1).push(piece);
+      end=Math.max(end,piece.max[axis]);
+    }
+    if(bands.length>1) {
+      const rest=axes.filter(i=>i!==axis);
+      return {axis,bands:bands.map(band=>partitionGlass(band,rest))};
+    }
+  }
+  // Intersecting bounds have no separating plane. Sort those by depth.
+  return pieces;
+}
+
+function drawGlass(group,view) {
+  if(group.bands) {
+    const {axis,bands}=group;
+    const forward=view[axis*3+2]>=0;
+    for(let i=0;i<bands.length;i++) drawGlass(bands[forward ? i : bands.length-1-i],view);
+    return;
+  }
+  if(group.length>1) {
+    for(const piece of group) {
+      const [x,y,z]=piece.center;
+      piece.depth=x*view[2]+y*view[5]+z*view[8];
+    }
+    group.sort((a,b)=>a.depth-b.depth);
+  }
+  for(const piece of group) gl.drawArrays(gl.TRIANGLES,piece.start,piece.count);
+}
+
+function drawLayer(vertices,floor,visible,view) {
+  // A lower layer can contain only invisible pieces. A later layer's
+  // contact shadow must not appear until the first visible brick does.
+  if(!vertices && !visible) return;
+  if(vertices) gl.drawArrays(gl.TRIANGLES,0,vertices);
+  gl.enable(gl.BLEND);
+  gl.depthMask(false);
+  gl.drawArrays(gl.TRIANGLES,floor,6);
+  if(visible) drawGlass(visible,view);
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
 }
 
 function renderer() {
@@ -183,17 +283,24 @@ vec3 shadowClip(vec3 offset){ return light * (position+offset) * vec3(.8,.8,-.64
   const draw = program(scene+`
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 color;
+layout(location=3) in float paint;
+uniform highp sampler2D finishes;
 uniform mat3 view;
 uniform vec2 scale;
 uniform float lift;
 out vec3 N,C,P,S;
+flat out vec4 surface, glow;
 void main(){
   vec3 v = view * position;
   gl_Position = vec4(v.xy*scale + vec2(0,lift), -v.z*.48, 1.);
   N=normal; C=color; P=position;
+  ivec2 uv=ivec2((int(paint)%512)*2,int(paint)/512);
+  surface=texelFetch(finishes,uv,0);
+  glow=texelFetch(finishes,uv+ivec2(1,0),0);
   S = shadowClip(normal*.002)*.5+.5;
 }`, `
 in vec3 N,C,P,S;
+flat in vec4 surface, glow;
 uniform highp sampler2DShadow shadow;
 uniform mat3 view, light;
 uniform vec4 base;
@@ -211,22 +318,33 @@ void main() {
     float blur=min(.24,.65*min(base.z,base.w));
     float ao=1.-smoothstep(0.,blur,length(max(d-base.zw+.2*blur,vec2(0))));
     float shade=(1.-visibility(.006))*(1.-smoothstep(.76,1.48,length(P.xz)));
-    pixel=vec4(.15,.16,.09,.22*ao*smoothstep(.15,.8,C.g)+.11*shade);
+    float alpha=.22*ao*smoothstep(.15,.8,C.g)+.11*shade;
+    pixel=vec4(vec3(.15,.16,.09)*alpha,alpha);
     return;
   }
   float lit=visibility(.00066);
   float key=max(0.,dot(n,l)) * lit;
   float bounce=max(0.,dot(n,normalize(vec3(.8,.3,-.4))));
-  float shine=pow(max(0.,dot(n,normalize(l+v))),42.);
-  float rim=pow(1.-max(0.,dot(n,v)),4.);
-  vec3 rgb=C*(.40+.16*n.y+.13*lit+.56*key+.21*bounce);
-  rgb+=vec3(.11*shine*lit+.04*rim+.005);
-  pixel=vec4(pow(rgb,vec3(1./2.2)),1.);
+  float rough=surface.x, metal=surface.y, transmit=surface.z;
+  float f=(surface.w-1.)/(surface.w+1.);
+  float rim=pow(1.-clamp(dot(n,v),0.,1.),5.);
+  float reflection=(f>0. && metal==0.) ? f*f+max(0.,1.-rough-f*f)*rim : 0.;
+  vec3 fresnel=mix(vec3(reflection),C,metal);
+  float shine=pow(max(0.,dot(n,normalize(l+v))),2./(.003+rough*rough));
+  vec3 ray=reflect(-v,n);
+  float panel=smoothstep(.52-.5*rough,.6+.35*rough,ray.y);
+  float sky=.26+.19*ray.y+(1.-rough)*(.66*panel+3.*shine*lit);
+  vec3 rgb=C*(1.-metal)*(1.-reflection)*(.40+.16*n.y+.13*lit+.56*key+.21*bounce);
+  rgb+=fresnel*sky+glow.rgb;
+  // Thin transmitting surfaces keep a light tint and stronger reflections
+  // at grazing angles. The GLB carries the full optical properties.
+  float alpha=glow.a*(1.-transmit*(.84-.55*rough)*(1.-reflection));
+  pixel=vec4(pow(clamp(rgb,0.,1.),vec3(1./2.2))*alpha,alpha);
 }`);
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
-  for(let i=0;i<3;i++) {
+  for(let i=0;i<4;i++) {
     gl.enableVertexAttribArray(i);
-    gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12);
+    gl.vertexAttribPointer(i,i===3 ? 1 : 3,gl.FLOAT,false,40,i*12);
   }
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.CULL_FACE);
@@ -242,6 +360,13 @@ void main() {
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadow,0);
   gl.drawBuffers([gl.NONE]);
   gl.readBuffer(gl.NONE);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.useProgram(draw);
+  gl.uniform1i(gl.getUniformLocation(draw,'finishes'),1);
+  gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
 
   function basis(yaw,pitch) {
     const c=Math.cos(yaw), s=Math.sin(yaw), h=Math.cos(pitch), v=Math.sin(pitch);
@@ -254,7 +379,7 @@ void main() {
   }
   const slider=$('#layer'), spin=$('#spin');
   const initialPitch=.355;
-  let layers=[], floor, halfY, halfXZ, initialYaw;
+  let layers=[], floor, halfY, halfXZ, initialYaw, translucent, visible;
   let vertices, yaw, pitch, zoom, auto=false, frame, last, above, below;
   // Fit every yaw without changing scale as the model spins.
   function viewHeight(angle) {
@@ -283,19 +408,20 @@ void main() {
     const span=Math.min((w-24)/(2.14*halfXZ),Math.max(1,h-above-below)/viewHeight(pitch)) * zoom;
     gl.viewport(0,0,canvas.width,canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-    gl.uniformMatrix3fv(gl.getUniformLocation(draw,'view'),false,basis(yaw,pitch));
+    const view=basis(yaw,pitch);
+    gl.uniformMatrix3fv(gl.getUniformLocation(draw,'view'),false,view);
     gl.uniform2f(gl.getUniformLocation(draw,'scale'),2*span/w,2*span/h);
     gl.uniform1f(gl.getUniformLocation(draw,'lift'),(below-above)/h);
-    gl.drawArrays(gl.TRIANGLES,0,vertices);
-    gl.drawArrays(gl.TRIANGLES,floor,6);
+    drawLayer(vertices,floor,visible,view);
   }
   slider.oninput=()=>{
     const level=layers[slider.value-1];
     vertices=level.vertices;
+    visible=level.blended ? partitionGlass(translucent.slice(0,level.blended)) : null;
     $('output').textContent='Layer '+slider.value+' / '+slider.max;
     const total=layers.at(-1).count;
     const count=live && level.count!==total ? level.count+' / '+total : level.count;
-    $('#stats').textContent=count+(count===1?' brick · ':' bricks · ')+(vertices/3).toLocaleString('en-US')+' triangles';
+    $('#stats').textContent=count+(count===1?' brick · ':' bricks · ')+level.triangles.toLocaleString('en-US')+' triangles';
     gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
     gl.viewport(0,0,size,size);
     gl.useProgram(depth);
@@ -358,8 +484,9 @@ void main() {
     const first=!layers.length;
     const throughEnd=slider.value===slider.max;
     const level=slider.valueAsNumber;
-    ({layers,floor,halfY,halfXZ,initialYaw}=model);
+    ({layers,floor,halfY,halfXZ,initialYaw,translucent}=model);
     gl.bufferData(gl.ARRAY_BUFFER,model.data,gl.STATIC_DRAW);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,1024,model.finishes.length/4096,0,gl.RGBA,gl.FLOAT,model.finishes);
     gl.useProgram(draw);
     gl.uniform4fv(gl.getUniformLocation(draw,'base'),model.base);
     slider.max=layers.length;

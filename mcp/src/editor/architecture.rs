@@ -1,6 +1,6 @@
 //! Convert a recipe to ordinary parts and named selections. Only the complete
 //! draft is checked and committed, even for a multi-component building.
-use super::{color_index, groups::check_name, in_grid, Editor, Part, MAX_PARTS};
+use super::{groups::check_name, in_grid, Editor, Part, MAX_PARTS};
 use frustum_brick::{architecture as build, architecture::Piece, Height};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -24,8 +24,15 @@ struct Style {
     name: Option<String>,
     /// Palette name or #RRGGBB. Defaults to warm white #FFF7E4.
     color: Option<String>,
+    #[serde(default, deserialize_with = "super::optional_material")]
+    #[schemars(with = "super::Material")]
+    material: Option<super::Material>,
     /// Optional second colour for trim. Defaults to the main colour.
     accent_color: Option<String>,
+    /// Material overrides for trim. Omitted codes inherit the main material.
+    #[serde(default, deserialize_with = "super::optional_material")]
+    #[schemars(with = "super::Material")]
+    accent_material: Option<super::Material>,
     /// Clockwise quarter turns about the component before placing it.
     #[schemars(range(min = 0, max = 3))]
     direction: Option<u8>,
@@ -312,6 +319,7 @@ impl Editor {
         let mut groups = self.groups.clone();
         let mut summaries = Vec::new();
         let mut ids = Vec::new();
+        let mut palette = super::Palette::new(&mut draft.palette)?;
         for (i, entry) in components.into_iter().enumerate() {
             let Generated {
                 kind,
@@ -339,14 +347,16 @@ impl Editor {
             if groups.contains_key(&name) {
                 return Err(format!("Group {name:?} already exists"));
             }
-            let main = color_index(
-                &mut draft.palette,
-                style.color.as_deref().unwrap_or("#FFF7E4"),
-            )?;
+            let main = palette.color(style.color.as_deref().unwrap_or("#FFF7E4"))?;
             let accent = match style.accent_color {
-                Some(c) => color_index(&mut draft.palette, &c)?,
+                Some(c) => palette.color(&c)?,
                 None => main,
             };
+            let finish = style
+                .material
+                .unwrap_or_default()
+                .apply(Default::default())?;
+            let accent_finish = style.accent_material.unwrap_or_default().apply(finish)?;
             let first = ids.len();
             let mut min = [i32::MAX; 3];
             let mut end = [i32::MIN; 3];
@@ -363,6 +373,7 @@ impl Editor {
                     end[i] = end[i].max(piece.at[i] + len);
                 }
                 draft.parts.push(Part {
+                    finish: if piece.accent { accent_finish } else { finish },
                     brick: piece.brick,
                     pos: piece.at,
                     color: if piece.accent { accent } else { main },

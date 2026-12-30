@@ -10,12 +10,68 @@ use serde::{
 };
 use std::collections::HashMap;
 
+/// Raw v1 material codes. Palette entries supply the independent RGB666 paint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Finish {
+    pub roughness: u8,
+    pub ior_code: u8,
+    pub metalness: u8,
+    pub transmission: u8,
+    pub opacity: u8,
+    pub emission: u8,
+}
+
+impl From<Parameters> for Finish {
+    fn from(p: Parameters) -> Self {
+        Self {
+            roughness: p.roughness,
+            ior_code: p.ior_code,
+            metalness: p.metalness,
+            transmission: p.transmission,
+            opacity: p.opacity,
+            emission: p.emission,
+        }
+    }
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Parameters::new(1, 1, 0).into()
+    }
+}
+
+impl Finish {
+    pub(crate) fn parameters(self) -> Parameters {
+        Parameters {
+            roughness: self.roughness,
+            ior_code: self.ior_code,
+            metalness: self.metalness,
+            transmission: self.transmission,
+            opacity: self.opacity,
+            emission: self.emission,
+            ..Parameters::new(1, 1, 0)
+        }
+    }
+
+    pub fn material_bits(self) -> u32 {
+        self.parameters().material_bits()
+    }
+}
+
+pub fn material<'de, D: Deserializer<'de>>(d: D) -> Result<Finish, D::Error> {
+    let finish: Finish = object(d)?;
+    BrickId::encode(finish.parameters()).map_err(serde::de::Error::custom)?;
+    Ok(finish)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub brick: Brick,
     // Minimum corner. X and Z count cells, Y counts Quad layers.
     pub pos: [i32; 3],
     pub color: usize,
+    pub finish: Finish,
     pub instance_id: Option<u64>,
 }
 
@@ -23,14 +79,16 @@ impl Part {
     pub fn id(&self, palette: &[(String, u32)]) -> BrickId {
         let b = self.brick;
         BrickId::encode(Parameters {
+            studs_x: b.studs_x,
+            studs_z: b.studs_z,
+            color: palette[self.color].1,
             shape_type: b.shape as u8,
             height: b.height,
             direction: b.direction,
             figure: b.figure,
-            roughness: 11, // 0.4, as in the GLB
-            ..Parameters::new(b.studs_x, b.studs_z, palette[self.color].1)
+            ..self.finish.parameters()
         })
-        .expect("validated standard brick and 24-bit palette colour")
+        .expect("validated brick, finish and 24-bit palette colour")
     }
 }
 
@@ -44,7 +102,9 @@ pub struct Model {
 }
 
 // Optional keys may be omitted. An explicit JSON null is a type error.
-fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
 
@@ -61,6 +121,7 @@ struct Blueprint {
         skip_serializing_if = "Option::is_none"
     )]
     season: Option<String>,
+    #[serde(default)]
     palette: Vec<Paint>,
     #[serde(default, deserialize_with = "present", skip_serializing)]
     groups: Option<Vec<Group>>,
@@ -95,9 +156,9 @@ fn parse_rgb(text: &str) -> Result<u32, String> {
     Ok(u32::from_str_radix(digits, 16).unwrap())
 }
 
-// Serde structs also accept positional arrays. Joint patches and figure settings
-// require named fields so an array cannot silently patch the wrong joint.
-fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+// Require named fields for materials and figures. Serde structs also accept
+// positional arrays, which could silently patch the wrong joint or finish.
+pub(crate) fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     struct Object<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
         type Value = T;
@@ -286,18 +347,18 @@ impl From<Figure> for FigureSpec {
     }
 }
 
+// Editor input, GLB materials and IDs share one canonical RGB666 colour.
+pub(crate) fn paint_rgb(text: &str) -> Result<u32, String> {
+    let rgb = parse_rgb(text)?;
+    Ok(BrickId::encode(Parameters::new(1, 1, rgb))
+        .unwrap()
+        .decode()
+        .color)
+}
+
 impl Paint {
     fn resolve(&self, season: Option<&str>) -> Result<u32, String> {
-        let parse = |text: &str| {
-            let rgb = parse_rgb(text).map_err(|e| format!("{}: {e}", self.name))?;
-            // The GLB and the IDs must use the same canonical RGB666 colour.
-            Ok::<_, String>(
-                BrickId::encode(Parameters::new(1, 1, rgb))
-                    .unwrap()
-                    .decode()
-                    .color,
-            )
-        };
+        let parse = |text: &str| paint_rgb(text).map_err(|e| format!("{}: {e}", self.name));
         let base = parse(&self.rgb)?;
         let autumn = self.autumn.as_deref().map(parse).transpose()?;
         let spring = self.spring.as_deref().map(parse).transpose()?;
@@ -354,6 +415,8 @@ enum Instruction {
         at: [i16; 3],
         radius: u8,
         colors: [String; 6],
+        #[serde(default, deserialize_with = "material")]
+        material: Finish,
     },
 }
 
@@ -370,6 +433,8 @@ struct Piece {
     #[serde(default)]
     direction: u8,
     color: Color,
+    #[serde(default, deserialize_with = "material")]
+    material: Finish,
 }
 
 #[derive(Deserialize)]
@@ -387,7 +452,7 @@ enum Color {
 }
 
 impl Instruction {
-    fn expand(self, builder: &mut Builder, names: &HashMap<&str, usize>) -> Result<(), String> {
+    fn expand(self, builder: &mut Builder, names: &HashMap<String, usize>) -> Result<(), String> {
         let index = |name: &str| {
             names
                 .get(name)
@@ -407,7 +472,12 @@ impl Instruction {
             Self::RoundBrick(p) => (Shape::RoundBrick, p),
             Self::ArchBrick(p) => (Shape::ArchBrick, p),
             Self::Minifigure(p) => (Shape::Minifigure, p),
-            Self::Crown { at, radius, colors } => {
+            Self::Crown {
+                at,
+                radius,
+                colors,
+                material,
+            } => {
                 // Three rows above a 5 × 5 underside, at most 31 studs across.
                 if !(3..=15).contains(&radius) {
                     return Err("crown radius must be 3–15".into());
@@ -416,7 +486,7 @@ impl Instruction {
                 for (shade, name) in shades.iter_mut().zip(colors) {
                     *shade = index(&name)?;
                 }
-                builder.crown(at.map(i32::from), radius.into(), shades);
+                builder.crown(at.map(i32::from), radius.into(), shades, material);
                 return Ok(());
             }
         };
@@ -451,7 +521,7 @@ impl Instruction {
                 shades[builder.pick(shades.len() as u32)]
             }
         };
-        let brick = builder.put(
+        let part = builder.put(
             p.at.map(i32::from),
             size,
             p.height,
@@ -459,7 +529,8 @@ impl Instruction {
             p.direction,
             color,
         );
-        set_figure(brick, p.figure)
+        part.finish = p.material;
+        set_figure(&mut part.brick, p.figure)
     }
 }
 
@@ -473,6 +544,88 @@ fn set_figure(brick: &mut Brick, spec: Option<FigureSpec>) -> Result<(), String>
     Ok(())
 }
 
+/// Supplemental colours and joint angles may augment an ID. Hair and the
+/// sitting bit are already encoded and must agree with any supplied settings.
+pub(crate) fn brick_from_id(
+    id: BrickId,
+    figure: Option<FigureSpec>,
+    previous: Option<Figure>,
+) -> Result<Brick, String> {
+    let mut brick = id.brick().map_err(|e| e.to_string())?;
+    if let Some(mut f) = previous.filter(|_| brick.shape == Shape::Minifigure) {
+        // Replacing a design leaves per-instance colours and joints intact,
+        // except for the legs when the ID switches sitting state.
+        let encoded = brick.figure;
+        f.hair_style = encoded.hair_style;
+        f.hair_color = encoded.hair_color;
+        let sitting = |pose: Pose| pose.left_leg == 90 && pose.right_leg == 90;
+        if sitting(f.pose) != sitting(encoded.pose) {
+            f.pose.left_leg = encoded.pose.left_leg;
+            f.pose.right_leg = encoded.pose.right_leg;
+        }
+        brick.figure = f;
+    }
+    if figure.is_some() {
+        set_figure(&mut brick, figure)?;
+        let updated = BrickId::encode(Parameters {
+            figure: brick.figure,
+            ..id.decode()
+        })
+        .map_err(|e| e.to_string())?;
+        if updated != id {
+            return Err(format!(
+                "brickId {id} must match the hair and sitting state"
+            ));
+        }
+    }
+    Ok(brick)
+}
+
+// Build these indices once per batch. A palette name can itself be a hex
+// string referring to a different RGB, so packed IDs always look up RGB first.
+pub(crate) struct Palette<'a> {
+    entries: &'a mut Vec<(String, u32)>,
+    pub(crate) by_name: HashMap<String, usize>,
+    by_rgb: HashMap<u32, usize>,
+}
+
+impl<'a> Palette<'a> {
+    pub(crate) fn new(entries: &'a mut Vec<(String, u32)>) -> Result<Self, String> {
+        let mut by_name = HashMap::with_capacity(entries.len());
+        let mut by_rgb = HashMap::with_capacity(entries.len());
+        for (i, (name, rgb)) in entries.iter().enumerate() {
+            // All swatches rounding to one RGB666 share its first palette index.
+            let index = *by_rgb.entry(*rgb).or_insert(i);
+            if name.trim().is_empty() || by_name.insert(name.clone(), index).is_some() {
+                return Err(format!("empty or repeated palette name {name:?}"));
+            }
+        }
+        Ok(Self {
+            entries,
+            by_name,
+            by_rgb,
+        })
+    }
+
+    pub(crate) fn rgb(&mut self, rgb: u32, preferred: Option<&str>) -> usize {
+        *self.by_rgb.entry(rgb).or_insert_with(|| {
+            let name = preferred
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("#{rgb:06X}"));
+            let mut candidate = name.clone();
+            let mut suffix = 1;
+            while self.by_name.contains_key(&candidate) {
+                candidate = format!("{name}-{suffix}");
+                suffix += 1;
+            }
+            let index = self.entries.len();
+            self.by_name.insert(candidate.clone(), index);
+            self.entries.push((candidate, rgb));
+            index
+        })
+    }
+}
+
 impl Model {
     pub fn from_json(
         json: &str,
@@ -483,8 +636,11 @@ impl Model {
         if spec.version != 1 {
             return Err(format!("unsupported blueprint version {}", spec.version));
         }
-        if spec.name.trim().is_empty() || spec.palette.is_empty() {
-            return Err("provide a model name and a non-empty palette".into());
+        if spec.name.trim().is_empty() {
+            return Err("provide a model name".into());
+        }
+        if spec.groups.is_some() && spec.palette.is_empty() {
+            return Err("provide a non-empty palette for editable groups".into());
         }
         if spec.parts.is_some() && (seed.is_some() || season.is_some()) {
             return Err(
@@ -498,20 +654,12 @@ impl Model {
             }
         }
         let season = season.or(spec.season);
-        let mut names = HashMap::new();
-        // Two swatches may round to the same RGB666. Use the same first
-        // material for both so reloading IDs preserves the exact GLB.
-        let mut by_rgb = HashMap::new();
-        let mut palette = Vec::new();
-        for paint in &spec.palette {
+        let mut palette = Vec::with_capacity(spec.palette.len());
+        for paint in spec.palette {
             let rgb = paint.resolve(season.as_deref())?;
-            let index = *by_rgb.entry(rgb).or_insert(palette.len());
-            if paint.name.trim().is_empty() || names.insert(paint.name.as_str(), index).is_some() {
-                return Err(format!("empty or repeated palette name {:?}", paint.name));
-            }
-            palette.push((paint.name.clone(), rgb));
+            palette.push((paint.name, rgb));
         }
-
+        let mut paints = Palette::new(&mut palette)?;
         let mut builder = Builder::new(seed);
         match (spec.groups, spec.parts) {
             (Some(groups), None) => {
@@ -521,7 +669,7 @@ impl Model {
                     }
                     for (i, instruction) in group.parts.into_iter().enumerate() {
                         instruction
-                            .expand(&mut builder, &names)
+                            .expand(&mut builder, &paints.by_name)
                             .map_err(|e| format!("{} part {}: {e}", group.name, i + 1))?;
                     }
                 }
@@ -538,31 +686,20 @@ impl Model {
                         .brick_id
                         .parse::<BrickId>()
                         .map_err(|e| format!("part {}: {e}", i + 1))?;
-                    let mut brick = id.brick().map_err(|e| format!("part {}: {e}", i + 1))?;
-                    set_figure(&mut brick, p.figure).map_err(|e| format!("part {}: {e}", i + 1))?;
-                    let color = *by_rgb
-                        .get(&id.decode().color)
-                        .ok_or_else(|| format!("part {}: missing colour for {id}", i + 1))?;
+                    let brick = brick_from_id(id, p.figure, None)
+                        .map_err(|e| format!("part {}: {e}", i + 1))?;
+                    let parameters = id.decode();
+                    // The ID supplies the colour even if an import omits swatches.
+                    let color = paints.rgb(parameters.color, None);
                     let part = Part {
                         brick,
                         instance_id: p.instance_id,
                         pos: p.at,
                         color,
+                        finish: parameters.into(),
                     };
                     if !p.at.iter().all(|v| (-32800..=32800).contains(v)) {
                         return Err(format!("part {}: placement outside grid", i + 1));
-                    }
-                    if part.id(&palette) != id {
-                        if brick.shape == Shape::Minifigure {
-                            return Err(format!(
-                                "part {}: brickId {id} must match the hair, sitting state and standard nonmetallic finish",
-                                i + 1
-                            ));
-                        }
-                        return Err(format!(
-                            "part {}: expected the demo's nonmetallic finish with roughness 0.4",
-                            i + 1
-                        ));
                     }
                     builder.parts.push(part);
                 }

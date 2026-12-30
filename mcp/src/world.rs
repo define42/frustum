@@ -529,7 +529,7 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
             &column[ground(column)?..]
         };
         checked += placements.len();
-        let (model, _) = content::model(placements)?;
+        let model = content::model(placements)?;
         let (_, triangles) = crate::editor::stats_with_limit(&model, remaining)
             .map_err(|why| format!("Validation stopped at plot {:?}. {why}", plot.coord))?;
         remaining -= triangles;

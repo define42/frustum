@@ -347,6 +347,7 @@ mod tests {
 
     fn part(pos: [i32; 3], brick: Brick) -> Part {
         Part {
+            finish: Default::default(),
             brick,
             pos,
             color: 0,

@@ -97,6 +97,9 @@ pub struct AddFigure {
     at: [i32; 3],
     /// Torso colour as #RRGGBB or a palette name.
     color: String,
+    #[serde(default, deserialize_with = "super::optional_material")]
+    #[schemars(with = "super::Material")]
+    material: Option<super::Material>,
     /// Clockwise quarter turns. Direction 0 faces +Z.
     #[schemars(range(min = 0, max = 3))]
     direction: Option<u8>,
@@ -146,12 +149,14 @@ impl Editor {
         self.add(Add {
             bricks: vec![NewBrick {
                 at: args.at,
-                size: None,
-                shape: Some(Kind::Minifigure),
-                height: None,
-                direction: args.direction,
-                color: args.color,
-                figure: Some(args.figure),
+                design: super::Design {
+                    shape: Some(Kind::Minifigure),
+                    direction: args.direction,
+                    color: Some(args.color),
+                    material: args.material,
+                    figure: Some(args.figure),
+                    ..Default::default()
+                },
             }],
         })?;
         self.get_minifigure(id)
@@ -170,7 +175,7 @@ impl Editor {
         }
         Ok(json!({
             "instanceId":id, "brickId":p.id(&self.model.palette).to_string(),
-            "at":p.pos, "size":footprint(b), "direction":b.direction,
+            "material":p.finish, "at":p.pos, "size":footprint(b), "direction":b.direction,
             "color":format!("#{:06X}",self.model.palette[p.color].1),
             "figure":FigureSpec::from(b.figure), "angles":angles(b.figure.pose)
         }))

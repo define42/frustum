@@ -1,11 +1,141 @@
-use super::blueprint::{FigureSpec, Model, Part};
+use super::blueprint::{FigureSpec, Finish, Model, Part};
 use super::{glb, viewer, MAPLE};
-use frustum_brick::{id::HAIR_COLORS, Brick, Figure, Height, Pose, Shape, HAIR_STYLES, POSES};
+use frustum_brick::{
+    id::{BrickId, Parameters, HAIR_COLORS},
+    Brick, Figure, Height, Pose, Shape, HAIR_STYLES, POSES,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const SAPLING: &str = include_str!("sapling.json");
 const FIGURES: &str = include_str!("minifigures.json");
+
+#[test]
+fn resolved_ids_keep_all_finish_codes_without_sidecars() {
+    let mut parts = Vec::new();
+    for shape_type in (0..=10).chain([42]) {
+        for i in 0..32 {
+            let mut p = Parameters::new(2, 1, 0x3399ff);
+            p.shape_type = shape_type;
+            p.roughness = i % 16;
+            p.ior_code = i % 8;
+            p.metalness = i % 2;
+            p.opacity = 7 - i % 8;
+            p.transmission = (i + 2) % 8;
+            p.emission = (i + 3) % 8;
+            p.direction = i % 4;
+            if shape_type == 42 {
+                p.figure.hair_style = i % 5;
+                p.figure.hair_color = i;
+                if i % 2 == 1 {
+                    p.figure.pose = Pose::named("sitting").unwrap();
+                }
+            } else if i % 2 == 1 {
+                p.height = Height::Quad;
+            }
+            let id = BrickId::encode(p).unwrap();
+            parts.push(json!({"brickId":id.to_string(),"at":[3*i,0,shape_type]}));
+        }
+    }
+    let input = json!({
+        "version":1,"name":"Finishes","palette":[{"name":"Sky","rgb":"#3399ff"}],
+        "parts":parts
+    });
+    let model = Model::from_json(&input.to_string(), None, None).unwrap();
+    let resolved = serde_json::to_value(model.resolved()).unwrap();
+    assert_eq!(model.parts.len(), parts.len());
+    for (i, part) in model.parts.iter().enumerate() {
+        let id = parts[i]["brickId"]
+            .as_str()
+            .unwrap()
+            .parse::<BrickId>()
+            .unwrap();
+        assert_eq!(part.finish.material_bits(), id.decode().material_bits());
+        assert_eq!(resolved["parts"][i]["brickId"], parts[i]["brickId"]);
+        assert!(resolved["parts"][i].get("material").is_none());
+    }
+    assert_eq!(
+        model,
+        Model::from_json(&resolved.to_string(), None, None).unwrap()
+    );
+}
+
+#[test]
+fn editable_materials_apply_to_pieces_figures_and_complete_crowns() {
+    let mut input: Value = serde_json::from_str(SAPLING).unwrap();
+    let parts = input["groups"][0]["parts"].as_array_mut().unwrap();
+    parts[1]["material"] = json!({"iorCode":6,"roughness":2,"transmission":7});
+    parts[3]["material"] = json!({"opacity":4,"emission":2});
+    parts.push(json!({
+        "shape":"minifigure","at":[8,1,0],"color":"Bark",
+        "material":{"metalness":1},
+        "figure":{"pose":{"leftArm":32},"handColor":"#0134FF"}
+    }));
+    let model = Model::from_json(&input.to_string(), None, None).unwrap();
+    assert_eq!(
+        model.parts[0].finish,
+        Finish::from(Parameters::new(1, 1, 0))
+    );
+    assert_eq!(
+        model.parts[1].finish,
+        Finish {
+            ior_code: 6,
+            roughness: 2,
+            transmission: 7,
+            ..Finish::default()
+        }
+    );
+    assert_eq!(
+        model.parts[2].finish,
+        Finish {
+            metalness: 1,
+            ..Finish::default()
+        }
+    );
+    assert_eq!(model.parts[2].brick.figure.pose.left_arm, 32);
+    assert_eq!(model.parts[2].brick.figure.hand_color, 0x0134ff);
+    assert_eq!(model.parts[3].finish, Finish::default());
+    let leaves = Finish {
+        opacity: 4,
+        emission: 2,
+        ..Finish::default()
+    };
+    assert!(model.parts[4..].iter().all(|p| p.finish == leaves));
+    let resolved = model.resolved_json().unwrap();
+    assert_eq!(model, Model::from_json(&resolved, None, None).unwrap());
+}
+
+#[test]
+fn editable_materials_require_named_integer_codes_within_range() {
+    let mut source: Value = serde_json::from_str(SAPLING).unwrap();
+    for index in [0, 3] {
+        for bad in [
+            Value::Null,
+            json!([]),
+            json!({"ior":1.5}),
+            json!({"iorCode":8}),
+            json!({"metalness":2}),
+            json!({"opacity":8}),
+            json!({"roughness":16}),
+            json!({"transmission":8}),
+            json!({"emission":8}),
+            json!({"emission":-1}),
+            json!({"roughness":0.4}),
+            json!({"opacity":null}),
+        ] {
+            source["groups"][0]["parts"][index]["material"] = bad.clone();
+            assert!(
+                Model::from_json(&source.to_string(), None, None).is_err(),
+                "accepted {bad}"
+            );
+        }
+        source["groups"][0]["parts"][index]["material"] = json!({});
+    }
+    assert_eq!(
+        Model::from_json(&source.to_string(), None, None),
+        Model::from_json(SAPLING, None, None)
+    );
+}
 
 #[test]
 fn figure_updates_merge_angles_and_preserve_secondary_colours() {

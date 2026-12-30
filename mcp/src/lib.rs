@@ -139,7 +139,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Read named groups and the resolved blueprint with placement instanceIds, brickIds and grid positions. Use limit and offset for large models. Request details for dimensions, turns and colours. An empty model has a null blueprint.",
+        description = "Read named groups and the resolved blueprint with placement instanceIds, brickIds and grid positions. Use limit and offset for large models. Request details for dimensions, turns, colours and all six material codes. An empty model has a null blueprint.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_model(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
@@ -147,7 +147,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Add a batch of bricks atomically. Returns instanceIds in input order. Overlaps are allowed during editing, use validate_model to check.",
+        description = "Add bricks atomically using at and either a complete brickId or separate geometry, color and optional material codes. Returns instanceIds in input order. Overlaps are allowed during editing, use validate_model to check.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn add_bricks(&self, Parameters(args): Parameters<Add>) -> CallToolResult {
@@ -275,7 +275,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Move, rotate, resize, recolour or reshape placements by instanceId. One undoable batch.",
+        description = "Edit placements by instanceId. Supply brickId to replace the design or edit individual fields including partial material codes. One undoable batch.",
         annotations(open_world_hint = false)
     )]
     async fn update_bricks(&self, Parameters(args): Parameters<Update>) -> CallToolResult {
@@ -426,7 +426,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Count placements by exact brickId, including colour, dimensions and orientation.",
+        description = "Count placements by exact brickId, including material, colour, dimensions and orientation.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_inventory(&self) -> CallToolResult {
@@ -434,7 +434,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Propose rectangular brick and tile merges. Grouped placements are protected. Supply apply=true to commit as one undoable edit.",
+        description = "Propose rectangular brick and tile merges with identical colour and material. Grouped placements are protected. Supply apply=true to commit as one undoable edit.",
         annotations(open_world_hint = false)
     )]
     async fn optimize_bricks(
@@ -600,7 +600,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Save JSON, GLB or STL to the configured local output directory. Creates a fresh file and returns its absolute path. Enable embed for the data too.",
+        description = "Save editable JSON, a GLB with PBR materials and design IDs, or a geometry-only STL to the configured output directory. Creates a fresh file and returns its absolute path. Enable embed for the data too.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn export_model(&self, Parameters(args): Parameters<Export>) -> CallToolResult {
@@ -614,6 +614,6 @@ impl ServerHandler for Frustum {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("frustum-mcp",env!("CARGO_PKG_VERSION")))
-            .with_instructions("Edit one Frustum model in this session. Start with get_statistics. Use generate_assembly to compose architecture or generate individual components. Grid positions are [x,y,z] minimum corners except tower and dome centers. X and Z count studs and Y counts Quad layers (a Full brick is 4). An instanceId identifies one placement. A brickId describes its design. Validate and render after edits. Export before disconnecting to keep the result.")
+            .with_instructions("Edit one Frustum model in this session. Start with get_statistics. Use generate_assembly to compose architecture or generate individual components. Grid positions are [x,y,z] minimum corners except tower and dome centers. X and Z count studs and Y counts Quad layers (a Full brick is 4). An instanceId identifies one placement. A brickId encodes the complete design including six material codes. Use get_model with details to inspect them. Validate and render after edits. Export before disconnecting to keep the result.")
     }
 }

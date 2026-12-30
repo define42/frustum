@@ -82,7 +82,7 @@ Use `standing` (the default), `waving`, `walking`, `sitting` or `cheering` for `
 
 Only a straight leg can seat on a stud. The walking figure stands on its right foot with a smooth tile beneath the raised left leg. The sitting figure rests on a tile without a stud connection. The MCP editor reports this figure as separate and unsupported. The five poses have no collisions.
 
-The brick ID stores the torso colour, direction, hair style, hair shade and a sitting bit. Both legs at 90° set that bit. An ID alone restores either the sitting or standing pose. The `figure` object beside `brickId` preserves the full pose and secondary colours. Changing the hair or sitting state in a resolved placement requires a matching ID, so make those edits in `groups` and regenerate the parts file. In the GLB, each figure has a posed mesh with vertex colours in `COLOR_0` and its settings in `extras.figure`.
+The brick ID stores the torso colour, direction, hair style, hair shade and a sitting bit. Both legs at 90° set that bit. An ID alone restores either the sitting or standing pose. The `figure` object beside `brickId` preserves the full pose and secondary colours. Changing the hair or sitting state in a resolved placement requires a matching ID, so make those edits in `groups` and regenerate the parts file. In the GLB, each figure has a posed mesh and settings in `extras.figure`. Figures use vertex colours in `COLOR_0` or separate materials for each emissive paint.
 
 ## Generate a crown
 
@@ -102,8 +102,8 @@ The two-piece stack above produces these entries in the top-level `parts` array.
 
 ```json
 [
-  {"brickId": "0x17300001C98FB484", "at": [-2, 0, -2]},
-  {"brickId": "0x17300001C40BB000", "at": [0, 1, 0]}
+  {"brickId": "0x17300001C98F8484", "at": [-2, 0, -2]},
+  {"brickId": "0x17300001C40B8000", "at": [0, 1, 0]}
 ]
 ```
 
@@ -115,4 +115,4 @@ cargo run --example tree -- --input target/tree.parts.json --out target/rebuilt.
 
 A placement can also have an `instanceId` assigned by the [MCP editor](../../mcp/README.md). This positive integer is unique in the model and preserved in JSON and GLB.
 
-A resolved file uses `parts` in place of `groups`. The loader restores each brick from its ID and applies any `figure` settings. It supports the demo's standard nonmetallic finish with roughness 0.4. To change the random choices or season, apply the options to the editable blueprint and generate a new parts file.
+A resolved file uses `parts` in place of `groups`. The loader derives missing palette colours from the IDs, so a resolved file can omit `palette`. The loader restores each brick from its ID and applies any `figure` settings. The ID preserves every [v1 material code](../../docs/brick-id.md#material-properties). In editable groups, add a `material` object to any piece or crown. For example, `"material":{"roughness":2,"transmission":7,"iorCode":6}` gives a crystal glass finish. Omitted codes use the v1 defaults. To change the random choices or season, apply the options to the editable blueprint and generate a new parts file.

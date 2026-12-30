@@ -57,6 +57,9 @@ pub struct Fill {
     /// Defaults to full.
     height: Option<Body>,
     color: String,
+    #[serde(default, deserialize_with = "super::optional_material")]
+    #[schemars(with = "super::Material")]
+    material: Option<super::Material>,
 }
 
 impl Editor {
@@ -208,12 +211,13 @@ impl Editor {
                     .ok_or("Region exceeds grid")?;
                 bricks.push(NewBrick {
                     at,
-                    size: Some([bw.min(w - x) as u8, bd.min(d - z) as u8]),
-                    figure: None,
-                    height: args.height,
-                    color: args.color.clone(),
-                    shape: None,
-                    direction: None,
+                    design: super::Design {
+                        size: Some([bw.min(w - x) as u8, bd.min(d - z) as u8]),
+                        height: args.height,
+                        color: Some(args.color.clone()),
+                        material: args.material,
+                        ..Default::default()
+                    },
                 });
             }
         }

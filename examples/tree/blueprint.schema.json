@@ -4,14 +4,16 @@
   "description": "Supply either editable groups of bricks, minifigures and crowns or a resolved list of placements.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "name", "palette"],
+  "required": ["version", "name"],
   "oneOf": [{"required": ["groups"]}, {"required": ["parts"]}],
+  "if": {"required": ["groups"]},
+  "then": {"required": ["palette"], "properties": {"palette": {"minItems": 1}}},
   "properties": {
     "version": {"const": 1},
     "name": {"$ref": "#/$defs/name"},
     "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295, "default": 42},
     "season": {"enum": ["summer", "autumn", "spring"]},
-    "palette": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/swatch"}},
+    "palette": {"type": "array", "description": "Required for groups. Resolved parts derive missing colours from their IDs.", "items": {"$ref": "#/$defs/swatch"}},
     "groups": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/group"}},
     "parts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/resolved"}}
   },
@@ -61,6 +63,7 @@
       "properties": {
         "shape": {"enum": ["brick", "slope", "innerCorner", "tile", "convexCorner", "invertedSlope", "convexInvertedSlope", "invertedInnerCorner", "ridgeTile", "roundBrick", "archBrick", "minifigure"]},
         "figure": {"$ref": "#/$defs/figure"},
+        "material": {"$ref": "#/$defs/material"},
         "at": {"$ref": "#/$defs/at"},
         "size": {
           "description": "Footprint [width, depth] in grid cells. Inferred for minifigures when omitted.",
@@ -79,6 +82,19 @@
           "description": "Clockwise quarter turns viewed from above.",
           "type": "integer", "minimum": 0, "maximum": 3, "default": 0
         }
+      }
+    },
+    "material": {
+      "description": "Integer codes stored in the brick ID. Omitted fields use the standard v1 defaults.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roughness": {"type": "integer", "minimum": 0, "maximum": 15, "default": 8},
+        "iorCode": {"type": "integer", "minimum": 0, "maximum": 7, "default": 3},
+        "metalness": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0},
+        "transmission": {"type": "integer", "minimum": 0, "maximum": 7, "default": 0},
+        "opacity": {"type": "integer", "minimum": 0, "maximum": 7, "default": 7},
+        "emission": {"type": "integer", "minimum": 0, "maximum": 7, "default": 0}
       }
     },
     "figure": {
@@ -125,6 +141,7 @@
       "properties": {
         "shape": {"const": "crown"},
         "at": {"$ref": "#/$defs/at"},
+        "material": {"$ref": "#/$defs/material", "description": "Applies to every brick in this crown."},
         "radius": {"type": "integer", "minimum": 3, "maximum": 15},
         "colors": {
           "description": "Six palette names ordered from deep shade to leaf tips.",
@@ -138,12 +155,17 @@
       "additionalProperties": false,
       "required": ["brickId", "at"],
       "$comment": "Shape 42 uses bits 10, 9–5 and 4–0 for sitting, hair colour and hair style (0–4). Bit 11 is reserved.",
-      "if": {"properties": {"brickId": {"pattern": "^0x[0-9A-Fa-f]{6}[Aa][89AaBb]"}}},
+      "if": {"properties": {"brickId": {"pattern": "^0[xX][0-9A-Fa-f]{6}[Aa][89AaBb]"}}},
       "then": {"properties": {"brickId": {"pattern": "[0-7][02468AaCcEe][0-4]$"}}},
       "else": {"properties": {"figure": false}},
       "properties": {
         "instanceId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Unique placement identifier assigned by the MCP editor."},
-        "brickId": {"type": "string", "pattern": "^0x[0-9A-Fa-f]{16}$", "maxLength": 18},
+        "brickId": {
+          "description": "Version 1 ID including shape, rotation, colour and all six material codes.",
+          "type": "string",
+          "pattern": "^0[xX]1[0-7]{5}(?:[01][0-9A-Fa-f]|2[0-9AaBb]|[Aa][89AaBb])[0-9A-Fa-f]{5}[0-7][0-9A-Fa-f]{2}$",
+          "maxLength": 18
+        },
         "figure": {"$ref": "#/$defs/figure"},
         "at": {
           "description": "Minimum corner [x, y, z] in grid cells and Quad layers.",

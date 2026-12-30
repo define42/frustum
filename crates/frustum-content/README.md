@@ -38,7 +38,7 @@ Build the [Frustum MCP server](../../mcp/README.md#connect-a-client) and add `--
 
 Use `get_content_schema` for the file format. Check a proposed change with `validate_content` and an `asset`. Save with `create_content` or `update_content`. An update requires the previous `expectedVersion` and a higher `asset.version`. MCP writes revalidate the library, including dependants, and update the working registry immediately. After editing files directly, call `reload_content`. A failed reload keeps the last valid registry in memory.
 
-Previews check grid connectivity and collisions independently of file validation. Each plot has a separate base plate, so separate components are expected. The preview PNG budget is one million triangles. Try a smaller region for detailed templates. The editor uses its standard finish and reports the number of adjusted parts in `normalizedMaterialCount`. The library and pack preserve the original material codes.
+Previews check grid connectivity and collisions independently of file validation. Each plot has a separate base plate, so separate components are expected. The preview PNG budget is one million triangles. Try a smaller region for detailed templates. The library, pack, MCP previews and inserted groups preserve all six material codes from each brick ID.
 
 ## Author a definition
 
@@ -90,7 +90,7 @@ fn sample(bytes: &[u8]) -> Result<Vec<Placement>, String> {
 
 Pass `Some("forest")` to force a biome. Positions are local to the requested area. Add `8 * origin_x` and `8 * origin_z` in studs to place a region in the world. The returned keys already include the signed world plot coordinates. Keep the pack loaded for subsequent calls. It prepares the weighted choices and centering offsets once.
 
-The [region example](examples/region.rs) translates placements into the [v1 resolved blueprint](../../examples/tree/README.md#reuse-the-generated-parts) accepted by the existing viewer. Use the standard nonmetallic finish for this example. The pack stores the appearance encoded in each brick ID, including minifigure hair and sitting state. Additional per-instance pose overrides stay in model blueprints.
+The [region example](examples/region.rs) translates placements into the [v1 resolved blueprint](../../examples/tree/README.md#reuse-the-generated-parts) accepted by the viewer and the MCP editor. The pack stores the appearance encoded in each brick ID, including minifigure hair and sitting state. Additional per-instance pose overrides stay in model blueprints.
 
 ## Publish and roll back
 

@@ -29,12 +29,15 @@ pub struct Available {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Find {
-    /// World footprint [width, depth] after rotation. Required except for a minifigure.
+    /// Complete v1 design in place of size, shape, height and direction.
+    #[schemars(regex(pattern = r"^0[xX][0-9A-Fa-f]{16}$"))]
+    brick_id: Option<String>,
+    /// World footprint [width, depth] after rotation. Required except for a minifigure or brickId.
     #[schemars(inner(range(min = 1, max = 32)))]
     size: Option<[u8; 2]>,
     /// Optional pose and colour settings for a minifigure.
     #[serde(default, deserialize_with = "crate::blueprint::optional_figure")]
-    #[schemars(with = "FigureSpec")]
+    #[schemars(with = "FigureSpec", skip_serializing_if = "Option::is_none")]
     figure: Option<FigureSpec>,
     /// Defaults to brick.
     shape: Option<Kind>,
@@ -220,13 +223,27 @@ pub fn find(model: &Model, args: Find) -> Result<Value, String> {
     if !(1..=100).contains(&limit) {
         return Err("Use a limit of 1–100".into());
     }
-    let b = make_brick(
-        args.shape,
-        args.size,
-        args.height,
-        args.direction,
-        args.figure,
-    )?;
+    let b = if let Some(raw) = args.brick_id {
+        if args.shape.is_some()
+            || args.size.is_some()
+            || args.height.is_some()
+            || args.direction.is_some()
+        {
+            return Err("Supply brickId or separate geometry fields".into());
+        }
+        let id = raw
+            .parse::<frustum_brick::id::BrickId>()
+            .map_err(|e| e.to_string())?;
+        crate::blueprint::brick_from_id(id, args.figure, None)?
+    } else {
+        make_brick(
+            args.shape,
+            args.size,
+            args.height,
+            args.direction,
+            args.figure,
+        )?
+    };
     let layout = cells(b)?;
     let pockets: Vec<_> = layout.iter().filter(|c| c.pocket).collect();
     let grid = Grid::new(model)?;
@@ -352,6 +369,7 @@ mod tests {
         let mut model = Create::default().model().unwrap();
         for (i, &(brick, pos)) in parts.iter().enumerate() {
             model.parts.push(Part {
+                finish: Default::default(),
                 brick,
                 pos,
                 color: 0,
@@ -575,6 +593,7 @@ mod tests {
             ..Brick::new(1, 1)
         };
         tree.parts.push(Part {
+            finish: Default::default(),
             brick: tile,
             pos: from_value(at.clone()).unwrap(),
             color: 0,

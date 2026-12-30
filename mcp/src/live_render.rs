@@ -1,11 +1,11 @@
 //! Render a captured multiplayer revision without holding the editor or game.
 //! The worker generates just the visible plots, in local stud coordinates.
 use crate::render::live;
-pub use crate::render::Triangle;
+pub use crate::render::{reflectance, Triangle};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_brick::{
     architecture::Piece,
-    id::{BrickId, Parameters, IOR_VALUES, ROUGHNESS_VALUES},
+    id::{BrickId, Parameters},
     Brick, Height, Shape,
 };
 use frustum_world::{
@@ -53,13 +53,6 @@ pub fn surface(part: u32) -> (u32, u32) {
 pub(crate) fn transparent(part: u32) -> bool {
     let (_, bits) = surface(part);
     bits != 0 && bits >> 11 != 7 << 3
-}
-
-/// Perceptual roughness and normal-incidence dielectric reflectance.
-pub fn reflectance(bits: u32) -> (f32, f32) {
-    let index = IOR_VALUES[((bits >> 4) & 7) as usize];
-    let f0 = ((index - 1.) / (index + 1.)).powi(2);
-    (ROUGHNESS_VALUES[(bits & 15) as usize], f0)
 }
 
 /// Shared local coordinates and camera for the server's native renderer.

@@ -107,6 +107,7 @@ mod tests {
 
     fn part(id: u64, x: i32, y: i32, brick: Brick) -> Part {
         Part {
+            finish: Default::default(),
             brick,
             color: 0,
             pos: [x, y, -1],

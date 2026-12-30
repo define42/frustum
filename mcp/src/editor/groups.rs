@@ -4,7 +4,7 @@ use frustum_brick::Shape;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
@@ -388,25 +388,10 @@ impl Editor {
         }
         relocate(&mut prefab.parts, at);
         // Two models may give the same paint name different meanings.
-        let mut colours: HashMap<_, _> = draft
-            .palette
-            .iter()
-            .enumerate()
-            .map(|(i, (_, rgb))| (*rgb, i))
-            .collect();
-        let mut names: HashSet<_> = draft.palette.iter().map(|(name, _)| name.clone()).collect();
+        let mut palette = super::Palette::new(&mut draft.palette)?;
         for p in &mut prefab.parts {
             let (name, rgb) = &prefab.palette[p.color];
-            p.color = *colours.entry(*rgb).or_insert_with(|| {
-                let mut candidate = name.clone();
-                let mut suffix = 1;
-                while !names.insert(candidate.clone()) {
-                    candidate = format!("{name}-{suffix}");
-                    suffix += 1;
-                }
-                draft.palette.push((candidate, *rgb));
-                draft.palette.len() - 1
-            });
+            p.color = palette.rgb(*rgb, Some(name));
         }
         self.append_parts(draft, prefab.parts, Some(name))
     }
@@ -562,6 +547,7 @@ mod tests {
                     ..Brick::new(4, 3)
                 };
                 let original = Part {
+                    finish: Default::default(),
                     brick,
                     pos: [-8, 11, 4],
                     color: 0,

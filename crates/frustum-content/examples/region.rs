@@ -12,8 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let library = Pack::from_bytes(&fs::read(path)?)?;
     let region = library.preview(None, seed, [-6, -6], [12, 12])?;
 
-    // Keep all 64 bits intact for JSON clients. The starter library uses the
-    // same standard nonmetallic finish as the resolved blueprint format.
+    // Store IDs as hex strings so JSON clients retain all 64 bits.
     let mut colors = BTreeSet::new();
     let mut parts = Vec::with_capacity(region.len());
     for placement in region {

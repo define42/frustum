@@ -1,12 +1,9 @@
 //! A tool call edits a draft. Only a completely checked draft replaces the
 //! active model, its statistics and the preview's cached GLB.
-use crate::blueprint::{FigureSpec, Model, Part};
+use crate::blueprint::{FigureSpec, Finish, Model, Palette, Part};
 use crate::glb;
 use axum::body::Bytes;
-use frustum_brick::{
-    id::{BrickId, Parameters},
-    Brick, Height, Shape,
-};
+use frustum_brick::{id::BrickId, Brick, Height, Shape};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -146,22 +143,8 @@ struct NewBrick {
     /// Minimum corner [x, y, z]. X/Z count studs and Y counts Quad layers.
     #[schemars(inner(range(min = -32800, max = 32800)))]
     at: [i32; 3],
-    /// World footprint [width, depth] after rotation. Required except for a minifigure.
-    #[schemars(inner(range(min = 1, max = 32)))]
-    size: Option<[u8; 2]>,
-    /// Use #RRGGBB or a name in the current palette.
-    color: String,
-    /// Defaults to brick.
-    shape: Option<Kind>,
-    /// Per-instance pose and colours for a minifigure.
-    #[serde(default, deserialize_with = "crate::blueprint::optional_figure")]
-    #[schemars(with = "FigureSpec")]
-    figure: Option<FigureSpec>,
-    /// Defaults to full (4 layers). A quad is one layer.
-    height: Option<Body>,
-    /// Clockwise quarter turns from above (0–3).
-    #[schemars(range(min = 0, max = 3))]
-    direction: Option<u8>,
+    #[serde(flatten)]
+    design: Design,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -178,19 +161,157 @@ struct Change {
     /// New minimum [x, layer, z] corner.
     #[schemars(inner(range(min = -32800, max = 32800)))]
     at: Option<[i32; 3]>,
-    /// World footprint after the new rotation.
+    #[serde(flatten)]
+    design: Design,
+}
+
+/// Raw v1 Brick ID codes. Omitted fields retain their current values on update.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Material {
+    #[serde(default, deserialize_with = "crate::blueprint::present")]
+    #[schemars(with = "u8", range(min = 0, max = 15))]
+    #[schemars(skip_serializing_if = "Option::is_none")]
+    roughness: Option<u8>,
+    #[serde(default, deserialize_with = "crate::blueprint::present")]
+    #[schemars(with = "u8", range(min = 0, max = 7))]
+    #[schemars(skip_serializing_if = "Option::is_none")]
+    ior_code: Option<u8>,
+    #[serde(default, deserialize_with = "crate::blueprint::present")]
+    #[schemars(with = "u8", range(min = 0, max = 1))]
+    #[schemars(skip_serializing_if = "Option::is_none")]
+    metalness: Option<u8>,
+    #[serde(default, deserialize_with = "crate::blueprint::present")]
+    #[schemars(with = "u8", range(min = 0, max = 7))]
+    #[schemars(skip_serializing_if = "Option::is_none")]
+    transmission: Option<u8>,
+    #[serde(default, deserialize_with = "crate::blueprint::present")]
+    #[schemars(with = "u8", range(min = 0, max = 7))]
+    #[schemars(skip_serializing_if = "Option::is_none")]
+    opacity: Option<u8>,
+    #[serde(default, deserialize_with = "crate::blueprint::present")]
+    #[schemars(with = "u8", range(min = 0, max = 7))]
+    #[schemars(skip_serializing_if = "Option::is_none")]
+    emission: Option<u8>,
+}
+
+impl Material {
+    fn apply(self, base: Finish) -> Result<Finish, String> {
+        let finish = Finish {
+            roughness: self.roughness.unwrap_or(base.roughness),
+            ior_code: self.ior_code.unwrap_or(base.ior_code),
+            metalness: self.metalness.unwrap_or(base.metalness),
+            transmission: self.transmission.unwrap_or(base.transmission),
+            opacity: self.opacity.unwrap_or(base.opacity),
+            emission: self.emission.unwrap_or(base.emission),
+        };
+        BrickId::encode(finish.parameters()).map_err(|e| e.to_string())?;
+        Ok(finish)
+    }
+}
+
+fn optional_material<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Material>, D::Error> {
+    crate::blueprint::object(d).map(Some)
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Design {
+    /// Complete v1 design. Supply only brickId and optional matching figure settings, or use individual fields.
+    #[schemars(regex(pattern = r"^0[xX][0-9A-Fa-f]{16}$"))]
+    brick_id: Option<String>,
+    /// World footprint after rotation. Required on add except for a minifigure or brickId.
+    #[schemars(inner(range(min = 1, max = 32)))]
     size: Option<[u8; 2]>,
-    /// Use #RRGGBB or palette name.
+    /// Use #RRGGBB or a palette name. Required on add unless using brickId.
     color: Option<String>,
     shape: Option<Kind>,
     /// Per-instance pose and colours for a minifigure.
     #[serde(default, deserialize_with = "crate::blueprint::optional_figure")]
-    #[schemars(with = "FigureSpec")]
+    #[schemars(with = "FigureSpec", skip_serializing_if = "Option::is_none")]
     figure: Option<FigureSpec>,
+    /// Full (4 layers) or quad (1 layer).
     height: Option<Body>,
-    /// 0–3 clockwise turns. Turning without resizing preserves the local part.
+    /// Clockwise quarter turns. Turning without resizing preserves the local part.
     #[schemars(range(min = 0, max = 3))]
     direction: Option<u8>,
+    #[serde(default, deserialize_with = "optional_material")]
+    #[schemars(with = "Material")]
+    material: Option<Material>,
+}
+
+impl Design {
+    fn resolve(
+        self,
+        palette: &mut Palette<'_>,
+        current: Option<&Part>,
+    ) -> Result<(Brick, usize, Finish), String> {
+        if let Some(raw) = self.brick_id {
+            if self.size.is_some()
+                || self.color.is_some()
+                || self.shape.is_some()
+                || self.height.is_some()
+                || self.direction.is_some()
+                || self.material.is_some()
+            {
+                return Err(
+                    "Supply brickId or separate design fields. Only figure can accompany brickId"
+                        .into(),
+                );
+            }
+            let id = raw.parse::<BrickId>().map_err(|e| e.to_string())?;
+            let previous = current
+                .filter(|p| p.brick.shape == Shape::Minifigure)
+                .map(|p| p.brick.figure);
+            let brick = crate::blueprint::brick_from_id(id, self.figure, previous)?;
+            let params = id.decode();
+            let color = palette.rgb(params.color, None);
+            return Ok((brick, color, params.into()));
+        }
+        let brick = if let Some(p) = current {
+            let mut b = p.brick;
+            if let Some(v) = self.direction {
+                b.direction = v;
+            }
+            if let Some(size) = self.size {
+                resize(&mut b, size);
+            }
+            if let Some(v) = self.height {
+                b.height = v.into();
+            }
+            if let Some(v) = self.shape {
+                b.shape = v.into();
+                if b.shape == Shape::Minifigure {
+                    if self.size.is_none() {
+                        b.studs_x = 2;
+                        b.studs_z = 1;
+                    }
+                    if self.height.is_none() {
+                        b.height = Height::Full;
+                    }
+                }
+            }
+            figures::configure(&mut b, self.figure)?;
+            b
+        } else {
+            figures::make_brick(
+                self.shape,
+                self.size,
+                self.height,
+                self.direction,
+                self.figure,
+            )?
+        };
+        let color = match self.color {
+            Some(c) => palette.color(&c)?,
+            None => current.ok_or("Provide color or brickId")?.color,
+        };
+        let mut finish = current.map(|p| p.finish).unwrap_or_default();
+        if let Some(patch) = self.material {
+            finish = patch.apply(finish)?;
+        }
+        Ok((brick, color, finish))
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -206,7 +327,7 @@ pub struct Inspect {
     instance_ids: Option<Vec<u64>>,
     /// Restrict results to one named group instead of supplying instanceIds.
     group: Option<String>,
-    /// Include decoded size, shape, colour, height and direction in a separate array.
+    /// Include brickId, size, shape, colour, material codes, height and direction in a separate array.
     details: Option<bool>,
     /// Zero-based index within the selection, in layer order.
     offset: Option<usize>,
@@ -215,26 +336,19 @@ pub struct Inspect {
     limit: Option<usize>,
 }
 
-fn color_index(palette: &mut Vec<(String, u32)>, name: &str) -> Result<usize, String> {
-    if let Some(i) = palette.iter().position(|(n, _)| n == name) {
-        return Ok(i);
-    }
-    let digits = name
-        .strip_prefix('#')
-        .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| {
+impl Palette<'_> {
+    fn color(&mut self, name: &str) -> Result<usize, String> {
+        // A colour returned by get_model must reproduce the same paint even
+        // if an imported swatch uses that hex string as a name for another RGB.
+        if name.starts_with('#') {
+            if let Ok(rgb) = crate::blueprint::paint_rgb(name) {
+                return Ok(self.rgb(rgb, Some(name)));
+            }
+        }
+        self.by_name.get(name).copied().ok_or_else(|| {
             format!("Unknown palette colour {name:?}. Use #RRGGBB or a palette name.")
-        })?;
-    let rgb = u32::from_str_radix(digits, 16).unwrap();
-    let canonical = BrickId::encode(Parameters::new(1, 1, rgb))
-        .unwrap()
-        .decode()
-        .color;
-    if let Some(i) = palette.iter().position(|&(_, rgb)| rgb == canonical) {
-        return Ok(i);
+        })
     }
-    palette.push((name.to_owned(), canonical));
-    Ok(palette.len() - 1)
 }
 
 pub(crate) fn resize(b: &mut Brick, [w, d]: [u8; 2]) {
@@ -451,6 +565,8 @@ impl Editor {
                         let b = p.brick;
                         let mut detail = json!({
                             "instanceId": p.instance_id,
+                            "brickId": p.id(&model.palette).to_string(),
+                            "material": p.finish,
                             "shape": shape_name(b.shape),
                             "size": footprint(b),
                             "direction": b.direction,
@@ -563,18 +679,13 @@ impl Editor {
         }
         let mut draft = self.model.clone();
         let mut ids = Vec::new();
+        let mut palette = Palette::new(&mut draft.palette)?;
         for spec in request.bricks {
-            let brick = figures::make_brick(
-                spec.shape,
-                spec.size,
-                spec.height,
-                spec.direction,
-                spec.figure,
-            )?;
-            let color = color_index(&mut draft.palette, &spec.color)?;
+            let (brick, color, finish) = spec.design.resolve(&mut palette, None)?;
             let id = self.next_id + ids.len() as u64;
             ids.push(id);
             draft.parts.push(Part {
+                finish,
                 brick,
                 color,
                 pos: spec.at,
@@ -599,6 +710,7 @@ impl Editor {
             .iter_mut()
             .map(|p| (p.instance_id.unwrap(), p))
             .collect();
+        let mut palette = Palette::new(&mut draft.palette)?;
         for c in request.changes {
             let p = index
                 .remove(&c.instance_id)
@@ -606,31 +718,7 @@ impl Editor {
             if let Some(at) = c.at {
                 p.pos = at;
             }
-            if let Some(v) = c.direction {
-                p.brick.direction = v;
-            }
-            if let Some(size) = c.size {
-                resize(&mut p.brick, size);
-            }
-            if let Some(v) = c.height {
-                p.brick.height = v.into();
-            }
-            if let Some(v) = c.shape {
-                p.brick.shape = v.into();
-                if p.brick.shape == Shape::Minifigure {
-                    if c.size.is_none() {
-                        p.brick.studs_x = 2;
-                        p.brick.studs_z = 1;
-                    }
-                    if c.height.is_none() {
-                        p.brick.height = Height::Full;
-                    }
-                }
-            }
-            figures::configure(&mut p.brick, c.figure)?;
-            if let Some(color) = c.color {
-                p.color = color_index(&mut draft.palette, &color)?;
-            }
+            (p.brick, p.color, p.finish) = c.design.resolve(&mut palette, Some(p))?;
         }
         if draft == self.model {
             return Err("No changes supplied".into());
@@ -729,6 +817,7 @@ mod tests {
         model.parts.reserve_exact(1_000_001);
         for i in 0..1_000_000 {
             model.parts.push(Part {
+                finish: Default::default(),
                 brick: Brick::new(1, 20),
                 pos: [i % 1000, 0, (i / 1000) * 20],
                 color: 0,

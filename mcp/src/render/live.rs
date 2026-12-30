@@ -1,12 +1,13 @@
 //! Single-sample live screenshots. Use the editor's CPU depth, shadow and
 //! lighting code, but bound the working set independently of editor settings.
-use super::{ambient, dot, raster, rgb_png, Paint, Pixel, Shadow, Triangle, View, V};
-use crate::live_render::{reflectance, surface, transparent, Frame, PLATE, STACK};
+use super::{
+    ambient, dot, mix, raster, rgb_png, smooth, Paint, Pixel, Shadow, Triangle, View, HORIZON, V,
+};
+use crate::live_render::{surface, transparent, Frame, PLATE, STACK};
 use std::time::Instant;
 
 const NEAR: f32 = 0.1;
 const TIMEOUT: &str = "Live render timed out";
-const HORIZON: V = [0.61, 0.79, 0.86];
 
 type Perspective = (V, V, f32);
 
@@ -151,82 +152,8 @@ impl Camera {
     }
 }
 
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
-
-fn mix(a: V, b: V, w: f32) -> V {
-    std::array::from_fn(|i| a[i] + w * (b[i] - a[i]))
-}
-
-// Evaluate the finish once per span. Use the same roughness, Fresnel F0
-// and emission scale as the world shader, with a simple sky reflection.
-struct LivePaint {
-    lighting: Paint,
-    glow: V,
-    alpha: f32,
-}
-
-impl LivePaint {
-    fn new(t: &Triangle, view: &View, light: V) -> Self {
-        let (_, bits) = surface(t.part);
-        if bits == 0 {
-            return Self {
-                lighting: Paint::new(t, view, light),
-                glow: [0.; 3],
-                alpha: 1.,
-            };
-        }
-        let (roughness, f0) = reflectance(bits);
-        let metal = bits & (1 << 7) != 0;
-        let emission = ((bits >> 8) & 7) as f32 * (2. / 7.);
-        let transmission = ((bits >> 11) & 7) as f32 / 7.;
-        let opacity = (bits >> 14) as f32 / 7.;
-        let base = [16, 8, 0].map(|s| (((t.rgb >> s) & 255) as f32 / 255.).powf(2.2));
-        let normal = view.axes.map(|axis| dot(axis, t.normal));
-        let facing = normal[2].clamp(0., 1.);
-        let fresnel = if metal || f0 == 0. {
-            0.
-        } else {
-            f0 + (1. - roughness - f0).max(0.) * (1. - facing).powi(5)
-        };
-        let elevation = 2. * facing * t.normal[1] - view.axes[2][1];
-        let sky = mix([0.24, 0.21, 0.18], HORIZON, smooth(0.5 + elevation));
-        let specular = if metal { base } else { [fresnel; 3] };
-        let diffuse = if metal { 0. } else { 1. - fresnel };
-        let fill = 0.37 + 0.09 * t.normal[1] + 0.10 * normal[0].max(0.) + 0.05 * facing;
-        let sun = dot(light, t.normal).max(0.);
-        let half = std::array::from_fn(|i| light[i] + view.axes[2][i]);
-        let gloss = (dot(t.normal, half) / dot(half, half).sqrt().max(1e-6))
-            .clamp(0., 1.)
-            .powf(2. / (0.01 + roughness * roughness));
-        let shade = std::array::from_fn(|i| {
-            base[i] * fill * diffuse + sky[i] * specular[i] * (1. - 0.55 * roughness)
-        });
-        let key = std::array::from_fn(|i| {
-            sun * (0.54 * base[i] * diffuse + gloss * (1. - roughness) * 3. * specular[i])
-        });
-        // A frosted or grazing pane keeps more of its own tint.
-        let clear = (0.84 - 0.55 * roughness) * (1. - fresnel);
-        Self {
-            lighting: Paint {
-                normal,
-                shade,
-                light: key,
-            },
-            glow: base.map(|c| c * emission),
-            alpha: opacity * (1. - transmission * clear),
-        }
-    }
-
-    fn shade(&self, sun: f32, ao: f32, edge: f32) -> V {
-        std::array::from_fn(|i| {
-            ao * (self.lighting.shade[i] + sun * self.lighting.light[i])
-                + 0.034 * edge
-                + self.glow[i]
-        })
-    }
+fn live_paint(t: &Triangle, view: &View, light: V) -> Paint {
+    Paint::new(t, view, light, surface(t.part).1)
 }
 
 // Approximate the tapered top studs on simplified plates as in world.wgsl.
@@ -332,7 +259,7 @@ pub(crate) fn draw(
 
     // Retain one paint per scan span rather than a second scene-sized array.
     let mut last = 0;
-    let mut paint = LivePaint::new(&scene[0], view, light);
+    let mut paint = live_paint(&scene[0], view, light);
     let mut pixels = Vec::with_capacity(w * h * 3);
     let radius = (view.scale * 0.9)
         .min(w.min(h) as f32 * 0.012)
@@ -363,9 +290,9 @@ pub(crate) fn draw(
                 let id = sample.paint as usize;
                 if id != last {
                     last = id;
-                    paint = LivePaint::new(&scene[id], view, light);
+                    paint = live_paint(&scene[id], view, light);
                 }
-                let mut normal = paint.lighting.normal;
+                let mut normal = paint.normal;
                 let (pos, to_eye, depth_scale, footprint, fog) = if camera.perspective {
                     let ray = camera.ray(x0, y0);
                     let distance = 1. / z;
@@ -417,7 +344,7 @@ pub(crate) fn draw(
             if id >= opaque && sample.depth.is_finite() {
                 if id != last {
                     last = id;
-                    paint = LivePaint::new(&scene[id], view, light);
+                    paint = live_paint(&scene[id], view, light);
                 }
                 for (channel, tint) in pixel.iter_mut().zip(paint.shade(1., 1., 0.)) {
                     let behind = (f32::from(*channel) / 255.).powf(2.2);
@@ -513,7 +440,7 @@ mod tests {
     fn software_finish_uses_each_material_code() {
         let view = Camera::new(&[], 100, 100, Some(FORWARD)).unwrap().view;
         let paint = |p| {
-            LivePaint::new(
+            live_paint(
                 &Triangle {
                     part: painted(BOX, p),
                     ..wall(-1., 0xa06040)

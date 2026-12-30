@@ -24,7 +24,7 @@ pub struct Route {
     stops: Vec<Stop>,
     /// Optional pose or appearance override for this check, e.g. {"hairStyle":"bun"}.
     #[serde(default, deserialize_with = "crate::blueprint::optional_figure")]
-    #[schemars(with = "FigureSpec")]
+    #[schemars(with = "FigureSpec", skip_serializing_if = "Option::is_none")]
     figure: Option<FigureSpec>,
     /// Zero (default) checks only stops. Positive values add a vertical lift above
     /// the higher tread and intermediate grid checks. Use axis-aligned segments
@@ -277,6 +277,7 @@ mod tests {
             .chain(parts)
             .enumerate()
             .map(|(i, (pos, brick))| Part {
+                finish: Default::default(),
                 brick,
                 pos,
                 color: 0,
@@ -423,6 +424,7 @@ mod tests {
             assert!(validate(&m, from_value(bad).unwrap()).is_err());
         }
         m.parts.push(Part {
+            finish: Default::default(),
             instance_id: Some(3),
             ..m.parts[1].clone()
         });
