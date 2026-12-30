@@ -496,16 +496,34 @@ mod tests {
     }
 
     #[test]
-    fn round_placement_requires_a_pocket_and_clearance_for_other_studs() {
+    fn round_placement_counts_full_pockets_only() {
         let deck = model(&[(Brick::new(3, 3), [0, 0, 0])]);
         for size in [[1, 2], [2, 1], [2, 2]] {
             let query = json!({"size":size,"shape":"roundBrick"});
             assert_eq!(search(&deck, query)["placements"], json!([]));
         }
-        let query = json!({"size":[3,3],"shape":"roundBrick","at":[1,4,1]});
-        // Whichever pocket seats on the centre, at least one of the
-        // surrounding studs hits the round body outside the five pockets.
-        assert_eq!(search(&deck, query)["placements"], json!([]));
+        let query = json!({"size":[3,3],"shape":"roundBrick","at":[1,4,1],"limit":1});
+        assert_eq!(
+            search(&deck, query)["placements"],
+            json!([{"at":[0,4,0],"supportCount":5,"aboveCount":0}])
+        );
+    }
+
+    #[test]
+    fn placement_under_a_round_rim_clears_the_stud_without_counting_a_link() {
+        let round = Brick {
+            shape: Shape::RoundBrick,
+            ..Brick::new(3, 3)
+        };
+        let mut stack = model(&[(Brick::new(1, 1), [0, 0, 0]), (round, [0, 8, 0])]);
+        for (x, above) in [(0, 0), (1, 1)] {
+            stack.parts[0].pos[0] = x;
+            let result = search(&stack, json!({"size":[1,1],"layer":4}));
+            assert_eq!(
+                result["placements"],
+                json!([{"at":[x,4,0],"supportCount":1,"aboveCount":above}])
+            );
+        }
     }
 
     #[test]

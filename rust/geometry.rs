@@ -236,6 +236,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         colors: Vec::new(),
         stud_count,
         pocket_count,
+        partial_pocket_count: 0,
         slope,
     };
     let mut builder = Builder {

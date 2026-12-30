@@ -50,6 +50,10 @@ fn check_modes(brick: &Brick, studs: usize, pockets: usize, compact: usize, prin
     let preview = brick.mesh().unwrap();
     let solid = brick.print_mesh().unwrap();
     assert_eq!(preview.slope, solid.slope);
+    assert_eq!(preview.partial_pocket_count, solid.partial_pocket_count);
+    if brick.shape != Shape::RoundBrick || !brick.dimensions.include_bottom_pockets {
+        assert_eq!(solid.partial_pocket_count, 0);
+    }
     let d = &brick.dimensions;
     let half = |n: u8| ((f64::from(n) * d.pitch - d.clearance) / 2.0) as f32;
     let (x, z) = (half(brick.studs_x), half(brick.studs_z));
@@ -87,7 +91,7 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
         (Shape::ConvexInvertedSlope, 8, 1, 138, 162),
         (Shape::InvertedInnerCorner, 8, 5, 188, 226),
         (Shape::RidgeTile, 0, 8, 120, 144),
-        (Shape::RoundBrick, 4, 4, 396, 396),
+        (Shape::RoundBrick, 4, 4, 618, 618),
         (Shape::ArchBrick, 8, 0, 248, 272),
     ] {
         for height in [Height::Full, Height::Quad] {
@@ -170,9 +174,10 @@ fn round_brick_keeps_complete_square_profiles_inside_the_rim() {
         }
     }
     assert!(!part.round_connector(3, 1));
-    check_modes(&part, 5, 5, 444, 444);
+    check_modes(&part, 5, 5, 628, 628);
     let mesh = part.mesh().unwrap();
     assert!(mesh.slope.is_none());
+    assert_eq!(mesh.partial_pocket_count, 4);
     assert_eq!(mesh.positions, part.print_mesh().unwrap().positions);
     part.dimensions.include_bottom_pockets = false;
     check_modes(&part, 5, 0, 366, 366);
@@ -185,27 +190,87 @@ fn round_brick_keeps_complete_square_profiles_inside_the_rim() {
     check_modes(&single, 1, 1, 284, 284);
     single.dimensions.pocket_base_size = 7.0;
     assert!(!single.round_connector(0, 0));
-    check_modes(&single, 0, 0, 256, 256);
+    check_modes(&single, 0, 0, 406, 406);
+    assert_eq!(single.mesh().unwrap().partial_pocket_count, 1);
     single.dimensions.include_bottom_pockets = false;
     assert!(single.round_connector(0, 0));
     check_modes(&single, 1, 0, 270, 270);
 }
 
 #[test]
+fn round_brick_partial_pockets_clear_studs_without_connecting() {
+    let mut part = Brick {
+        shape: Shape::RoundBrick,
+        ..Brick::new(2, 2)
+    };
+    for height in [Height::Full, Height::Quad] {
+        part.height = height;
+        part.dimensions.include_bottom_pockets = true;
+        let mesh = part.print_mesh().unwrap();
+        assert_eq!((mesh.stud_count, mesh.pocket_count), (0, 0));
+        assert_eq!(mesh.partial_pocket_count, 4);
+        assert!(!part.round_connector(0, 0));
+        let depth = part.dimensions.stud_height as f32;
+        // Each recess opens through the curved wall and reaches the stud tips.
+        for sx in [-1.0, 1.0] {
+            for sz in [-1.0, 1.0] {
+                assert!(mesh.positions.iter().any(|&[x, y, z]| {
+                    y == depth && sx * x > 0.0 && sz * z > 0.0 && x.hypot(z) > 9.8
+                }));
+            }
+        }
+        part.dimensions.include_bottom_pockets = false;
+        check_modes(&part, 0, 0, 256, 256);
+        let solid = part.print_mesh().unwrap();
+        assert!(volume(&mesh) < volume(&solid));
+        assert!(solid.positions.iter().all(|p| p[1] != depth));
+    }
+}
+
+#[test]
+fn round_brick_cutouts_weld_at_rim_facets_and_row_seams() {
+    // At 7 × 25 a shared cut rounds to an f32 midpoint. At a decimal
+    // pitch the cell edges must also coincide with the stored rim vertices.
+    let standard = Dimensions::default();
+    let decimal = Dimensions {
+        pitch: 9.8,
+        clearance: 0.35,
+        base_size: 6.6,
+        pocket_base_size: 6.52,
+        ..standard
+    };
+    for (x, z, dimensions) in [(7, 25, standard), (3, 21, decimal)] {
+        let part = Brick {
+            shape: Shape::RoundBrick,
+            dimensions,
+            ..Brick::new(x, z)
+        };
+        let mesh = part.print_mesh().unwrap();
+        check_closed(&mesh);
+        for (face, normals) in mesh.positions.chunks(3).zip(mesh.normals.chunks(3)) {
+            if face.iter().all(|p| p[1] == 0.0) {
+                assert!(normals[0][1] < 0.0);
+            }
+        }
+    }
+}
+
+#[test]
 fn round_brick_handles_empty_grids_and_ellipses() {
-    for (x, z, count, triangles) in [
-        (1, 2, 0, 256),
-        (2, 1, 0, 256),
-        (2, 2, 0, 256),
-        (1, 32, 22, 1292),
-        (32, 1, 22, 956),
-        (32, 32, 764, 25196),
+    for (x, z, count, partial, triangles) in [
+        (1, 2, 0, 2, 422),
+        (2, 1, 0, 2, 422),
+        (2, 2, 0, 4, 456),
+        (1, 32, 22, 10, 2164),
+        (32, 1, 22, 10, 1820),
+        (32, 32, 764, 76, 28774),
     ] {
         let part = Brick {
             shape: Shape::RoundBrick,
             ..Brick::new(x, z)
         };
         check_modes(&part, count, count, triangles, triangles);
+        assert_eq!(part.mesh().unwrap().partial_pocket_count, partial);
     }
 }
 

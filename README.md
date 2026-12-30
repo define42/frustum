@@ -145,7 +145,7 @@ The [inclined faces](SPEC.md#slope-and-corner-triangulation) span the full run o
 | 2 × 2 Convex Inverted Slope | 90 | 98 |
 | 2 × 2 Inverted Inner Corner | 116 | 130 |
 | 3 × 3 Ridge Tile | 136 | 160 |
-| 3 × 3 Round Brick | 444 | 444 |
+| 3 × 3 Round Brick | 628 | 628 |
 | 4 × 1 Arch Brick | 228 | 240 |
 
 ## Reference 4 × 3 Slope
@@ -215,11 +215,11 @@ Choose **3 × 3 Ridge Tile** in Studio. At direction 0, increasing the width ext
 
 ## Reference 3 × 3 Round Brick
 
-The blue [Full Round Brick](SPEC.md#round-brick) has a 29.80 mm diameter. Five studs and five matching pockets form a cross on the 10 mm grid. Stack two of these bricks to make a column.
+The blue [Full Round Brick](SPEC.md#round-brick) has a 29.80 mm diameter. Five studs and five matching pockets form a cross on the 10 mm grid. Four partial pockets open through the rim to clear the corner studs of a fully studded plate. Centre it directly on a 9 × 9 plate or stack two to make a column.
 
 [GLB model](models/round-brick-3x3.glb) · [STL print model](models/round-brick-3x3.stl) · [Dimensions and connector placement](SPEC.md#round-brick)
 
-Choose **3 × 3 Round Brick** in Studio. Change one dimension to make an ellipse. Studio leaves both faces smooth when no complete connector fits, as on a standard 2 × 2.
+Choose **3 × 3 Round Brick** in Studio, then **Underside** to see both kinds of pockets. Change one dimension to make an ellipse. A standard 2 × 2 has four partial pockets and no studs. It can rest on a plate but has no gripping connection.
 
 ## Reference 4 × 1 Arch Brick
 
@@ -282,6 +282,7 @@ ridge.userData.slope.pocketCount; // 9
 const round = createFrustumBrickGeometry(3, 3, { shapeType: ROUND_BRICK });
 round.userData.studCount; // 5
 round.userData.round.pocketCount; // 5
+round.userData.round.partialPocketCount; // 4
 const arch = createFrustumBrickGeometry(4, 1, { shapeType: ARCH_BRICK });
 arch.userData.arch.radiusX; // 10 mm
 arch.userData.arch.rise; // 10 mm

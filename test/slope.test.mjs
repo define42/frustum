@@ -851,37 +851,78 @@ test('Tile accepts custom pocket depth and pitch or a completely flat underside'
   }
 });
 
-test('3×3 Round Brick has a circular wall and five matching connectors on the original grid', () => {
+test('3×3 Round Brick seats over all nine plate studs and grips the five in a cross', () => {
   for (const height of ['full', 'quad']) {
     const geometry = roundBrick(3, 3, { height });
     checkSolid(geometry);
     const { round, studCount } = geometry.userData;
     assert.equal(studCount, 5);
     assert.equal(round.pocketCount, 5);
+    assert.equal(round.partialPocketCount, 4);
+    assert.equal(round.partialPocketSize, 7);
     assert.equal(round.segments, 72);
     const { position } = geometry.attributes;
-    assert.equal(position.count / 3, 444);
-    for (let i = position.count - 6 * round.segments; i < position.count; i++) {
-      close(Math.hypot(position.getX(i), position.getZ(i)), 14.9);
-    }
+    assert.equal(position.count / 3, 628);
     const mesh = new Mesh(geometry);
     const h = height === 'full' ? 40 / 3 : 10 / 3;
+    // The top edge of the outer wall retains its original diameter.
+    const rim = new Set();
+    for (let i = 0; i < position.count; i++) {
+      if (position.getY(i) !== Math.fround(h)) continue;
+      const x = position.getX(i), z = position.getZ(i);
+      if (Math.hypot(x, z) < 14) continue;
+      close(Math.hypot(x, z), 14.9);
+      rim.add([x, z].join(','));
+    }
+    assert.equal(rim.size, 72);
     for (const x of [-10, 0, 10]) for (const z of [-10, 0, 10]) {
       const feature = x === 0 || z === 0 ? 2.2 : 0;
       close(probe(mesh, x, z).point.y, h + feature);
-      close(probe(mesh, x, z, true).point.y, feature);
+      close(probe(mesh, x, z, true).point.y, 2.2);
+    }
+    // Each corner cut clears the full 6.8 mm stud base to tip height.
+    // Check both inner walls and the narrow area just inside the rim.
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      for (const [x, z] of [[6.6, 6.6], [6.6, 13.3], [13.3, 6.6], [10.5, 10.5]]) {
+        close(probe(mesh, sx * x, sz * z, true).point.y, 2.2);
+      }
+      close(probe(mesh, sx * 6.4, sz * 10, true).point.y, 0);
+      close(probe(mesh, sx * 10, sz * 6.4, true).point.y, 0);
     }
     const outside = new Raycaster(new Vector3(12, 100, 12), new Vector3(0, -1, 0));
     assert.equal(outside.intersectObject(mesh).length, 0);
   }
 });
 
+test('Round Brick clearance follows custom widths and depth, and switches off with pockets', () => {
+  const options = { pitch: 12, clearance: .4, baseSize: 8, pocketBaseSize: 8.2, studHeight: 3 };
+  const mesh = new Mesh(roundBrick(3, 3, options));
+  checkSolid(mesh.geometry);
+  close(mesh.geometry.userData.round.partialPocketSize, 8.6);
+  close(probe(mesh, 7.8, 12, true).point.y, 3);
+  close(probe(mesh, 7.6, 12, true).point.y, 0);
+  const flat = new Mesh(roundBrick(3, 3, { ...options, includeBottomPockets: false }));
+  checkSolid(flat.geometry);
+  assert.equal(flat.geometry.userData.round.pocketCount, 0);
+  assert.equal(flat.geometry.userData.round.partialPocketCount, 0);
+  assert.equal(flat.geometry.userData.studCount, 5);
+  close(probe(flat, 12, 12, true).point.y, 0);
+  close(probe(flat, 0, 0, true).point.y, 0);
+});
+
+test('Round Brick shares exact rim intersections on long elliptical footprints', () => {
+  // These cuts fall midway between adjacent Float32 coordinates.
+  checkSolid(roundBrick(7, 25));
+  checkSolid(roundBrick(21, 23, { height: 'quad' }));
+});
+
 test('Round Brick fits whole squares to the rim, including custom pockets and narrow sizes', () => {
-  for (const [x, z, count] of [[1, 1, 1], [1, 2, 0], [2, 1, 0], [2, 2, 0], [2, 4, 4], [32, 32, 764]]) {
+  for (const [x, z, count, partial] of [[1, 1, 1, 0], [1, 2, 0, 2], [2, 1, 0, 2], [2, 2, 0, 4], [2, 4, 4, 4], [32, 32, 764, 76]]) {
     const geometry = roundBrick(x, z, { allowTJunctions: false });
     checkSolid(geometry);
     assert.equal(geometry.userData.studCount, count);
     assert.equal(geometry.userData.round.pocketCount, count);
+    assert.equal(geometry.userData.round.partialPocketCount, partial);
     close(geometry.boundingBox.max.y, 40 / 3 + (count ? 2.2 : 0));
   }
   const sizes = { baseSize: 3.8, pocketBaseSize: 3.75 };

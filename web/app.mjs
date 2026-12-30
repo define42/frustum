@@ -283,10 +283,12 @@ function apply(next, source, error = 'geoError') {
   if (figure) showFigure(model.figure);
   $('shapeName').textContent=model.placeholder ? 'Unassigned' : shapeName ?? 'Rectangular';
   const noFit = model.round && !model.hasStuds;
+  const partials = model.round?.partialPocketCount ?? 0;
   const hasBase = hasPocketRow(part.shapeType, part.studsZ, part.studsX);
   setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or choose a listed shape to export a model.' :
     model.arch && !hasBase ? 'The feet are too narrow for pockets. Set Width (X) to at least 3 cells to add them.' :
-    noFit ? 'No studs or pockets fit inside this outline. Try a 3 × 3 footprint or reduce the stud and pocket widths.' : '');
+    noFit && partials ? 'Partial pockets clear the studs below without gripping them. Try a 3 × 3 footprint for full pockets.' :
+    noFit ? 'No top studs fit. Try a 3 × 3 footprint or reduce the connector widths.' : '');
   setText('placeholder',model.placeholder ? 'Type '+part.shapeType+' · Rectangular placeholder' : '');
   for (const button of all('[data-export]:not([data-export=json])')) {
     button.disabled=!viewer || model.placeholder;
@@ -363,8 +365,11 @@ function apply(next, source, error = 'geoError') {
   document.querySelector('label[for="studHeight"]').textContent=depthLabel;
   $('studHeightRange').setAttribute('aria-label',depthLabel+' slider');
   pocketControls(studless,pockets || editingPocket);
-  $('tips').textContent=noFit ? 'No top studs · Flat bottom' : (studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+
-    (pockets ? ' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm' : raisedBase ? ' · No pockets' : ' · Flat bottom');
+  const tips = [model.hasStuds ? 'Stud top '+model.tip.toFixed(2)+' mm' : 'No top studs'];
+  if (pockets && !noFit) tips.push('Pocket ceiling '+model.ceiling.toFixed(2)+' mm');
+  else if (!partials) tips.push(raisedBase ? 'No pockets' : 'Flat bottom');
+  if (partials) tips.push('Partial opening '+model.round.partialPocketSize.toFixed(2)+' mm');
+  $('tips').textContent=tips.join(' · ');
   $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full')+(shapeName?' '+shapeName:'');
   let detail = tile ? 'Smooth top' : '';
   if (model.slope) {
@@ -383,7 +388,8 @@ function apply(next, source, error = 'geoError') {
   }
   if (raisedBase || tile || model.round) {
     const count = model.arch?.pocketCount ?? model.round?.pocketCount ?? model.slope?.pocketCount ?? part.studsX * part.studsZ;
-    detail += ' · '+(!raisedBase && (!pockets || !count) ? 'Flat bottom' : count+' pocket'+(count===1?'':'s'));
+    if (partials) detail += ' · '+(count ? count+' full + ' : '')+partials+' partial pocket'+(partials===1?'':'s');
+    else detail += ' · '+(!raisedBase && (!pockets || !count) ? 'Flat bottom' : count+' pocket'+(count===1?'':'s'));
   }
   if (figure) detail=$('poseName').textContent+' pose · '+(pockets ? '2 foot pockets' : 'Flat soles');
   setText('shapeInfo',detail);

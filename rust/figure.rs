@@ -242,6 +242,7 @@ impl Toy {
             colors: self.colors,
             stud_count: 0,
             pocket_count: if pockets { 2 } else { 0 },
+            partial_pocket_count: 0,
             slope: None,
         };
         let floor = self

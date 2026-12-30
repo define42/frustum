@@ -48,7 +48,8 @@ export class PocketFitError extends RangeError {}
  * The Ridge Tile (shapeType 8) has two studless faces meeting at Z = 0.
  * Its crest runs parallel to X above a complete grid of optional pockets.
  * The Round Brick (shapeType 9) has a circular or elliptical footprint.
- * Only complete stud and pocket profiles fit on the curved deck.
+ * Matching studs and pockets stay inside the rim. Partial pockets in
+ * the underside clear any additional studs beneath the curved wall.
  * The Arch Brick (shapeType 10) has a full stud grid above a tunnel along Z.
  * At widths of three cells or more, both feet accept a column of pockets.
  * Minifigure (shapeType 42) requires local 2 × 1, Full height. The figure
@@ -377,8 +378,8 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     // Both faces use the same cells, even with custom pocket openings.
     const half = (pockets ? Math.max(baseSize, pocketBaseSize) : baseSize) / 2;
     return finish(addRoundBrick(
-      { studsX, studsZ, pitch, height, xMax, zMax, half, pockets },
-      { addFeature, addQuad, border, surfaceTriangle },
+      { studsX, studsZ, pitch, height, xMax, zMax, half, pockets, clearance, studHeight },
+      { addFeature, addQuad, addTriangle, border, corners, surfaceTriangle },
     ));
   }
 
