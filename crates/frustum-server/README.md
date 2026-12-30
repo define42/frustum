@@ -109,6 +109,7 @@ Walking keeps nearby players in a 5 × 5 chunk window. Sparse edits and building
 - `GET /` serves the game. `GET /health` checks the HTTP listener. Open a same-origin WebSocket at `/ws` and send `{"type":"join"}` within five seconds.
 - The private `welcome` reply includes a public player ID, a random reconnect token and the server's `clientVersion` string. The browser stores the token in tab session storage. An automatic reconnect requests the checkpoint with `{"type":"join","token":"…","reconnect":true}`. Reloading the tab normally preserves its checkpoint. Closing it can discard the credential. Player IDs and shirt colors can change after reconnecting.
 - The server steps [physics](../frustum-physics/README.md) at 60 Hz. Send `{"type":"input","movement":[0,-1],"jump":false,"sprint":true}` for world X/Z movement. Input expires after one second without an update. Clients cannot submit positions or simulation time. Players collide with the landscape and buildings and can pass through each other.
+- When `welcome.supportsLook` is true, the browser sends a changed camera direction at most ten times per second as `{"type":"look","yaw":0,"pitch":0}`. Angles are in radians. Zero faces −Z, positive yaw turns toward −X and positive pitch looks down. The server bounds yaw to ±π and pitch to ±89°. A turn affects the live screenshot direction only. It never refreshes movement input.
 - At 20 Hz the server sends the latest `snapshot` with tick, world revision, online count, nearby players, local player, chunk center and player radius. The first snapshot and changes in region, view mode or revision include `changes`. Slow connections can skip frames.
 - On join and after a whole-world switch, the next snapshot includes `contentPack`. A base64 string supplies the active compiled library and `null` selects the library embedded in the viewer. Clients clear terrain and movement caches, rebuild the region and keep their open socket. Ordinary updates omit this field and use the current library.
 - `{"type":"door","revision":1}` toggles the nearest reachable door at the specified revision. `{"type":"respawn"}` returns to the original spawn. `{"type":"view","chunk":[-1,2],"radius":3}` changes the explorer region. Set `chunk` to `null` to follow the player.
@@ -121,6 +122,8 @@ The server advertises `performanceIntervalMs` (2000) in `welcome`. Visible multi
 Use the authenticated [`inspect_live_performance` tool](../../mcp/README.md#inspect-live-performance) to query the latest reports. The server associates reports with the sending player and records their position at receipt. Browser measurements are untrusted and have no effect on simulation. Reports stay out of public snapshots, saves and SQLite. Each connection holds up to 15 reports in memory for 30 seconds. Disconnecting or switching worlds clears them.
 
 ## Live MCP editing
+
+Use [`render_live_region` and `render_player_view`](../../mcp/README.md#render-the-live-world) for read-only PNGs. The simulation shares an immutable world revision and copies up to 32 player poses in one mailbox turn. A blocking worker builds the scene, rasterizes it and encodes the PNG. Edits can publish a new revision while the screenshot finishes. Both MCP transports share one render slot. The worker retains it even if the request times out or the caller disconnects.
 
 Use [`join_live_world`, `walk_live_player` and `leave_live_world`](../../mcp/README.md#walk-in-the-live-world) to play as an MCP guest. A guest occupies one of the 32 player slots and appears in nearby players' snapshots. Each local stdio process gets its own guest. Clients of the hosted HTTP editor share one guest. The server applies movement for up to 180 ticks at 60 Hz, expires guests after five idle minutes and never saves MCP checkpoints in SQLite. Movement tools cannot target browser players.
 
@@ -146,6 +149,18 @@ Use `create_world` to test the current library in a separate draft. Publishing o
 
 Keep the database, backups and token private. New files use owner-only permissions on Unix. This is a guest server for trusted environments. Anyone with access to the game can join and operate nearby doors. Use TLS and access control at a reverse proxy before sharing over an untrusted network. Forward the original Host and WebSocket upgrade for `/ws`. Keep `POST /api/live` private to the server machine. It requires a loopback connection and the server bearer token.
 
+## Screenshot renderers
+
+Both live PNG tools run entirely on the game server. The first request selects a renderer. Set `FRUSTUM_LIVE_RENDERER` in the server environment and restart to change the selection.
+
+| Value | Selection |
+| --- | --- |
+| `auto` (native default) | Use wgpu with a Vulkan GPU, otherwise the built-in CPU renderer. |
+| `wgpu` (Docker default) | Prefer hardware and also allow a software Vulkan adapter such as Mesa Lavapipe. This runs the game shader on the CPU and uses more memory. |
+| `cpu` | Skip Vulkan entirely and use the built-in CPU renderer. |
+
+The Docker image includes the Vulkan loader and Mesa drivers. It sets `LP_NUM_THREADS=1` to limit software rasterization on small instances. Hardware acceleration needs a compatible device and driver exposed to the server. If wgpu initialization or rendering fails, the worker can still draw the same snapshot with the CPU renderer within the remaining deadline. Read `renderer` in each reply to check the actual backend. The server logs its device selection.
+
 ## Test
 
 ```sh
@@ -161,4 +176,46 @@ The OAuth test uses loopback only. It checks discovery, consent, both confidenti
 
 The end-to-end check compares all HTTP and stdio tool names and input schemas. It exercises authentication, model editing, rendering, exports, the content library and a draft world. It also checks native and Wasm plots, all five biomes, a door, two independent MCP guests walking alongside two WebSocket players, live MCP edits, rollback and a restart with remote MCP disabled.
 
+On a host with a Vulkan adapter, run `FRUSTUM_LIVE_RENDERER=wgpu FRUSTUM_EXPECT_RENDERER=wgpu node examples/world/verify-server.mjs` to require wgpu for every live image. To test fallback on Linux, set `VK_DRIVER_FILES=/dev/null` and change `FRUSTUM_EXPECT_RENDERER` to `cpu`. The test inspects the PNGs, camera direction, revision and players before and after each capture.
+
 With Python Playwright and Chromium installed, run `python3 examples/world/verify-live-world.py` to check a reset, biome change and draft replacement on one browser connection. Run `python3 examples/world/verify-updates.py` to check a live tab across server restarts, an upgrade, a rollback and a stale page response. Both scripts use temporary databases.
+
+## Live render benchmark
+
+Run [the benchmark](../../examples/world/benchmark-live-render.py) from the repository root on Linux with Python 3.10+ and `taskset`. The examples add seven WebSocket players to a walking MCP guest. This requires Python `websockets` 15 or newer. Omit `--observers 7` for a single guest using only the standard library.
+
+```sh
+npm run world
+cargo build --locked --release -p frustum-server
+export LP_NUM_THREADS=1
+FRUSTUM_LIVE_RENDERER=auto python3 examples/world/benchmark-live-render.py --seconds 8 --observers 7
+export FRUSTUM_LIVE_RENDERER=wgpu
+python3 examples/world/benchmark-live-render.py --seconds 8 --observers 7 --expect-renderer wgpu
+python3 examples/world/benchmark-live-render.py --seconds 6 --observers 7 --interval-ms 1000 --expect-renderer wgpu
+python3 examples/world/benchmark-live-render.py --seconds 5 --observers 7 --width 1024 --height 768 --radius 1 --expect-renderer wgpu
+```
+
+Each command starts three fresh temporary servers in succession. All use the grassland spawn, a loopback MCP connection and the same back-and-forth walk. The first server runs without screenshots. The next two capture the region and the player view respectively. Each render phase warms up with one PNG and waits one second before measuring. Without `--interval-ms`, each response triggers the next request.
+
+The script pins the server to one logical CPU unless given `--all-cpus`. CPU includes all server threads. Peak RSS includes startup and warm-up. On a VM, `hostStealPct` estimates time the hypervisor withheld from the assigned CPUs. With `FRUSTUM_BENCHMARK_TICKS=1`, the server records scheduled and completed tick times in memory for up to five minutes and writes them to stdout on shutdown. The benchmark reports intervals between completed physics steps, lateness relative to the 60 Hz timer and skipped deadlines. Normal game servers collect no trace. Pass `--expect-renderer wgpu` or `--expect-renderer cpu` to reject a run if its backend differs.
+
+### Measured cost
+
+A local Linux VM with one assigned AMD EPYC 9V74 CPU, one walking MCP guest and seven WebSocket observers produced the following release-build results. The wgpu runs used Mesa Lavapipe 25.0.7 with one rasterization thread. No physical GPU was available. Each group includes its own baseline without screenshots. The tick columns measure time between completed steps in milliseconds. Peak memory is the entire server process.
+
+| Workload | View | Median render ms | CPU | Peak MiB | Tick Hz | Tick p95 | Tick p99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 640 × 480 CPU fallback, continuous | Baseline | — | 12% | 29 | 57.8 | 19.3 | 44.5 |
+| | Region | 93 | 52% | 66 | 56.5 | 20.5 | 58.1 |
+| | Player | 143 | 52% | 70 | 58.3 | 20.1 | 41.9 |
+| 640 × 480 wgpu, continuous | Baseline | — | 6% | 29 | 58.8 | 18.3 | 31.0 |
+| | Region | 89 | 59% | 137 | 55.3 | 19.6 | 63.1 |
+| | Player | 244 | 59% | 175 | 54.9 | 21.1 | 66.3 |
+| 640 × 480 wgpu, one request per second | Baseline | — | 9% | 29 | 59.2 | 19.0 | 31.3 |
+| | Region | 118 | 25% | 121 | 57.2 | 20.0 | 43.4 |
+| | Player | 165 | 27% | 171 | 59.8 | 18.7 | 24.1 |
+| 1024 × 768 wgpu, continuous | Baseline | — | 8% | 29 | 58.2 | 19.1 | 59.6 |
+| | Region, radius 1 | 434 | 62% | 274 | 58.8 | 20.4 | 30.8 |
+| | Player | 447 | 62% | 173 | 50.0 | 24.8 | 160.6 |
+
+Use occasional 640 × 480 captures on a shared one-CPU host. Continuous player screenshots at maximum resolution coincided with 58 skipped tick deadlines in 5.7 seconds. These short runs saw 8–38% CPU steal time and missed deadlines even without rendering, so they cannot isolate all sources of delay. Recheck on the deployment hardware before using frequent captures. The built-in CPU backend reduces peak memory if software Vulkan competes with the game for RAM.

@@ -7,7 +7,10 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_world::{
-    live::{ControllerId, Edit, Inspect, Operation, Performance, Walk},
+    live::{
+        ControllerId, Edit, Inspect, Operation, Performance, Render, RenderPlayer, RenderRegion,
+        Walk,
+    },
     Changes,
 };
 use hyper::client::conn::http1;
@@ -224,15 +227,16 @@ impl Client {
         if body.len() > MAX_TRANSFER {
             return Err("Live world transfer exceeds 16 MiB".into());
         }
-        let walk = matches!(op, Operation::Walk { .. });
+        let independent = matches!(op, Operation::Walk { .. } | Operation::Render(_));
         let response_limit = match op {
             Operation::Inspect(args) if args.include_changes => MAX_TRANSFER,
+            Operation::Render(_) => 4 * MAX_RESPONSE,
             _ => MAX_RESPONSE,
         };
         timeout(DEADLINE, async {
-            // A walk has its own guard and waits for real-time ticks. Keep the
-            // ordinary request slot available to inspect the world or leave.
-            let _guard = if walk {
+            // Walking and rendering have separate guards. Neither should
+            // block inspections, nor queue screenshots behind each other.
+            let _guard = if independent {
                 None
             } else {
                 Some(self.gate.lock().await)
@@ -306,14 +310,55 @@ impl Client {
 #[tool_router(router = live_router, vis = "pub(crate)")]
 impl Frustum {
     async fn live_request(&self, op: Operation) -> CallToolResult {
+        let image = if let Operation::Render(request) = &op {
+            if let Err(message) = request.dimensions() {
+                return CallToolResult::error(vec![ContentBlock::text(message)]);
+            }
+            true
+        } else {
+            false
+        };
         let result = match &self.live {
             Some(handler) => (handler.call)(op).await,
             None => Err("Live tools are disabled".into()),
         };
         match result {
+            Ok(mut reply) if image => {
+                let Some(Value::String(png)) = reply.as_object_mut().and_then(|v| v.remove("png"))
+                else {
+                    return CallToolResult::error(vec![ContentBlock::text("Missing live PNG")]);
+                };
+                let mut result = CallToolResult::structured(reply);
+                result.content.push(ContentBlock::image(png, "image/png"));
+                result
+            }
             Ok(reply) => CallToolResult::structured(reply),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
         }
+    }
+
+    #[tool(
+        description = "Render an isometric PNG of one live 64-stud chunk or its 3×3 neighborhood, including current terrain, structures, edits and players. Defaults to chunk [0,0] and 640×480. Returns revision, tick, camera in studs, triangle count and render time. Only one live render can run at once.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn render_live_region(
+        &self,
+        Parameters(args): Parameters<RenderRegion>,
+    ) -> CallToolResult {
+        self.live_request(Operation::Render(Render::Region(args)))
+            .await
+    }
+
+    #[tool(
+        description = "Render a first-person perspective PNG from a connected player's eyes using their latest viewing direction. Use inspect_live_world for playerId. Guests without camera updates face their last movement direction. Defaults to 640×480. Returns revision, tick, camera in studs, triangle count and render time.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn render_player_view(
+        &self,
+        Parameters(args): Parameters<RenderPlayer>,
+    ) -> CallToolResult {
+        self.live_request(Operation::Render(Render::Player(args)))
+            .await
     }
 
     #[tool(

@@ -1,8 +1,6 @@
 //! Poses of the explorer's type-42 figure, in studs about the boot midpoint.
 use frustum_brick::{Brick, Figure, Pose, Shape};
 
-const JACKET: u32 = 0xff4734;
-
 // Head, left and right shoulders, left and right hips, in degrees. The hips
 // swing about a 1.625-stud pivot. From +43° to -43° a boot covers 2.2 studs.
 // The second half of the walking cycle exchanges the supporting leg.
@@ -23,7 +21,8 @@ const FRAMES: [[i16; 5]; 14] = [
     [15, -9, 3, 0, 0],
 ];
 
-pub(crate) fn mesh(frame: i32) -> Result<Vec<u8>, String> {
+/// The explorer's type-42 figure. Frame 0 is rest, 1–8 walk and 9–11 jump.
+pub fn avatar_brick(frame: i32) -> Result<Brick, String> {
     let &[head, left_arm, right_arm, left_leg, right_leg] =
         FRAMES.get(frame as usize).ok_or("Unknown explorer pose")?;
     let mut brick = Brick::new(2, 1);
@@ -44,7 +43,13 @@ pub(crate) fn mesh(frame: i32) -> Result<Vec<u8>, String> {
             right_leg,
         },
     };
-    let mesh = brick.mesh().map_err(|e| e.to_string())?;
+    Ok(brick)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn mesh(frame: i32) -> Result<Vec<u8>, String> {
+    const JACKET: u32 = 0xff4734;
+    let mesh = avatar_brick(frame)?.mesh().map_err(|e| e.to_string())?;
     // Renderer vertex colours are linear. Convert the 256 channel values once
     // per frame instead of evaluating a power for every vertex.
     let linear: [f32; 256] = std::array::from_fn(|i| {

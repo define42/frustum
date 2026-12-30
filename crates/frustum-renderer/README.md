@@ -4,6 +4,12 @@ The [world explorer and multiplayer client](../../examples/world/README.md) use 
 
 Run `npm run world` at the repository root after installing the `wasm32-unknown-unknown` target. The build uses [frustum-bindgen](../frustum-bindgen) to embed the bindings in the offline HTML. When updating wasm-bindgen, keep the exact version in sync with wasm-bindgen-cli-support.
 
+## Headless rendering
+
+The `headless` feature enables the server's offscreen Vulkan renderer on native targets. [Live MCP screenshots](../../mcp/README.md#render-the-live-world) share the browser's [world shader](src/world.wgsl), sun and material model. The server sends a bounded triangle list in local studs, with poses already applied. [Geometry conversion](src/headless/geometry.rs) corrects winding and reconstructs rectangular bevel distances without drawing a seam across each face.
+
+The worker keeps the device, pipelines and 1024² shadow map between requests. Each render uses a single-sample sRGB texture, reads the padded rows back into RGB8 and passes them to the shared PNG encoder. A submitted GPU pass keeps the render slot until completion, including after a caller timeout. [Server configuration](../frustum-server/README.md#screenshot-renderers) controls adapter selection and CPU fallback.
+
 ## Data flow
 
 1. [viewer.mjs](../../examples/world/viewer.mjs) reads chunk data from the independent world Wasm module. It converts world positions to coordinates relative to the center chunk before reducing them to 32-bit floats. One stud is one world unit. Y points up.

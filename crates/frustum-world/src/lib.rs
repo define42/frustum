@@ -3,7 +3,6 @@
 #![deny(unsafe_code)]
 
 mod action;
-#[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
 mod brick_page;
 mod homestead;
@@ -17,6 +16,7 @@ mod terrain;
 mod wasm;
 
 pub use action::WorldAction;
+pub use avatar::avatar_brick;
 pub use frustum_architecture::{Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
@@ -107,6 +107,17 @@ pub struct Plot {
     pub feature: Option<String>,
     /// Bottom-up stack followed by the feature. X and Z relative to this plot.
     pub parts: Vec<Placement>,
+}
+
+/// Visible geometry for a renderer. The feature borrows the same placements
+/// as collision queries. Buried fill does not need to be expanded into bricks.
+pub struct VisiblePlot<'a> {
+    pub surface: Surface,
+    /// Ground brick ID including the low-frequency terrain tint.
+    pub tone: u64,
+    /// Top plates as (brick ID, minimum local X, minimum local Z) in studs.
+    pub plates: Vec<(u64, i32, i32)>,
+    pub feature: Option<Feature<'a>>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -343,6 +354,16 @@ impl World {
             surface,
             ground: sample.ground,
             feature,
+        })
+    }
+
+    pub fn visible_plot(&self, coord: [i32; 2]) -> Result<VisiblePlot<'_>, String> {
+        let column = self.column(coord)?;
+        Ok(VisiblePlot {
+            surface: column.surface,
+            tone: column.ground_tone(self.seed(), coord)?,
+            plates: column.plates(self.seed(), coord)?,
+            feature: column.feature,
         })
     }
 

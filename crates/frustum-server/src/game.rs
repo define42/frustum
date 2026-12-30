@@ -6,13 +6,14 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_content::Pack;
+use frustum_mcp::live_render::{Figure, Snapshot};
 use frustum_world::live::{ControllerId, Edit, Inspect, Operation, Walk};
 use frustum_world::{
     chunk_of, origin, Changes, Input, Player, State, World, WorldAction, LOCAL_REACH, STUDS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path, time::Instant};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 use tokio::sync::oneshot;
 
 const CAPACITY: usize = 32;
@@ -24,6 +25,7 @@ const WALK_EDIT_RADIUS: i32 = (LOCAL_REACH + STUDS - 1) / STUDS + 2;
 pub enum AdminReply {
     Ready(Value),
     Performance(performance::Snapshot),
+    Render(Snapshot),
     Walking(oneshot::Receiver<Value>),
 }
 
@@ -79,6 +81,10 @@ pub enum Command {
         jump: bool,
         sprint: bool,
     },
+    Look {
+        yaw: f64,
+        pitch: f64,
+    },
     Door {
         revision: u64,
     },
@@ -105,6 +111,7 @@ struct Guest {
     player: Player,
     owner: Owner,
     yaw: f64,
+    look: Option<(f64, f64)>,
     input: Input,
     jump_pending: bool,
     last_input: u64,
@@ -120,6 +127,7 @@ impl Guest {
             player,
             owner,
             yaw: 0.,
+            look: None,
             input: Input::default(),
             jump_pending: false,
             last_input: tick,
@@ -136,6 +144,12 @@ impl Guest {
             yaw: self.yaw,
             state: self.player.state(),
         }
+    }
+
+    // The avatar faces its last movement. Browsers can look independently
+    // while standing still or strafing. MCP guests use the avatar heading.
+    fn gaze(&self) -> (f64, f64) {
+        self.look.unwrap_or((self.yaw, 0.))
     }
 
     fn live_state(&self, id: u32, tick: u64, revision: u64) -> Value {
@@ -227,7 +241,8 @@ enum WorldSource {
 }
 
 pub struct Game {
-    world: World,
+    // A render can keep an immutable revision alive while edits commit a new one.
+    world: Arc<World>,
     bundled_pack: Vec<u8>,
     // Sent once per connection or world change. None selects the bundled pack.
     content_pack: Option<String>,
@@ -256,7 +271,7 @@ impl Game {
         let world = World::restore(changes, pack)?;
         world.spawn_player(spawn)?;
         Ok(Self {
-            world,
+            world: Arc::new(world),
             bundled_pack: bundled_pack.to_vec(),
             content_pack: saved_pack.map(|bytes| STANDARD.encode(bytes)),
             last_switch: revision,
@@ -331,8 +346,8 @@ impl Game {
             _ => None,
         };
         let resumed = saved.as_ref().and_then(|c| {
-            Player::resume(&self.world, c.spawn, c.position)
-                .or_else(|_| Player::spawn(&self.world, c.spawn))
+            Player::resume(&*self.world, c.spawn, c.position)
+                .or_else(|_| Player::spawn(&*self.world, c.spawn))
                 .ok()
                 .map(|p| (p, c.spawn))
         });
@@ -460,6 +475,14 @@ impl Game {
                 };
                 guest.last_input = self.tick;
             }
+            Command::Look { yaw, pitch } => {
+                if !(0.0..=std::f64::consts::PI).contains(&yaw.abs())
+                    || !(0.0..=89_f64.to_radians()).contains(&pitch.abs())
+                {
+                    return Err("Invalid viewing angles".into());
+                }
+                guest.look = Some((yaw, pitch));
+            }
             Command::View { chunk, radius } => {
                 if !(1..=7).contains(&radius) {
                     return Err("Invalid view radius".into());
@@ -509,7 +532,7 @@ impl Game {
         if !(1..=64).contains(&edits.len()) {
             return Err("Expected 1 to 64 edits".into());
         }
-        let mut candidate = self.world.clone();
+        let mut candidate = (*self.world).clone();
         for edit in edits {
             edit.apply(&mut candidate)?;
         }
@@ -539,7 +562,7 @@ impl Game {
             g.owner = Owner::Browser(checkpoint);
             g.dirty = false;
         }
-        self.world = candidate;
+        self.world = Arc::new(candidate);
         self.revision = next;
         Ok(())
     }
@@ -620,7 +643,7 @@ impl Game {
         )?;
         self.pending.clear();
         self.guests = guests;
-        self.world = world;
+        self.world = Arc::new(world);
         self.content_pack = override_bytes.map(|bytes| STANDARD.encode(bytes));
         self.revision = next;
         self.last_switch = next;
@@ -701,6 +724,27 @@ impl Game {
     pub fn admin(&mut self, op: Operation) -> Result<AdminReply, String> {
         let mut result = json!({});
         match op {
+            Operation::Render(request) => {
+                request.dimensions()?;
+                // This is the entire simulation-thread cost. Take one Arc and
+                // copy at most CAPACITY poses, without refreshing any guest.
+                return Ok(AdminReply::Render(Snapshot {
+                    request,
+                    world: self.world.clone(),
+                    tick: self.tick,
+                    revision: self.revision,
+                    players: self
+                        .guests
+                        .iter()
+                        .map(|(&id, g)| Figure {
+                            id,
+                            state: g.player.state(),
+                            yaw: g.yaw,
+                            gaze: g.gaze(),
+                        })
+                        .collect(),
+                }));
+            }
             Operation::Performance(args) => {
                 args.validate()?;
                 let now = Instant::now();
@@ -858,6 +902,102 @@ mod tests {
     }
 
     #[test]
+    fn render_snapshot_keeps_one_revision_and_pose_after_the_game_advances() {
+        use frustum_world::live::{Render, RenderPlayer};
+
+        let mut game = game();
+        let (id, _) = game.join(None, false).unwrap();
+        let controller = [8; 16];
+        game.join_live(controller).unwrap();
+        let (guest, _) = game.controlled_guest(controller).unwrap();
+        game.play(
+            id,
+            Command::Look {
+                yaw: 1.,
+                pitch: 0.2,
+            },
+        )
+        .unwrap();
+        game.step();
+        let (revision, tick) = (game.revision, game.tick);
+        let changes = game.world.changes().clone();
+        let state = game.guests[&id].player.state();
+        let request = Render::Player(RenderPlayer {
+            player_id: id,
+            width: 320,
+            height: 240,
+        });
+        let AdminReply::Render(snapshot) = game.admin(Operation::Render(request)).unwrap() else {
+            panic!("expected a render snapshot");
+        };
+        assert!(Arc::ptr_eq(&snapshot.world, &game.world));
+        assert_eq!((game.revision, game.tick), (revision, tick));
+        assert_eq!(game.guests[&id].player.state(), state);
+        assert_eq!(game.guests[&id].gaze(), (1., 0.2));
+        assert_eq!(game.guests[&guest].last_input, 0);
+
+        // Simulate the worker still holding the snapshot as players move,
+        // disconnect, and an edit and a reload replace the current world.
+        let mut walk = start_walk(&mut game, controller, 10);
+        for _ in 0..10 {
+            game.step();
+        }
+        assert!(walk.try_recv().is_ok());
+        assert!(game.guests[&guest].player.state().distance > 0.);
+        game.leave(id);
+        game.edit(
+            revision,
+            vec![WorldAction::Terrain {
+                plot: [10, 10],
+                elevation: 45,
+            }],
+        )
+        .unwrap();
+        game.admin(Operation::Reload {
+            revision: revision + 1,
+            pack: None,
+        })
+        .unwrap();
+        assert_ne!(game.world.changes(), &changes);
+        assert_eq!(snapshot.world.changes(), &changes);
+        assert_eq!((snapshot.revision, snapshot.tick), (revision, tick));
+        assert_eq!(snapshot.players.len(), 2);
+        let viewer = snapshot.players.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(viewer.state, state);
+        assert_eq!(viewer.gaze, (1., 0.2));
+        let other = snapshot.players.iter().find(|p| p.id == guest).unwrap();
+        assert_eq!(other.state.distance, 0.);
+        assert_eq!(other.yaw, 0.);
+    }
+
+    #[test]
+    fn browser_gaze_is_bounded_and_independent_of_physics_and_avatar_heading() {
+        let mut game = game();
+        let (id, _) = game.join(None, false).unwrap();
+        assert_eq!(game.guests[&id].gaze(), (0., 0.));
+        game.step();
+        let guest = &game.guests[&id];
+        let (state, last_input) = (guest.player.state(), guest.last_input);
+        let command = json!({"type":"look","yaw":1.5,"pitch":-0.25});
+        game.play(id, serde_json::from_value(command).unwrap())
+            .unwrap();
+        for (yaw, pitch) in [(3.2, 0.), (0., -1.6), (f64::NAN, 0.), (0., f64::INFINITY)] {
+            assert!(game.play(id, Command::Look { yaw, pitch }).is_err());
+        }
+        let spoof = json!({"type":"look","yaw":0,"pitch":0,"position":[0,1,2]});
+        assert!(serde_json::from_value::<Command>(spoof).is_err());
+        let guest = &game.guests[&id];
+        assert_eq!(guest.player.state(), state);
+        assert_eq!(guest.last_input, last_input);
+        assert_eq!(guest.yaw, 0.);
+        // A still camera sends no heartbeat, even after movement input expires.
+        for _ in 0..65 {
+            game.step();
+        }
+        assert_eq!(game.guests[&id].gaze(), (1.5, -0.25));
+    }
+
+    #[test]
     fn live_walk_holds_real_input_for_exactly_the_requested_ticks() {
         let mut game = game();
         let controller = [1; 16];
@@ -872,7 +1012,7 @@ mod tests {
         for _ in 0..90 {
             assert_eq!(reply.try_recv(), Err(TryRecvError::Empty));
             expected.step(
-                &game.world,
+                &*game.world,
                 Input {
                     movement: [1., 0.],
                     ..Input::default()
@@ -888,10 +1028,13 @@ mod tests {
         );
         assert!(expected.state().distance > 10.);
         for _ in 0..10 {
-            expected.step(&game.world, Input::default());
+            expected.step(&*game.world, Input::default());
             game.step();
         }
         assert_eq!(game.guests[&id].player.state(), expected.state());
+        let (yaw, pitch) = game.guests[&id].gaze();
+        assert!((yaw + std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+        assert_eq!(pitch, 0.);
         assert_eq!(game.revision, 1);
     }
 
@@ -986,12 +1129,13 @@ mod tests {
         let nearby = json!(game.world.changes());
         assert_eq!(WALK_EDIT_RADIUS, 18);
         let end = (WALK_EDIT_RADIUS + 1) * PLOTS;
-        game.world.edit_terrain([end - 1, 0], 40).unwrap();
-        game.world.edit_terrain([end, 0], 41).unwrap();
+        let world = Arc::make_mut(&mut game.world);
+        world.edit_terrain([end - 1, 0], 40).unwrap();
+        world.edit_terrain([end, 0], 41).unwrap();
         // The western house starts outside the window but crosses into it.
         // Its eastern counterpart lies completely outside.
         for (name, x) in [("west", -WALK_EDIT_RADIUS * PLOTS - 1), ("east", end)] {
-            game.world
+            world
                 .place_building(Structure {
                     id: name.into(),
                     plot: [x, 2],
@@ -1089,7 +1233,9 @@ mod tests {
         let saved = game.world.changes().clone();
         // Simulate an in-memory difference to distinguish reloading from
         // simply sending another snapshot of the current simulation.
-        game.world.edit_terrain([9, 9], 40).unwrap();
+        Arc::make_mut(&mut game.world)
+            .edit_terrain([9, 9], 40)
+            .unwrap();
         assert_ne!(game.world.changes(), &saved);
         game.admin(Operation::Reload {
             revision: 1,

@@ -1,6 +1,7 @@
 """Verify browser diagnostics and live world changes against a temporary server."""
 
 import json
+import math
 import os
 import secrets
 import shutil
@@ -105,6 +106,29 @@ def check_performance(page, call, player_id):
     page.keyboard.press("Escape")
 
 
+def check_view(page, socket, call, player):
+    # Turn the chase camera while standing still. The screenshot should look
+    # along that direction from the figure's eyes, even with no movement input.
+    def turned(data):
+        frame = json.loads(data)
+        return frame["type"] == "look" and abs(frame["yaw"]) > 0.3
+
+    with socket.expect_event("framesent", predicate=turned) as report:
+        page.mouse.move(260, 165)
+        page.mouse.down()
+        page.mouse.move(390, 205)
+        page.mouse.up()
+    direction = json.loads(report.value)
+    socket.wait_for_event("framereceived")
+    frame = call("render_player_view", playerId=player["id"], width=240, height=160)
+    eye = frame["cameraPosition"]
+    dx, dy, dz = [a-b for a, b in zip(eye, frame["cameraTarget"])]
+    assert math.isclose(math.atan2(dx, dz), direction["yaw"], abs_tol=1e-5)
+    assert math.isclose(math.asin(dy), direction["pitch"], abs_tol=1e-5)
+    assert call("inspect_live_world")["players"] == [player]
+    print("Stationary camera turn matches the live eye-level PNG.")
+
+
 def check(page, url, call, db_path):
     sockets, errors = [], []
     page.on("websocket", lambda socket: sockets.append(socket))
@@ -131,6 +155,7 @@ def check(page, url, call, db_path):
     initial = call("inspect_live_world")
     verify(initial, True)
     check_performance(page, call, initial["players"][0]["id"])
+    check_view(page, sockets[0], call, initial["players"][0])
     guest = call("join_live_world")
     count = page.locator("#online.connected span")
     expect(count).to_have_text("2 online")

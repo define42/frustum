@@ -146,12 +146,16 @@ impl World {
         let [cx, cz] = chunk;
         let bits = terrain::hash(self.seed(), i64::from(cx), i64::from(cz), 16);
         let index = (bits >> 59) as usize;
-        let mut slot = self.sites.0[index].lock().expect("site cache");
-        if let Some(site) = slot.as_ref().filter(|s| s.chunk == chunk) {
-            return site.home;
+        {
+            let slot = self.sites.0[index].lock().expect("site cache");
+            if let Some(site) = slot.as_ref().filter(|s| s.chunk == chunk) {
+                return site.home;
+            }
         }
+        // A screenshot may survey distant sites in parallel with physics.
+        // Do the deterministic work outside the shared cache lock.
         let home = self.survey(chunk, bits);
-        *slot = Some(Candidate { chunk, home });
+        *self.sites.0[index].lock().expect("site cache") = Some(Candidate { chunk, home });
         home
     }
 

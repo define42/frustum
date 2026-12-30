@@ -10,6 +10,7 @@ repository = "https://github.com/define42/frustum"
 frustum-world = { path = "../frustum-world" }
 frustum-content = { path = "../frustum-content" }
 frustum-mcp = { path = "../../mcp" }
+frustum-renderer = { path = "../frustum-renderer", features = ["headless"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "ws", "tokio", "form", "query"] }
 base64 = "0.22"
 form_urlencoded = "1"

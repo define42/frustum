@@ -93,7 +93,8 @@ async function listTools(request) {
   let cursor;
   do {
     const page = await request('tools/list',{cursor});
-    tools.push(...page.tools.map(({name,inputSchema}) => ({name,inputSchema})));
+    tools.push(...page.tools.map(({name,inputSchema,annotations}) =>
+      ({name,inputSchema,readOnly:annotations?.readOnlyHint})));
     cursor = page.nextCursor;
   } while (cursor);
   return tools.sort((a,b) => a.name.localeCompare(b.name));
@@ -101,8 +102,11 @@ async function listTools(request) {
 
 async function verifyRemoteEditor() {
   const tools = await listTools(rpc);
-  assert.ok(tools.length >= 85);
+  assert.ok(tools.length >= 87);
   assert.deepEqual(await listTools(remoteRpc),tools);
+  for (const name of ['render_live_region','render_player_view']) {
+    assert.equal(tools.find(t => t.name === name)?.readOnly,true,name);
+  }
 
   const model = await remoteCall('create_model',{template:'sapling'});
   assert.ok(model.brickCount > 0);
@@ -145,6 +149,7 @@ async function player(token) {
     const msg = JSON.parse(data);
     if (msg.type === 'welcome') Object.assign(client,{
       id:msg.id, token:msg.token, performanceIntervalMs:msg.performanceIntervalMs,
+      supportsLook:msg.supportsLook,
     });
     if (msg.type === 'performanceAck') client.performanceAck = msg.seq;
     if (msg.type === 'error') client.error = msg.error;
@@ -276,6 +281,59 @@ async function verifyPerformance(sender,other) {
   console.log('Both MCP transports read per-browser performance without publishing it to players.');
 }
 
+async function screenshot(request,name,args,revision) {
+  const {content,structuredContent:info} = await invoke(request,name,args);
+  const image = content.find(c => c.type === 'image');
+  assert.equal(image.mimeType,'image/png');
+  const png = Buffer.from(image.data,'base64');
+  assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+  assert.equal(png.toString('ascii',12,16),'IHDR');
+  assert.equal(png.readUInt32BE(16),args.width ?? 640);
+  assert.equal(png.readUInt32BE(20),args.height ?? 480);
+  assert.equal(info.revision,revision);
+  assert.ok(['cpu','wgpu'].includes(info.renderer));
+  if (env.FRUSTUM_EXPECT_RENDERER) assert.equal(info.renderer,env.FRUSTUM_EXPECT_RENDERER);
+  assert.ok(Number.isInteger(info.tick) && info.tick >= 0);
+  assert.ok(Number.isInteger(info.triangleCount) && info.triangleCount > 0);
+  assert.ok(Number.isInteger(info.avatarCount) && info.avatarCount >= 0);
+  assert.ok(Number.isFinite(info.renderMs) && info.renderMs >= 0);
+  for (const v of [info.cameraPosition,info.cameraTarget]) {
+    assert.equal(v.length,3);
+    assert.ok(v.every(Number.isFinite));
+  }
+  return {png,info};
+}
+
+async function verifyLiveRenders(browser,guest) {
+  const before = await inspect();
+  const {revision} = before;
+  assert.ok(before.buildingCount > 0);
+  const {info:region} = await screenshot(remoteRpc,'render_live_region',{},revision);
+  assert.ok(region.avatarCount > 0 && region.avatarCount <= before.players.length);
+  assert.ok(region.cameraPosition[1] > region.cameraTarget[1]);
+  // The stationary browser turned toward -X. The idle MCP guest faces -Z.
+  for (const [request,playerId,axis] of [[rpc,browser.id,0],[remoteRpc,guest.playerId,2]]) {
+    // The GPU pads rows to a 256 byte boundary. The PNG must not.
+    const args = {playerId,width:319,height:240};
+    const {info} = await screenshot(request,'render_player_view',args,revision);
+    const {position:[x,y,z]} = before.players.find(p => p.id === playerId);
+    const eye = info.cameraPosition;
+    assert.ok(eye.every((v,i) => Math.abs(v-[x,y+4.65,z][i]) < 1e-4));
+    assert.ok(info.cameraTarget[axis] < eye[axis]);
+    assert.ok(Math.abs(info.cameraTarget[2-axis]-eye[2-axis]) < 1e-4);
+    assert.ok(info.tick >= before.tick);
+  }
+  for (const args of [{width:0},{width:1024,height:1024},{radius:2},{chunk:[268435455,0],radius:1}]) {
+    await remoteCall('render_live_region',args,/./);
+  }
+  await call('render_player_view',{playerId:0},/./);
+  await remoteCall('render_player_view',{playerId:1000000},/./);
+  const after = await inspect();
+  assert.ok(before.tick <= region.tick && region.tick <= after.tick);
+  assert.deepEqual(after,{...before,tick:after.tick});
+  console.log('Both MCP transports rendered live PNGs without changing players or world state.');
+}
+
 async function verifyLivePlayers(observer,other) {
   const {revision} = observer.snapshot;
   const movement = [0,1], steps = 15;
@@ -295,7 +353,11 @@ async function verifyLivePlayers(observer,other) {
   assert.notEqual(guests[0].joined.playerId,guests[1].joined.playerId);
   await observer.until(s => s.online === 4 && guests.every(({joined}) =>
     s.players.some(p => p.id === joined.playerId && p.distance === 0)));
+  assert.equal(observer.supportsLook,true);
+  observer.send({type:'look',yaw:Math.PI/2,pitch:0});
+  // The subsequent performance ACK confirms the server processed the look.
   await verifyPerformance(observer,other);
+  await verifyLiveRenders(observer,guests[0].joined);
 
   for (const {request,joined} of guests) {
     const {playerId,player} = joined;
@@ -477,10 +539,14 @@ try {
   assert.deepEqual(remote.changes,current.changes);
   assert.equal(remote.revision,current.revision);
   const args = {revision:remote.revision,edits:[{...tree,plot:[-6,2]}]};
+  const west = {chunk:[-1,0],width:320,height:240};
+  const beforeTrees = await screenshot(rpc,'render_live_region',west,remote.revision);
   const edited = await remoteCall('edit_live_world',args);
   assert.equal(edited.revision,current.revision+1);
   await remoteCall('edit_live_world',args,/stale/i);
   const result = await edit(edited.revision,[tree]);
+  const afterTrees = await screenshot(remoteRpc,'render_live_region',west,result.revision);
+  assert.ok(!beforeTrees.png.equals(afterTrees.png),'Live PNG should reflect the new trees');
   for (const client of [a,b]) {
     await client.until(s => s.revision === result.revision);
     assert.ok(client.changes.edits.some(e => String(e.plot)==='-6,1' && e.template==='maple'));

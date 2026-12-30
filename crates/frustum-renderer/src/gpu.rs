@@ -1,10 +1,10 @@
 use crate::{
     avatar::{self, Player},
     page,
-    pipeline::{self, Pipelines, Targets},
+    pipeline::{self, Frame, Pipelines, Targets},
     scene::{self, Bounds, Instance, Scene, Vertex},
 };
-use bytemuck::{bytes_of, cast_slice, Pod, Zeroable};
+use bytemuck::{bytes_of, cast_slice, Zeroable};
 use glam::{IVec2, Mat4, Vec3};
 use std::{
     collections::HashMap,
@@ -15,19 +15,6 @@ use std::{
 };
 use wasm_bindgen::prelude::*;
 use wgpu::{self as w, util::DeviceExt};
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Frame {
-    view_proj: [[f32; 4]; 4],
-    light: [[f32; 4]; 4],
-    inverse: [[f32; 4]; 4],
-    eye: [f32; 4],
-    foot: [f32; 4],
-    viewport: [f32; 4],
-    landscape: [f32; 4],
-    brick_origin: [f32; 4],
-}
 
 struct Mesh {
     buffer: w::Buffer,
@@ -281,7 +268,7 @@ impl Renderer {
         });
         self.frame.landscape = [0.; 4];
         if self.landscape.is_some() {
-            self.frame.landscape[3] = scene::HORIZON;
+            self.frame.landscape[3] = crate::HORIZON;
         }
         Ok(())
     }

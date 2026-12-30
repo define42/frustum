@@ -230,6 +230,7 @@ function advancePlayer(elapsed, time, right, down) {
 function followPlayer(cx,cz,aspect) {
   const args = [firstPerson,view.yaw*rad,view.pitch*rad,armLength];
   const {frame,door} = read(online ? api.camera_at(...player.position,...args) : api.camera_frame(...args));
+  online?.look(frame.eye,frame.target);
   $('door').hidden = door === null;
   if (door !== null) $('door').querySelector('span').textContent = door ? 'Close door' : 'Open door';
   const local = ([x,y,z]) => [x - cx*64, y, z - cz*64];

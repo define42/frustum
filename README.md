@@ -117,6 +117,8 @@ Use [Docker](crates/frustum-server/README.md#run-with-docker) or run `npm run mu
 
 The [Rust multiplayer server](crates/frustum-server/README.md) runs physics, streams nearby changes and saves player checkpoints and world edits to SQLite. The generator creates terrain across all five biomes as you explore. The [live MCP tools](mcp/README.md#edit-a-live-multiplayer-world) can inspect and edit the world while players are connected.
 
+To see the game through MCP, use [`render_live_region` or `render_player_view`](mcp/README.md#render-the-live-world). They return an isometric overview or a player's eye-level PNG along with the exact world revision and tick captured.
+
 ## Walk as a minifigure
 
 <img src="docs/world-walk.png" alt="A Frustum minifigure at the riverside trailhead" width="600">

@@ -19,6 +19,11 @@ RUN rustup target add wasm32-unknown-unknown \
 
 FROM debian:bookworm-slim
 WORKDIR /app
+# Use the game shader even on CPU-only instances. Limit Mesa worker threads.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers \
+    && rm -rf /var/lib/apt/lists/*
+ENV FRUSTUM_LIVE_RENDERER=wgpu LP_NUM_THREADS=1
 COPY --from=build /out/ ./
 RUN install -d -o 10001 -g 10001 -m 0700 /app/frustum-data
 USER 10001:10001

@@ -23,11 +23,48 @@ use std::{sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch, Mutex},
     time::{self, timeout, Instant},
 };
 
 type Task = Box<dyn FnOnce(&mut Game) + Send>;
+
+// Acquire before polling the capture future so excess jobs never enter the
+// simulation mailbox. Time spent waiting for the snapshot uses the same budget.
+async fn screenshot<T: Send + 'static>(
+    next_render: &Arc<Mutex<Instant>>,
+    budget: Duration,
+    capture: impl std::future::Future<Output = Result<T, String>>,
+    render: impl FnOnce(T, std::time::Instant) -> Result<Value, String> + Send + 'static,
+) -> Result<Value, String> {
+    let mut slot = next_render
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| "Live renderer busy. Try again after the current screenshot")?;
+    let deadline = Instant::now() + budget;
+    time::timeout_at(deadline, async {
+        let snapshot = capture.await?;
+        // Back-to-back requests can saturate a small host even with one
+        // worker. Give gameplay as much time as the last render consumed,
+        // capped at half a second. Isolated screenshots start immediately.
+        if *slot > Instant::now() {
+            time::sleep_until(*slot).await;
+        }
+        // A timeout or cancelled request cannot release the slot while a
+        // blocking worker is still running. It checks the same deadline.
+        tokio::task::spawn_blocking(move || {
+            let start = Instant::now();
+            let result = render(snapshot, deadline.into_std());
+            let end = Instant::now();
+            *slot = end + (end - start).min(Duration::from_millis(500));
+            result
+        })
+        .await
+        .map_err(|_| "Live render worker stopped")?
+    })
+    .await
+    .unwrap_or_else(|_| Err("Live render timed out".into()))
+}
 
 struct Server {
     html: Bytes,
@@ -35,6 +72,7 @@ struct Server {
     local_token: String,
     sender: mpsc::Sender<Task>,
     frames: watch::Receiver<u64>,
+    next_render: Arc<Mutex<Instant>>,
 }
 
 impl Server {
@@ -53,10 +91,33 @@ impl Server {
     }
 
     async fn admin(&self, op: Operation) -> Option<Result<Value, String>> {
+        // Both HTTP MCP and the authenticated loopback client share this slot.
+        if matches!(op, Operation::Render(_)) {
+            let capture = async {
+                let reply = self
+                    .run(move |game| game.admin(op))
+                    .await
+                    .ok_or("Server stopping")??;
+                let AdminReply::Render(snapshot) = reply else {
+                    return Err("Missing render snapshot".into());
+                };
+                Ok(snapshot)
+            };
+            return Some(
+                screenshot(
+                    &self.next_render,
+                    Duration::from_secs(3),
+                    capture,
+                    crate::screenshots::render,
+                )
+                .await,
+            );
+        }
         // Wait on the transport task so the simulation keeps ticking and other
         // players and editors can make progress during a walk.
         Some(match self.run(move |game| game.admin(op)).await? {
             Ok(AdminReply::Ready(value)) => Ok(value),
+            Ok(AdminReply::Render(_)) => unreachable!("render handled above"),
             // Build potentially larger history replies off the simulation task.
             Ok(AdminReply::Performance(data)) => {
                 serde_json::to_value(data).map_err(|e| e.to_string())
@@ -77,11 +138,13 @@ async fn simulate(
 ) -> Result<(), String> {
     let mut clock = time::interval(Duration::from_secs_f64(frustum_world::DT));
     clock.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut trace = crate::benchmark::TickTrace::new();
     loop {
         tokio::select! {
             _ = &mut stop => break,
-            _ = clock.tick() => {
+            deadline = clock.tick() => {
                 let tick = game.step();
+                trace.record(deadline);
                 if tick.is_multiple_of(3) {
                     frames.send_replace(tick);
                 }
@@ -126,6 +189,7 @@ pub async fn serve(
         local_token,
         sender,
         frames: receiver,
+        next_render: Arc::new(Mutex::new(Instant::now())),
     });
     let mut app = Router::new()
         .route(
@@ -258,7 +322,7 @@ async fn connection(s: Arc<Server>, mut socket: WebSocket) {
     };
     let welcome = json!({
         "type":"welcome", "id":id, "token":token, "clientVersion":s.client_version,
-        "performanceIntervalMs":crate::performance::INTERVAL_MS
+        "performanceIntervalMs":crate::performance::INTERVAL_MS, "supportsLook":true
     });
     if write(&mut socket, Message::Text(welcome.to_string().into())).await {
         connected(&s, &mut socket, id).await;
@@ -314,5 +378,50 @@ async fn connected(s: &Server, socket: &mut WebSocket, id: u32) {
         if !write(socket, outgoing).await {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn timed_out_render_owns_slot_until_worker_stops() {
+        let slots = Arc::new(Mutex::new(Instant::now()));
+        let (release, worker) = std::sync::mpsc::channel();
+        let slow = screenshot(
+            &slots,
+            Duration::from_millis(30),
+            async { Ok(()) },
+            move |(), _| {
+                let _ = worker.recv_timeout(Duration::from_secs(5));
+                Ok(Value::Null)
+            },
+        );
+        assert!(slow.await.unwrap_err().contains("timed out"));
+        let retry = || {
+            screenshot(&slots, Duration::from_secs(1), async { Ok(()) }, |(), _| {
+                Ok(Value::Null)
+            })
+        };
+        assert!(retry().await.unwrap_err().contains("busy"));
+        release.send(()).unwrap();
+        let earliest = *timeout(Duration::from_secs(2), slots.lock()).await.unwrap();
+        assert_eq!(retry().await.unwrap(), Value::Null);
+        assert!(Instant::now() >= earliest);
+    }
+
+    #[tokio::test]
+    async fn deadline_includes_snapshot_wait() {
+        let slots = Arc::new(Mutex::new(Instant::now()));
+        let result = screenshot(
+            &slots,
+            Duration::from_millis(5),
+            std::future::pending(),
+            |(): (), _| unreachable!(),
+        )
+        .await;
+        assert!(result.unwrap_err().contains("timed out"));
+        assert!(slots.try_lock().is_ok());
     }
 }

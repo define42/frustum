@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod benchmark;
 mod game;
 mod net;
 mod performance;
+mod screenshots;
 mod store;
 
 use frustum_content::Pack;

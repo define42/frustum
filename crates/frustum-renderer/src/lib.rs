@@ -1,5 +1,9 @@
-//! Browser renderer for Frustum's streamed, chunk-relative world.
+//! Browser and optional headless renderers for Frustum's chunk-relative world.
 #![forbid(unsafe_code)]
+
+#[cfg(any(test, target_arch = "wasm32", feature = "headless"))]
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+mod fabric;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
@@ -7,12 +11,18 @@ mod avatar;
 mod bevel;
 #[cfg(target_arch = "wasm32")]
 mod gpu;
+#[cfg(all(feature = "headless", not(target_arch = "wasm32")))]
+pub mod headless;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod page;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "headless"))]
 mod pipeline;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod scene;
+
+/// Leave two chunks between the skyline and the far clip plane.
+#[cfg(any(test, target_arch = "wasm32", feature = "headless"))]
+const HORIZON: f32 = 4096.;
 
 #[cfg(test)]
 mod tests {

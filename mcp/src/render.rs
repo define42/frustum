@@ -1,4 +1,5 @@
-//! Orthographic software rasterizer. No window system, GPU or installed fonts needed.
+//! CPU software rasterizer. No window system, GPU or installed fonts needed.
+pub(crate) mod live;
 use crate::{
     blueprint::Model,
     editor::{origin_mm, unique_ids},
@@ -119,11 +120,11 @@ fn dot(a: V, b: V) -> f32 {
 }
 
 #[derive(Clone, Copy)]
-struct Triangle {
-    part: u32,
-    points: [V; 3],
-    normal: V,
-    rgb: u32,
+pub struct Triangle {
+    pub part: u32,
+    pub points: [V; 3],
+    pub normal: V,
+    pub rgb: u32,
 }
 
 fn triangles(model: &Model) -> Result<Vec<Triangle>, String> {
@@ -251,8 +252,20 @@ impl Shadow {
             if pitch < 0. { -54. } else { 54. },
             0.02,
         );
+        Self::build(scene, size, view, || false).unwrap()
+    }
+
+    fn build(
+        scene: &[Triangle],
+        size: usize,
+        view: View,
+        expired: impl Fn() -> bool,
+    ) -> Option<Self> {
         let mut depth = vec![f32::NEG_INFINITY; size * size];
         for t in scene {
+            if expired() {
+                return None;
+            }
             // Use the back of each solid as the blocker to avoid self-shadow artifacts.
             if dot(t.normal, view.axes[2]) < 0. {
                 raster(
@@ -266,7 +279,7 @@ impl Shadow {
                 );
             }
         }
-        Self { view, size, depth }
+        Some(Self { view, size, depth })
     }
 
     fn blocked(&self, x: i32, y: i32, z: f32) -> bool {
@@ -369,7 +382,15 @@ struct Pixel {
 
 // Neighbours above the tangent plane darken joints and pockets. A narrow
 // highlight on convex edges keeps studs legible even on black plastic.
-fn ambient(depth: &[Pixel], w: usize, h: usize, x: usize, y: usize, n: V, r: isize) -> (f32, f32) {
+fn ambient(
+    depth: &[Pixel],
+    w: usize,
+    h: usize,
+    [x, y]: [usize; 2],
+    n: V,
+    r: isize,
+    depth_scale: f32,
+) -> (f32, f32) {
     let mut sum = 0.;
     let mut edge = 0f32;
     let s = (r / 3).max(1);
@@ -390,7 +411,7 @@ fn ambient(depth: &[Pixel], w: usize, h: usize, x: usize, y: usize, n: V, r: isi
             let d = [
                 dx as f32,
                 dy as f32,
-                depth[v * w + u].depth - depth[y * w + x].depth,
+                (depth[v * w + u].depth - depth[y * w + x].depth) * depth_scale,
             ];
             let d2 = dot(d, d);
             if d2 < reach {
@@ -773,7 +794,7 @@ fn draw(scene: &[Triangle], frame: Frame) -> Result<Vec<u8>, String> {
                     let p = &paints[sample.paint as usize];
                     let pos = camera.world([sx as f32, sy as f32, sample.depth]);
                     let key = shadow.visibility(pos);
-                    let (ao, edge) = ambient(&depth, w, h, sx, sy, p.normal, r);
+                    let (ao, edge) = ambient(&depth, w, h, [sx, sy], p.normal, r, 1.);
                     std::array::from_fn(|i| {
                         ao * (p.shade[i] + key * p.light[i]) * (1. - 0.12 * v - 0.075 * u)
                             + 0.034 * edge

@@ -1,0 +1,403 @@
+//! Single-sample live screenshots. Use the editor's CPU depth, shadow and
+//! lighting code, but bound the working set independently of editor settings.
+use super::{ambient, dot, raster, rgb_png, Paint, Pixel, Shadow, Triangle, View, V};
+use crate::live_render::{Frame, PLATE};
+use std::time::Instant;
+
+const NEAR: f32 = 0.1;
+const TIMEOUT: &str = "Live render timed out";
+const HORIZON: V = [0.61, 0.79, 0.86];
+
+type Perspective = (V, V, f32);
+
+struct Camera {
+    view: View,
+    eye: V,
+    target: V,
+    perspective: bool,
+}
+
+impl Camera {
+    fn new(
+        scene: &[Triangle],
+        w: usize,
+        h: usize,
+        pose: Option<Perspective>,
+    ) -> Result<Self, String> {
+        let cx = (w - 1) as f32 * 0.5;
+        let cy = (h - 1) as f32 * 0.5;
+        if let Some((eye, target, fov)) = pose {
+            let back: V = std::array::from_fn(|i| eye[i] - target[i]);
+            let length = dot(back, back).sqrt();
+            let horizontal = back[0].hypot(back[2]);
+            if !length.is_finite()
+                || horizontal < 1e-6
+                || !(0.01..std::f32::consts::PI).contains(&fov)
+            {
+                return Err("Invalid live camera direction or field of view".into());
+            }
+            let back = back.map(|a| a / length);
+            let right = [
+                (eye[2] - target[2]) / horizontal,
+                0.,
+                (target[0] - eye[0]) / horizontal,
+            ];
+            // Right cross back gives screen down. With a level camera facing
+            // -Z, image right is +X and image down is -Y.
+            let down = [
+                -right[2] * back[1],
+                -horizontal / length,
+                right[0] * back[1],
+            ];
+            let view = View {
+                axes: [right, down, back],
+                scale: h as f32 * 0.5 / (fov * 0.5).tan(),
+                offset: [cx, cy, 0.],
+            };
+            return Ok(Self {
+                view,
+                eye,
+                target,
+                perspective: true,
+            });
+        }
+        let view = View::fit(
+            scene,
+            w,
+            h,
+            45.,
+            (1f64 / 3f64.sqrt()).asin().to_degrees(),
+            0.045,
+        );
+        // Orthographic rays are parallel. Place the reported eye on the
+        // centre ray, clear of the frontmost vertex of the selected region.
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for t in scene {
+            for p in t.points {
+                let depth = dot(p, view.axes[2]) * view.scale;
+                min = min.min(depth);
+                max = max.max(depth);
+            }
+        }
+        Ok(Self {
+            eye: view.world([cx, cy, max + w.max(h) as f32]),
+            target: view.world([cx, cy, (min + max) * 0.5]),
+            view,
+            perspective: false,
+        })
+    }
+
+    fn ray(&self, x: f32, y: f32) -> V {
+        let u = (x - self.view.offset[0]) / self.view.scale;
+        let v = (y - self.view.offset[1]) / self.view.scale;
+        let [right, down, back] = self.view.axes;
+        std::array::from_fn(|i| right[i] * u + down[i] * v - back[i])
+    }
+
+    fn project(&self, t: &Triangle, mut emit: impl FnMut([V; 3])) {
+        if !self.perspective {
+            if dot(t.normal, self.view.axes[2]) > 0. {
+                emit(t.points.map(|p| self.view.project(p)));
+            }
+            return;
+        }
+        let relative = t
+            .points
+            .map(|p| std::array::from_fn(|i| p[i] - self.eye[i]));
+        if dot(t.normal, relative[0]) >= 0. {
+            return;
+        }
+        let [right, down, back] = self.view.axes;
+        let vertices = relative.map(|p| [dot(right, p), dot(down, p), -dot(back, p)]);
+        // Reciprocal distance is linear over a projected triangle, and the
+        // nearest sample has the largest value, as for the orthographic view.
+        let project = |[x, y, d]: V| {
+            let z = d.recip();
+            [
+                self.view.offset[0] + x * self.view.scale * z,
+                self.view.offset[1] + y * self.view.scale * z,
+                z,
+            ]
+        };
+        if vertices.iter().all(|p| p[2] >= NEAR) {
+            emit(vertices.map(project));
+            return;
+        }
+        // Clip the polygon in camera space before division. Intersections
+        // with the near plane produce at most a quad, never mirrored faces.
+        let mut poly = [[0.; 3]; 4];
+        let mut n = 0;
+        let mut prev = vertices[2];
+        for p in vertices {
+            if (prev[2] >= NEAR) != (p[2] >= NEAR) {
+                let a = (NEAR - prev[2]) / (p[2] - prev[2]);
+                poly[n] = project([
+                    prev[0] + a * (p[0] - prev[0]),
+                    prev[1] + a * (p[1] - prev[1]),
+                    NEAR,
+                ]);
+                n += 1;
+            }
+            if p[2] >= NEAR {
+                poly[n] = project(p);
+                n += 1;
+            }
+            prev = p;
+        }
+        for i in 2..n {
+            emit([poly[0], poly[i - 1], poly[i]]);
+        }
+    }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn mix(a: V, b: V, w: f32) -> V {
+    std::array::from_fn(|i| a[i] + w * (b[i] - a[i]))
+}
+
+// Approximate the tapered top studs on simplified plates as in world.wgsl.
+// Fade sub-pixel detail to avoid moiré when looking along the ground.
+fn studs(p: V, view: V, light: V, footprint: f32) -> f32 {
+    if footprint >= 0.7 {
+        return 1.;
+    }
+    let x = p[0] - p[0].floor() - 0.5;
+    let z = p[2] - p[2].floor() - 0.5;
+    let coverage =
+        |x: f32, z: f32, r: f32| smooth(0.5 + (r - x.abs().max(z.abs())) / footprint.max(0.01));
+    let base = coverage(x, z, 0.34);
+    let cap = coverage(x + 0.16 * view[0], z + 0.16 * view[2], 0.26);
+    let shade = coverage(
+        x + 0.22 * light[0] / light[1],
+        z + 0.22 * light[2] / light[1],
+        0.26,
+    );
+    let wall = (base - cap).max(0.);
+    let shadow = shade * (1. - base.max(cap));
+    1. + (0.08 * cap - 0.44 * wall - 0.36 * shadow) * smooth((0.7 - footprint) / 0.52)
+}
+
+pub(crate) fn draw(
+    scene: &[Triangle],
+    width: u32,
+    height: u32,
+    perspective: Option<Perspective>,
+    deadline: Instant,
+    accelerated: impl FnOnce(Frame<'_>) -> Option<Vec<u8>>,
+) -> Result<(Vec<u8>, V, V), String> {
+    let expired = || Instant::now() >= deadline;
+    if expired() {
+        return Err(TIMEOUT.into());
+    }
+    if scene.is_empty() || width == 0 || height == 0 {
+        return Err("Cannot render an empty scene or image".into());
+    }
+    let (w, h) = (width as usize, height as usize);
+    let camera = Camera::new(scene, w, h, perspective)?;
+    let view = &camera.view;
+    if let Some(rgb) = accelerated(Frame {
+        scene,
+        width,
+        height,
+        eye: camera.eye,
+        target: camera.target,
+        vertical_fov: perspective.map(|p| p.2),
+        pixels_per_stud: view.scale,
+    }) {
+        if expired() {
+            return Err(TIMEOUT.into());
+        }
+        return Ok((rgb_png(width, height, &rgb)?, camera.eye, camera.target));
+    }
+    if expired() {
+        return Err(TIMEOUT.into());
+    }
+    // Keep the sun in world space so turning around does not move shadows.
+    let size = w.max(h).clamp(384, 1024);
+    let sun = View::fit(scene, size, size, -51.9, 54.1, 0.02);
+    let shadow = Shadow::build(scene, size, sun, expired).ok_or(TIMEOUT)?;
+    let light = shadow.view.axes[2];
+    let mut depth = vec![
+        Pixel {
+            depth: f32::NEG_INFINITY,
+            paint: 0
+        };
+        w * h
+    ];
+    for (index, t) in scene.iter().enumerate() {
+        if expired() {
+            return Err(TIMEOUT.into());
+        }
+        camera.project(t, |points| {
+            raster(points, 0..w, 0..h, |x, y, z| {
+                let pixel = &mut depth[y * w + x];
+                if z > pixel.depth {
+                    *pixel = Pixel {
+                        depth: z,
+                        paint: index as u32,
+                    };
+                }
+            });
+        });
+    }
+
+    // Retain one paint per scan span rather than a second scene-sized array.
+    let mut last = 0;
+    let mut paint = Paint::new(&scene[0], view, light);
+    let mut pixels = Vec::with_capacity(w * h * 3);
+    let radius = (view.scale * 0.9)
+        .min(w.min(h) as f32 * 0.012)
+        .round()
+        .max(1.) as isize;
+    for y in 0..h {
+        if expired() {
+            return Err(TIMEOUT.into());
+        }
+        let bg = mix([0.94, 0.96, 0.96], [0.75, 0.84, 0.88], y as f32 / h as f32);
+        for x in 0..w {
+            let sample = depth[y * w + x];
+            let z = sample.depth;
+            let (x0, y0) = (x as f32, y as f32);
+            let rgb = if !z.is_finite() {
+                if camera.perspective {
+                    let ray = camera.ray(x0, y0);
+                    let elevation = ray[1] / dot(ray, ray).sqrt();
+                    mix(
+                        HORIZON,
+                        [0.082, 0.333, 0.79],
+                        smooth((elevation + 0.05) / 0.77),
+                    )
+                } else {
+                    bg
+                }
+            } else {
+                let id = sample.paint as usize;
+                if id != last {
+                    last = id;
+                    paint = Paint::new(&scene[id], view, light);
+                }
+                let mut normal = paint.normal;
+                let (pos, to_eye, depth_scale, footprint, fog) = if camera.perspective {
+                    let ray = camera.ray(x0, y0);
+                    let distance = 1. / z;
+                    let p = std::array::from_fn(|i| camera.eye[i] + distance * ray[i]);
+                    let length = dot(ray, ray).sqrt();
+                    let to_eye = ray.map(|d| -d / length);
+                    // Express depth differences in pixel units on this
+                    // surface's tangent plane, including off-axis rays.
+                    normal[2] = -dot(scene[id].normal, ray);
+                    (
+                        p,
+                        to_eye,
+                        view.scale * distance,
+                        distance / view.scale,
+                        smooth((distance - 44.) / 48.),
+                    )
+                } else {
+                    (
+                        view.world([x0, y0, z]),
+                        view.axes[2],
+                        1.,
+                        view.scale.recip(),
+                        0.,
+                    )
+                };
+                let (mut ao, edge) = ambient(&depth, w, h, [x, y], normal, radius, depth_scale);
+                if scene[id].part == PLATE && scene[id].normal[1] > 0.9 {
+                    ao *= studs(pos, to_eye, light, footprint / to_eye[1].max(0.15));
+                }
+                let sun = shadow.visibility(pos);
+                let shade = std::array::from_fn(|i| {
+                    ao * (paint.shade[i] + sun * paint.light[i]) + 0.034 * edge
+                });
+                mix(shade, HORIZON, fog)
+            };
+            pixels.extend(rgb.map(|v| (v.powf(1. / 2.2) * 255. + 0.5) as u8));
+        }
+    }
+    let png = rgb_png(width, height, &pixels)?;
+    if expired() {
+        return Err(TIMEOUT.into());
+    }
+    Ok((png, camera.eye, camera.target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Cursor, time::Duration};
+
+    const FORWARD: Perspective = ([0.; 3], [0., 0., -1.], std::f32::consts::FRAC_PI_2);
+
+    fn wall(z: f32, rgb: u32) -> Triangle {
+        Triangle {
+            points: [[-1., -1., z], [1., -1., z], [0., 1., z]],
+            normal: [0., 0., -z.signum()],
+            part: 0,
+            rgb,
+        }
+    }
+
+    #[test]
+    fn clips_the_near_plane_before_perspective_division() {
+        let view = Camera::new(&[], 100, 100, Some(FORWARD)).unwrap();
+        let mut t = wall(-2., 0);
+        t.points[2][2] = 1.;
+        let mut projected = Vec::new();
+        view.project(&t, |points| projected.push(points));
+        assert_eq!(projected.len(), 2);
+        for [x, y, z] in projected.iter().flatten() {
+            assert!(x.is_finite() && y.is_finite());
+            assert!(*z > 0. && *z <= NEAR.recip());
+        }
+        view.project(&wall(2., 0), |_| {
+            panic!("Geometry behind the eye was drawn")
+        });
+        // A face twice as far away spans half the pixels.
+        let mut spans = Vec::new();
+        for d in [2., 4.] {
+            view.project(&wall(-d, 0), |[a, b, _]| spans.push(b[0] - a[0]));
+        }
+        assert_eq!(spans, [50., 25.]);
+    }
+
+    #[test]
+    fn camera_turn_and_depth_control_which_wall_is_visible() {
+        let scene = [wall(-2., 0xff0000), wall(-3., 0x00ff00), wall(2., 0x0000ff)];
+        for (z, dominant) in [(-1., 0), (1., 2)] {
+            let pose = ([0.; 3], [0., 0., z], FORWARD.2);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let (png, eye, target) = draw(&scene, 96, 72, Some(pose), deadline, |_| None).unwrap();
+            assert_eq!((eye, target), (pose.0, pose.1));
+            let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+            let mut data = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut data).unwrap();
+            assert_eq!((info.width, info.height), (96, 72));
+            let center = (36 * 96 + 48) * 3;
+            assert!(data[center + dominant] > 120);
+            assert!(data[center + 1] < 100);
+            assert!(data[center + 2 - dominant] < 100);
+        }
+    }
+
+    #[test]
+    fn isometric_eye_is_on_the_diagonal_and_expired_jobs_stop() {
+        let scene = [wall(-2., 0xff0000)];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (_, eye, target) = draw(&scene, 96, 72, None, deadline, |_| None).unwrap();
+        let delta: V = std::array::from_fn(|i| eye[i] - target[i]);
+        assert!(delta[0] > 0.);
+        for d in delta {
+            assert!((d - delta[0]).abs() < 1e-4);
+        }
+        assert_eq!(
+            draw(&scene, 96, 72, None, Instant::now(), |_| None).unwrap_err(),
+            TIMEOUT
+        );
+    }
+}

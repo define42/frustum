@@ -241,11 +241,8 @@ pub fn explorer(focus: Vec3, yaw: f32, pitch: f32, w: f32, h: f32) -> (Mat4, Vec
     (projection * Mat4::look_to_rh(eye, -direction, Vec3::Y), eye)
 }
 
-/// Leave two chunks between the skyline and the far clip plane.
-pub const HORIZON: f32 = 4096.;
-
 pub fn perspective(eye: Vec3, target: Vec3, fov: f32, aspect: f32, shift: f32) -> Mat4 {
-    let mut projection = Mat4::perspective_rh(fov, aspect, 0.08, HORIZON + 128.);
+    let mut projection = Mat4::perspective_rh(fov, aspect, 0.08, crate::HORIZON + 128.);
     projection.z_axis.y = shift;
     projection * Mat4::look_at_rh(eye, target, Vec3::Y)
 }

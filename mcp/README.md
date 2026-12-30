@@ -1,6 +1,6 @@
 # Frustum MCP server
 
-Connect an MCP client to the Frustum brick engine to build a model, inspect it from different angles and edit individual bricks. A local WebGL 2 viewer follows each revision. The server renders PNGs directly on the CPU, so the client can also see the model without opening a browser.
+Connect an MCP client to the Frustum brick engine to build a model, inspect it from different angles and edit individual bricks. A local WebGL 2 viewer follows each revision. The server renders model PNGs on the CPU. [Live multiplayer screenshots](#render-the-live-world) support server-side wgpu with a CPU fallback. Neither requires an open browser.
 
 ## Connect a client
 
@@ -13,7 +13,7 @@ codex mcp add frustum-remote --url https://your-app.example/mcp \
   --bearer-token-env-var FRUSTUM_MCP_TOKEN
 ```
 
-The endpoint exposes all 85 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
+The endpoint exposes all 87 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
 
 The editor remains available across requests and reconnects. Restarting the process clears its model, checkpoints and draft world. Use `render_model` for a remote preview and `export_model` with `"embed": true` to receive the file directly. The browser viewer is local to the stdio process.
 
@@ -97,7 +97,7 @@ A **brickId** is a 64-bit design ID represented as a hex string. Two identical b
 
 ### Edit a live multiplayer world
 
-The [remote server](#remote-streamable-http) enables all nine live tools automatically, including [browser performance reports](#inspect-live-performance) and [multiplayer movement](#walk-in-the-live-world). For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
+The [remote server](#remote-streamable-http) enables all eleven live tools automatically, including [live screenshots](#render-the-live-world), [browser performance reports](#inspect-live-performance) and [multiplayer movement](#walk-in-the-live-world). For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
 
 ```sh
 codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
@@ -131,7 +131,27 @@ Send 1–64 ordered actions in `edits`. **Live changes affect connected players.
 | `pave` | `from`, `to`, `elevation`, `paving` |
 | `regenerate` | `chunk` |
 
-After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The remote HTTP request limit is 16 MiB. The local stdio client connects directly to a numeric loopback address, bypasses proxies and rejects redirects. Local calls have a five-second deadline. Inspection and edit requests are limited to 64 KiB, and ordinary responses to 1 MiB. Whole-world requests including encoded packs and inspection responses with `includeChanges` allow up to 16 MiB each.
+After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The remote HTTP request limit is 16 MiB. The local stdio client connects directly to a numeric loopback address, bypasses proxies and rejects redirects. Local calls have a five-second deadline. Inspection and edit requests are limited to 64 KiB, and ordinary responses to 1 MiB. Live PNG responses allow up to 4 MiB. Whole-world requests including encoded packs and inspection responses with `includeChanges` allow up to 16 MiB each.
+
+### Render the live world
+
+These read-only tools work over authenticated HTTP and live-enabled stdio. Neither joins the game, moves a player, renews an idle guest nor changes the world. You can capture a region with no players connected.
+
+| Tool | Example arguments | View |
+| --- | --- | --- |
+| `render_live_region` | `{}` | Isometric view of chunk `[0,0]`, including terrain, structures, edits and avatars. |
+| `render_live_region` | `{"chunk":[-1,2],"radius":1,"width":1024,"height":768}` | The selected chunk and its eight neighbors. Radius 0 selects only the center chunk. |
+| `render_player_view` | `{"playerId":7}` | Perspective from the player's eyes. Get an ID from `inspect_live_world` → `players[].id` or `join_live_world` → `playerId`. |
+
+Chunks span 64 × 64 studs. To select the chunk containing a position, round `x / 64` and `z / 64` down, including for negative coordinates. The player view uses the latest reported viewing direction, even while stationary. Chase mode supplies the direction, but the camera starts 4.65 studs above the player's feet and hides their own figure. Explorer mode leaves the last direction intact. Guests and older clients without a camera report face their last movement direction, initially −Z.
+
+Each result contains one `image/png` MCP image and JSON metadata in `structuredContent`. The world `revision`, simulation `tick` and poses come from one snapshot. `cameraPosition` and `cameraTarget` are absolute `[x,y,z]` coordinates in studs, with +Y up. `triangleCount` and `avatarCount` count the scene submitted to the renderer before occlusion. `renderMs` measures scene construction through PNG encoding. Results also include `renderer` (`wgpu` or `cpu`), `width` and `height`. Perspective results add `playerId` and `verticalFovDegrees`.
+
+Both tools default to **640 × 480**. Each side must be 128–1024 pixels and the image may contain at most 786,432 pixels. A scene can contain up to 300,000 triangles. For dense regions, try radius 0. The player view samples up to 12 plots in each direction from the player's plot, culls off-camera terrain and fades distant details.
+
+**Matching the game.** Server-side wgpu uses the game's world shader, including bevels on rectangular faces, Fresnel reflections and GGX highlights. The [CPU fallback](../crates/frustum-server/README.md#screenshot-renderers) uses simpler lighting. Both paths reconstruct a bounded scene, combine buried courses and shade studs on rectangular bricks. They omit the browser UI, use a field of view based on the output aspect ratio and never capture pixels from a player's device.
+
+One live render can run per server across both transports. A concurrent call returns a busy error immediately. For repeated captures, the server spaces out worker runs by the previous render duration, up to 500 ms. It takes the snapshot before that pause. The three-second deadline covers snapshot acquisition, any pause and rendering. After a timeout, wait for the worker to stop before retrying. See the [server benchmark](../crates/frustum-server/README.md#live-render-benchmark) for costs.
 
 ### Inspect live performance
 

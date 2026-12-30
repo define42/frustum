@@ -1,12 +1,31 @@
 //! Shared shader and attachment setup for the world and shadow passes.
+#[cfg(target_arch = "wasm32")]
 use super::{
     avatar,
     scene::{Instance, Vertex, LANDSCAPE_STRIDE},
 };
 use wgpu as w;
 
+// Keep browser and headless uniforms in sync with Frame in world.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct Frame {
+    pub(super) view_proj: [[f32; 4]; 4],
+    pub(super) light: [[f32; 4]; 4],
+    pub(super) inverse: [[f32; 4]; 4],
+    pub(super) eye: [f32; 4],
+    pub(super) foot: [f32; 4],
+    pub(super) viewport: [f32; 4],
+    pub(super) landscape: [f32; 4],
+    pub(super) brick_origin: [f32; 4],
+}
+
 pub const DEPTH: w::TextureFormat = w::TextureFormat::Depth24Plus;
-pub const SHADOW_SIZE: u32 = 2048;
+pub const SHADOW_SIZE: u32 = if cfg!(target_arch = "wasm32") {
+    2048
+} else {
+    1024
+};
 
 pub fn texture(
     device: &w::Device,
@@ -33,11 +52,13 @@ pub fn texture(
     })
 }
 
+#[cfg(target_arch = "wasm32")]
 pub struct Targets {
     pub depth: w::TextureView,
     pub color: Option<w::TextureView>,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Targets {
     pub fn new(device: &w::Device, config: &w::SurfaceConfiguration, samples: u32) -> Self {
         let attachment = |name, format| {
@@ -66,13 +87,18 @@ pub struct Pass {
 
 pub struct Pipelines {
     pub solid: Pass,
+    #[cfg(target_arch = "wasm32")]
     pub pages: Pass,
+    #[cfg(target_arch = "wasm32")]
     pub landscape: Pass,
+    #[cfg(target_arch = "wasm32")]
     pub people: Pass,
     pub sky: Pass,
     pub shadow: Pass,
+    #[cfg(target_arch = "wasm32")]
     pub label: w::RenderPipeline,
     pub shadow_map: w::TextureView,
+    #[cfg(target_arch = "wasm32")]
     pub samples: u32,
 }
 
@@ -103,6 +129,9 @@ impl Pipelines {
         frame: &w::Buffer,
     ) -> Self {
         let shader = device.create_shader_module(w::include_wgsl!("world.wgsl"));
+        #[cfg(not(target_arch = "wasm32"))]
+        let bricks = super::headless::BRICKS;
+        #[cfg(target_arch = "wasm32")]
         let bricks = [
             w::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
@@ -115,11 +144,13 @@ impl Pipelines {
                 attributes: &w::vertex_attr_array![3 => Float32x3, 4 => Float32x3, 5 => Float32x3, 6 => Float32],
             },
         ];
+        #[cfg(target_arch = "wasm32")]
         let terrain = [w::VertexBufferLayout {
             array_stride: LANDSCAPE_STRIDE as u64,
             step_mode: w::VertexStepMode::Vertex,
             attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Snorm8x4, 2 => Unorm8x4],
         }];
+        #[cfg(target_arch = "wasm32")]
         let figures = [
             w::VertexBufferLayout {
                 array_stride: size_of::<avatar::Vertex>() as u64,
@@ -132,6 +163,7 @@ impl Pipelines {
                 attributes: &w::vertex_attr_array![3 => Float32x4, 4 => Float32x3, 5 => Float32x3, 6 => Float32x4, 7 => Float32x4, 8 => Float32x2],
             },
         ];
+        #[cfg(target_arch = "wasm32")]
         let labels = [w::VertexBufferLayout {
             array_stride: 20,
             step_mode: w::VertexStepMode::Instance,
@@ -211,6 +243,7 @@ impl Pipelines {
         };
         Self {
             solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
+            #[cfg(target_arch = "wasm32")]
             pages: simple(create(
                 "page_brick",
                 Some("page_surface"),
@@ -218,10 +251,13 @@ impl Pipelines {
                 true,
                 None,
             )),
+            #[cfg(target_arch = "wasm32")]
             landscape: simple(create("terrain", Some("landscape"), &terrain, true, None)),
+            #[cfg(target_arch = "wasm32")]
             people: shaded(create("figure", Some("shade"), &figures, true, None)),
             sky: simple(create("sky", Some("atmosphere"), &[], false, None)),
             shadow: simple(create("shadow_vertex", None, &bricks, true, None)),
+            #[cfg(target_arch = "wasm32")]
             label: create(
                 "label",
                 Some("lettering"),
@@ -230,6 +266,7 @@ impl Pipelines {
                 Some(w::BlendState::ALPHA_BLENDING),
             ),
             shadow_map,
+            #[cfg(target_arch = "wasm32")]
             samples,
         }
     }

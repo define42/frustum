@@ -16,6 +16,7 @@ function connectMultiplayer() {
   let token, socket, id, revision, latest, previous, received, lastView, lastRegion;
   let regionPack = pack;
   let input, lastSent = -Infinity, retry = 500, connected = false;
+  let supportsLook, gaze, sentLook, lastLookAt;
   let interval, reports, seq = 0;
   const sharing = $('shareStats');
   try { sharing.checked = localStorage.getItem('frustum.shareStats') !== 'off'; } catch { /* private browsing */ }
@@ -56,6 +57,16 @@ function connectMultiplayer() {
     send({type:'view',chunk,radius});
   }
 
+  // Use the rendered eye-to-target direction, including chase camera
+  // adjustments under ceilings. Never send a position or the explorer view.
+  function look(eye,target) {
+    if (!supportsLook || !connected) return;
+    const x = eye[0]-target[0], y = eye[1]-target[1], z = eye[2]-target[2];
+    const yaw = Math.atan2(x,z), pitch = Math.atan2(y,Math.hypot(x,z));
+    if (gaze && Math.abs(yaw-gaze.yaw)<1e-5 && Math.abs(pitch-gaze.pitch)<1e-5) return;
+    gaze = {type:'look',yaw,pitch};
+  }
+
   function steer(dx,dz,jump,sprint) {
     if (!connected) return;
     const now = performance.now();
@@ -88,6 +99,7 @@ function connectMultiplayer() {
     if (data.type === 'welcome') {
       id = data.id;
       token = data.token;
+      supportsLook = data.supportsLook === true;
       const ms = data.performanceIntervalMs;
       interval = Number.isInteger(ms) && ms >= 1000 && ms <= 60000 ? ms : 0;
       $('reportSetting').hidden = !interval;
@@ -133,6 +145,8 @@ function connectMultiplayer() {
       resetReports();
       retry = 500;
       lastView = null;
+      gaze = sentLook = undefined;
+      lastLookAt = -Infinity;
       dirty = true;
       badge.classList.add('connected');
       status.textContent = 'Player ' + id;
@@ -145,6 +159,13 @@ function connectMultiplayer() {
           [view.x,,view.z] = self.position;
         }
       }
+    }
+    // Send at most ten changed directions per second, including the final
+    // turn even if the viewer stops drawing or skips a network update.
+    if (gaze !== sentLook && received-lastLookAt >= 100 && socket.bufferedAmount <= 8192) {
+      send(gaze);
+      sentLook = gaze;
+      lastLookAt = received;
     }
     reports?.snapshot();
     const total = data.online + ' online';
@@ -187,6 +208,6 @@ function connectMultiplayer() {
     };
   }
   connect();
-  return { crowd, send, view:requestView, move, stop, get self(){ return latest; },
+  return { crowd, send, view:requestView, look, move, stop, get self(){ return latest; },
     get revision(){ return revision; }, get reports(){ return reports; } };
 }

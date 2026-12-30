@@ -8,9 +8,15 @@ description = "Instanced wgpu renderer for the Frustum world explorer and multip
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+headless = ["dep:wgpu"]
+
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.30"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"

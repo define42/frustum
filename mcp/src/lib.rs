@@ -14,6 +14,7 @@ mod export;
 mod glb;
 mod gravity;
 mod live;
+pub mod live_render;
 mod preview;
 mod render;
 mod route;
