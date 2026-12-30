@@ -248,6 +248,22 @@ test('only full coverage at the top face hides studs at close range', () => {
   assert.deepEqual(lowerMesh(stack.parts,-100),[0]); // distant cube
 });
 
+test('only solid rectangular wall meshes declare a body below the studs', () => {
+  const v = viewer();
+  for (const [piece, expected] of [
+    [wall, 4], ['0x1730200000008423', 1], ['0x1730202800008023', 0],
+    [encodeBrickId(4,2,'full',0xb9e8ff,{shapeType:RECTANGULAR,transmission:4}), 0],
+  ]) {
+    const chunk = v.expandChunk(0,0,[{...stack,parts:[[piece,2,0,1]]}]);
+    v.updateDetail(chunk,0,0,2,3,[4,10,4]);
+    const selectors = [], rows = v.chunkRecords(chunk,selectors);
+    const i = selectors.findIndex((_,i)=>rows[11*i]>0 && rows[11*i+2]===6);
+    assert.ok(i >= 0);
+    assert.equal(selectors[i]>>>24,expected);
+    assert.equal((selectors[i]>>>8)&255,1);
+  }
+});
+
 test('glass keeps sill studs visible and uses one transparent box at every detail level', () => {
   const v = viewer();
   for (const shapeType of [RECTANGULAR,TILE]) {

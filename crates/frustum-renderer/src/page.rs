@@ -1,6 +1,6 @@
 //! Cached 4 × 4 chunk pages for the walking brick layer. Only the GPU
 //! instances and these per-chunk draw ranges survive the initial upload.
-use crate::scene::{planes, Bounds, Instance};
+use crate::scene::{occlusion::Occlusion, planes, Bounds, Instance};
 use bytemuck::{bytes_of, cast_slice, pod_read_unaligned, Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec4};
 use std::{collections::BTreeMap, ops::Range};
@@ -46,22 +46,28 @@ pub fn origin(chunk: IVec2) -> Vec3 {
 
 /// One frame's ownership of the coarse landscape. Index relative to the
 /// actual eye chunk, since the chase camera can cross a chunk before the player.
-pub struct View {
-    pub planes: [Vec4; 6],
+pub struct View<'a> {
+    planes: [Vec4; 6],
+    pub walls: Option<&'a Occlusion>,
     eye: Vec2,
     corner: IVec2,
     covered: [[bool; WIDTH]; WIDTH],
 }
 
-impl View {
+impl View<'_> {
     pub fn new(matrix: Mat4, eye: Vec3) -> Self {
         let eye = Vec2::new(eye.x, eye.z);
         Self {
             planes: planes(matrix),
+            walls: None,
             eye,
             corner: (eye / STUDS).floor().as_ivec2() - IVec2::splat(RADIUS),
             covered: [[false; WIDTH]; WIDTH],
         }
+    }
+
+    pub fn visible(&self, bounds: Bounds) -> bool {
+        bounds.visible(&self.planes) && !self.walls.is_some_and(|walls| walls.hides(bounds))
     }
 
     fn cell(&self, chunk: IVec2) -> Option<(usize, usize)> {
@@ -269,11 +275,7 @@ impl Page {
             // Even off-screen bricks replace their simplified terrain. A
             // taller approximation must not poke into the view above them.
             if bounds.min.x.is_finite() && view.claim(chunk) {
-                self.visible[i] = Bounds {
-                    min: bounds.min + shift,
-                    max: bounds.max + shift,
-                }
-                .visible(&view.planes);
+                self.visible[i] = view.visible(bounds.translated(shift));
             }
         }
     }
@@ -312,7 +314,7 @@ mod tests {
     use super::*;
     use crate::scene::{cube, perspective, Landscape, LANDSCAPE_STRIDE};
 
-    fn view(eye: Vec3) -> View {
+    fn view(eye: Vec3) -> View<'static> {
         View::new(perspective(eye, eye - Vec3::Z, 1., 1.5, 0.), eye)
     }
 

@@ -4,7 +4,7 @@ use crate::{
     lighting::{Lighting, DAY},
     page,
     pipeline::{self, Frame, Pipelines, Targets},
-    scene::{self, Bounds, Instance, Prepared, Scene, Vertex},
+    scene::{self, visibility::Visibility, Bounds, Instance, Prepared, Scene, Vertex},
 };
 use bytemuck::{bytes_of, cast_slice, Zeroable};
 use glam::{IVec2, Mat4, Vec3};
@@ -33,7 +33,6 @@ struct Mesh {
 enum WorldPass {
     Shadow,
     Solid,
-    Water,
     Glass,
 }
 
@@ -219,7 +218,7 @@ pub struct Renderer {
     triangles: u64,
     shadow_triangles: u64,
     shadow_cpu_ms: f64,
-    water_visible: bool,
+    visibility: Visibility,
     device: w::Device,
     queue: w::Queue,
     pending: Option<Arc<AtomicU32>>,
@@ -321,7 +320,7 @@ impl Renderer {
             triangles: 0,
             shadow_triangles: 0,
             shadow_cpu_ms: 0.,
-            water_visible: false,
+            visibility: Visibility::default(),
             surface,
             config,
             pipelines,
@@ -383,10 +382,10 @@ impl Renderer {
         self.shadow_cpu_ms
     }
 
-    /// True if the last frame submitted water or had a submerged camera.
+    /// True when water animation can change the last view, including the seabed.
     #[wasm_bindgen(getter = waterVisible)]
     pub fn water_visible(&self) -> bool {
-        self.water_visible
+        self.visibility.animated
     }
 
     /// WebGL has no asynchronous queue-completion notification.
@@ -545,6 +544,7 @@ impl Renderer {
             // GPU origins wrap every 256 chunks. Page visibility uses the
             // unwrapped center, even for a camera-relative local scene.
             self.scenery.invalidate();
+            self.visibility.invalidate();
             if self.chunked {
                 self.shadow_center = None;
             }
@@ -735,6 +735,7 @@ impl Renderer {
     pub fn scene_detail(&mut self, cx: i32, cz: i32, levels: &[u8]) {
         if let Some(chunk) = self.chunks.get_mut(&IVec2::new(cx, cz)) {
             self.scenery.invalidate();
+            self.visibility.invalidate();
             chunk.select(levels);
         }
     }
@@ -1024,6 +1025,7 @@ impl Renderer {
 
     fn begin_chunks(&mut self) {
         self.scenery.invalidate();
+        self.visibility.invalidate();
         if !self.chunked {
             self.chunks.clear();
             self.chunked = true;
@@ -1043,6 +1045,7 @@ impl Renderer {
 
     fn scene_lod(&mut self, lod: u32) {
         self.scenery.invalidate();
+        self.visibility.invalidate();
         self.shadow_extent = match lod {
             0 => 320.,
             1 => 220.,
@@ -1132,11 +1135,13 @@ impl Renderer {
             let batches = match kind {
                 WorldPass::Shadow => chunk.scene.casters(),
                 WorldPass::Solid => &chunk.scene.batches,
-                WorldPass::Water => &chunk.scene.water,
                 WorldPass::Glass => &chunk.scene.glass,
             };
             for batch in batches {
-                if !batch.bounds.translated(offset).visible(&planes) {
+                let bounds = batch.bounds.translated(offset);
+                if !bounds.visible(&planes)
+                    || (kind != WorldPass::Shadow && self.visibility.walls.hides(bounds))
+                {
                     continue;
                 }
                 let mesh = &self.meshes[batch.mesh];
@@ -1147,15 +1152,24 @@ impl Renderer {
                 // WebGL 2 cannot draw with a non-zero first instance. Rebase
                 // the start of the buffer instead, without a second upload.
                 pass.set_vertex_buffer(1, chunk.instances.0.slice(batch.start..));
-                // A two-sided sheet uses only the first quad of the shared cube.
-                let vertices = if kind == WorldPass::Water {
-                    6
-                } else {
-                    mesh.vertices
-                };
-                pass.draw(0..vertices, 0..batch.count);
-                triangles += u64::from(vertices / 3) * u64::from(batch.count);
+                pass.draw(0..mesh.vertices, 0..batch.count);
+                triangles += u64::from(mesh.vertices / 3) * u64::from(batch.count);
             }
+        }
+        triangles
+    }
+
+    fn water_pass(&self, pass: &mut w::RenderPass, shader: &pipeline::Pass) -> u64 {
+        pass.set_pipeline(&shader.pipeline);
+        pass.set_bind_group(0, &shader.group, &[]);
+        // Every water instance draws the first two-sided quad of mesh zero.
+        pass.set_vertex_buffer(0, self.meshes[0].buffer.slice(..));
+        let mut triangles = 0;
+        for draw in &self.visibility.water {
+            let buffer = &self.chunks[&draw.chunk].instances.0;
+            pass.set_vertex_buffer(1, buffer.slice(draw.start..));
+            pass.draw(0..6, 0..draw.count);
+            triangles += 2 * u64::from(draw.count);
         }
         triangles
     }
@@ -1184,7 +1198,8 @@ impl Renderer {
         for (chunk, offset) in self.local_chunks() {
             let scene = &chunk.scene;
             for batch in &scene.glass {
-                if !batch.bounds.translated(offset).visible(&planes) {
+                let bounds = batch.bounds.translated(offset);
+                if !bounds.visible(&planes) || self.visibility.walls.hides(bounds) {
                     continue;
                 }
                 for i in 0..batch.count {
@@ -1242,6 +1257,7 @@ impl Renderer {
             Mat4::from_cols_array_2d(&self.frame.view_proj),
             Vec3::from_slice(&self.frame.eye),
         );
+        view.walls = Some(&self.visibility.walls);
         let mut has_glass = false;
         for (&origin, (_, page)) in &mut self.pages {
             page.cull(origin - self.brick_center, &mut view);
@@ -1284,39 +1300,49 @@ impl Renderer {
             Err(e) => return Err(error(e)),
         };
         let view = output.texture.create_view(&Default::default());
-        // Capture visible water and underwater views with animated seabed light.
-        // Recreate its texture and bindings lazily after each resize.
-        let planes = scene::planes(Mat4::from_cols_array_2d(&self.frame.view_proj));
-        let sheets = self.local_chunks().any(|(chunk, offset)| {
-            chunk
-                .scene
+        let center = if self.chunked {
+            self.brick_center
+        } else {
+            IVec2::ZERO
+        };
+        self.visibility.update(
+            Mat4::from_cols_array_2d(&self.frame.view_proj),
+            self.frame.eye,
+            self.chunks.iter().map(|(&key, chunk)| {
+                (
+                    key,
+                    chunk_offset(key - center),
+                    &chunk.scene,
+                    chunk.levels.as_slice(),
+                )
+            }),
+        );
+        let sheets = !self.visibility.water.is_empty();
+        let capturing = self.visibility.animated
+            && self.frame.eye[3] > 0.
+            && pipeline::WaterTargets::supports_capture(self.config.format);
+        if (sheets || capturing)
+            && self
+                .targets
                 .water
-                .iter()
-                .any(|b| b.bounds.translated(offset).visible(&planes))
-        });
-        // A downward view can clip the sheet just before the eye submerges.
-        // Include the same near-plane margin as copy_surface.
-        self.water_visible = sheets
-            || (self.frame.eye[1] < 0.2
-                && self
-                    .chunks
-                    .values()
-                    .any(|chunk| !chunk.scene.water.is_empty()));
-        if self.water_visible && self.targets.water.is_none() {
+                .as_ref()
+                .is_none_or(|w| capturing && !w.enabled)
+        {
             self.targets.water = Some(pipeline::WaterTargets::new(
                 &self.device,
                 &self.config,
                 &self.pipelines,
                 &self.uniform,
+                capturing,
             ));
         }
-        let water = self.targets.water.as_ref();
-        let capture = water.filter(|w| self.water_visible && w.enabled && self.frame.eye[3] > 0.);
-        let capturing = capture.is_some();
+        let capture = self.targets.water.as_ref().filter(|_| capturing);
         self.frame.viewport[3] = if capturing {
             2.
+        } else if sheets && !self.visibility.animated {
+            3. // Distant water keeps the captured bed tint without moving light.
         } else {
-            f32::from(self.water_visible)
+            f32::from(self.visibility.animated)
         };
         let refresh_shadow = self.shadow_refresh();
         if let Some(center) = refresh_shadow {
@@ -1408,7 +1434,12 @@ impl Renderer {
                     triangles += 1;
                 }
                 if sheets {
-                    triangles += self.world_pass(&mut pass, &water.surface, WorldPass::Water);
+                    let shader = if self.visibility.underside_only {
+                        &water.underside
+                    } else {
+                        &water.surface
+                    };
+                    triangles += self.water_pass(&mut pass, shader);
                 }
             }
             // Blend distant pieces first, then the detailed chunk window.

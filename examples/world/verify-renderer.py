@@ -115,6 +115,7 @@ def check_wall(page, args, backend):
     check_seabed_light(renderer, wall)
     check_water_depth(renderer, wall)
     check_water_cache(renderer, wall)
+    check_water_visibility(renderer, wall)
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
     check_sky(renderer, wall)
@@ -459,6 +460,82 @@ def check_water_cache(renderer, wall):
       r.setShadows(true,false);
     }""")
     print("Verified cached scenery, depth, seabed light, invalidation and queue tracking", flush=True)
+
+
+def check_water_visibility(renderer, wall):
+    """Only request wave frames where water can change the image."""
+    renderer.evaluate("""r => {
+      r.setShadows(false,false);
+      r.landscape(new Uint8Array(48)); // Enable the horizon instead of startup fog.
+    }""")
+    bed = [0,-32,-8,-36, 64,2,32, .78,.62,.35,1]
+    lake = bed + [0,-32,-6,-36, 64,6,32, .03,.24,.63,5]
+    barrier = [0,-32,-5,-3, 64,28,1, .29,.12,.02,0]
+
+    def frame(animated, triangles, scene=None, *, far=False, time=0):
+        stats = renderer.evaluate("""(r,[scene,far,t]) => {
+          if (scene) r.scene(new Float32Array(scene),3);
+          r.walk(far ? [0,30,116] : [0,6,0], [0,0,-20], 1,1.5,0,[0,-100,0]);
+          r.waterTime(t);
+          if (!r.render()) throw Error('Missing water visibility frame');
+          return [r.waterVisible,r.triangles];
+        }""", [scene, far, time])
+        assert stats[0] == animated and (triangles is None or stats[1] == triangles), (
+            stats, animated, triangles, far, time)
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    def changed(a, b):
+        return ImageChops.difference(a, b).getbbox() is not None
+
+    # One box and sky cost 13 triangles. A distant sheet adds two, with
+    # no background copy. Crossing the threshold must refresh the capture.
+    dry = frame(False, 13, bed, far=True)
+    distant = frame(False, 15, lake, far=True)
+    assert changed(dry, distant), "Distant water disappeared"
+    near = frame(True, 16)
+    assert changed(near, frame(True, 3, time=1.7)), "Near waves stopped"
+    assert not changed(distant, frame(False, 15, far=True, time=1.7)), "Distant water changed"
+
+    # A full wall hides the lake. A narrow central opening must expose it.
+    closed = frame(False, 25, barrier + bed)
+    assert not changed(closed, frame(False, 25, barrier + lake)), "Water leaked through wall"
+    opening = [0,-32,-5,-3, 31,28,1, .29,.12,.02,0,
+               0,  1,-5,-3, 31,28,1, .29,.12,.02,0]
+    door = frame(True, 40, opening + lake)
+    assert changed(door, frame(True, 3, time=1.7)), "Water hidden through doorway"
+    fall = frame(True, None, [0,-14,0,-20, 28,14,.2, .03,.24,.63,7], far=True)
+    assert changed(fall, frame(True, None, far=True, time=1.7)), "Distant waterfall froze"
+    # Use a real studded 8x1 brick. Its body occludes the water and a solid
+    # block. At stud height the water shows through the gaps above the body.
+    renderer.evaluate("""async r => {
+      const {wasm} = JSON.parse(document.querySelector('#assets').textContent);
+      const api = (await WebAssembly.instantiate(Uint8Array.from(atob(wasm), c=>c.charCodeAt(0)))).instance.exports;
+      const ptr = api.read_mesh(0x1730000000008007n);
+      const mesh = r.mesh(new Float32Array(api.memory.buffer,ptr,api.output_len()/4));
+      const body = api.output_len()/72;
+      const levels = new Uint8Array(64);
+      levels[0] = 1;
+      r.sceneChunk(0,0,new Float32Array([
+        mesh,0,0,0, 1,1,1, .2,.3,.4,0,
+        0,0,-8,-32, 8,2,8, .78,.62,.35,1,
+        0,0,-6,-32, 8,6,8, .03,.24,.63,5,
+      ]),true,new Uint32Array([4<<24|1<<8,0,0]),levels);
+      r.sceneWindow(0,0,2,3);
+      function check(y,animated,triangles) {
+        r.walk([4,y,2],[4,0,-28],1,1.5,0,[0,-100,0]);
+        if (!r.render() || r.waterVisible!==animated || r.triangles!==triangles)
+          throw Error('Incorrect masonry visibility '+[y,r.waterVisible,r.triangles,triangles]);
+      }
+      check(.65,false,body+1);
+      check(1.48,true,body+4); // The lower bed is still behind the brick.
+      check(2,true,body+16);
+      check(.65,false,body+1);
+      levels[0] = 0;
+      r.sceneDetail(0,0,levels);
+      check(.65,true,16);
+    }""")
+    renderer.evaluate("r => { r.landscape(new Uint8Array()); r.setShadows(true,false); }")
+    print("Verified near, distant, occluded and falling water", flush=True)
 
 
 def check_water_optics(renderer, wall):

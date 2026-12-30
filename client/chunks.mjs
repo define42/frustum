@@ -171,7 +171,11 @@ function chunkRecords({tiles, levels}, selectors) {
   // views do not have to build every detailed mesh.
   function instance(required, excluded, mesh, color, x, y, z, w, h, d, material = 0, detail = 0) {
     if (selectors) {
-      selectors.push(required || excluded ? plot | required<<8 | excluded<<16 : 0);
+      // Only rectangular bricks and tiles have a solid body up to the deck.
+      // Record its height in Quads separately from any studs above it.
+      const body = typeof mesh !== 'number' && (mesh.shape === 0 || mesh.shape === 3)
+        && !mesh.transparent ? mesh.size[1]*3 : 0;
+      selectors.push(required || excluded ? plot | required<<8 | excluded<<16 | body<<24 : 0);
     } else if ((level & required) !== required || (level & excluded)) return;
     const id = typeof mesh === 'number' ? mesh : geometry(mesh,detail);
     if (used === records.length) {

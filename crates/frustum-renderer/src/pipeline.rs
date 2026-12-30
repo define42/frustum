@@ -81,23 +81,28 @@ pub struct WaterTargets {
     pub image: w::TextureView,
     pub copy: Pass,
     pub surface: Pass,
+    pub underside: Pass,
     pub enabled: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl WaterTargets {
+    pub fn supports_capture(format: w::TextureFormat) -> bool {
+        matches!(
+            format.remove_srgb_suffix(),
+            w::TextureFormat::Bgra8Unorm | w::TextureFormat::Rgba8Unorm
+        )
+    }
+
     pub fn new(
         device: &w::Device,
         config: &w::SurfaceConfiguration,
         pipes: &Pipelines,
         frame: &w::Buffer,
+        enabled: bool,
     ) -> Self {
-        // Canvas formats without a sampleable alpha channel retain the
-        // ordinary alpha-blended water and analytic sky reflection.
-        let enabled = matches!(
-            config.format.remove_srgb_suffix(),
-            w::TextureFormat::Bgra8Unorm | w::TextureFormat::Rgba8Unorm
-        );
+        // Distant water, Explorer and unsupported formats only need a
+        // placeholder for the shader binding. Upgrade on the first capture.
         let (width, height, format) = if enabled {
             (config.width, config.height, config.format)
         } else {
@@ -113,14 +118,16 @@ impl WaterTargets {
         )
         .create_view(&Default::default());
         let source = (5, w::BindingResource::TextureView(&image));
-        let copy = Pass {
+        let scenery_pass = |pipeline: &w::RenderPipeline| Pass {
             group: bindings(
                 device,
-                &pipes.copy,
+                pipeline,
                 &[(0, frame.as_entire_binding()), source.clone()],
             ),
-            pipeline: pipes.copy.clone(),
+            pipeline: pipeline.clone(),
         };
+        let copy = scenery_pass(&pipes.copy);
+        let underside = scenery_pass(&pipes.underside);
         let surface = Pass {
             group: bindings(
                 device,
@@ -140,6 +147,7 @@ impl WaterTargets {
             image,
             copy,
             surface,
+            underside,
             enabled,
         }
     }
@@ -157,6 +165,8 @@ pub struct Pipelines {
     pub glass: Pass,
     #[cfg(target_arch = "wasm32")]
     pub water: w::RenderPipeline,
+    #[cfg(target_arch = "wasm32")]
+    pub underside: w::RenderPipeline,
     #[cfg(target_arch = "wasm32")]
     pub copy: w::RenderPipeline,
     #[cfg(target_arch = "wasm32")]
@@ -387,6 +397,14 @@ impl Pipelines {
             water: create(
                 "water_vertex",
                 Some("water_surface"),
+                &bricks,
+                false,
+                Some(w::BlendState::ALPHA_BLENDING),
+            ),
+            #[cfg(target_arch = "wasm32")]
+            underside: create(
+                "water_vertex",
+                Some("water_underside"),
                 &bricks,
                 false,
                 Some(w::BlendState::ALPHA_BLENDING),

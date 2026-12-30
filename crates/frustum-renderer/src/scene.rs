@@ -1,9 +1,11 @@
+pub(crate) mod occlusion;
 mod shore;
+pub(crate) mod visibility;
 
 use crate::page;
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec3, Vec4};
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -168,7 +170,7 @@ impl Landscape {
                 min,
                 max: min + Vec3::new(*span, 255. / 3., *span),
             };
-            bounds.visible(&view.planes).then(|| (0, range.clone()))
+            view.visible(bounds).then(|| (0, range.clone()))
         });
         page::merged(ranges).map(|(_, range)| range)
     }
@@ -202,6 +204,12 @@ struct Variants {
     runs: Vec<(u32, Range<u32>)>,
 }
 
+fn selected(selector: u32, levels: &[u8]) -> bool {
+    let [plot, required, excluded, _] = selector.to_le_bytes();
+    let level = levels.get(plot as usize).copied().unwrap_or_default();
+    level & required == required && level & excluded == 0
+}
+
 #[derive(Default)]
 pub struct Scene {
     pub batches: Vec<Batch>,
@@ -216,6 +224,7 @@ pub struct Scene {
     pub glass_tint: Option<Vec4>,
     pub instances: Vec<Instance>,
     pub columns: Vec<Bounds>,
+    walls: Rc<visibility::Walls>,
     static_count: usize,
     static_glass: usize,
     variants: Vec<Variants>,
@@ -235,6 +244,8 @@ type Groups = BTreeMap<(Surface, usize, i32, i32), Vec<(u32, Instance)>>;
 /// and packed corner depths are calculated only after the window is known.
 pub struct Prepared {
     groups: Groups,
+    // The solid faces stay the same when a neighbouring shore changes.
+    walls: Rc<visibility::Walls>,
     pub columns: Vec<Bounds>,
 }
 
@@ -248,8 +259,8 @@ impl Prepared {
         Self::with_selectors(records, meshes, walking, &[])
     }
 
-    /// Selectors pack plot, required flags and excluded flags in successive
-    /// bytes, low to high. An empty slice describes a static scene.
+    /// Selectors pack plot, required flags, excluded flags and the optional
+    /// rectangular body height in Quads. An empty slice describes a static scene.
     pub fn with_selectors(
         records: &[f32],
         meshes: &[Bounds],
@@ -258,6 +269,7 @@ impl Prepared {
     ) -> Self {
         let mut groups = Groups::new();
         let mut columns = Vec::new();
+        let mut walls = visibility::Walls::default();
         for (i, row) in records.as_chunks::<11>().0.iter().enumerate() {
             let selector = selectors.get(i).copied().unwrap_or_default();
             let [_, required, excluded, _] = selector.to_le_bytes();
@@ -317,10 +329,13 @@ impl Prepared {
                     }
                 }
             }
+            if walking && surface == Surface::Solid {
+                walls.push(selector, mesh, meshes[mesh], instance);
+            }
             let selector = if required | excluded == 0 {
                 0
             } else {
-                selector
+                selector & 0x00ff_ffff
             };
             groups.entry(key).or_default().push((selector, instance));
         }
@@ -331,7 +346,12 @@ impl Prepared {
                 group.sort_by_key(|&(selector, _)| selector);
             }
         }
-        Self { groups, columns }
+        walls.finish();
+        Self {
+            groups,
+            walls: Rc::new(walls),
+            columns,
+        }
     }
 
     pub fn has_water(&self) -> bool {
@@ -351,6 +371,7 @@ impl Prepared {
         };
         let mut scene = Scene {
             columns: self.columns.clone(),
+            walls: Rc::clone(&self.walls),
             instances: Vec::with_capacity(self.groups.values().map(Vec::len).sum()),
             ..Scene::default()
         };
@@ -449,12 +470,11 @@ impl Scene {
         self.batches.truncate(self.static_count);
         self.glass.truncate(self.static_glass);
         for group in &self.variants {
-            let visible = group.runs.iter().filter_map(|(selector, range)| {
-                let [plot, required, excluded, _] = selector.to_le_bytes();
-                let level = levels.get(plot as usize).copied().unwrap_or_default();
-                (level & required == required && level & excluded == 0)
-                    .then(|| (group.mesh, range.clone()))
-            });
+            let visible = group
+                .runs
+                .iter()
+                .filter(|(selector, _)| selected(*selector, levels))
+                .map(|(_, range)| (group.mesh, range.clone()));
             let batches = if group.glass {
                 &mut self.glass
             } else {
