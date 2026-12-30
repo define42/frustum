@@ -188,6 +188,7 @@ function connectMultiplayer() {
       catch (e) {
         connected = false;
         reports = undefined;
+        releaseControls();
         socket.onclose = null;
         socket.close();
         crowd.clear();

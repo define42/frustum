@@ -41,6 +41,8 @@ nav{flex-direction:column;right:var(--pad);bottom:var(--pad);gap:10px}
 .zoom button+button:before{content:"";position:absolute;top:0;width:22px;border-top:1px solid #ffffff25}
 .hints{pointer-events:none;bottom:var(--pad);left:50%;transform:translateX(-50%);padding:11px 17px;border-radius:24px;gap:20px;font-size:12px;font-weight:500}
 .hints span{display:flex;gap:6px;align-items:center;white-space:nowrap}
+#mouseHint:empty{display:none}
+@media(max-width:1180px){#mouseHint{display:none}}
 .hints svg{height:17px;width:17px;stroke:var(--soft);stroke-width:1.7;fill:none;stroke-linejoin:round}
 kbd{padding:2px 4px;font:600 10px Inter,sans-serif;letter-spacing:.5px;border-radius:5px;border:1px solid #ffffff65;color:#e3eae6}
 #reticle{position:fixed;pointer-events:none;top:50%;left:50%;transform:translate(-50%,-50%)}

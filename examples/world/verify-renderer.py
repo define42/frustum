@@ -551,6 +551,21 @@ def check_touch_controls(page):
     print("Touch controls kept the page at 1×", flush=True)
 
 
+def check_mouse_look(page):
+    """Use a trusted double-click and move with no button held."""
+    heading = "document.querySelector('#compass svg').style.transform"
+    locked = "document.pointerLockElement === document.querySelector('#scene')"
+    page.mouse.dblclick(480, 300)
+    page.wait_for_function(locked)
+    before = page.evaluate(heading)
+    page.mouse.move(544, 318)
+    page.wait_for_function(f"old => {heading} !== old", arg=before)
+    page.keyboard.press("Escape")
+    page.wait_for_function("!document.pointerLockElement")
+    assert page.locator("#cameraMode span").inner_text() == "First person"
+    print("Double-click captured the mouse, free movement turned the camera and Esc released it", flush=True)
+
+
 def exercise(page, args, backend):
     previous = None
 
@@ -636,6 +651,7 @@ def exercise(page, args, backend):
     page.keyboard.press("r")
     page.wait_for_function("p => document.querySelector('#coords').textContent === p", arg=start)
 
+    check_mouse_look(page)
     page.keyboard.press("v")
     camera("Explorer")
     landscape.wait_for(state="detached")

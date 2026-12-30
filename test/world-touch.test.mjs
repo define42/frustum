@@ -47,15 +47,88 @@ function controls() {
   function down(id,pointerId,clientX=55,clientY=10,pointerType='touch') {
     emit('pointerdown',{target:node(id),pointerId,clientX,clientY,pointerType,isPrimary:true,button:0});
   }
-  const document = {getElementById:node,addEventListener};
+  const document = {
+    getElementById:node,addEventListener,
+    exitPointerLock() { this.pointerLockElement = null; emit('pointerlockchange'); },
+  };
+  function doubleClick(type = 'mouse') {
+    const target = node('scene');
+    for (let i=0; i<2; i++) {
+      down('scene',1,40,40,type);
+      emit('pointerup',{target,pointerId:1,pointerType:type,button:0});
+    }
+    // The browser's dblclick may omit pointerType even for touch input.
+    emit('dblclick',{target,button:0});
+  }
   const state = runInNewContext(source + `
     api = wasm;
     setupWalking();
     player = {position:[4,-4,4]};
     ({stick, pointers, keys, view, checkCaptures, advancePlayer, zoom:()=>armLength})
-  `, {document,addEventListener,TextDecoder,matchMedia:()=>({matches:false}),online:null,wasm});
-  return {emit,node,down,captured,document,calls,...state};
+  `, {document,addEventListener,TextDecoder,matchMedia:()=>({matches:false}),online:null,wasm,
+    setTimeout(){},clearTimeout(){}});
+  return {emit,node,down,doubleClick,captured,document,calls,...state};
 }
+
+test('only the mouse locks, relative motion turns once and Escape releases without leaving Walk', () => {
+  const {down,emit,node,doubleClick,document,keys,pointers,view,calls} = controls();
+  const target = node('scene');
+  target.requestPointerLock = () => {
+    document.pointerLockElement = target;
+    emit('pointerlockchange');
+  };
+  doubleClick('touch');
+  doubleClick('pen');
+  assert.ok(!document.pointerLockElement);
+  keys.add('w');
+  doubleClick();
+  assert.equal(document.pointerLockElement,target);
+  assert.ok(keys.has('w'));
+  const {yaw,pitch} = view;
+  emit('mousemove',{movementX:-400,movementY:-300,screenX:400,screenY:300});
+  assert.equal(calls.drag,undefined);
+  down('scene',1,40,40,'mouse');
+  assert.equal(pointers.size,0);
+  emit('pointermove',{pointerId:1,clientX:40,clientY:40,movementX:25,movementY:-5});
+  emit('mousemove',{movementX:25,movementY:-5});
+  assert.deepEqual(calls.drag,[yaw,pitch,false,25,-5,1024]);
+  emit('keydown',{target,key:'Escape'});
+  assert.ok(!document.pointerLockElement);
+  assert.equal(keys.size,0);
+  emit('mousemove',{movementX:8,movementY:9});
+  assert.equal(calls.drag[3],25);
+  down('scene',1,40,40,'mouse');
+  emit('pointermove',{pointerId:1,clientX:60,clientY:40});
+  assert.deepEqual(calls.drag.slice(3,5),[20,0]);
+});
+
+test('mouse capture recovers from denial, late grants and native unlock', async () => {
+  const {doubleClick,node,emit,keys,document} = controls();
+  const scene = node('scene');
+  doubleClick();
+  assert.match(node('status').textContent,/Drag/);
+  scene.requestPointerLock = () => Promise.reject(new Error('Blocked'));
+  doubleClick();
+  await Promise.resolve();
+  assert.match(node('status').textContent,/unavailable/);
+  let requests = 0;
+  scene.requestPointerLock = () => { requests++; };
+  doubleClick();
+  emit('pointerlockerror');
+  doubleClick();
+  emit('blur');
+  document.pointerLockElement = scene;
+  emit('pointerlockchange');
+  assert.ok(!document.pointerLockElement);
+  doubleClick();
+  assert.equal(requests,3);
+  document.pointerLockElement = scene;
+  emit('pointerlockchange');
+  keys.add('w');
+  document.exitPointerLock();
+  assert.equal(keys.size,0);
+  assert.match(node('mouseHint').textContent,/Double-click/);
+});
 
 test('drag, steer and jump together even when another contact reports primary', () => {
   const {down,emit,node,stick,calls,view,pointers,checkCaptures} = controls();

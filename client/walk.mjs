@@ -6,7 +6,8 @@ const stick = { pointer: null };
 const rise = { id:'leap', pointer:null }, dive = { id:'dive', pointer:null };
 const swimButtons = [rise,dive];
 
-function releaseControls() {
+function releaseControls({keepMouse = false} = {}) {
+  if (!keepMouse) releaseMouseLook();
   keys.clear();
   pointers.clear();
   clickAt = null;
@@ -17,7 +18,7 @@ function releaseControls() {
 }
 
 function walkingUI(active) {
-  releaseControls();
+  releaseControls({keepMouse:active});
   document.body.classList.toggle('walking',active);
   $('walk').setAttribute('aria-pressed',String(active));
   $('walk').querySelector('span').textContent = active ? 'Explore' : 'Walk';
@@ -81,9 +82,61 @@ function turnCamera(dx,dy) {
   dirty = true;
 }
 
+// A request can still be pending when the player opens a dialog or leaves.
+let mouseLook = false, firstMotion = false;
+function releaseMouseLook() {
+  mouseLook = false;
+  if (document.pointerLockElement === canvas) document.exitPointerLock();
+}
+
+function setupMouseLook() {
+  const hint = $('mouseHint');
+  const prompt = 'Double-click to look';
+  if (canvas.requestPointerLock) hint.textContent = prompt;
+
+  function failed() {
+    if (!mouseLook) return;
+    mouseLook = false;
+    notify('Mouse capture unavailable. Drag to look around.');
+  }
+  canvas.ondblclick = e => {
+    if (!player || !mouseClick || e.button !== 0 || mouseLook || stopped || $('guide').open) return;
+    if (!canvas.requestPointerLock) return notify('Drag to look around in this browser.');
+    mouseLook = true;
+    firstMotion = true;
+    // Older browsers report errors only by event and return no promise.
+    try { canvas.requestPointerLock()?.catch(failed); }
+    catch { failed(); }
+  };
+  document.addEventListener('pointerlockerror', failed);
+  document.addEventListener('pointerlockchange', () => {
+    if (document.pointerLockElement === canvas) {
+      if (!mouseLook) return releaseMouseLook();
+      pointers.clear();
+      clickAt = null;
+      hint.textContent = 'Esc to release mouse';
+    } else {
+      hint.textContent = prompt;
+      // The browser may handle Escape without sending a key event.
+      if (mouseLook) releaseControls();
+    }
+  });
+  document.addEventListener('mousemove', e => {
+    if (!mouseLook || document.pointerLockElement !== canvas || !player) return;
+    const {movementX:dx, movementY:dy} = e;
+    if (!dx && !dy) return;
+    if (firstMotion) {
+      firstMotion = false;
+      // Ignore a synthetic jump to the screen origin when capture starts.
+      if (dx === -e.screenX && dy === -e.screenY) return;
+    }
+    turnCamera(dx,dy);
+  });
+}
+
 function respawn() {
   if (!online) return enterWalk(...spawnXZ, firstPerson);
-  releaseControls();
+  releaseControls({keepMouse:true});
   online.send({type:'respawn'});
 }
 
@@ -114,7 +167,8 @@ function walkKeys(e, key) {
   if (key === 'm') {
     if (!e.repeat) player ? leaveWalk() : enterWalk();
   } else if (player) {
-    if (key === 'escape') leaveWalk();
+    if (mouseLook && (key === 'escape' || key === 'tab')) releaseControls();
+    else if (key === 'escape' && !e.repeat) leaveWalk();
     if (key === 'r' && !e.repeat) respawn();
     if (key === 'e' && !e.repeat) useDoor();
     if (key === 'shift') keys.add(key);
@@ -137,6 +191,7 @@ function clearStickUI() {
 }
 
 function setupWalking(trail,harbor) {
+  setupMouseLook();
   $('cameraMode').onclick = cycleCamera;
   $('door').onclick = useDoor;
   if (harbor) {

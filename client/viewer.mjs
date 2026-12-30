@@ -445,7 +445,7 @@ function draw() {
 
 const keys = new Set(), pointers = new Map();
 const edge = 2 ** 31 * 8;
-let clickAt, lastFrame;
+let clickAt, lastFrame, mouseClick = false;
 function jump(x,z) {
   leaveWalk();
   view.x = clamp(x*8 + 4, -edge, edge-1);
@@ -549,6 +549,7 @@ for (const type of ['touchstart','touchend','touchcancel']) {
 
 canvas.oncontextmenu = e => e.preventDefault();
 canvas.onpointerdown = e => {
+  if (document.pointerLockElement === canvas) return;
   canvas.focus({preventScroll:true});
   const point = {x:e.clientX, y:e.clientY};
   if (!captureContact(canvas,e,point)) return;
@@ -576,6 +577,8 @@ addEventListener('pointermove', e => {
   }
 }, true);
 addEventListener('pointerup', e => {
+  // dblclick is a MouseEvent, even when synthesized from a double tap.
+  mouseClick = e.pointerType === 'mouse' && pointers.has(e.pointerId) && !!clickAt;
   if (pointers.has(e.pointerId) && !player && clickAt && anchor) tap(e);
   cancelContact(e.pointerId);
 }, true);

@@ -42,7 +42,9 @@ Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1
 
 The [camera](../crates/frustum-camera/README.md) moves closer when a wall blocks the view. In a tight space it switches temporarily to eye level. Drag to rotate.
 
-Move with the joystick or keyboard and drag the scene to look around. In both walking views, pushing sideways strafes and pulling back walks backward. Hold forward while turning to follow the new view. Sliding along a wall leaves the camera pointed where you aimed it.
+In chase or first person, **double-click the scene** to capture your mouse. Move it to look around without holding a button. Press **Esc** to release the cursor and stay in the same camera view. A second press returns to the explorer. If your browser blocks mouse capture, drag the scene to look around.
+
+Move with the joystick or keyboard. In both walking views, pushing sideways strafes and pulling back walks backward. Hold forward while turning to follow the new view. Sliding along a wall leaves the camera pointed where you aimed it.
 
 On touchscreens you can drag with a second finger or tap Jump while holding the joystick. Tap the camera name to switch views.
 
@@ -59,6 +61,7 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 | Space or up button in deep water | Swim up or climb a bank |
 | Right drag or two fingers | Pan in explore mode |
 | Left drag or one finger | Look around on foot or orbit in explore mode |
+| Double-click the scene / Esc | Capture or release the mouse on foot |
 | Scroll, pinch or + and − | Zoom |
 | Click a plot | Center the camera |
 | Click the minimap | Toggle the overhead map |
@@ -158,7 +161,7 @@ Run `node examples/world/benchmark-brick-pages.mjs` after the default build to c
 
 To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
 
-The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It checks all six face directions against unmerged boxes, compares terrain and water colors, and verifies that evicting a page reveals the landscape. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles. It also checks the day and night sky, cloud alignment across chunk boundaries, moving shade and independent shadow controls.
+Both browser checks verify that double-click captures the mouse, movement turns the camera and Esc releases the cursor. The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It checks all six face directions against unmerged boxes, compares terrain and water colors, and verifies that evicting a page reveals the landscape. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles. It also checks the day and night sky, cloud alignment across chunk boundaries, moving shade and independent shadow controls.
 
 ```sh
 python3 examples/world/verify-renderer.py
