@@ -672,10 +672,14 @@ $('showStats').onchange = () => {
 function updateOverlays() {
   const xray = $('xray').checked, mesh = $('meshView').checked;
   const wireframe = $('wireframe').checked, overdraw = $('overdraw').checked;
-  renderer.setXray(xray);
-  renderer.setMeshView(mesh);
-  renderer.setWireframe(wireframe);
-  renderer.setOverdraw(overdraw);
+  // Enable the new view first. Passing through an all-off state would
+  // make the renderer recapture terrain ranges it already has.
+  for (const enabled of [true,false]) {
+    if (xray === enabled) renderer.setXray(enabled);
+    if (mesh === enabled) renderer.setMeshView(enabled);
+    if (wireframe === enabled) renderer.setWireframe(enabled);
+    if (overdraw === enabled) renderer.setOverdraw(enabled);
+  }
   $('xrayLegend').hidden = !xray;
   $('meshLegend').hidden = !mesh;
   $('wireframeLegend').hidden = !wireframe;
@@ -765,11 +769,8 @@ function frame(time) {
     }
     if (rendered && $('showTriangles').checked) updateTriangleStats(trace?.sample ?? renderer);
     trace = null;
-    if (hud || reports) {
-      const triangles = submitted ? frameReport.log.sample.triangles : 0;
-      if (hud && submitted) countFrame(metrics, start, end, triangles);
-      reports?.frame(start, end, submitted, triangles);
-    }
+    if (hud && submitted) countFrame(metrics, start, end, frameReport.log.sample.triangles);
+    reports?.frame(start, end, submitted, frameReport.log.sample);
     requestAnimationFrame(frame);
   } catch (error) { stopRendering(error); }
 }

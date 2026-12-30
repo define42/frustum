@@ -19,6 +19,7 @@ function reportWindow(start, last, details) {
     ...newMetrics(start, last),
     active:false, callbacks:0, peakCallbackGap:0,
     peakCpu:0, peakTriangles:0, shadowTriangles:0,
+    diagnosticFrames:0, diagnosticTriangles:0, cachedTriangles:0,
     sceneBuilds:0, peakScene:0, snapshots:0, peakGap:0,
     diagnostics:details ? {
       frames:0, slowUpdates:0, over16:0, over33:0, worstMs:0,
@@ -57,7 +58,8 @@ function createReporter(interval, clientVersion, sendReport, details = false) {
       frame:d.frames, camera:f.camera === 'First person' ? 'firstPerson' : f.camera.toLowerCase(),
       resolution:[f.resolution[0],f.resolution[1]], submitted:f.submitted,
       intervalMs:f.intervalMs === null ? null : ms(f.intervalMs), frameMs, cpuMs:ms(f.cpuMs),
-      workerMs:ms(f.workerMs), shadowTriangles:f.shadowTriangles,
+      workerMs:ms(f.workerMs), cameraTriangles:f.cameraTriangles, shadowTriangles:f.shadowTriangles,
+      diagnosticTriangles:f.diagnosticTriangles, cachedTriangles:f.cachedTriangles,
       staged:f.staged, reused:f.reused, loaded:f.loaded, repacked:f.repacked, shifted:f.shifted,
     };
     for (const key of reportStages) record[key] = ms(f[key]);
@@ -91,13 +93,19 @@ function createReporter(interval, clientVersion, sendReport, details = false) {
     m.active = true;
   }
 
-  function frame(start, now, rendered, triangles) {
+  function frame(start, now, rendered, counts) {
     m.callbacks++;
     if (rendered) {
-      countFrame(m, start, now, triangles);
+      // Separate each frame before taking a peak. The largest overlay draw
+      // and the largest gameplay draw may occur on different frames.
+      const gameplay = counts.cameraTriangles + counts.shadowTriangles;
+      countFrame(m, start, now, gameplay);
       m.peakCpu = Math.max(m.peakCpu, now - start);
-      m.peakTriangles = Math.max(m.peakTriangles, triangles);
-      m.shadowTriangles += renderer.shadowTriangles;
+      m.peakTriangles = Math.max(m.peakTriangles, gameplay);
+      m.shadowTriangles += counts.shadowTriangles;
+      m.cachedTriangles += counts.cachedTriangles;
+      m.diagnosticTriangles += counts.diagnosticTriangles;
+      if (counts.diagnosticTriangles) m.diagnosticFrames++;
       // Only changes to the current camera count. Use the same tolerance
       // as advancePlayer for small vertical changes as a swimmer settles.
       const camera = cameraMode();
@@ -142,6 +150,10 @@ function createReporter(interval, clientVersion, sendReport, details = false) {
         snapshots:m.snapshots, peakSnapshotGapMs:ms(m.peakGap), rttMs,
       };
       if (m.diagnostics) {
+        stats.cameraTriangles = m.triangles - m.shadowTriangles;
+        stats.cachedTriangles = m.cachedTriangles;
+        stats.diagnosticTriangles = m.diagnosticTriangles;
+        stats.diagnosticFrames = m.diagnosticFrames;
         const d = m.diagnostics, count = d.frames + d.slowUpdates;
         for (const key of reportStages) d.meanMs[key] = count ? Math.round(d.meanMs[key]/count)/10 : 0;
         stats.diagnostics = d;

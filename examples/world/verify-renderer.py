@@ -1208,6 +1208,40 @@ def check_touch_controls(page):
     print("Touch controls kept the page at 1×", flush=True)
 
 
+def check_touch_diagnostics(page):
+    """Keep both panels clear of the controls at the Harbor Row double door."""
+    original = page.viewport_size
+    page.locator("#help").click()
+    page.locator("#showTriangles").check()
+    page.locator("#close").click()
+    page.keyboard.press("o")
+    page.wait_for_function("/[1-9]/.test(document.querySelector('#diagnosticTriangles').textContent)")
+    try:
+        for width, height in [(640, 360), (667, 375), (390, 844)]:
+            page.set_viewport_size({"width": width, "height": height})
+            page.evaluate("""() => {
+              const rect = id => {
+                const r = document.getElementById(id).getBoundingClientRect();
+                if (!r.width || !r.height || r.left < 0 || r.right > innerWidth ||
+                    r.top < 0 || r.bottom > innerHeight) throw Error(id+' missing or clipped');
+                return r;
+              };
+              for (const panel of ['renderLegend','triangleStats']) {
+                const a = rect(panel);
+                for (const id of ['stick','leap','doorLeft','door','doorRight','compass','reset']) {
+                  const b = rect(id);
+                  if (a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top)
+                    throw Error(panel+' overlaps '+id+' at '+innerWidth+'×'+innerHeight);
+                }
+              }
+            }""")
+    finally:
+        page.set_viewport_size(original)
+        page.locator("#renderLegend").click()
+        page.locator("#showTriangles").evaluate("input => input.click()")
+    print("Touch diagnostics cleared the door and movement controls", flush=True)
+
+
 def check_mouse_look(page):
     """Use a trusted double-click and move with no button held."""
     heading = "document.querySelector('#compass svg').style.transform"
@@ -1305,6 +1339,8 @@ def exercise(page, args, backend):
                 "s => document.querySelector('#door span').textContent === s", arg=label
             )
             shot(name)
+        if backend == "webgl2":
+            check_touch_diagnostics(page)
     page.keyboard.press("r")
     page.wait_for_function("p => document.querySelector('#coords').textContent === p", arg=start)
 

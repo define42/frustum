@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {encodeBrickId, DOOR, MINIFIGURE, RECTANGULAR, TILE, SLOPE} from '../src/brick-id.mjs';
+import {encodeBrickId, DOOR, MINIFIGURE, RECTANGULAR, TILE, SLOPE, INNER_CORNER, CONVEX_CORNER,
+  INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER} from '../src/brick-id.mjs';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
 const source = [script('landscape'), script('chunks'), script('viewer').split('function location(')[0]].join('\n');
@@ -15,6 +16,7 @@ const designs = {
 };
 // A 4×2 Full turned to span 2×4, covered by a 2×2 brick and a 2×2 tile.
 const wall = '0x1730200000008023';
+const inverted = [INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER];
 const stack = {...grass,feature:'building.house',parts:[
   ['0x1730000000008021',2,4,1], [wall,2,0,1], ['0x1730000C00008421',2,4,3],
 ]};
@@ -242,10 +244,109 @@ test('only full coverage at the top face hides studs at close range', () => {
   assert.deepEqual(lowerMesh([cap,base]),[17]); // the other half is exposed
   assert.deepEqual(lowerMesh([base,[wall,2,5,1]]),[17]); // one Quad of air
   assert.deepEqual(lowerMesh([base,['0x1730202800008023',2,4,1]]),[17]); // arch
-  assert.deepEqual(lowerMesh([base,['0x1730201400008023',2,4,1]]),[17]); // inverted slope
+  for (const shapeType of inverted) {
+    // The inclined underside cannot hide a full grid on the brick below.
+    const cover = encodeBrickId(4,2,'full',0,{shapeType,direction:1});
+    assert.deepEqual(lowerMesh([base,[cover,2,4,1]]),[17]);
+  }
   assert.deepEqual(lowerMesh([base,['0x1730200400008023',2,4,1]]),[18]); // Full slope
   assert.deepEqual(lowerMesh([base,['0x1730200400008423',2,4,1]]),[17]); // thin Quad slope
   assert.deepEqual(lowerMesh(stack.parts,-100),[0]); // distant cube
+});
+
+test('inverted tree pieces lose studs only when their entire rotated deck is capped', () => {
+  const v = viewer();
+  for (const shapeType of inverted) for (const direction of [0,1,2,3]) {
+    // Put the last stud in cell (7,7), including after a quarter turn.
+    const [w,d] = direction % 2 ? [2,3] : [3,2];
+    const x = 8-w, z = 8-d;
+    for (const height of ['full','quad']) {
+      const top = height === 'full' ? 4 : 1;
+      const lower = [encodeBrickId(3,2,height,0x346625,{shapeType,direction}),x,0,z];
+      const cap = [encodeBrickId(w-1,d,'quad',0),x,top,z];
+      const strip = (options = {}, depth = d) =>
+        [encodeBrickId(depth,1,'quad',0,{shapeType:TILE,direction:3,...options}),7,top,z];
+      function check(parts, hidden, reason) {
+        const rows = v.chunkRecords({tiles:[{...grass,parts}],levels:[7]});
+        // Only the inverted piece starts at the plot's surface (Y = 6).
+        const meshes = Array.from(rows).filter((_,i)=>i%11 === 0 && rows[i+2] === 6);
+        const detailed = 17 + 3*shapeType;
+        assert.deepEqual(meshes,[detailed + Number(hidden)],`${shapeType}/${direction}/${height}: ${reason}`);
+      }
+      check([lower],false,'exposed');
+      check([strip(),lower,cap],true,'split across two opaque pieces');
+      check([lower,cap,strip({},d-1)],false,'one exposed stud');
+      check([lower,cap,strip({opacity:6})],false,'partly transparent');
+      check([lower,cap,strip({transmission:7})],false,'clear glass');
+      check([lower,cap,strip({shapeType:SLOPE})],false,'thin Quad slope');
+      check([lower,[encodeBrickId(w,d,'full',0,{shapeType:SLOPE}),x,top,z]],true,'Full slope');
+      check([lower,[encodeBrickId(w,d,'quad',0),x,top+1,z]],false,'one Quad of air');
+    }
+  }
+});
+
+test('tall pine hides 16 buried studs while keeping its eight exposed branch studs', () => {
+  const v = viewer();
+  // Contact pairs from tall-pine, omitting the straight trunk and intermediate fillers.
+  const parts = [[encodeBrickId(2,2,'full',0),3,20,3]];
+  for (let direction=0; direction<4; direction++) {
+    function place(shapeType,w,d,x,y,z) {
+      const id = encodeBrickId(w,d,'full',0,{shapeType,direction});
+      for (let i=0; i<direction; i++) [x,z,w,d] = [8-z-d,x,d,w];
+      parts.push([id,x,y,z]);
+    }
+    place(INVERTED_SLOPE,1,3,3,24,1);
+    place(SLOPE,2,2,2,32,0);
+    for (const y of [32,44]) {
+      place(CONVEX_CORNER,3,2,1,y,2);
+      place(CONVEX_INVERTED_SLOPE,2,2,2,y+4,2);
+    }
+    place(CONVEX_CORNER,2,2,2,52,2);
+    place(CONVEX_CORNER,1,1,3,56,3);
+  }
+  const rows = v.chunkRecords({tiles:[{...grass,parts}],levels:[7]});
+  const meshes = Array.from(rows).filter((_,i)=>i%11 === 0 && rows[i+2] >= 6);
+  assert.equal(meshes.filter(id=>id === 18).length,1); // four trunk studs
+  assert.equal(meshes.filter(id=>id === 18+3*CONVEX_CORNER).length,12); // one per corner
+  assert.equal(meshes.filter(id=>id === 17+3*SLOPE).length,4); // two per branch
+});
+
+test('only flat cells on rotated slopes and corners can seat or carry studs', () => {
+  const v = viewer();
+  function hidden(parts) {
+    v.chunkRecords({tiles:[{...grass,parts}],levels:[7]});
+    return Array.from(v.studCoverage.get(parts));
+  }
+  const one = encodeBrickId(1,1,'full',0);
+  for (const [upright,underside,grid] of [
+    [SLOPE,INVERTED_SLOPE,['000','111']],
+    [CONVEX_CORNER,CONVEX_INVERTED_SLOPE,['000','001']],
+    [INNER_CORNER,INVERTED_INNER_CORNER,['001','111']],
+    [SLOPE,INVERTED_SLOPE,['000']],
+    [CONVEX_CORNER,CONVEX_INVERTED_SLOPE,['0','0','0']],
+    [INNER_CORNER,INVERTED_INNER_CORNER,['0','0','1']],
+    [INNER_CORNER,INVERTED_INNER_CORNER,['001']],
+  ]) {
+    let rows = grid;
+    for (let direction=0; direction<4; direction++) {
+      const id = (shapeType,finish={}) =>
+        encodeBrickId(grid[0].length,grid.length,'full',0,{shapeType,direction,...finish});
+      const bases = rows.flatMap((row,z)=>Array.from(row,(_,x)=>[one,x,0,z]));
+      const cells = Array.from(rows.join(''),Number);
+      const seats = finish => hidden([...bases,[id(underside,finish),0,4,0]]).slice(0,-1);
+      const label = `${underside}/${direction}/${grid}`;
+      assert.deepEqual(seats(),cells,label);
+      assert.ok(!seats({transmission:7}).some(Boolean),label);
+      assert.ok(!seats({opacity:6}).some(Boolean),label);
+      const caps = bases.filter((_,i)=>cells[i]).map(([brick,x,,z])=>[brick,x,4,z]);
+      const lower = [id(upright),0,0,0];
+      if (caps.length) assert.equal(hidden([lower,...caps])[0],1,label);
+      if (caps.length > 1) {
+        for (const gap of caps) assert.equal(hidden([lower,...caps.filter(cap=>cap !== gap)])[0],0,label);
+      }
+      rows = Array.from(rows[0],(_,x)=>rows.map(row=>row[x]).reverse().join(''));
+    }
+  }
 });
 
 test('only solid rectangular wall meshes declare a body below the studs', () => {
@@ -400,7 +501,7 @@ test('dense and sparse chunks transfer exactly their packed 11-float rows', () =
 
 test('preloaded walking variants select the same terrain, trees and buildings at every distance', () => {
   const v = viewer();
-  const tree = {...grass, feature:'tall-tree', parts:[['trunk',3,0,3],['foliage',0,12,0]],
+  const tree = {...grass, feature:'tall-tree', parts:[['trunk',3,0,3],['foliage',0,12,0],['tile',0,13,0]],
     tiers:[{min:[1,12,1],max:[7,27,7],color:0x7cbc59}]};
   const paving = {...grass,feature:'paving.road',parts:[['tile',0,0,0]]};
   const shore = {...river, shore:{kind:'river', water:0x4267a4,
@@ -413,6 +514,7 @@ test('preloaded walking variants select the same terrain, trees and buildings at
   look(4);
   const selectors = [], records = v.chunkRecords(chunk,selectors);
   assert.equal(records.length,selectors.length*11);
+  assert.deepEqual(Array.from(v.studCoverage.get(tree.parts)),[0,1,0]);
   for (const x of [4,-45,-85,-115,-150,-183,-230,-125,4]) {
     look(x);
     const selected = [];

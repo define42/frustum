@@ -151,7 +151,7 @@ test('the game records local stages independently of the HUD, dialogs and networ
     document:{getElementById:node,addEventListener(){}},
     performance:{now:()=>clock.time},clock,TextDecoder,matchMedia:()=>({matches:true}),
     innerWidth:800,innerHeight:600,requestAnimationFrame(){},addEventListener(){},
-    online:{view(){},crowd:{draw:()=>true},reports:{begin(){},frame:(...values)=>calls.push(values),sample:f=>sent.push(structuredClone(f))}},
+    online:{view(){},crowd:{draw:()=>true},reports:{begin(){},frame:(start,end,ok,f)=>calls.push([start,end,ok,f.triangles]),sample:f=>sent.push(structuredClone(f))}},
     drawAvatars(){},
   });
   state.frame(100);
@@ -191,7 +191,8 @@ function timedViewer() {
     frameReport=setupFrameReport();
     lighting={resync(){}};
     preload={installing:true};
-    renderer={renderWidth:1024,renderHeight:768,samples:4,shadowCpuMs:0,shadowTriangles:42,triangles:99};
+    renderer={renderWidth:1024,renderHeight:768,samples:1,shadowCpuMs:0,shadowTriangles:42,
+      cameraTriangles:57,diagnosticTriangles:1200,cachedTriangles:1100,triangles:1299};
     anchor={bricks:200,instances:100};
     player={position:[0,1,0]};
     online.reports=createReporter(2000,'test',s=>{reports.push(s)},true);
@@ -221,8 +222,14 @@ test('a draw across both timer boundaries stays with its CPU peak, interval and 
   assert.equal(first.diagnostics.meanMs.otherMs,40);
   assert.equal(first.peakCallbackGapMs,48);
   const [spike] = first.diagnostics.slowFrames;
-  for (const key of ['triangles','cameraTriangles','diagnosticTriangles','cachedTriangles'])
-    assert.equal(key in spike,false);
+  assert.equal(first.peakTriangles,99);
+  assert.equal(first.diagnosticFrames,1);
+  // The HUD's one-second window includes the overlay. The multiplayer
+  // report covers two seconds and measures camera plus shadows separately.
+  assert.equal(node('throughput').textContent,'1.3k tri/s');
+  assert.equal(first.trianglesPerSecond,49);
+  for (const key of ['cameraTriangles','diagnosticTriangles','cachedTriangles'])
+    assert.equal(spike[key],first[key]);
   assert.equal(spike.cpuMs,first.peakCpuMs);
   assert.equal(spike.intervalMs,48);
   assert.equal(spike.shadowTriangles,first.shadowTriangles);

@@ -146,6 +146,26 @@ test('full wireframe and overdraw each replace every other geometry mode', () =>
   check();
 });
 
+test('switching directly between overlays preserves the cached terrain ranges', () => {
+  const v=game();
+  let captures=0;
+  for (const name of ['setXray','setMeshView','setWireframe','setOverdraw']) {
+    const set=v.gpu[name];
+    v.gpu[name]=enabled=>{
+      // Entering diagnostics from a normal view requires a fresh capture.
+      if (enabled && !v.xray && !v.mesh && !v.wireframe && !v.overdraw) captures++;
+      set(enabled);
+    };
+  }
+  for (const key of ['x','t','x','f','o','f','x','t','o','t','x','f']) {
+    v.key(key);
+    assert.equal(captures,1,'unexpected terrain capture on '+key);
+  }
+  v.node('renderLegend').onclick();
+  v.key('o');
+  assert.equal(captures,2);
+});
+
 test('triangle counts follow the last successful draw independently of overlays and telemetry', () => {
   const v=game();
   v.stop();

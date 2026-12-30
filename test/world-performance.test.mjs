@@ -6,6 +6,7 @@ import {runInNewContext} from 'node:vm';
 const source = readFileSync(new URL('../client/performance.mjs',import.meta.url),'utf8');
 const version = '1700000000000-0123456789abcdef';
 const stages = {movementMs:1,chunksMs:1,uploadsMs:1,landscapeMs:1,shadowsMs:1,renderMs:1,otherMs:1};
+const counts = {cameraTriangles:58,shadowTriangles:42,cachedTriangles:0,diagnosticTriangles:0};
 
 function reporter(details) {
   const browser = {
@@ -24,7 +25,7 @@ function reporter(details) {
 function draw(frameMs,camera = 'Chase') {
   return {
     frame:999, timeMs:123.4, camera, resolution:[1536,1152], submitted:true,
-    intervalMs:frameMs, frameMs, cpuMs:7, ...stages, workerMs:11.2, shadowTriangles:42,
+    intervalMs:frameMs, frameMs, cpuMs:7, ...stages, workerMs:11.2, ...counts,
     staged:1, reused:2, loaded:3, repacked:4, shifted:true,
   };
 }
@@ -32,19 +33,46 @@ function draw(frameMs,camera = 'Chase') {
 test('legacy servers receive only the existing aggregate report', () => {
   const {sampler,reports} = reporter();
   sampler.sample(draw(75));
-  sampler.frame(1995,2000,true,100);
+  sampler.frame(1995,2000,true,counts);
   sampler.begin(2000);
   assert.equal(reports[0].frames,1);
   assert.equal(reports[0].cpuMs,5);
   assert.equal(reports[0].shadowTriangles,42);
   assert.equal('diagnostics' in reports[0],false);
+  assert.equal('diagnosticTriangles' in reports[0],false);
+});
+
+test('water replays and overlay draws stay out of gameplay peaks and throughput', () => {
+  const {sampler,reports} = reporter(true);
+  const heat = {...draw(50),cameraTriangles:2191,shadowTriangles:0,
+    diagnosticTriangles:225709,cachedTriangles:223518};
+  sampler.frame(0,7,true,heat);
+  sampler.sample(heat);
+  sampler.frame(50,57,true,{...counts,cameraTriangles:3000});
+  sampler.sample({...draw(12),cameraTriangles:3000});
+  sampler.frame(100,105,false,heat);
+  sampler.begin(2000);
+  const [stats] = reports;
+  assert.equal(stats.frames,2);
+  assert.equal(stats.peakTriangles,3042);
+  assert.equal(stats.trianglesPerSecond,2617);
+  assert.equal(stats.diagnosticFrames,1);
+  assert.equal(stats.cameraTriangles,5191);
+  assert.equal(stats.shadowTriangles,42);
+  for (const key of ['diagnosticTriangles','cachedTriangles']) {
+    assert.equal(stats[key],heat[key]);
+    assert.equal(stats.diagnostics.slowFrames[0][key],heat[key]);
+  }
+  sampler.begin(4000);
+  for (const key of ['cameraTriangles','cachedTriangles','diagnosticTriangles','diagnosticFrames','peakTriangles'])
+    assert.equal(reports[1][key],0);
 });
 
 test('reports count committed samples independently and copy only the three slowest allowed records', () => {
   const {sampler,reports} = reporter(true);
   const scratch = {
     ...draw(40,'Explorer'), submitted:false, intervalMs:null, cpuMs:40,
-    movementMs:36, shadowsMs:0, renderMs:0, shadowTriangles:0, position:[1,2,3],
+    movementMs:36, shadowsMs:0, renderMs:0, cameraTriangles:0, shadowTriangles:0, position:[1,2,3],
   };
   sampler.sample(scratch);
   for (const [ms,camera] of [[16.7,'Explorer'],[33.3,'Map'],[17,'Chase'],[33.4,'First person'],[50,'Chase'],[24,'Explorer']]) {
@@ -63,7 +91,7 @@ test('reports count committed samples independently and copy only the three slow
   ]);
   assert.deepEqual(slowFrames[0],{
     frame:5, camera:'chase', resolution:[1536,1152], submitted:true,
-    intervalMs:50, frameMs:50, cpuMs:7, ...stages, workerMs:11.2, shadowTriangles:42,
+    intervalMs:50, frameMs:50, cpuMs:7, ...stages, workerMs:11.2, ...counts,
     staged:1, reused:2, loaded:3, repacked:4, shifted:true,
   });
   sampler.sample(draw(18,'Map'));
@@ -111,12 +139,13 @@ test('discarded windows and idle updates leave no diagnostics in the next report
 
 test('large samples clamp durations and fit the 4096-byte WebSocket envelope', () => {
   const {sampler,reports} = reporter(true);
+  const large = Object.fromEntries(Object.keys(counts).map(key=>[key,500_000_000_000]));
   for (let i=0;i<3;i++) sampler.sample({
     ...draw(70000,'First person'), resolution:[65535,65535], cpuMs:60001, workerMs:-2,
-    movementMs:12345.67, chunksMs:70000, shadowTriangles:1_000_000_000_000,
+    movementMs:12345.67, chunksMs:70000, ...large,
     staged:225, reused:225, loaded:225, repacked:225,
   });
-  sampler.frame(1998,2000,true,1_000_000_000_000);
+  sampler.frame(1998,2000,true,large);
   sampler.begin(2000);
   const stats = reports[0], d = stats.diagnostics;
   assert.equal(d.slowFrames.length,3);

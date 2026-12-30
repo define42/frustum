@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 pub const INTERVAL_MS: u32 = 2000;
 const RETENTION: Duration = Duration::from_secs(30);
+const MAX_TRIANGLES: u64 = 1_000_000_000_000;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,7 +59,10 @@ struct SlowFrame {
     render_ms: f64,
     other_ms: f64,
     worker_ms: f64,
+    camera_triangles: u64,
     shadow_triangles: u64,
+    diagnostic_triangles: u64,
+    cached_triangles: u64,
     staged: u16,
     reused: u16,
     loaded: u16,
@@ -125,7 +129,14 @@ impl SlowFrame {
             ]
             .into_iter()
             .all(duration)
-            && self.shadow_triangles <= 1_000_000_000_000
+            && [
+                self.camera_triangles,
+                self.shadow_triangles,
+                self.diagnostic_triangles,
+                self.cached_triangles,
+            ]
+            .into_iter()
+            .all(|n| n <= MAX_TRIANGLES && (self.submitted || n == 0))
             && [self.staged, self.reused, self.loaded, self.repacked]
                 .into_iter()
                 .all(|n| n <= 225)
@@ -156,7 +167,11 @@ pub struct Stats {
     peak_cpu_ms: f64,
     triangles_per_second: u64,
     peak_triangles: u64,
+    camera_triangles: u64,
     shadow_triangles: u64,
+    diagnostic_triangles: u64,
+    cached_triangles: u64,
+    diagnostic_frames: u32,
     scene_builds: u32,
     peak_scene_ms: f64,
     bricks: u32,
@@ -196,9 +211,18 @@ impl Stats {
             .into_iter()
             .all(duration)
             && self.rtt_ms.is_none_or(duration)
-            && self.peak_triangles <= 1_000_000_000_000
-            && self.triangles_per_second <= 1_000_000_000_000
-            && self.shadow_triangles <= 1_000_000_000_000
+            && self.diagnostic_frames <= self.frames
+            && (self.diagnostic_frames == 0) == (self.diagnostic_triangles == 0)
+            && [
+                self.peak_triangles,
+                self.triangles_per_second,
+                self.camera_triangles,
+                self.shadow_triangles,
+                self.diagnostic_triangles,
+                self.cached_triangles,
+            ]
+            .into_iter()
+            .all(|n| n <= MAX_TRIANGLES && (self.frames > 0 || n == 0))
             && self.scene_builds <= 60_000
             && (1..=225).contains(&self.chunks)
             && self.bricks <= 22_500_000
@@ -319,6 +343,7 @@ mod tests {
             "windowMs":2000, "frames":0, "fps":0, "peakMs":0, "cpuMs":0, "peakCpuMs":0,
             "callbackHz":60, "peakCallbackGapMs":18,
             "trianglesPerSecond":0, "peakTriangles":0, "shadowTriangles":0, "sceneBuilds":0,
+            "cameraTriangles":0, "diagnosticTriangles":0, "cachedTriangles":0, "diagnosticFrames":0,
             "peakSceneMs":0, "bricks":50000, "chunks":25, "instances":22000,
             "snapshots":39, "peakSnapshotGapMs":70, "rttMs":null
         }))
@@ -334,6 +359,7 @@ mod tests {
             "frame":3, "camera":"firstPerson", "resolution":[1536,1152], "submitted":true,
             "intervalMs":40.0, "frameMs":40.0, "cpuMs":18.0, "workerMs":22.0,
             "shadowTriangles":42000, "staged":1, "reused":3, "loaded":1,
+            "cameraTriangles":2191, "diagnosticTriangles":225709, "cachedTriangles":223518,
             "repacked":1, "shifted":true
         });
         sample
@@ -351,9 +377,19 @@ mod tests {
         update["intervalMs"] = json!(null);
         update["frameMs"] = json!(18.0);
         update["shadowTriangles"] = json!(0);
+        update["cameraTriangles"] = json!(0);
+        update["diagnosticTriangles"] = json!(0);
+        update["cachedTriangles"] = json!(0);
         let mut report = json!({"type":"performance","seq":u32::MAX,"stats":stats()});
         report["stats"]["frames"] = json!(3);
         report["stats"]["fps"] = json!(1.5);
+        report["stats"]["cameraTriangles"] = json!(6573);
+        report["stats"]["shadowTriangles"] = json!(84000);
+        report["stats"]["peakTriangles"] = json!(44191);
+        report["stats"]["trianglesPerSecond"] = json!(45287);
+        report["stats"]["diagnosticFrames"] = json!(2);
+        report["stats"]["diagnosticTriangles"] = json!(451418);
+        report["stats"]["cachedTriangles"] = json!(447036);
         report["stats"]["diagnostics"] = json!({
             "frames":3, "slowUpdates":1, "over16":4, "over33":1, "worstMs":40.0,
             "meanMs":means, "slowFrames":[sample,second,update]
@@ -373,11 +409,33 @@ mod tests {
         let mut history = History::default();
         history.record(now, 12, 3, [0.; 3], *stats).unwrap();
         let recent = json!(history.recent(7, 1, now));
-        assert_eq!(
-            recent["samples"][0]["stats"]["diagnostics"],
-            report["stats"]["diagnostics"]
-        );
+        assert_eq!(recent["samples"][0]["stats"], report["stats"]);
         assert!(history.recent(7, 1, now + RETENTION).samples.is_empty());
+    }
+
+    #[test]
+    fn triangle_reports_bound_each_counter_and_exclude_idle_work() {
+        let report = detailed_report();
+        for field in [
+            "cameraTriangles",
+            "shadowTriangles",
+            "diagnosticTriangles",
+            "cachedTriangles",
+        ] {
+            for path in ["", "/diagnostics/slowFrames/0"] {
+                let mut bad = report["stats"].clone();
+                bad.pointer_mut(path).unwrap()[field] = json!(MAX_TRIANGLES + 1);
+                assert!(!serde_json::from_value::<Stats>(bad).unwrap().valid());
+            }
+            let mut bad = report["stats"].clone();
+            bad["diagnostics"]["slowFrames"][2][field] = json!(1);
+            assert!(!serde_json::from_value::<Stats>(bad).unwrap().valid());
+        }
+        for frames in [0, 4] {
+            let mut bad = report["stats"].clone();
+            bad["diagnosticFrames"] = json!(frames);
+            assert!(!serde_json::from_value::<Stats>(bad).unwrap().valid());
+        }
     }
 
     #[test]

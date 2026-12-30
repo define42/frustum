@@ -57,7 +57,7 @@ kbd{padding:2px 4px;font:600 10px Inter,sans-serif;letter-spacing:.5px;border-ra
 .shadows label,.overlays label{display:flex;align-items:center;gap:4px;min-height:44px}
 .overlays label{color:white;font-weight:600;cursor:pointer}
 .overlays p{margin:8px 0 0}
-#overlayReadout{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:start;max-width:100%;font-size:12px}
+#overlayReadout{grid-column:1/-1;justify-self:stretch;display:flex;flex-wrap:wrap;gap:8px;align-items:start;font-size:12px}
 #overlayReadout:has(#renderLegend[hidden]+#triangleStats[hidden]){display:none}
 #renderLegend:not([hidden]){pointer-events:auto;display:flex;gap:12px;padding:7px 10px 7px 14px;min-height:44px;font-weight:600}
 #renderLegend>span{display:grid;gap:4px;text-align:left}
@@ -81,6 +81,13 @@ kbd{padding:2px 4px;font:600 10px Inter,sans-serif;letter-spacing:.5px;border-ra
 #triangleStats strong{color:var(--green)}
 #triangleStats>span b{display:block;color:white;margin-top:1px}
 #triangleStats b,#triangleStats strong{font-weight:600}
+@media(max-height:520px) and (any-pointer:coarse),(max-width:375px){
+  #renderLegend:not([hidden]){padding:3px 6px 3px 8px;gap:4px}
+  #triangleStats:not([hidden]){width:min(270px,100%);gap:2px 6px;padding:4px 8px;font-size:11px}
+}
+@media(max-width:375px) and (min-height:521px){
+  .walking #overlayReadout{margin-right:calc(var(--btn) + 6px)}
+}
 #reportSetting[hidden]+dd{display:none}
 #status{justify-self:center;padding:12px 17px}
 @media(max-width:1280px){
@@ -194,6 +201,10 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
   #entrance kbd{display:none}
 }
 
+/* Short landscape phones have room for the door buttons between the thumb controls. */
+@media(max-height:368px) and (min-width:560px) and (any-pointer:coarse){
+  .walking header:has(#overlayReadout>:not([hidden]))~#entrance{bottom:max(56px,env(safe-area-inset-bottom))}
+}
 /* Keep the camera controls clear of the right leaf on narrow screens. */
 @media(max-width:400px) and (min-height:521px){
   .walking #entrance:has(button:not([hidden]))~nav{bottom:220px}

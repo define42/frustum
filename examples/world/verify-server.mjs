@@ -295,7 +295,7 @@ async function samplePerformance(interval, details) {
   const browser = {
     performance:{now:()=>now}, view:{x:12,z:21,yaw:23,span:1,pitch:0},
     player:{position:[12,5,21]}, firstPerson:false, lens:1, armLength:19, canvas:{dataset:{backend:'webgpu'}},
-    renderer:{shadowTriangles:0,renderWidth:1536,renderHeight:1152,samples:4},
+    renderer:{renderWidth:1536,renderHeight:1152,samples:1},
     anchor:{bricks:42000,instances:24000}, cache:{size:25},
     navigator:{maxTouchPoints:5}, innerWidth:1024, innerHeight:768, devicePixelRatio:2,
   };
@@ -317,20 +317,21 @@ async function samplePerformance(interval, details) {
     if (i===244) sampler.acknowledge(1); // Arrived after report 2 was sent.
     if (moving) browser.view.z++;
     if (i===124) sampler.scene(4);
-    browser.renderer.shadowTriangles = i===124 ? 500 : 0;
     if (draw || i===256) {
       if (draw) sample.frame++;
       const gap = gaps.get(i) ?? 16.7, crossing = i===124;
       Object.assign(sample,costs,{
         timeMs:now, camera:crossing ? 'First person' : 'Chase', submitted:draw,
         intervalMs:draw ? gap : null, frameMs:draw ? gap : 23, cpuMs:draw ? 5 : 23,
-        chunksMs:draw ? costs.chunksMs : 18.5, shadowTriangles:browser.renderer.shadowTriangles,
+        chunksMs:draw ? costs.chunksMs : 18.5, shadowTriangles:crossing ? 500 : 0,
+        cameraTriangles:draw ? 1000 : 0, cachedTriangles:i===193 ? 8000 : 0,
+        diagnosticTriangles:crossing ? 1000 : i===193 ? 9000 : 0,
         workerMs:crossing ? 9 : 0, staged:+crossing, reused:crossing ? 4 : 0,
         loaded:+crossing, repacked:+crossing, shifted:crossing,
       });
       sampler.sample(sample);
     }
-    sampler.frame(now,now+5,draw,1000+browser.renderer.shadowTriangles);
+    sampler.frame(now,now+5,draw,sample);
   }
   now = 6000;
   sampler.begin(now);
@@ -340,6 +341,10 @@ async function samplePerformance(interval, details) {
   const moving = reports[1];
   assert.equal(moving.cpuMs,5);
   assert.equal(moving.shadowTriangles,500);
+  assert.equal(moving.cameraTriangles,120000);
+  assert.equal(moving.diagnosticTriangles,10000);
+  assert.equal(moving.diagnosticFrames,2);
+  assert.equal(moving.cachedTriangles,8000);
   assert.equal(moving.peakTriangles,1500);
   assert.equal(moving.trianglesPerSecond,60250);
   assert.equal(moving.peakSceneMs,4);
@@ -354,6 +359,7 @@ async function samplePerformance(interval, details) {
   assert.deepEqual(slowFrames[0],{
     ...costs,frame:4,resolution:[1536,1152],camera:'firstPerson',submitted:true,
     intervalMs:55,frameMs:55,cpuMs:5,shadowTriangles:500,workerMs:9,
+    cameraTriangles:1000,diagnosticTriangles:1000,cachedTriangles:0,
     staged:1,reused:4,loaded:1,repacked:1,shifted:true,
   });
   const idle = reports[2].diagnostics;

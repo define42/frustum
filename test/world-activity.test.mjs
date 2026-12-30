@@ -17,10 +17,11 @@ function activeAfter(initial,change) {
   let active;
   const sampler = create(2000,'1700000000000-0123456789abcdef',stats => { active = stats.active; });
   sampler.begin(10);
-  sampler.frame(10,15,true,100);
+  const counts = {cameraTriangles:100,shadowTriangles:0,cachedTriangles:0,diagnosticTriangles:0};
+  sampler.frame(10,15,true,counts);
   change(browser,sampler);
   sampler.begin(500);
-  sampler.frame(500,505,true,100);
+  sampler.frame(500,505,true,counts);
   sampler.begin(2000);
   return active;
 }

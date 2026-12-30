@@ -8,6 +8,26 @@ function linear(byte) {
   return x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4;
 }
 
+// Upright slopes have studs on their flat cells. Inverted slopes have
+// matching flat seats underneath. Cache the rotated rows once per design,
+// following Brick::has_stud and Brick::rotate_cell in rust/lib.rs.
+function slopeContacts(shape, w, d, direction) {
+  const rows = new Uint32Array(direction & 1 ? w : d);
+  for (let z=0; z<d; z++) for (let x=0; x<w; x++) {
+    const rear = d > 1 && z === d-1, side = w > 1 && x === w-1;
+    const flat = shape === 1 || shape === 5 ? rear
+      : shape === 4 || shape === 6 ? rear && side : rear || side;
+    if (!flat) continue;
+    switch (direction) {
+      case 0: rows[z] |= 1 << x; break;
+      case 1: rows[x] |= 1 << (d-1-z); break;
+      case 2: rows[d-1-z] |= 1 << (w-1-x); break;
+      case 3: rows[w-1-x] |= 1 << z; break;
+    }
+  }
+  return rows.some(Boolean) ? rows : null;
+}
+
 function design(hex) {
   if (designs.has(hex)) return designs.get(hex);
   const id = BigInt(hex);
@@ -19,7 +39,10 @@ function design(hex) {
   // Figures and doors repurpose the size bits for appearance.
   const size = shape === 42 ? [2, 4/3, 1] : shape === 11 ? [4, 20/3, 1]
     : [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
-  if (field(45, 1)) [size[0], size[2]] = [size[2], size[0]];
+  const direction = field(45, 3);
+  const contacts = shape === 1 || shape === 2 || (shape >= 4 && shape <= 7)
+    ? slopeContacts(shape,size[0],size[2],direction) : null;
+  if (direction & 1) [size[0], size[2]] = [size[2], size[0]];
   const ior = field(52, 7), roughness = field(12, 15);
   const metal = field(44, 1), emission = field(48, 7);
   const transmission = field(40, 7), opacity = field(56, 7);
@@ -35,7 +58,7 @@ function design(hex) {
   const meshId = shape === 0 || shape === 3
     ? (id & ~((3n << 45n) | 1023n)) | BigInt((size[0]-1) | ((size[2]-1) << 5))
     : id;
-  const info = { id, meshId, color, size, material, shape, transparent, pane, opacity, css: 'rgb('+rgb.join(',')+')' };
+  const info = { id, meshId, color, size, material, shape, contacts, transparent, pane, opacity, css: 'rgb('+rgb.join(',')+')' };
   designs.set(hex, info);
   return info;
 }
@@ -79,32 +102,39 @@ function coveredStuds(parts) {
   // one byte per row, so several pieces can cap a brick in any order.
   const bottoms = new Map();
   for (const [hex,x,y,z] of parts) {
-    const {shape,transparent,size:[w,h,d]} = design(hex);
+    const {shape,contacts,transparent,size:[w,h,d]} = design(hex);
     if (transparent) continue;
     // Full slopes, corners and ridges have a solid base above stud height.
     // A Quad slope's thin end can expose the stud underneath.
     const solidRoof = h === 4/3 && [1,2,4,8].includes(shape);
-    if (shape !== 0 && shape !== 3 && !solidRoof) continue;
+    const seats = shape >= 5 && shape <= 7 ? contacts : null;
+    if (shape !== 0 && shape !== 3 && !solidRoof && !seats) continue;
     let rows = bottoms.get(y);
     if (!rows) {
       rows = new Uint8Array(8);
       bottoms.set(y,rows);
     }
-    const mask = ((1 << w) - 1) << x;
-    for (let row=z; row<z+d; row++) rows[row] |= mask;
+    const mask = (1 << w) - 1;
+    for (let row=0; row<d; row++) rows[z+row] |= (seats ? seats[row] : mask) << x;
   }
 
   const hidden = new Uint8Array(parts.length);
   for (let i=0; i<parts.length; i++) {
     const [hex,x,y,z] = parts[i];
-    const {shape,size:[w,h,d]} = design(hex);
-    if (shape !== 0) continue;
+    const {shape,contacts,size:[w,h,d]} = design(hex);
+    // Detail 1 removes the whole set of studs. Require every actual stud
+    // to be covered, including when several pieces meet over a trunk.
+    const grid = shape === 0 || (shape >= 5 && shape <= 7);
+    if (!grid && !contacts) continue;
     const rows = bottoms.get(y + h*3);
     if (!rows) continue;
-    const mask = ((1 << w) - 1) << x;
-    let row = z;
-    while (row < z+d && (rows[row] & mask) === mask) row++;
-    if (row === z+d) hidden[i] = 1;
+    const mask = (1 << w) - 1;
+    let row = 0;
+    for (; row<d; row++) {
+      const required = (grid ? mask : contacts[row]) << x;
+      if ((rows[z+row] & required) !== required) break;
+    }
+    if (row === d) hidden[i] = 1;
   }
   studCoverage.set(parts,hidden);
   return hidden;
