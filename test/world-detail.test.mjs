@@ -12,6 +12,11 @@ const designs = {
   grass:brick, water:{...brick,color:[.1,.5,.7]}, sand:{...brick,size:[4,1/3,8]},
   trunk:{...brick,size:[2,4,2]}, foliage:{...brick,shape:5}, tile:{...brick,shape:3},
 };
+// A 4×2 Full turned to span 2×4, covered by a 2×2 brick and a 2×2 tile.
+const wall = '0x1730200000008023';
+const stack = {...grass,feature:'building.house',parts:[
+  ['0x1730000000008021',2,4,1], [wall,2,0,1], ['0x1730000C00008421',2,4,3],
+]};
 
 // Keep the viewer's detail selection and record packing. Track geometry
 // uploads separately from updates to the active detail flags.
@@ -45,9 +50,11 @@ function viewer(plot = () => grass) {
     renderer = gpu;
     landscape = pages;
     sceneChunk = generate;
-    design = id => fixtures[id];
+    finishes = Array.from({length:8},()=>Array(16).fill(-1));
+    const decode = design;
+    design = id => fixtures[id] ?? decode(id);
     geometry = (info,level=0) => 17 + 3*info.shape + level;
-    ({cache, windowAxis, stream, updateDetail, chunkRecords, anchor:()=>anchor})
+    ({cache, windowAxis, stream, expandChunk, updateDetail, chunkRecords, studCoverage, anchor:()=>anchor})
   `, {document, TextDecoder, performance, gpu, pages, generate, fixtures:designs, online:null});
   function walk(x,z) {
     const cx = state.windowAxis(x,state.anchor()?.cx);
@@ -140,7 +147,53 @@ test('moving the eye within one window changes detail without replacing geometry
   assert.equal(v.moves.length,1);
 });
 
-test('preloaded walking variants select the same grass, trees, water and shore at every distance', () => {
+test('only full coverage at the top face hides studs at close range', () => {
+  const v = viewer();
+  function lowerMesh(parts,eye=4) {
+    const chunk = v.expandChunk(0,0,[{...stack,parts}]);
+    v.updateDetail(chunk,0,0,2,3,[eye,10,4]);
+    const rows = v.chunkRecords(chunk);
+    // At ground level only the lower brick starts at Y = 6 studs.
+    return Array.from(rows).filter((_,i)=>i%11 === 0 && rows[i+2] === 6);
+  }
+  const [cap,base] = stack.parts;
+  assert.deepEqual(lowerMesh(stack.parts),[18]); // bare body, original clearances
+  assert.deepEqual(lowerMesh([base,[wall,2,4,1]]),[18]);
+  assert.deepEqual(lowerMesh([['0x1730200000008423',2,0,1],[wall,2,1,1]]),[18]); // Quad
+  assert.deepEqual(lowerMesh([cap,base]),[17]); // the other half is exposed
+  assert.deepEqual(lowerMesh([base,[wall,2,5,1]]),[17]); // one Quad of air
+  assert.deepEqual(lowerMesh([base,['0x1730202800008023',2,4,1]]),[17]); // arch
+  assert.deepEqual(lowerMesh([base,['0x1730201400008023',2,4,1]]),[17]); // inverted slope
+  assert.deepEqual(lowerMesh([base,['0x1730200400008023',2,4,1]]),[18]); // Full slope
+  assert.deepEqual(lowerMesh([base,['0x1730200400008423',2,4,1]]),[17]); // thin Quad slope
+  assert.deepEqual(lowerMesh(stack.parts,-100),[0]); // distant cube
+});
+
+test('stud coverage follows shared templates and is recalculated for edited parts', () => {
+  const v = viewer();
+  const parts = stack.parts.slice();
+  const feature = 'wall-template';
+  const chunk = v.expandChunk(0,0,[{...grass,feature,parts},{...grass,feature}]);
+  v.updateDetail(chunk,0,0,2,3,[180,10,4]);
+  v.chunkRecords(chunk);
+  assert.ok(!v.studCoverage.has(parts)); // No near meshes in a distant static view.
+  v.chunkRecords(chunk,[]); // Walking packs all variants, even at a distance.
+  const cached = v.studCoverage.get(parts);
+  assert.deepEqual(Array.from(cached),[0,1,0]);
+  const next = v.expandChunk(1,0,[{...grass,feature,parts:parts.slice()}]);
+  v.updateDetail(next,1,0,2,2,[4,10,4]);
+  v.chunkRecords(next);
+  assert.equal(v.studCoverage.get(next.tiles[0].parts),cached);
+
+  const edited = parts.slice(0,2);
+  const building = v.expandChunk(0,0,[{...stack,parts},{...stack,parts:edited}]);
+  v.updateDetail(building,0,0,2,3,[4,10,4]);
+  v.chunkRecords(building);
+  assert.equal(v.studCoverage.get(parts),cached);
+  assert.deepEqual(Array.from(v.studCoverage.get(edited)),[0,0]);
+});
+
+test('preloaded walking variants select the same terrain, trees and buildings at every distance', () => {
   const v = viewer();
   const tree = {...grass, feature:'tall-tree', parts:[['trunk',3,0,3],['foliage',0,12,0]],
     distant:[{x:1,y:4,z:1,right:7,top:9,back:7,color:[.2,.5,.1]}]};
@@ -149,8 +202,8 @@ test('preloaded walking variants select the same grass, trees, water and shore a
     heights:Array.from({length:16},(_,i)=>i%4<2 ? -2 : 2)},
     plates:[['sand',0,0],['sand',4,0]],
     layers:[['grass',0,-4,0,false],['sand',0,-3,0,true],['sand',4,-3,0,false],['sand',4,1,0,true]]};
-  const row = [grass,tree,shore,paving,river,shore,tree,grass];
-  const chunk = {x:0,z:0,tiles:Array.from({length:64},(_,i)=>row[i%8])};
+  const row = [grass,tree,shore,paving,river,shore,tree,stack];
+  const chunk = v.expandChunk(0,0,Array.from({length:64},(_,i)=>row[i%8]));
   const look = x => v.updateDetail(chunk,0,0,2,3,[x,10,4]);
   look(4);
   const selectors = [], records = v.chunkRecords(chunk,selectors);

@@ -16,6 +16,8 @@ function fixture() {
   const live = new Map(), staged = new Map();
   const grass = {elevation:18,base:-1,count:5,plates:[['0x17300000000080E7',0,0]],parts:[]};
   const tiles = Array(64).fill(grass);
+  const brick = grass.plates[0][0];
+  tiles[0] = {...grass,feature:'building.tower',parts:[[brick,0,0,0],[brick,0,4,0]]};
   const bytes = new TextEncoder().encode(JSON.stringify(tiles));
   const wasm = {
     memory:bytes, output_len:()=>bytes.length, bedrock:()=>-55,
@@ -27,6 +29,7 @@ function fixture() {
     stageChunk(x,z,rows,selectors) {
       assert.equal(rows.length,selectors.length*11);
       assert.ok(rows.some((n,i)=>i%11 === 0 && n === 17),'local mesh IDs resolved');
+      assert.ok(rows.some((n,i)=>i%11 === 0 && n === 18 && rows[i+2] === 6),'covered brick uses bare mesh');
       assert.ok(rows.some((n,i)=>i%11 === 0 && n < 0),'negative stacks preserved');
       staged.set(x+','+z,{x,z,walking:true});
       calls.stages.push([x,z]);
@@ -70,7 +73,7 @@ function fixture() {
   const state=runInNewContext(viewer+`
     api=wasm;
     finishes=Array.from({length:8},()=>Array(16).fill(-1.25));
-    geometry=()=>{ clock.time+=clock.mesh; return 17; };
+    geometry=(info,detail=0)=>{ clock.time+=clock.mesh; return 17+detail; };
     renderer=gpu;
     landscape={move(){}};
     worldWorker=()=>worker;

@@ -69,6 +69,47 @@ function expandChunk(x, z, tiles) {
   return {x, z, tiles};
 }
 
+// Templates share one parts array. Each building fragment gets its own, and
+// replacing an edited chunk lets the old coverage drop out of the cache.
+const studCoverage = new WeakMap();
+function coveredStuds(parts) {
+  const cached = studCoverage.get(parts);
+  if (cached) return cached;
+
+  // Features fit an 8×8 plot. Union solid undersides by Quad layer, with
+  // one byte per row, so several pieces can cap a brick in any order.
+  const bottoms = new Map();
+  for (const [hex,x,y,z] of parts) {
+    const {shape,size:[w,h,d]} = design(hex);
+    // Full slopes, corners and ridges have a solid base above stud height.
+    // A Quad slope's thin end can expose the stud underneath.
+    const solidRoof = h === 4/3 && [1,2,4,8].includes(shape);
+    if (shape !== 0 && shape !== 3 && !solidRoof) continue;
+    let rows = bottoms.get(y);
+    if (!rows) {
+      rows = new Uint8Array(8);
+      bottoms.set(y,rows);
+    }
+    const mask = ((1 << w) - 1) << x;
+    for (let row=z; row<z+d; row++) rows[row] |= mask;
+  }
+
+  const hidden = new Uint8Array(parts.length);
+  for (let i=0; i<parts.length; i++) {
+    const [hex,x,y,z] = parts[i];
+    const {shape,size:[w,h,d]} = design(hex);
+    if (shape !== 0) continue;
+    const rows = bottoms.get(y + h*3);
+    if (!rows) continue;
+    const mask = ((1 << w) - 1) << x;
+    let row = z;
+    while (row < z+d && (rows[row] & mask) === mask) row++;
+    if (row === z+d) hidden[i] = 1;
+  }
+  studCoverage.set(parts,hidden);
+  return hidden;
+}
+
 const full = 1, studs = 2, medium = 4, farTree = 8, springVisible = 16, layers = 32;
 
 // Measure from the actual eye, independent of the window's current origin.
@@ -206,11 +247,14 @@ function chunkRecords({tiles, levels}, selectors) {
     // Boxes can share one scaled cube at medium and low detail. Keep
     // the silhouettes of roofs, arches and figures at any range.
     const tree = t.distant ? farTree : 0;
-    for (const [hex, px, py, pz] of t.parts) {
+    const hidden = t.parts.length > 1 && (selectors || (level & full)) ? coveredStuds(t.parts) : null;
+    for (let i=0; i<t.parts.length; i++) {
+      const [hex, px, py, pz] = t.parts[i];
       const info = design(hex);
       const x = u+px, y = (floor+py)/3, z = v+pz;
       const flat = covered && info.shape === 3;
-      if (!flat) instance(full,tree,info,info.color,x,y,z,1,1,1,info.material);
+      // The bare body (detail 1) preserves the close-up gaps between bricks.
+      if (!flat) instance(full,tree,info,info.color,x,y,z,1,1,1,info.material,hidden?.[i]);
       if (info.shape === 0 || info.shape === 3) {
         instance(0,tree|(flat ? 0 : full),0,info.color,x,y,z,...info.size,info.material);
       } else {
