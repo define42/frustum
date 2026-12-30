@@ -100,6 +100,14 @@ npm run world
 
 Open `target/world/index.html` offline, or run `npm start` and visit [World explorer](http://127.0.0.1:4173/web/world.html). The [world tools in MCP](mcp/README.md#explore-a-world) let you locate plots, edit terrain and place structures. Import saved edits into the explorer with **? → Open saved world**.
 
+## Walk as a minifigure
+
+<img src="docs/world-walk.png" alt="A Frustum minifigure at the riverside trailhead" width="600">
+
+Choose **Walk** in the explorer or try **? → Walk the riverside trail**. Use **WASD** or the arrow keys to move, **Shift** to sprint and **Space** to jump. Press **R** to return to the start or **M** to switch modes. Touchscreens have a joystick and a jump button.
+
+The [`frustum-physics` crate](crates/frustum-physics/README.md) runs the same fixed-step character controller in Rust, the browser and MCP. With an active MCP world, use `spawn_player`, `step_player` and `get_player` to test a route.
+
 ## Edit models through MCP
 
 The [Frustum MCP server](mcp/README.md) lets a connected assistant create, inspect and edit individual bricks. Use [procedural generators](mcp/README.md#generate-architecture) to build a single structure or an entire assembly in one undoable operation. The server returns PNGs directly to the client and updates a read-only browser preview as edits arrive. Pick a brick from a PNG, find free studs, mirror a named group or reuse it as a JSON prefab. Inspect sections, preview changes, check support and review proposed brick merges before exporting JSON, GLB or STL.

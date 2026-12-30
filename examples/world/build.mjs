@@ -28,17 +28,20 @@ try {
   const start = runtime.init_world(0, bytes.length);
   const result = JSON.parse(Buffer.from(runtime.memory.buffer, start, runtime.output_len()).toString());
   if (result.error) throw new Error(result.error);
-  const demo = JSON.parse(read('examples/world/riverbank.json'));
-  const village = result.contentChecksum === demo.contentChecksum && result.generatorVersion === demo.generatorVersion
-    ? demo : null;
+  const example = name => {
+    const save = JSON.parse(read('examples/world/' + name + '.json'));
+    return result.contentChecksum === save.contentChecksum && result.generatorVersion === save.generatorVersion
+      ? save : null;
+  };
+  const village = example('riverbank'), trail = example('trail');
   const imports = {
     three: moduleUrl(three('three.module.min.js').replaceAll('./three.core.min.js', 'three/core')),
     'three/core': moduleUrl(three('three.core.min.js')),
   };
   const assets = {
-    IMPORTS: JSON.stringify({ imports }), RUNTIME: JSON.stringify({ wasm, pack, village }).replaceAll('<', '\\u003c'),
+    IMPORTS: JSON.stringify({ imports }), RUNTIME: JSON.stringify({ wasm, pack, village, trail }).replaceAll('<', '\\u003c'),
     STYLE: read('examples/world/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
-    SCRIPT: read('examples/world/viewer.mjs'),
+    SCRIPT: ['avatar', 'walk', 'viewer'].map(name => read('examples/world/' + name + '.mjs')).join('\n'),
     LICENSE: three('../LICENSE') + '\n' + read('web/Inter-LICENSE.txt'),
   };
   const html = read('examples/world/index.html').replace(/@@(\w+)@@/g, (_, key) => assets[key]);

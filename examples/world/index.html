@@ -17,6 +17,9 @@
     <strong>Frustum</strong><span>World explorer</span>
   </div>
   <div class="actions">
+    <button class="panel" id="walk" aria-pressed="false" title="Switch between walking and exploring (M)">
+      <svg viewBox="0 0 24 24"><circle cx="14" cy="4" r="2"/><path d="m6 13 1-4 5-1 4 4 3 1M12 8l-2 7 4 2 2 5m-6-7-2 4-4 2"/></svg><span>Walk</span>
+    </button>
     <form class="panel" id="seedForm">
       <label for="seed">Seed</label><input id="seed" inputmode="numeric" pattern="[0-9]{1,10}" required maxlength="10" autocomplete="off" title="Enter a seed and press Return">
       <button type="submit" id="shuffle" title="Random seed" aria-label="Random seed">
@@ -34,6 +37,11 @@
     <p id="coords"></p><p id="height"></p><p id="stats"></p></div>
 </section>
 <div class="panel hints" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><svg viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="6.5"/><path d="M6 10h12M12 2v8"/></svg>Drag to orbit</span><span><svg viewBox="0 0 24 24"><path d="M12 3v18m-4-4 4 4 4-4M8 7l4-4 4 4"/></svg>Scroll to zoom</span></div>
+<div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> Sprint</span><span><kbd>Space</kbd> Jump</span><span><kbd>M</kbd> Explore</span></div>
+<div class="onFoot touchControls">
+  <div id="stick" role="group" aria-label="Drag to move. Push to the edge to sprint."><div></div></div>
+  <button id="leap" aria-label="Jump"><svg viewBox="0 0 24 24"><path d="M12 17V3m-6 6 6-6 6 6M5 21h14"/></svg></button>
+</div>
 <nav aria-label="Camera">
   <button id="compass" class="panel" title="Face north" aria-label="Face north"><svg viewBox="0 0 36 36"><text x="18" y="9" text-anchor="middle" fill="white" stroke="none" font-size="10" font-weight="700">N</text><path fill="#c6f885" stroke="none" d="M18 11 11 23l7-2 7 2z"/><path fill="white" stroke="none" d="M18 34 11 24l7-2 7 2z"/></svg></button>
   <button id="reset" class="panel" title="Return to origin" aria-label="Return to origin"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/><circle cx="12" cy="12" r="1.5"/></svg></button>
@@ -45,13 +53,16 @@
 <dialog id="guide">
   <button id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
   <h2>Explore the world</h2>
-  <dl><dt>Move</dt><dd>WASD, arrow keys or drag with two fingers or the right mouse button.</dd>
+  <dl><dt>Walk</dt><dd>Press M or choose Walk to start on dry land. Press M again to return to the explorer.</dd>
+  <dt>On foot</dt><dd>Move with WASD or arrows. Hold Shift to sprint, Space to jump and R to respawn. On touchscreens use the joystick and jump button.</dd>
+  <dt>Explore</dt><dd>WASD, arrow keys or drag with two fingers or the right mouse button.</dd>
   <dt>Orbit</dt><dd>Drag with one finger or the left mouse button.</dd>
   <dt>Zoom</dt><dd>Scroll, pinch or use + and −.</dd>
   <dt>Focus</dt><dd>Click a plot to center it. Tap the minimap for an overhead view.</dd>
   <dt>New world</dt><dd>Enter a seed and press Return, or shuffle to choose one.</dd></dl>
   <h3>Jump to a plot</h3>
   <form id="jump"><label>X <input type="number" id="x" required></label><label>Z <input type="number" id="z" required></label><button>Go</button></form>
+  <button id="trail" hidden>Walk the riverside trail</button>
   <button id="village" hidden>Visit Riverbank village</button>
   <div class="load"><button id="load">Open saved world</button><input id="save" type="file" accept=".json,application/json" hidden><span>Import JSON from MCP using the same content pack.</span></div>
 </dialog>

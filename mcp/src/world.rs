@@ -2,7 +2,9 @@
 //! Plot coordinates are signed. Eight by eight plots make one 64-stud chunk.
 use crate::{content, editor::Editor, image, render, Frustum};
 use frustum_content::Pack;
-use frustum_world::{chunk_of, Changes, Surface, World, BIOMES, PLOTS, STUDS};
+use frustum_world::{
+    chunk_of, Changes, Input, Player, State, Surface, World, BIOMES, DT, PLOTS, STUDS,
+};
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -85,7 +87,56 @@ struct Terrain {
     elevation: i32,
 }
 
-fn active(editor: &mut Editor) -> Result<&mut World, String> {
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Spawn {
+    /// Absolute [x,z] in studs, defaults to [0,0].
+    #[serde(default)]
+    near: [f64; 2],
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Step {
+    /// Held world-axis [x,z] input, each from -1 to 1. Defaults to [0,0].
+    #[serde(default)]
+    #[schemars(inner(range(min = -1, max = 1)))]
+    movement: [f64; 2],
+    /// Hold jump for the entire call. Release before jumping again.
+    #[serde(default)]
+    jump: bool,
+    /// Hold sprint for the entire call.
+    #[serde(default)]
+    sprint: bool,
+    /// Number of 1/60-second simulation steps. Defaults to 1.
+    #[schemars(range(min = 1, max = 600))]
+    steps: Option<u16>,
+}
+
+pub(crate) struct Session {
+    world: World,
+    player: Option<Player>,
+}
+
+impl Session {
+    // Drop the player only once the terrain under it could have changed.
+    fn edit(
+        &mut self,
+        update: impl FnOnce(&mut World) -> Result<(), String>,
+    ) -> Result<&World, String> {
+        update(&mut self.world)?;
+        self.player = None;
+        Ok(&self.world)
+    }
+}
+
+fn player_state(state: State) -> Value {
+    let mut report = json!(state);
+    report["dt"] = json!(DT);
+    report
+}
+
+fn active(editor: &mut Editor) -> Result<&mut Session, String> {
     editor
         .world
         .as_mut()
@@ -315,7 +366,10 @@ impl Frustum {
             let mut result = status(&world);
             result["plotsPerChunkSide"] = json!(PLOTS);
             result["studsPerChunkSide"] = json!(STUDS);
-            e.world = Some(world);
+            e.world = Some(Session {
+                world,
+                player: None,
+            });
             Ok(result)
         })
         .await
@@ -326,7 +380,7 @@ impl Frustum {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn preview_world(&self, Parameters(args): Parameters<Map>) -> CallToolResult {
-        self.run(move |e| overview(active(e)?, args)).await
+        self.run(move |e| overview(&active(e)?.world, args)).await
     }
 
     #[tool(
@@ -334,7 +388,7 @@ impl Frustum {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn inspect_chunk(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
-        self.json(move |e| inspect(active(e)?, args)).await
+        self.json(move |e| inspect(&active(e)?.world, args)).await
     }
 
     #[tool(
@@ -342,7 +396,7 @@ impl Frustum {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn find_location(&self, Parameters(args): Parameters<Find>) -> CallToolResult {
-        self.json(move |e| args.search(active(e)?)).await
+        self.json(move |e| args.search(&active(e)?.world)).await
     }
 
     #[tool(
@@ -351,8 +405,7 @@ impl Frustum {
     )]
     async fn place_structure(&self, Parameters(args): Parameters<Place>) -> CallToolResult {
         self.json(move |e| {
-            let w = active(e)?;
-            w.place_structure(args.plot, &args.template)?;
+            let w = active(e)?.edit(|w| w.place_structure(args.plot, &args.template))?;
             Ok(
                 json!({"plot":args.plot,"chunk":chunk_of(args.plot),"feature":args.template,
                 "editCount":w.changes().edits.len()}),
@@ -367,8 +420,7 @@ impl Frustum {
     )]
     async fn edit_terrain(&self, Parameters(args): Parameters<Terrain>) -> CallToolResult {
         self.json(move |e| {
-            let w = active(e)?;
-            w.edit_terrain(args.plot, args.elevation)?;
+            let w = active(e)?.edit(|w| w.edit_terrain(args.plot, args.elevation))?;
             Ok(
                 json!({"plot":args.plot,"chunk":chunk_of(args.plot),"surface":w.sample(args.plot),
                 "editCount":w.changes().edits.len()}),
@@ -383,8 +435,7 @@ impl Frustum {
     )]
     async fn regenerate_chunk(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {
         self.json(move |e| {
-            let w = active(e)?;
-            w.regenerate_chunk(args.chunk)?;
+            let w = active(e)?.edit(|w| w.regenerate_chunk(args.chunk))?;
             Ok(json!({"chunk":args.chunk,"editCount":w.changes().edits.len()}))
         })
         .await
@@ -395,7 +446,65 @@ impl Frustum {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_world(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {
-        self.json(move |e| validate_chunk(active(e)?, args.chunk))
+        self.json(move |e| validate_chunk(&active(e)?.world, args.chunk))
             .await
+    }
+
+    #[tool(
+        description = "Spawn or replace the session player near absolute [x,z] in studs. Returns foot position, velocity, grounded, horizontal distance and respawns. Successful world edits clear the player.",
+        annotations(open_world_hint = false)
+    )]
+    async fn spawn_player(&self, Parameters(args): Parameters<Spawn>) -> CallToolResult {
+        self.json(move |e| {
+            let session = active(e)?;
+            let player = session.world.spawn_player(args.near)?;
+            let report = player_state(player.state());
+            session.player = Some(player);
+            Ok(report)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Advance the session player by 1–600 fixed 1/60-second steps. Hold movement, jump and sprint for every step. Entering water respawns the player at the spawn point.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn step_player(&self, Parameters(args): Parameters<Step>) -> CallToolResult {
+        self.json(move |e| {
+            let session = active(e)?;
+            let player = session.player.as_mut().ok_or("Call spawn_player first")?;
+            let steps = args.steps.unwrap_or(1);
+            if !(1..=600).contains(&steps) {
+                return Err("Use 1–600 steps".into());
+            }
+            if !args.movement.iter().all(|v| (-1.0..=1.0).contains(v)) {
+                return Err("Each movement axis must be between -1 and 1".into());
+            }
+            let input = Input {
+                movement: args.movement,
+                jump: args.jump,
+                sprint: args.sprint,
+            };
+            for _ in 0..steps {
+                player.step(&session.world, input);
+            }
+            Ok(player_state(player.state()))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Read the session player without advancing time. Position is [x,y,z] in absolute studs at the feet. Velocity is in studs per second.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_player(&self) -> CallToolResult {
+        self.json(|e| {
+            let player = active(e)?
+                .player
+                .as_ref()
+                .ok_or("Call spawn_player first")?;
+            Ok(player_state(player.state()))
+        })
+        .await
     }
 }

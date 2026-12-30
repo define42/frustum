@@ -80,3 +80,40 @@ h3{margin:22px 0 10px;font-size:14px}
 @media(max-width:460px){#seedForm label{display:none}}
 @media(max-width:389px){.brand strong{display:none}}
 @media(max-height:440px){nav{flex-direction:row}.zoom{display:flex}.zoom button+button:before{display:none}#radar{width:90px;height:90px}}
+#walk{display:flex;align-items:center;gap:7px;padding:0 15px;background:var(--green);color:#15281c;font-weight:700;letter-spacing:-.3px}
+#walk:hover,#trail:hover{background:#d9ffae}
+#walk svg{stroke-width:2}
+#walk[aria-pressed=true] svg{display:none}
+#trail{width:100%;margin-top:12px;background:var(--green);color:#162724;min-height:40px;border-radius:10px;font-weight:650}
+#trail:hover{color:#162724}
+body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touchControls{display:none}
+.walking canvas#scene{cursor:grab}
+.walking #readout{pointer-events:none}
+.walking #mapView{pointer-events:none}
+.walking #mapView span{pointer-events:none}
+@media(max-width:800px){
+  .brand span,#full{display:none}
+}
+@media(max-width:580px){
+  #walk{padding:0 12px;font-size:13px}
+  .brand strong{display:none}
+  #seedForm label{display:none}
+}
+@media(max-width:400px){#walk svg{display:none}}
+@media(max-width:350px){.brand{display:none}header{justify-content:flex-end}}
+@media(pointer:coarse),(max-width:740px){
+  .walking .touchControls{position:fixed;display:flex;align-items:center;justify-content:space-between;left:22px;right:22px;bottom:max(24px,env(safe-area-inset-bottom));pointer-events:none}
+  .walking #readout{top:calc(var(--pad) + 60px);bottom:auto;padding:7px 10px}
+  .walking #readout h1{font-size:14px}
+  .walking #stats,.walking #mapView{display:none}
+  .walking nav{bottom:165px}
+  #stick,#leap{border-radius:50%;touch-action:none;pointer-events:auto;display:grid;place-items:center;box-shadow:0 3px 14px #03221f30}
+  #stick{width:110px;height:110px;background:#10252778;border:2px solid #fff9}
+  #stick div{width:45px;height:45px;background:#ffffffe3;box-shadow:0 1px 5px #12252ba1;border-radius:50%}
+  #leap{width:72px;height:72px;background:var(--green);border:2px solid #fffa;color:#15281c}
+  #leap svg{width:34px;height:34px;stroke-width:2.5}
+}
+@media(max-height:520px) and (pointer:coarse){
+  .walking nav{top:78px;bottom:auto;flex-direction:row}
+  .walking nav .zoom,.walking #readout{display:none}
+}

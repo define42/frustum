@@ -246,11 +246,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "frustum-physics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "frustum-world"
 version = "0.1.0"
 dependencies = [
  "frustum-brick",
  "frustum-content",
+ "frustum-physics",
  "schemars",
  "serde",
  "serde_json",

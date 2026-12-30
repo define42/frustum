@@ -47,7 +47,7 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 
 ## Tool reference
 
-[Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+[Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Player](#move-a-player) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
 
 | Tool | Example arguments |
 | --- | --- |
@@ -129,6 +129,26 @@ The terrain PNG shows relief, biomes and water. X increases to the right and Z d
 `validate_world` checks each plot’s top plate and features for grid collisions and stud connections. It skips buried fill and checks plots independently. It reports up to four failing plots with stable placement keys. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
 
 `regenerate_chunk` discards only that chunk’s edits. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42) and overrides for up to 4,096 plots across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires the same generator version and content checksum.
+
+### Move a player
+
+With `--content-dir` and the [sample world library](../examples/world/content), try this short jump. The MCP session controls one player independently of the web explorer and the editable brick model. Only `step_player` advances the simulation.
+
+| Tool | Example arguments |
+| --- | --- |
+| `create_world` | `{"seed":17427}` |
+| `spawn_player` | `{"near":[4,4]}` |
+| `step_player` | `{"movement":[1,0],"sprint":true,"jump":true,"steps":12}` |
+| `get_player` | `{}` |
+| `step_player` | `{"steps":60}` |
+
+`spawn_player` searches for a clear, dry start near absolute `[x,z]` in **studs**, defaulting to `[0,0]`. Plot `[x,z]` has centre `[8x+4,8z+4]`. The search extends up to 128 plots in each direction and checks at most 4,096 candidate positions.
+
+All three player tools return `position` at the feet in `[x,y,z]` studs, `velocity` in studs per second, `grounded`, horizontal `distance` in studs, `respawns` and the step duration `dt` in seconds. One stud of height equals three Quad layers.
+
+Each call holds the world-axis `movement` vector, `sprint` and `jump` for 1–600 steps at 60 Hz. Defaults are one step, `[0,0]` and both buttons released. Each axis accepts −1 through 1. Hold jump for a single takeoff, then release it before the next jump. Falling into water returns the player to the starting point and increments `respawns`.
+
+Invalid input or failure to find a dry start leaves the current player unchanged. Successful `create_world`, `edit_terrain`, `place_structure` and `regenerate_chunk` calls clear the player. Spawn again before inspecting or stepping. The world’s `changes` object excludes the player.
 
 ### Generate architecture
 

@@ -363,7 +363,7 @@ fn validate_draft(index: &mut crate::validate::Index, model: &Model) -> Result<V
 pub struct Editor {
     // Shares the session lock, but is independent of model history and checkpoints.
     pub(crate) content: Option<frustum_content::Store>,
-    pub(crate) world: Option<frustum_world::World>,
+    pub(crate) world: Option<crate::world::Session>,
     pub model: Model,
     pub revision: u64,
     next_id: u64,

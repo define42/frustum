@@ -1,0 +1,166 @@
+#![cfg(not(target_arch = "wasm32"))]
+
+use frustum_content::{Asset, Pack, Reference, Registry};
+use frustum_physics::{Collider, Scene, RADIUS};
+use frustum_world::{Input, Player, World, PLOT_STUDS};
+use std::path::Path;
+use std::sync::OnceLock;
+
+fn registry() -> Registry {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    Registry::load(path).unwrap()
+}
+
+fn world(seed: u32) -> World {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = BYTES.get_or_init(|| registry().compile().unwrap());
+    World::new(seed, Pack::from_bytes(bytes).unwrap()).unwrap()
+}
+
+fn at(world: &World, x: f64, z: f64) -> Vec<Collider> {
+    let mut result = Vec::new();
+    world.visit([x, z], [x, z], &mut |c| result.push(c));
+    result
+}
+
+#[test]
+fn spawn_is_deterministic_clear_and_stable_including_ocean_starts() {
+    for (seed, near) in [
+        (42, [0., 0.]),
+        (17_427, [4., 20.]),
+        (62_346, [0., 0.]),
+        (53, [-9_876_543_210.5, 15_000_000_001.]),
+    ] {
+        let w = world(seed);
+        let mut player = w.spawn_player(near).unwrap();
+        let state = player.state();
+        assert_eq!(state, w.spawn_player(near).unwrap().state());
+        let [x, y, z] = state.position;
+        let surface = w.sample([x, z].map(|v| (v / 8.).floor() as i32));
+        assert!(surface.water.is_none());
+        assert_eq!(y, f64::from(surface.elevation) / 3.);
+        for _ in 0..60 {
+            player.step(&w, Input::default());
+        }
+        assert_eq!(state, player.state());
+    }
+}
+
+#[test]
+fn stacked_ground_and_water_reflect_edits_and_regeneration() {
+    let mut w = world(42);
+    let sea = Collider::water([0., -1. / 3., 0.], [8., 0., 8.]);
+    assert_eq!(at(&w, 4., 4.), [sea]);
+    assert!(Player::spawn(&w, [4., 0., 4.]).is_err());
+    w.edit_terrain([0, 0], 144).unwrap();
+    assert_eq!(
+        at(&w, 4., 4.),
+        [Collider::solid([0., -1. / 3., 0.], [8., 48., 8.])]
+    );
+    assert_eq!(
+        w.spawn_player([4., 4.]).unwrap().state().position,
+        [4., 48., 4.]
+    );
+    w.regenerate_chunk([0, 0]).unwrap();
+    assert_eq!(at(&w, 4., 4.), [sea]);
+}
+
+#[test]
+fn walking_across_negative_chunk_boundary_steps_up_one_full_brick_then_stops() {
+    let mut w = world(42);
+    for (x, height) in [(-9, 8), (-8, 12), (-7, 17)] {
+        w.edit_terrain([x, -1], height).unwrap();
+    }
+    let mut player = w.spawn_player([-68., -4.]).unwrap();
+    for _ in 0..120 {
+        player.step(
+            &w,
+            Input {
+                movement: [1., 0.],
+                ..Input::default()
+            },
+        );
+    }
+    assert_eq!(player.state().position, [-56. - RADIUS, 4., -4.]);
+    assert!(player.state().grounded);
+}
+
+#[test]
+fn rotated_cottage_roof_and_walls_exclude_spawn_on_occupied_ground() {
+    let mut w = world(42);
+    for x in [-9, -8] {
+        w.edit_terrain([x, -1], 8).unwrap();
+    }
+    w.place_structure([-9, -1], "cottage").unwrap();
+    // The local 6 × 3 left roof is turned a quarter turn on a negative plot.
+    assert!(at(&w, -70., -2.).contains(&Collider::solid([-71., 5., -7.], [-68., 19. / 3., -1.],)));
+    assert!(Player::spawn(&w, [-68., 8. / 3., -4.]).is_err());
+    let [x, y, z] = w.spawn_player([-67., -4.]).unwrap().state().position;
+    assert!(x > -64. && x < -56.);
+    assert_eq!([y, z], [8. / 3., -4.]);
+}
+
+#[test]
+fn seated_figures_reach_past_both_plot_edges_after_rotation() {
+    let mut assets: Vec<_> = registry().iter().cloned().collect();
+    assets.push(Asset::Brick {
+        id: "seated".into(),
+        version: 1,
+        brick_id: "0x173000AB62498404".into(),
+    });
+    assets.push(Asset::Template {
+        id: "pair".into(),
+        version: 1,
+        parts: [("west", 0, 1), ("east", 7, 3)]
+            .into_iter()
+            .map(|(key, x, direction)| Reference {
+                key: key.into(),
+                asset: "seated".into(),
+                at: [x, 0, 0],
+                direction,
+            })
+            .collect(),
+    });
+    let bytes = Registry::new(assets).unwrap().compile().unwrap();
+    let mut w = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
+    for x in -1..=1 {
+        w.edit_terrain([x, 0], 3).unwrap();
+    }
+    w.place_structure([0, 0], "pair").unwrap();
+    for x in [-1.125, 9.125] {
+        let hits = at(&w, x, 4.);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|c| c.min[1] == 1. && c.max[1] >= 6.043));
+        assert!(Player::spawn(&w, [x, 1., 4.]).is_err());
+    }
+}
+
+#[test]
+fn signed_grid_edges_block_sprints_and_reject_invalid_spawns() {
+    let mut w = world(42);
+    let edge = -f64::from(i32::MIN) * f64::from(PLOT_STUDS);
+    for (plot, sign) in [(i32::MIN, -1.), (i32::MAX, 1.)] {
+        w.edit_terrain([plot, plot], 3).unwrap();
+        let mut player = w.spawn_player([sign * (edge - 0.1); 2]).unwrap();
+        for _ in 0..60 {
+            player.step(
+                &w,
+                Input {
+                    movement: [sign; 2],
+                    sprint: true,
+                    jump: false,
+                },
+            );
+        }
+        let limit = sign * (edge - RADIUS);
+        assert_eq!(player.state().position, [limit, 1., limit]);
+        assert_eq!(player.state().respawns, 0);
+    }
+    for value in [f64::NAN, f64::INFINITY, -edge - 1., edge] {
+        assert!(w.spawn_player([value, 0.]).is_err());
+    }
+    let mut hits = Vec::new();
+    w.visit([-edge; 2], [edge; 2], &mut |c| hits.push(c));
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].water && hits[0].max[1] > 48.);
+}

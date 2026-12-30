@@ -17,6 +17,23 @@ const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 1400);
 const sun = new THREE.DirectionalLight(0xffefd7, 2.15);
 const white = new THREE.MeshStandardMaterial({ roughness: .78 });
 const terrain = new THREE.MeshStandardMaterial({ roughness: .84 });
+const footShadow = new THREE.Vector3(0,-100,0);
+white.onBeforeCompile = shader => {
+  // Project a soft contact shadow onto the actual surfaces below the boots.
+  // This uniform moves every frame without re-baking the sun shadow map.
+  shader.uniforms.footShadow = { value: footShadow };
+  shader.vertexShader = 'varying vec3 vSurface;\n' + shader.vertexShader.replace(
+    '#include <begin_vertex>', `#include <begin_vertex>
+      vSurface = (instanceMatrix * vec4(position,1.)).xyz;`);
+  shader.fragmentShader = 'varying vec3 vSurface; uniform vec3 footShadow;\n' + shader.fragmentShader.replace(
+    '#include <color_fragment>', `#include <color_fragment>
+      float gap = footShadow.y - vSurface.y;
+      if (gap > -.12 && gap < 6.) {
+        vec2 delta = vSurface.xz - footShadow.xz - vec2(.45,-.35) * (gap + .6);
+        float shade = 1. - smoothstep(.5, 2.3 + .24*gap, length(delta*vec2(.9,1.15)));
+        diffuseColor.rgb *= 1. - .48 * shade * (1.-gap/6.);
+      }`);
+};
 const box = new THREE.BoxGeometry(1, 1, 1).translate(.5, .5, .5);
 
 function notify(text, transient = true) {
@@ -41,6 +58,7 @@ function openWorld(seed, changes) {
   bytes.set(pack);
   bytes.set(save, pack.length);
   current = read(api.init_world(seed, pack.length));
+  leaveWalk();
   $('seed').value = current.seed;
   updateInput();
   cache.clear();
@@ -153,8 +171,12 @@ function stream(cx, cz, radius, lod) {
   const eyeX = 32, eyeZ = 32;
   let bricks = 0;
   const instance = (shape, color, x, y, z, w = 1, h = 1, d = 1) => {
-    if (!group.has(shape)) group.set(shape, []);
-    group.get(shape).push([color,x,y,z,w,h,d]);
+    // At walking distance most studs are outside the view. Batch detailed
+    // meshes in 16-stud squares so Three can cull them independently.
+    const local = lod === 3 && shape !== 'ground' && shape !== box;
+    const key = local ? [shape.id,x >> 4,z >> 4].join() : shape;
+    if (!group.has(key)) group.set(key, { shape, list:[] });
+    group.get(key).list.push([color,x,y,z,w,h,d]);
   };
   for (let dz = -radius; dz <= radius; dz++) {
     for (let dx = -radius; dx <= radius; dx++) {
@@ -169,7 +191,7 @@ function stream(cx, cz, radius, lod) {
         bricks += t.count;
         const u = dx*64 + (i%8)*8, v = dz*64 + Math.floor(i/8)*8;
         const distance = Math.hypot(u + 4 - eyeX, v + 4 - eyeZ);
-        const exact = lod === 2 && distance < 84;
+        const exact = lod >= 2 && distance < 84;
         const color = topColor(t);
         if (!exact || t.elevation > 0) {
           instance('ground', color, u, -1/3, v, 8, (t.elevation + (exact ? 0 : 1))/3, 8);
@@ -177,7 +199,7 @@ function stream(cx, cz, radius, lod) {
         if (exact) instance(geometry(design(t.ground)), color, u, (t.elevation-1)/3, v);
         for (const [hex, px, py, pz] of t.parts) {
           const info = design(hex);
-          const detailed = exact || info.shape === 42 || (info.shape > 0 && distance < (lod ? 205 : 145));
+          const detailed = exact || info.shape === 42 || (info.shape > 0 && distance < (lod === 3 ? 100 : lod ? 205 : 145));
           if (detailed) instance(geometry(info), info.color, dx*64+px, py/3, dz*64+pz);
           else instance(box, info.color, dx*64+px, py/3, dz*64+pz, ...info.size);
         }
@@ -185,22 +207,22 @@ function stream(cx, cz, radius, lod) {
     }
   }
   for (const key of cache.keys()) if (!live.has(key)) cache.delete(key);
-  for (const [shape, mesh] of meshes) {
-    if (!group.has(shape) || mesh.instanceMatrix.count < group.get(shape).length) {
+  for (const [key, mesh] of meshes) {
+    if (!group.has(key) || mesh.instanceMatrix.count < group.get(key).list.length) {
       scene.remove(mesh);
       mesh.dispose();
-      meshes.delete(shape);
+      meshes.delete(key);
     }
   }
-  for (const [shape, list] of group) {
+  for (const [key, { shape, list }] of group) {
     const isGround = shape === 'ground';
-    if (!meshes.has(shape)) {
+    if (!meshes.has(key)) {
       const mesh = new THREE.InstancedMesh(isGround ? box : shape, isGround ? terrain : white, Math.ceil(list.length * 1.35));
       mesh.castShadow = mesh.receiveShadow = true;
-      meshes.set(shape, mesh);
+      meshes.set(key, mesh);
       scene.add(mesh);
     }
-    const mesh = meshes.get(shape);
+    const mesh = meshes.get(key);
     mesh.count = list.length;
     list.forEach(([color,x,y,z,w,h,d], i) => {
       mesh.setMatrixAt(i, matrix.makeScale(w,h,d).setPosition(x,y,z));
@@ -209,7 +231,7 @@ function stream(cx, cz, radius, lod) {
     mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
   }
-  const extent = lod === 2 ? 110 : lod === 1 ? 220 : 320;
+  const extent = lod >= 2 ? 110 : lod === 1 ? 220 : 320;
   Object.assign(sun.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent });
   sun.shadow.camera.updateProjectionMatrix();
   sun.position.set(-185, 325, 145);
@@ -224,7 +246,11 @@ function location(x, z, yaw) {
   const name = plot.water || plot.biome;
   $('biome').textContent = name[0].toUpperCase() + name.slice(1);
   $('coords').textContent = 'Plot ' + x + ', ' + z;
-  $('height').textContent = 'Height ' + plot.elevation + ' quads';
+  $('height').textContent = player ? player.position[1].toFixed(1) + ' studs · ' +
+    (player.grounded ? 'Grounded' : 'Airborne') : 'Height ' + plot.elevation + ' quads';
+  const marker = [x,z,yaw].join();
+  if (anchor.marker === marker) return;
+  anchor.marker = marker;
   const ctx = $('radar').getContext('2d');
   ctx.fillStyle = '#283b3d';
   ctx.fillRect(0,0,216,216);
@@ -260,13 +286,14 @@ function draw() {
   const yaw = view.yaw*rad, pitch = view.pitch*rad;
   const cx = Math.floor(view.x/64), cz = Math.floor(view.z/64);
   const reach = Math.hypot(width/2, height/(2*Math.sin(pitch))+48/Math.tan(pitch));
-  const radius = clamp(Math.ceil(reach/64 + .5), 1, 7);
-  const lod = view.span < 93 ? 2 : view.span < 280 ? 1 : 0;
+  const radius = player ? 2 : clamp(Math.ceil(reach/64 + .5), 1, 7);
+  const lod = player ? 3 : view.span < 93 ? 2 : view.span < 280 ? 1 : 0;
   if (!anchor || cx !== anchor.cx || cz !== anchor.cz || radius !== anchor.radius || lod !== anchor.lod) {
     stream(cx,cz,radius,lod);
   }
   const x = Math.floor(view.x/8), z = Math.floor(view.z/8);
   const focus = new THREE.Vector3(view.x - cx*64, tile(x,z).elevation/3, view.z - cz*64);
+  if (player) followPlayer(focus);
   camera.position.set(Math.sin(yaw)*Math.cos(pitch), Math.sin(pitch), Math.cos(yaw)*Math.cos(pitch));
   camera.position.multiplyScalar(655).add(focus);
   camera.lookAt(focus);
@@ -281,6 +308,7 @@ const keys = new Set(), pointers = new Map();
 const edge = 2 ** 31 * 8;
 let clickAt, lastFrame;
 function jump(x,z) {
+  leaveWalk();
   view.x = clamp(x*8 + 4, -edge, edge-1);
   view.z = clamp(z*8 + 4, -edge, edge-1);
   dirty = true;
@@ -300,7 +328,7 @@ function pan(right, down) {
 }
 
 function zoom(factor) {
-  view.span = clamp(view.span * factor, 24, 320);
+  view.span = player ? clamp(view.span * factor, 18, 54) : clamp(view.span * factor, 24, 320);
   dirty = true;
 }
 
@@ -350,7 +378,9 @@ canvas.onpointermove = e => {
   if (clickAt && Math.hypot(e.clientX-clickAt[0], e.clientY-clickAt[1]) > 4) clickAt = null;
   const after = gesture();
   const dx = after.x - before.x, dy = after.y - before.y;
-  if (pointers.size > 1 || e.buttons !== 1 || e.shiftKey || overview()) {
+  if (player && after.gap) {
+    zoom(before.gap/after.gap);
+  } else if (!player && (pointers.size > 1 || e.buttons !== 1 || e.shiftKey || overview())) {
     pan(-dx*width/innerWidth,-dy*height/innerHeight/Math.sin(view.pitch*rad));
     if (after.gap) zoom(before.gap/after.gap);
   } else {
@@ -361,7 +391,7 @@ canvas.onpointermove = e => {
 };
 canvas.onpointerup = e => {
   pointers.delete(e.pointerId);
-  if (clickAt && anchor) tap(e);
+  if (!player && clickAt && anchor) tap(e);
   clickAt = null;
 };
 canvas.onlostpointercapture = e => pointers.delete(e.pointerId);
@@ -379,7 +409,7 @@ $('mapView').onclick = () => {
 };
 $('plus').onclick = () => zoom(.72);
 $('minus').onclick = () => zoom(1/.72);
-$('reset').onclick = reset;
+$('reset').onclick = () => player ? enterWalk(...spawnXZ) : reset();
 $('compass').onclick = () => { view.yaw = 0; dirty = true; };
 $('full').hidden = !document.fullscreenEnabled;
 $('full').onclick = async () => {
@@ -391,7 +421,7 @@ $('full').onclick = async () => {
 $('help').onclick = () => {
   $('x').value = Math.floor(view.x/8);
   $('z').value = Math.floor(view.z/8);
-  keys.clear();
+  releaseControls();
   $('guide').showModal();
 };
 $('jump').onsubmit = e => {
@@ -438,6 +468,7 @@ $('seedForm').onsubmit = e => {
 addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || $('guide').open || e.ctrlKey || e.metaKey || e.altKey) return;
   const key = e.key.toLowerCase();
+  walkKeys(e,key);
   if (['a','d','w','s','arrowleft','arrowup','arrowright','arrowdown'].includes(key)) {
     e.preventDefault();
     keys.add(key);
@@ -446,15 +477,19 @@ addEventListener('keydown', e => {
   if (key === '-') zoom(1/.85);
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
-addEventListener('blur', () => keys.clear());
+addEventListener('blur', releaseControls);
 addEventListener('resize', () => { if (renderer) resize(); });
 
 function frame(time) {
-  const speed = view.span * Math.min(.09, (time - (lastFrame || time))/1000) * .55;
+  const elapsed = Math.min(.15, (time - (lastFrame || time))/1000);
   lastFrame = time;
-  if (keys.size) {
-    const held = (a,b) => Number(keys.has(a) || keys.has(b));
-    pan((held('d','arrowright')-held('a','arrowleft'))*speed, (held('s','arrowdown')-held('w','arrowup'))*speed);
+  const held = (a,b) => Number(keys.has(a) || keys.has(b));
+  const right = held('d','arrowright')-held('a','arrowleft');
+  const down = held('s','arrowdown')-held('w','arrowup');
+  if (player) advancePlayer(elapsed,time,right,down);
+  else if (right || down) {
+    const speed = view.span * Math.min(.09,elapsed) * .55;
+    pan(right*speed,down*speed);
   }
   if (dirty) draw();
   requestAnimationFrame(frame);
@@ -472,7 +507,10 @@ try {
       openWorld(0, payload.village);
     };
   }
-  openWorld(17427, window.location.hash === '#riverbank' ? payload.village : null);
+  setupWalking(payload.trail);
+  const trail = window.location.hash === '#walk' && payload.trail;
+  openWorld(17427, trail || (window.location.hash === '#riverbank' ? payload.village : null));
+  if (trail) enterWalk(4,4);
   frame(0);
 } catch (e) {
   console.error(e);

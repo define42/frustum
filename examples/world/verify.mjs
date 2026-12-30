@@ -80,6 +80,59 @@ try {
   const floats = new Float32Array(wasm.memory.buffer, ptr, wasm.output_len() / 4);
   assert.ok(floats.length && floats.length % 18 === 0 && floats.every(Number.isFinite));
   console.log('Native and Wasm chunks match before and after restoring edits.');
+
+  const trail = JSON.parse(await readFile('examples/world/trail.json'));
+  assert.deepEqual(init(trail),trail);
+  await call('create_world', { changes: trail });
+  const edited = new Set(trail.edits.map(e => e.plot.map(n => Math.floor(n/8)).join(',')));
+  for (const key of edited) {
+    const report = await call('validate_world', { chunk: key.split(',').map(Number) });
+    assert.ok(report.valid, JSON.stringify(report.failures));
+  }
+  for (let frame = 0; frame < 14; frame++) {
+    const ptr = wasm.avatar_mesh(frame);
+    const data = new Float32Array(wasm.memory.buffer, ptr, wasm.output_len()/4);
+    assert.ok(data.length && data.length % 27 === 0 && data.every(Number.isFinite));
+  }
+  function samePlayer(state, native) {
+    assert.equal(native.dt, wasm.tick_duration());
+    for (const key of ['grounded', 'respawns']) assert.equal(state[key], native[key]);
+    for (const key of ['position', 'velocity', 'distance']) {
+      const expected = [native[key]].flat();
+      for (const [i, v] of [state[key]].flat().entries()) {
+        assert.ok(Math.abs(v-expected[i]) < 1e-8, key+' mismatch: '+v+' vs '+expected[i]);
+      }
+    }
+    return state;
+  }
+  async function spawnPlayer() {
+    return samePlayer(output(wasm.spawn_player(4,4)), await call('spawn_player', { near:[4,4] }));
+  }
+  async function run(steps, jump = false, direction = -1) {
+    return samePlayer(output(wasm.step_player(0,direction,jump,true,steps)),
+      await call('step_player', { movement:[0,direction], jump, sprint:true, steps }));
+  }
+  // Climb one brick at a time, stop at each boulder, then jump on top.
+  const start = await spawnPlayer();
+  assert.deepEqual(start.position,[4,8/3,4]);
+  for (const [steps,z] of [[120,-17.5],[100,-41.5]]) {
+    const blocked = await run(steps);
+    assert.equal(blocked.position[2],z);
+    assert.ok(blocked.grounded);
+    const leap = await run(20,true);
+    assert.ok(!leap.grounded && leap.position[1] > blocked.position[1]);
+    const landed = await run(20,true);
+    assert.ok(landed.grounded && landed.position[2] < z);
+  }
+  const end = await run(100);
+  assert.ok(end.grounded && end.position[2] < -64 && end.respawns === 0);
+  samePlayer(end, await call('get_player', {}));
+  await spawnPlayer();
+  assert.equal((await run(60,false,1)).respawns, 1);
+  init();
+  const result = wasm.step_player(0,0,false,false,1);
+  assert.match(JSON.parse(Buffer.from(wasm.memory.buffer,result,wasm.output_len()).toString()).error,/player/i);
+  console.log('Player replay matches across two boulders, signed chunk borders and a water respawn.');
 } finally {
   server.stdin.end();
 }

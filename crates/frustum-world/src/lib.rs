@@ -2,7 +2,11 @@
 //! No generated chunk is retained by the world. Consumers choose their cache size.
 #![deny(unsafe_code)]
 
+#[cfg(any(test, target_arch = "wasm32"))]
+mod avatar;
+mod physics;
 mod terrain;
+pub use frustum_physics::{Input, Player, State, DT};
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 

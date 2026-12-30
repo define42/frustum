@@ -46,6 +46,27 @@ Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its 
 
 `sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each stack starts at Y = −1, uses Full bricks followed by Quad fillers and ends with the biome's 8 × 8 Quad plate. Water is one plate at sea level. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
 
+## Walking through a world
+
+`World::spawn_player` chooses a clear, dry location near an absolute X/Z position in **studs**. If the requested position is underwater or occupied, the search checks up to 128 plots outward and tests at most 4,096 candidates. A failed search returns an error.
+
+```rust
+use frustum_world::{Input, World};
+
+fn move_north(world: &World) -> Result<[f64; 3], String> {
+    let mut player = world.spawn_player([4., 4.])?;
+    let north = Input { movement: [0., -1.], ..Input::default() };
+    for _ in 0..60 {
+        player.step(world, north);
+    }
+    Ok(player.state().position)
+}
+```
+
+The [physics controller](../frustum-physics/README.md) reads nearby columns and feature bricks without building a chunk or mesh. It converts terrain elevations from Quad layers to studs (Y = elevation / 3). Each dry column has one solid body. Feature pieces use individual axis-aligned bounds with the correct rotated footprint. These bounds ignore studs and can block the empty part of a slope or an arch. The signed grid boundary is solid.
+
+Spawn again after edits. World saves include terrain and structures only. The [MCP tools](../../mcp/README.md#explore-a-world) and browser each keep a separate player.
+
 ## Generation and edits
 
 Version 1 uses integer noise in world coordinates for hills, mountain ridges, climate, coasts, lakes and winding river channels. A plot uses the same inputs regardless of which neighboring chunks have loaded. Ground bricks, climate ranges and weighted features come from the [five world biomes](../../examples/world/content/biomes). The `ocean` ground covers all water types. Each dry plot has room for one centered template with minimum Y of zero.

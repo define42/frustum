@@ -1,7 +1,7 @@
 //! Single-threaded browser adapter. JS copies the pack and optional save into
 //! the input buffer. Returned byte slices stay valid until the next call.
 #![allow(unsafe_code)] // Exported C symbols only. All buffers are Rust-owned.
-use crate::{World, PLOTS, PLOT_STUDS};
+use crate::{Input, Player, World, PLOTS, PLOT_STUDS};
 use frustum_brick::{architecture::Piece, id::BrickId};
 use frustum_content::Pack;
 use serde::Serialize;
@@ -10,6 +10,7 @@ use std::cell::RefCell;
 #[derive(Default)]
 struct Session {
     world: Option<World>,
+    player: Option<Player>,
     input: Vec<u8>,
     output: Vec<u8>,
 }
@@ -59,6 +60,7 @@ pub extern "C" fn init_world(seed: u32, pack_len: usize) -> *const u8 {
         };
         let result = serde_json::to_vec(world.changes()).map_err(|e| e.to_string())?;
         s.world = Some(world);
+        s.player = None;
         Ok(result)
     })
 }
@@ -130,4 +132,47 @@ pub extern "C" fn read_mesh(id: u64) -> *const u8 {
         }
         Ok(data)
     })
+}
+
+#[no_mangle]
+pub extern "C" fn avatar_mesh(frame: i32) -> *const u8 {
+    output(|_| crate::avatar::mesh(frame))
+}
+
+#[no_mangle]
+pub extern "C" fn spawn_player(x: f64, z: f64) -> *const u8 {
+    output(|s| {
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        let player = world.spawn_player([x, z])?;
+        let state = serde_json::to_vec(&player.state()).map_err(|e| e.to_string())?;
+        s.player = Some(player);
+        Ok(state)
+    })
+}
+
+/// Run a bounded batch with one held input. The browser accumulates elapsed
+/// time in fractions of a fixed tick, independent of display refresh rate.
+#[no_mangle]
+pub extern "C" fn step_player(dx: f64, dz: f64, jump: bool, sprint: bool, ticks: u32) -> *const u8 {
+    output(|s| {
+        if ticks > 600 || ![dx, dz].iter().all(|n| (-1.0..=1.0).contains(n)) {
+            return Err("Invalid step request".into());
+        }
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        let player = s.player.as_mut().ok_or("Missing player")?;
+        let input = Input {
+            movement: [dx, dz],
+            jump,
+            sprint,
+        };
+        for _ in 0..ticks {
+            player.step(world, input);
+        }
+        serde_json::to_vec(&player.state()).map_err(|e| e.to_string())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn tick_duration() -> f64 {
+    crate::DT
 }

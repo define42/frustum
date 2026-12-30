@@ -1104,6 +1104,9 @@ fn content_server() -> Server {
         "edit_terrain",
         "regenerate_chunk",
         "validate_world",
+        "spawn_player",
+        "step_player",
+        "get_player",
     ] {
         assert!(
             list["tools"]
@@ -1431,4 +1434,72 @@ fn world_maps_search_and_limits_use_signed_plots() {
     ] {
         assert_eq!(s.call(tool, args)["isError"], true, "{tool}");
     }
+}
+
+#[test]
+fn world_player_replays_fixed_inputs_and_resets_only_after_successful_world_edits() {
+    let mut s = world_server();
+    for x in -2..=1 {
+        s.run("edit_terrain", json!({"plot":[x,0],"elevation":12}));
+    }
+    let before = s.run("get_statistics", json!({}));
+    let near = json!({"near":[-4,4]});
+    assert_eq!(s.call("step_player", json!({}))["isError"], true);
+    let start = s.run("spawn_player", near.clone());
+    assert_eq!(start["grounded"], true);
+    assert_eq!(start["position"][1], 4.0);
+    assert!((start["dt"].as_f64().unwrap() - 1.0 / 60.0).abs() < 1e-12);
+    assert_eq!(s.run("get_player", json!({})), start);
+
+    let sprint = |steps| json!({"movement":[1,0],"jump":true,"sprint":true,"steps":steps});
+    let moved = s.run("step_player", sprint(24));
+    assert!(moved["position"][0].as_f64().unwrap() > start["position"][0].as_f64().unwrap());
+    assert!(moved["position"][1].as_f64().unwrap() > 4.0);
+    assert!(moved["distance"].as_f64().unwrap() > 0.0);
+    assert_eq!(moved["grounded"], false);
+    assert_eq!(s.run("spawn_player", near.clone()), start);
+    s.run("step_player", sprint(5));
+    assert_eq!(s.run("step_player", sprint(19)), moved);
+    assert_eq!(s.run("get_statistics", json!({})), before);
+
+    for (tool, args) in [
+        ("spawn_player", json!({"near":[1e30,0]})),
+        ("step_player", json!({"movement":[0,-1.01]})),
+        ("step_player", json!({"steps":0})),
+        ("step_player", json!({"steps":601})),
+        (
+            "place_structure",
+            json!({"plot":[0,0],"template":"unknown"}),
+        ),
+        ("edit_terrain", json!({"plot":[0,0],"elevation":0})),
+        ("regenerate_chunk", json!({"chunk":[i32::MIN,0]})),
+        (
+            "create_world",
+            json!({"seed":1,"changes":{"seed":23,"generatorVersion":1,"contentChecksum":0,"edits":[]}}),
+        ),
+    ] {
+        assert_eq!(s.call(tool, args)["isError"], true, "{tool}");
+        assert_eq!(s.run("get_player", json!({})), moved);
+    }
+
+    let held = s.run("step_player", json!({"jump":true,"steps":600}));
+    assert_eq!(held["grounded"], true);
+    s.run("step_player", json!({}));
+    assert_eq!(
+        s.run("step_player", json!({"jump":true}))["grounded"],
+        false
+    );
+
+    for (tool, args) in [
+        ("place_structure", json!({"plot":[0,0],"template":"post"})),
+        ("edit_terrain", json!({"plot":[0,0],"elevation":4})),
+        ("regenerate_chunk", json!({"chunk":[0,0]})),
+        ("create_world", json!({"seed":17427})),
+    ] {
+        s.run("spawn_player", near.clone());
+        s.run(tool, args);
+        assert_eq!(s.call("get_player", json!({}))["isError"], true, "{tool}");
+    }
+    s.run("spawn_player", json!({"near":[4,4]}));
+    s.run("step_player", json!({}));
 }

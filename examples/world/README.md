@@ -1,6 +1,6 @@
 # Frustum world explorer
 
-Fly over an original brick landscape in the browser. The explorer uses the [Rust world generator](../../crates/frustum-world/README.md) compiled to WebAssembly, with GPU instancing and a moving cache of chunks. It bundles the content pack, WebAssembly, Three.js and the UI in a single HTML file.
+Walk through an original brick landscape as a minifigure or explore it from above. The explorer uses the [Rust world generator](../../crates/frustum-world/README.md) compiled to WebAssembly, with GPU instancing and a moving cache of chunks. It bundles the content pack, WebAssembly, Three.js and the UI in a single HTML file.
 
 ## Run locally
 
@@ -16,7 +16,11 @@ Open `target/world/index.html` in a browser. Alternatively, run `npm start` and 
 
 | Control | Action |
 | --- | --- |
-| WASD, arrow keys, right drag or two fingers | Pan |
+| M or Walk / Explore | Switch between the two modes |
+| WASD or arrows | Walk relative to the camera or pan in explore mode |
+| Shift, Space, R | Sprint, jump and return to spawn while walking |
+| Touch joystick and jump button | Walk, sprint at the rim or jump |
+| Right drag or two fingers | Pan in explore mode |
 | Left drag or one finger | Orbit |
 | Scroll, pinch or + and − | Zoom |
 | Click a plot | Center the camera |
@@ -25,7 +29,11 @@ Open `target/world/index.html` in a browser. Alternatively, run `npm start` and 
 | Seed field or shuffle button | Enter a 32-bit unsigned seed or generate a new one |
 | Question mark | Jump to signed plot coordinates or open a saved world |
 
-Choose **? → Visit Riverbank village** to inspect [15 original plot edits](riverbank.json) made through MCP. That example appears when the embedded pack and generator match the save.
+Choose **? → Walk the riverside trail** or open [the trail directly](http://127.0.0.1:4173/web/world.html#walk). Walk north with **W**. The steps are one Full brick high. Keep moving and press **Space** at each of the two granite boulders. At the top, the flowers mark the far side of the chunk boundary. Going south from the start leads into the river and returns you to dry land.
+
+In any world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
+
+Choose **? → Visit Riverbank village** to inspect [15 original plot edits](riverbank.json) made through MCP. Both examples appear when the embedded pack and generator match their saves.
 
 Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to look down from the summit. With seed **42**, the origin lies at sea level.
 
@@ -40,10 +48,10 @@ To use MCP edits in the browser, launch the server with `--content-dir` pointing
 ## Verify the build
 
 ```sh
-cargo test --locked -p frustum-world
+cargo test --locked -p frustum-physics -p frustum-world
 cargo build --locked --manifest-path mcp/Cargo.toml
 npm run world
 node examples/world/verify.mjs
 ```
 
-The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks a mesh buffer.
+The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](trail.json) and compares player states after jumps, chunk crossings and a water respawn.

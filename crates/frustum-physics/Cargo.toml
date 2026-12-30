@@ -1,0 +1,10 @@
+[package]
+name = "frustum-physics"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Fixed-step kinematic character physics for Frustum"
+repository = "https://github.com/define42/frustum"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
