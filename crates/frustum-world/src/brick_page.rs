@@ -403,6 +403,17 @@ mod tests {
     }
 
     #[test]
+    fn distant_pine_keeps_its_green_lower_branches() {
+        // The last 2×2 trunk brick shares a tier with equal-sized pine fans.
+        let world = sample_world(201, crate::GENERATOR_VERSION);
+        let pack = world.pack();
+        let pine = tiers(pack.resolve("tall-pine").unwrap());
+        let color = |id| design(pack.resolve(id).unwrap()[0].brick_id).color;
+        assert_eq!(pine[0].color, color("timber"));
+        assert_eq!(pine[1].color, color("pine-fan"));
+    }
+
+    #[test]
     fn merges_seeded_trees_and_keeps_water_at_zero() {
         let mut world = sample_world(26_289, 1);
         let trees = |world: &World| {

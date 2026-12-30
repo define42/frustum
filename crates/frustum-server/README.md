@@ -96,6 +96,8 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 
 Fresh worlds use generator version 2. Existing databases and imported saves keep their generator version, seed and edits. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
 
+The [solid tree trunk update](../frustum-world/README.md#solid-tree-trunks) upgrades the previous bundled library on first start. After validating the world and spawn, the server writes the new checksum and advances the revision once. Player checkpoints and edits are preserved. Installed custom packs stay pinned. To roll back, restore the pre-upgrade database with the previous server and client assets.
+
 ## Biomes and streaming
 
 The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. It generates forest, grassland, desert, alpine and ocean biomes, rivers, lakes and mountains as players explore. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.

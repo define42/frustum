@@ -6,9 +6,9 @@ import {
   encodeBrickId, formatBrickId,
 } from '../../src/brick-id.mjs';
 
-function brick(id, x, z, color, shapeType = RECTANGULAR) {
+function brick(id, x, z, color, shapeType = RECTANGULAR, version = 1) {
   const code = encodeBrickId(x, z, 'full', color, {shapeType, roughness: 10});
-  const brick = {kind: 'brick', id, version: 1, brickId: formatBrickId(code)};
+  const brick = {kind: 'brick', id, version, brickId: formatBrickId(code)};
   writeFileSync(new URL(`./content/bricks/${id}.json`, import.meta.url),
     JSON.stringify(brick, null, 2) + '\n');
   return id;
@@ -18,7 +18,7 @@ function part(key, asset, x, y, z, direction = 0) {
   return {key, asset, at: [x, y, z], ...(direction ? {direction} : {})};
 }
 
-function template(id, parts) {
+function template(id, parts, version = 1) {
   // One line per placement, like the hand-written world templates.
   const rows = parts.map(({key, asset, at, direction}) => {
     const turn = direction ? `, "direction": ${direction}` : '';
@@ -27,7 +27,7 @@ function template(id, parts) {
   writeFileSync(new URL(`./content/templates/${id}.json`, import.meta.url), `{
   "kind": "template",
   "id": "${id}",
-  "version": 1,
+  "version": ${version},
   "parts": [
 ${rows.join(',\n')}
   ]
@@ -36,21 +36,19 @@ ${rows.join(',\n')}
   return id;
 }
 
-const bark = brick('bark', 2, 1, '#774132');
+const bark = brick('bark', 2, 2, '#774132', RECTANGULAR, 2);
 const twig = brick('twig', 1, 1, '#784234');
 const fork = brick('limb', 1, 2, '#8e5030', INVERTED_SLOPE);
 
-// Every trunk is just two studs across. The lowest branch starts above
-// minifigure head height. Alternate the bond at every course.
+// One 2×2 Full brick per trunk layer. Keep the lighter timber at the
+// base and every third layer, with the first branch above head height.
 function trunk(height) {
   const parts = [part('base', 'timber', -1, 0, -1)];
   for (let y = 4; y < height; y += 4) {
     if (y % 12 === 0) {
       parts.push(part('knot-' + y, 'timber', -1, y, -1));
     } else {
-      const turn = y % 8 ? 1 : 0;
-      parts.push(part('east-' + y, bark, -1, y, -1, turn),
-                 part('west-' + y, bark, turn - 1, y, -turn, turn));
+      parts.push(part('trunk-' + y, bark, -1, y, -1));
     }
   }
   return parts;
@@ -89,7 +87,7 @@ function broadleaf(species, height, stagger, [shade, green, light]) {
     }
     parts.push(part('limb-' + i, limb, 0, height + 4 * levels, 0, i));
   });
-  template('tall-' + species, parts);
+  template('tall-' + species, parts, 2);
 }
 
 broadleaf('oak', 24, [1, 0, 2, 1], ['#26613e', '#4d913d', '#87b844']);
@@ -134,7 +132,7 @@ function conifer(species, height, tiers, [shade, middle, sun, peak]) {
   for (let i = 0; i < 4; i++) {
     parts.push(part('tip-' + i, tuft, i % 2 - 1, y, Math.floor(i / 2) - 1, [0, 1, 3, 2][i]));
   }
-  template('tall-' + species, parts);
+  template('tall-' + species, parts, 2);
 }
 
 conifer('pine', 24, [4, 3, 2], ['#204c38', '#2e7050', '#4b9556', '#80b854']);

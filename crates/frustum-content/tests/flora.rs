@@ -1,8 +1,44 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use frustum_brick::{architecture::Piece, id::BrickId, Height};
+use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
 use frustum_content::Registry;
 use std::{collections::BTreeSet, path::Path};
+
+#[test]
+fn each_trunk_layer_is_one_centered_full_brick() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let registry = Registry::load(path).unwrap();
+    let trunk_id = |name| {
+        let id = registry.resolve(name).unwrap()[0].brick_id;
+        let brick = BrickId::try_from(id).unwrap().brick().unwrap();
+        assert_eq!((brick.shape, brick.height), (Shape::Brick, Height::Full));
+        assert_eq!([brick.studs_x, brick.studs_z], [2, 2]);
+        id
+    };
+    let timber = trunk_id("timber");
+    let bark = trunk_id("bark");
+    for (name, height) in [
+        ("tall-oak", 24),
+        ("tall-maple", 20),
+        ("tall-pine", 24),
+        ("tall-fir", 20),
+        ("tall-snow-fir", 20),
+    ] {
+        let mut trunk: Vec<_> = registry
+            .resolve(name)
+            .unwrap()
+            .iter()
+            .filter(|p| p.at[1] < height)
+            .map(|p| (p.at, p.brick_id))
+            .collect();
+        trunk.sort_unstable();
+        let expected: Vec<_> = (0..height)
+            .step_by(4)
+            .map(|y| ([-1, y, -1], if y % 12 == 0 { timber } else { bark }))
+            .collect();
+        assert_eq!(trunk, expected, "{name}");
+    }
+}
 
 #[test]
 fn woodland_templates_leave_walking_room_below_the_canopy() {

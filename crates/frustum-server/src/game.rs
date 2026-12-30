@@ -267,11 +267,21 @@ impl Game {
         initial: impl FnOnce() -> Result<Changes, String>,
         spawn: [f64; 2],
     ) -> Result<Self, String> {
-        let (store, changes, revision) = Store::open_or_create(db, initial)?;
+        let (mut store, changes, mut revision) = Store::open_or_create(db, initial)?;
         let saved_pack = store.saved_pack()?;
         let pack = Pack::from_bytes(saved_pack.as_deref().unwrap_or(bundled_pack))?;
+        let saved_checksum = changes.content_checksum;
         let world = World::restore(changes, pack)?;
         world.spawn_player(spawn)?;
+        // Persist a recognized bundled upgrade once, after all checks pass.
+        // Explicitly installed packs stay pinned. Preserve player checkpoints.
+        if saved_checksum != world.changes().content_checksum {
+            if saved_pack.is_some() {
+                return Err("The save requires a different content pack".into());
+            }
+            revision = revision.checked_add(1).ok_or("Revision overflow")?;
+            store.replace(revision, world.changes(), &[], None, false)?;
+        }
         Ok(Self {
             world: Arc::new(world),
             bundled_pack: bundled_pack.to_vec(),
@@ -883,6 +893,56 @@ mod tests {
             [4., 4.],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn solid_trunk_upgrade_keeps_edits_and_checkpoints_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("game.sqlite");
+        let current = game();
+        let mut old = current.world.changes().clone();
+        old.content_checksum = 3_302_048_539;
+        let checkpoint = Checkpoint {
+            token: "1".repeat(64),
+            position: [1., 2., 3.],
+            spawn: [4., 5., 6.],
+        };
+        let (mut store, _, _) = Store::open_or_create(&db, || Ok(old)).unwrap();
+        store
+            .save(1, None, std::slice::from_ref(&checkpoint))
+            .unwrap();
+        drop(store);
+
+        let reopen = || {
+            Game::open(
+                &db,
+                &current.bundled_pack,
+                || panic!("existing save"),
+                [4., 4.],
+            )
+            .unwrap()
+        };
+        let mut upgraded = reopen();
+        assert_eq!(upgraded.revision, 2);
+        assert_eq!(upgraded.world.changes(), current.world.changes());
+        assert_eq!(&upgraded.store.reload().unwrap(), current.world.changes());
+        upgraded
+            .edit(
+                2,
+                vec![WorldAction::Terrain {
+                    plot: [10, 10],
+                    elevation: 45,
+                }],
+            )
+            .unwrap();
+        drop(upgraded);
+
+        let reopened = reopen();
+        assert_eq!(reopened.revision, 3);
+        assert_eq!(reopened.world.sample([10, 10]).elevation, 45);
+        let player = reopened.store.load(&checkpoint.token).unwrap().unwrap();
+        assert_eq!(player.position, checkpoint.position);
+        assert_eq!(player.spawn, checkpoint.spawn);
     }
 
     fn walk(controller: ControllerId, steps: u16) -> Operation {

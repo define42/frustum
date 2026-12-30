@@ -267,7 +267,10 @@ fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
     }"#;
     let saved: Changes = serde_json::from_str(json).unwrap();
     let mut world = World::restore(saved.clone(), pack()).unwrap();
-    assert_eq!(world.changes(), &saved);
+    // The woodland pack now uses one Full brick per trunk layer.
+    let mut upgraded = saved;
+    upgraded.content_checksum = world.pack().checksum();
+    assert_eq!(world.changes(), &upgraded);
     assert_eq!(world.sample([-1, 0]).elevation, 9);
     let beach = world.plot([42, -99]).unwrap();
     assert_eq!(beach.feature.as_deref(), Some("flowers"));
@@ -298,6 +301,20 @@ fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
         original.chunk([-1, 0]).unwrap()
     );
     assert_eq!(world.changes().generator_version, 1);
+}
+
+#[test]
+fn split_trunk_saves_still_reject_a_custom_pack() {
+    let mut save = World::new(201, pack()).unwrap().changes().clone();
+    save.content_checksum = 3_302_048_539;
+    let mut assets: Vec<_> = registry().iter().cloned().collect();
+    let Asset::Brick { version, .. } = assets.iter_mut().find(|a| a.id() == "bark").unwrap() else {
+        unreachable!()
+    };
+    *version += 1;
+    let bytes = Registry::new(assets).unwrap().compile().unwrap();
+    let custom = Pack::from_bytes(&bytes).unwrap();
+    assert!(World::restore(save, custom).is_err());
 }
 
 #[test]
