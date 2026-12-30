@@ -33,7 +33,7 @@ export function createPlaygroundServer() {
 
     try {
       const path = decodeURIComponent(req.url.split('?')[0]);
-      const route = path === '/' ? '/web/index.html' : path;
+      const route = ['/', '/studio', '/studio/'].includes(path) ? '/web/index.html' : path;
       const match = /^\/(web|src|three)\/([\w.-]+(?:\/[\w.-]+)*)$/.exec(route);
       const type = types[extname(route)];
       if (!match || !type || route.includes('/.')) return res.writeHead(404).end();

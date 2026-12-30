@@ -1,5 +1,5 @@
 // Exercise the real game process, two WebSockets, Wasm, both MCP transports and a restart.
-// Run the debug builds and npm run world first. Uses only temporary databases.
+// Run the debug builds, npm run world and npm run studio first. Uses only temporary databases.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -39,6 +39,22 @@ async function start(token,fixture = 'harbor') {
   assert.equal(clock.headers.get('cache-control'),'no-store');
   const {unixMs} = await clock.json();
   assert.ok(Number.isSafeInteger(unixMs) && before <= unixMs && unixMs <= Date.now());
+}
+
+async function verifyStudio() {
+  const studio = await readFile('target/world/studio.html','utf8');
+  assert.match(studio,/<title>Frustum · Brick Studio<\/title>/);
+  for (const path of ['/studio','/studio/','/studio?id=0x17300001D40CA021']) {
+    const response = await fetch(new URL(path,url));
+    assert.equal(response.status,200,path);
+    assert.equal(response.headers.get('content-type'),'text/html; charset=utf-8');
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.ok((await response.text()) === studio,path);
+  }
+  assert.equal((await fetch(new URL('/studio',url),{method:'POST'})).status,405);
+  for (const path of ['/studio/world.frcp','/studio.html','/web/app.mjs']) {
+    assert.equal((await fetch(new URL(path,url))).status,404,path);
+  }
 }
 
 async function stop() {
@@ -520,6 +536,7 @@ async function verifyWorldSwitches() {
 try {
   await verifyFreshWorld();
   await start(remoteToken);
+  await verifyStudio();
   assert.equal((await fetch(new URL('api/live',url),{method:'POST',body:'{}'})).status,401);
   assert.equal((await fetch(new URL('api/live',url),{method:'POST',body:'{}',headers:auth})).status,401);
   assert.equal((await fetch(new URL('live.token',url))).status,404);

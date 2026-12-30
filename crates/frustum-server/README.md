@@ -14,13 +14,13 @@ docker run --rm --name frustum-server -p 127.0.0.1:8080:8080 \
   -v frustum-data:/app/frustum-data frustum-server
 ```
 
-Open [the game](http://127.0.0.1:8080/) in two tabs. The Rust server listens on `0.0.0.0:8080` inside the container for HTTP, WebSockets and [health checks](http://127.0.0.1:8080/health). The port mapping above limits access to the Docker host. The image includes the compiled viewer, content pack and optional Harbor Row save. Node.js runs only during the build.
+Open [the game](http://127.0.0.1:8080/) in two tabs. The Rust server listens on `0.0.0.0:8080` inside the container for HTTP, WebSockets and [health checks](http://127.0.0.1:8080/health). The port mapping above limits access to the Docker host. The image includes the compiled viewer, [Brick Studio](http://127.0.0.1:8080/studio), content pack and optional Harbor Row save. Node.js runs only during the build.
 
 The named volume keeps the SQLite world, checkpoints and private token when you replace the container. Use a fresh volume and append `--seed 17427` to the run command to try a different world. If using a bind mount, make the directory writable by UID 10001. For [live MCP editing](#live-mcp-editing) from the host, export `FRUSTUM_MCP_TOKEN` and add `-e FRUSTUM_MCP_TOKEN` before the image name in the run command.
 
 ## Test on DigitalOcean App Platform
 
-[The app spec](../../.do/app.yaml) builds the Dockerfile from `define42/frustum` on `main`. One instance handles all players. The root route includes WebSockets at `/ws`, and App Platform checks `/health` on port 8080.
+[The app spec](../../.do/app.yaml) builds the Dockerfile from `define42/frustum` on `main`. One instance handles all players. The root route includes Brick Studio at `/studio` and WebSockets at `/ws`. App Platform checks `/health` on port 8080. The spec disables automatic deployment on push. After deploying, check [Brick Studio](https://frustum.oo7.dk/studio) and [the game](https://frustum.oo7.dk/) on the same host.
 
 This configuration is for testing. App Platform [uses temporary local storage](https://docs.digitalocean.com/products/app-platform/details/limits/#storage-limits). Replacing the container or deploying again resets the world, checkpoints, MCP workspace and local token file. Anyone with the game URL can join as a guest.
 
@@ -56,6 +56,7 @@ Use stable Rust, Node.js 22 or newer and a browser with WebGPU or WebGL 2. Run t
 
 ```sh
 rustup target add wasm32-unknown-unknown
+npm ci
 npm run multiplayer
 ```
 
@@ -64,6 +65,8 @@ Open [the game](http://127.0.0.1:8080/) in two tabs. In a new world, players sta
 **V** cycles between chase, first person and explorer. Press **M** to explore from above, then **M** again to return to your player. Jumping to a distant plot in the explorer moves the camera only. **R** returns your player to their spawn. See the [full controls](../../client/README.md#play-harbor-row) for touch and keyboard movement.
 
 For later starts, run `cargo run --locked --release -p frustum-server` with the existing assets. Use `npm run world` after changing the viewer, Wasm generator or content pack. The standalone `target/world/index.html` still works offline.
+
+[Brick Studio](http://127.0.0.1:8080/studio) opens without joining the game. Both `/studio` and `/studio/` support [brick ID links](http://127.0.0.1:8080/studio?id=0x17300001D40CA021). To update just Studio, run `npm run studio` and restart the server. Without `studio.html`, the server serves the game and returns 404 for Studio.
 
 ## Automatic client updates
 
@@ -86,7 +89,7 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--bind` | `127.0.0.1:8080` | HTTP and WebSocket listener |
-| `--assets` | `target/world` | Directory containing matching `index.html` and `world.frcp` |
+| `--assets` | `target/world` | Directory containing matching `index.html` and `world.frcp`, plus optional `studio.html` |
 | `--db` | `frustum-data/world.sqlite3` | SQLite file for one world, its revision and player checkpoints |
 | `--world` | unset | Initial [Changes](../frustum-world/README.md) JSON for a fresh database |
 | `--seed` | `201` | Create pristine terrain from an unsigned 32-bit seed. Mutually exclusive with `--world` |
@@ -170,6 +173,8 @@ The Docker image includes the Vulkan loader and Mesa drivers. It sets `LP_NUM_TH
 
 ```sh
 cargo test --locked -p frustum-server
+npm ci
+npm run studio
 npm run world
 cargo build --locked -p frustum-server
 cargo build --locked --manifest-path mcp/Cargo.toml

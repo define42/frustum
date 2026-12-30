@@ -1,10 +1,11 @@
-# Only send the inputs required by the Rust server and the world viewer.
+# Only send the inputs required by the Rust server, world viewer and Brick Studio.
 **
 !Cargo.toml
 !Cargo.lock
 !rust/**
-!src/brick-id.mjs
-!src/figure-settings.mjs
+!package.json
+!package-lock.json
+!src/*.mjs
 !crates/**
 !client/**
 !mcp/Cargo.toml
@@ -14,3 +15,8 @@
 examples/world/content/.frustum
 !web/inter.woff2
 !web/Inter-LICENSE.txt
+!web/index.html
+!web/*.mjs
+!web/mark.svg
+!web/studio.css
+!web/samples/*.svg

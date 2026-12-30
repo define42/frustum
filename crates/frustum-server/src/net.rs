@@ -14,7 +14,7 @@ use axum::{
     },
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, MethodRouter},
     Json, Router,
 };
 use frustum_world::live::Operation;
@@ -67,7 +67,6 @@ async fn screenshot<T: Send + 'static>(
 }
 
 struct Server {
-    html: Bytes,
     client_version: String,
     local_token: String,
     sender: mpsc::Sender<Task>,
@@ -169,9 +168,26 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+fn page(html: impl Into<Bytes>) -> MethodRouter {
+    let html = html.into();
+    get(move || {
+        let body = html.clone();
+        async move {
+            (
+                [
+                    (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                body,
+            )
+        }
+    })
+}
+
 pub async fn serve(
     listener: TcpListener,
     html: String,
+    studio: Option<Vec<u8>>,
     client_version: String,
     local_token: String,
     remote: Option<RemoteMcp>,
@@ -184,7 +200,6 @@ pub async fn serve(
         tokio::runtime::Handle::current().block_on(simulate(game, work, frames, stopped))
     });
     let server = Arc::new(Server {
-        html: html.into(),
         client_version,
         local_token,
         sender,
@@ -192,23 +207,18 @@ pub async fn serve(
         next_render: Arc::new(Mutex::new(Instant::now())),
     });
     let mut app = Router::new()
-        .route(
-            "/",
-            get(|State(s): State<Arc<Server>>| async move {
-                (
-                    [
-                        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                        (header::CACHE_CONTROL, "no-store"),
-                    ],
-                    s.html.clone(),
-                )
-            }),
-        )
         .route("/health", get(|| async { Json(json!({"ok":true})) }))
         .route("/clock", get(city_clock))
         .route("/ws", get(upgrade))
         .route("/api/live", post(live))
-        .with_state(server.clone());
+        .with_state(server.clone())
+        .route("/", page(html));
+    if let Some(studio) = studio {
+        let studio = page(studio);
+        app = app
+            .route("/studio", studio.clone())
+            .route("/studio/", studio);
+    }
     if let Some(mcp) = remote {
         app = app.merge(mcp.router(server));
     }

@@ -59,7 +59,8 @@ const HELP: &str = "frustum-server [--bind 127.0.0.1:8080] [--assets target/worl
     [--world FILE | --seed N] [--spawn X Z]
     [--mcp-content examples/world/content]
 
-Run npm run world before starting the server. An existing database retains its world.
+Run npm run world for the viewer and npm run studio for optional Brick Studio at /studio.
+An existing database retains its world.
 Set FRUSTUM_MCP_TOKEN to enable the authenticated MCP server at /mcp.
 Add FRUSTUM_OAUTH_SIGNING_KEY and FRUSTUM_OAUTH_ISSUER for ChatGPT OAuth.";
 
@@ -129,6 +130,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "<html lang=\"en\" data-multiplayer>",
         1,
     );
+    // Existing game-only asset directories can still run without Brick Studio.
+    let studio = match fs::read(assets.join("studio.html")) {
+        Ok(page) => Some(page),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Cannot read Brick Studio: {e}").into()),
+    };
     let bytes = fs::read(assets.join("world.frcp"))?;
     let spawn = spawn.unwrap_or(if world.is_none() && seed.is_none() {
         [4., 36.]
@@ -169,6 +176,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if remote.is_some() {
         println!("Remote MCP enabled at /mcp (bearer authentication required)");
     }
-    net::serve(listener, html, version, admin_token, remote, game).await?;
+    net::serve(listener, html, studio, version, admin_token, remote, game).await?;
     Ok(())
 }

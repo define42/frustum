@@ -113,7 +113,7 @@ The [village save](examples/world/harbor.json) uses [frustum-architecture](crate
 
 <img src="docs/grassland-multiplayer.png" alt="Two players on open grassland in a new multiplayer world" width="600">
 
-Use [Docker](crates/frustum-server/README.md#run-with-docker) or run `npm run multiplayer` after the [world explorer setup](#explore-a-procedural-world). Open [the game](http://127.0.0.1:8080/) in two tabs. The default multiplayer world and offline explorer both open on seed **201**, beside a lake where grassland meets forest. Existing worlds retain their original terrain. You can also [load Harbor Row or choose another seed](crates/frustum-server/README.md#select-a-world).
+Use [Docker](crates/frustum-server/README.md#run-with-docker) or run `npm ci` and `npm run multiplayer` after the [world explorer setup](#explore-a-procedural-world). Open [the game](http://127.0.0.1:8080/) in two tabs. The default multiplayer world and offline explorer both open on seed **201**, beside a lake where grassland meets forest. Existing worlds retain their original terrain. You can also [load Harbor Row or choose another seed](crates/frustum-server/README.md#select-a-world).
 
 The [Rust multiplayer server](crates/frustum-server/README.md) runs physics, streams nearby changes and saves player checkpoints and world edits to SQLite. The generator creates terrain across all five biomes as you explore. The [live MCP tools](mcp/README.md#edit-a-live-multiplayer-world) can inspect and edit the world while players are connected.
 
@@ -137,14 +137,16 @@ Build it with `cargo build --release --locked --manifest-path mcp/Cargo.toml`. F
 
 ## Run Brick Studio
 
-Use Node.js 22 or newer and a browser with WebGL 2. Run these commands in the directory containing `server.mjs`.
+The [multiplayer server](crates/frustum-server/README.md) serves Brick Studio at [`/studio`](http://127.0.0.1:8080/studio). Open a specific design by passing its brick ID, for example [a 2 × 2 tree trunk brick](http://127.0.0.1:8080/studio?id=0x17300001D40CA021). Studio runs entirely in your browser and leaves the shared world unchanged.
+
+To run just Studio during development, use Node.js 22 or newer and a browser with WebGL 2. Run these commands in the directory containing `server.mjs`.
 
 ```sh
 npm ci
 npm start
 ```
 
-Open [Brick Studio](http://127.0.0.1:4173/). The server listens only on this computer. Set `PORT` to change the port. Press Ctrl+C to stop it. All rendering, file import and export run in the browser. The app serves Three.js, the Inter typeface and its other assets locally.
+Open [Brick Studio](http://127.0.0.1:4173/). The server listens only on this computer. Set `PORT` to change the port. Press Ctrl+C to stop it. For an offline copy, run `npm run studio` and open `target/world/studio.html`. It includes Three.js, the Inter typeface and all other assets.
 
 Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fingers to pan. The camera menu includes an underside view. Press **F** to frame the model, **G** to toggle the grid and **R** to toggle rotation. The lighting menu adjusts exposure, light direction and the backdrop.
 

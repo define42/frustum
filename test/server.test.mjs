@@ -12,6 +12,17 @@ before(async () => {
 });
 after(() => server.close());
 
+test('the playground also serves Studio at the multiplayer URL paths', async () => {
+  const index = await (await fetch(origin)).text();
+  assert.match(index, /Brick Studio/);
+  for (const path of ['/studio', '/studio/', '/studio?id=0x17300001D40CA021']) {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), index);
+  }
+  assert.equal((await fetch(origin + '/studio/package.json')).status, 404);
+});
+
 test('the playground serves the brick modules, Three.js and its addons locally', async () => {
   for (const path of [
     '/src/brick-mesh.mjs?v=5',

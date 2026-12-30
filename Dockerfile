@@ -3,6 +3,15 @@ ARG RUST_IMAGE=rust:1-slim-bookworm
 
 FROM ${NODE_IMAGE} AS node
 
+FROM node AS studio
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev --ignore-scripts --no-audit --no-fund
+COPY src/ ./src/
+COPY web/ ./web/
+COPY client/build-studio.mjs ./client/
+RUN node client/build-studio.mjs
+
 FROM ${RUST_IMAGE} AS build
 WORKDIR /build
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -25,6 +34,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 ENV FRUSTUM_LIVE_RENDERER=wgpu LP_NUM_THREADS=1
 COPY --from=build /out/ ./
+COPY --from=studio --chmod=0644 /build/target/world/studio.html ./target/world/studio.html
 RUN install -d -o 10001 -g 10001 -m 0700 /app/frustum-data
 USER 10001:10001
 EXPOSE 8080

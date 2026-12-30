@@ -4,11 +4,15 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
+    "studio": "node client/build-studio.mjs",
     "world": "node client/build.mjs",
-    "multiplayer": "npm run world && cargo run --locked -p frustum-server --",
+    "multiplayer": "npm run world && npm run studio && cargo run --locked -p frustum-server --",
     "test": "node --test"
   },
   "dependencies": {
     "three": "0.180.0"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.28.2"
   }
 }

@@ -25,7 +25,7 @@ The bundled tours use version 1 to keep familiar routes and landmarks in place. 
 
 ## Multiplayer
 
-Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:8080/) in two tabs. Each tab gets its own minifigure. The server supplies the generator version, seed and edits to every player. To play Harbor Row together, [load the example save explicitly](../crates/frustum-server/README.md#select-a-world). The [Rust server](../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../mcp/README.md#edit-a-live-multiplayer-world). In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
+Run `npm ci` and `npm run multiplayer`, then open [the shared world](http://127.0.0.1:8080/) in two tabs. Each tab gets its own minifigure. The server supplies the generator version, seed and edits to every player. To play Harbor Row together, [load the example save explicitly](../crates/frustum-server/README.md#select-a-world). The [Rust server](../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../mcp/README.md#edit-a-live-multiplayer-world). In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
 
 Multiplayer tabs [reload automatically](../crates/frustum-server/README.md#automatic-client-updates) when they reconnect to a newer client build. Open **?** to see your client version alongside the world revision. The offline explorer never checks for updates.
 

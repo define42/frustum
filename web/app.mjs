@@ -38,12 +38,18 @@ for (const [code,value] of IOR_VALUES.entries()) {
 const customIOR = new Option('Custom', 'custom');
 customIOR.disabled = true;
 $('iorCode').add(customIOR);
+// The standalone build embeds the swatches. The development server serves SVGs.
+const samples = typeof STUDIO_SAMPLES === 'undefined' ? {} : STUDIO_SAMPLES;
 for (const name of Object.keys(presets)) {
   const button = document.createElement('button');
   button.dataset.preset = name;
   button.title = name;
   button.setAttribute('aria-label', name);
-  button.innerHTML = '<img src="/web/samples/' + name.toLowerCase() + '.svg" width="40" alt="">' + name;
+  const key = name.toLowerCase();
+  const swatch = new Image(40);
+  swatch.alt = '';
+  swatch.src = samples[key] ?? '/web/samples/' + key + '.svg';
+  button.append(swatch, name);
   button.onclick = () => apply({ ...part, ...preset(name) });
   $('presets').append(button);
 }
