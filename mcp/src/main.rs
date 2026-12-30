@@ -13,6 +13,7 @@ mod export;
 #[path = "../../examples/tree/glb.rs"]
 mod glb;
 mod gravity;
+mod live;
 mod preview;
 mod render;
 mod route;
@@ -37,6 +38,7 @@ type Shared = Arc<Mutex<Editor>>;
 #[derive(Clone)]
 struct Frustum {
     editor: Shared,
+    live: Option<Arc<live::Client>>,
     output_dir: PathBuf,
     preview: Option<String>,
     tool_router: ToolRouter<Self>,
@@ -589,6 +591,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mut input = None;
     let mut content_dir = None;
+    let mut live_server = None;
+    let mut live_token = None;
     let mut output_dir = PathBuf::from("frustum-exports");
     let mut port = Some(0_u16);
     while let Some(flag) = args.next() {
@@ -596,21 +600,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--input" => input = Some(args.next().ok_or("Missing --input JSON file")?),
             "--output-dir" => output_dir = args.next().ok_or("Missing --output-dir path")?.into(),
             "--content-dir" => content_dir = Some(args.next().ok_or("Missing --content-dir path")?),
+            "--live-server" => live_server = Some(args.next().ok_or("Missing --live-server URL")?),
+            "--live-token-file" => {
+                live_token = Some(args.next().ok_or("Missing --live-token-file path")?)
+            }
             "--no-preview" => port = None,
             "--preview-port" => port = Some(args.next().ok_or("Missing port")?.parse()?),
             "--help" | "-h" => {
-                println!("frustum-mcp [--input blueprint.json] [--output-dir frustum-exports] [--content-dir DIR] [--preview-port PORT | --no-preview]\nRun as an MCP stdio server. The read-only viewer uses an available loopback port by default.");
+                println!("frustum-mcp [--input blueprint.json] [--output-dir frustum-exports] [--content-dir DIR] [--live-server http://127.0.0.1:4174 --live-token-file ABSOLUTE_PATH] [--preview-port PORT | --no-preview]\nRun as an MCP stdio server. The read-only viewer uses an available loopback port by default.");
                 return Ok(());
             }
             _ => return Err(format!("Unknown option {flag}").into()),
         }
     }
+    let live = match (live_server, live_token) {
+        (None, None) => None,
+        (Some(server), Some(token)) => Some(Arc::new(live::Client::new(&server, token.as_ref())?)),
+        _ => return Err("Supply --live-server and --live-token-file together".into()),
+    };
     let model = match input {
         Some(file) => Model::from_json(&std::fs::read_to_string(file)?, None, None)?,
         None => Create::default().model()?,
     };
     let mut editor = Editor::new(model)?;
     let mut tool_router = Frustum::tool_router();
+    if live.is_some() {
+        tool_router.merge(Frustum::live_router());
+    }
     if let Some(dir) = content_dir {
         editor.content = Some(frustum_content::Store::open(dir)?);
         tool_router.merge(Frustum::content_router());
@@ -626,6 +642,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let server = Frustum {
         editor,
+        live,
         output_dir: std::env::current_dir()?.join(output_dir),
         preview,
         tool_router,

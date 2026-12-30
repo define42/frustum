@@ -141,6 +141,19 @@ impl Player {
         })
     }
 
+    /// Resume at a saved dry checkpoint while retaining the original respawn
+    /// location. Revalidate both against the current scene after offline edits.
+    pub fn resume(
+        scene: &(impl Scene + ?Sized),
+        start: [f64; 3],
+        position: [f64; 3],
+    ) -> Result<Self, String> {
+        Self::spawn(scene, start)?;
+        let mut player = Self::spawn(scene, position)?;
+        player.start = start;
+        Ok(player)
+    }
+
     pub fn state(&self) -> State {
         self.state
     }

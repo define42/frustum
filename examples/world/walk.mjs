@@ -6,6 +6,7 @@ const stick = { x: 0, z: 0, pointer: null };
 
 function releaseControls() {
   keys.clear();
+  online?.stop();
   course = null;
   jumpPending = false;
   stick.x = stick.z = 0;
@@ -44,7 +45,8 @@ function enterWalk(x, z, first = false) {
   try {
     // Keep an upstairs or airborne player when just switching views.
     const resume = paused && x === undefined && view.x === paused.player.position[0] && view.z === paused.player.position[2];
-    const start = resume ? paused.player : read(api.spawn_player(x ?? view.x, z ?? view.z));
+    if (online && !online.self) return;
+    const start = online ? online.self : resume ? paused.player : read(api.spawn_player(x ?? view.x, z ?? view.z));
     if (!avatar) {
       avatar = createAvatar(api);
       // The terrain shadow map is baked per chunk, so do not paint the
@@ -52,6 +54,7 @@ function enterWalk(x, z, first = false) {
       avatar.object.castShadow = false;
       scene.add(avatar.object);
     }
+    if (online) avatar.setPlayerId(online.self.id);
     if (overview()) $('mapView').click();
     if (!player) orbit = { span:view.span, yaw:view.yaw, pitch:view.pitch };
     player = start;
@@ -86,8 +89,19 @@ function turnCamera(dx,dy) {
   manualTurn = dirty = true;
 }
 
+function respawn() {
+  if (!online) return enterWalk(...spawnXZ, firstPerson);
+  releaseControls();
+  online.send({type:'respawn'});
+}
+
 function useDoor() {
   if (!player || $('door').hidden) return;
+  if (online) {
+    online.send({ type:'door', revision:online.revision });
+    canvas.focus();
+    return;
+  }
   try {
     const building = read(api.toggle_door());
     current.buildings.find(b => b.id === building.id).plan = building.plan;
@@ -108,7 +122,7 @@ function walkKeys(e, key) {
     if (!e.repeat) player ? leaveWalk() : enterWalk();
   } else if (player) {
     if (key === 'escape') leaveWalk();
-    if (key === 'r' && !e.repeat) enterWalk(...spawnXZ, firstPerson);
+    if (key === 'r' && !e.repeat) respawn();
     if (key === 'e' && !e.repeat) useDoor();
     if (key === 'shift') keys.add(key);
     if (key === ' ' && e.target.tagName !== 'BUTTON') {
@@ -190,9 +204,13 @@ function advancePlayer(elapsed, time, right, down) {
   const c = Math.cos(basis)/magnitude, s = Math.sin(basis)/magnitude;
   const dx = clamp(c*u+s*v,-1,1), dz = clamp(c*v-s*u,-1,1);
   const sprint = keys.has('shift') || Math.hypot(stick.x,stick.z) > .9;
-  const next = read(api.step_player(dx,dz,jumpPending || keys.has(' '),sprint,ticks));
+  const jump = jumpPending || keys.has(' ');
+  const next = online ? online.move(dx,dz,jump,sprint,time) : read(api.step_player(dx,dz,jump,sprint,ticks));
   jumpPending = false;
-  if (player.respawns !== next.respawns) notify('Back on dry land');
+  if (player.respawns !== next.respawns) {
+    notify('Back on dry land');
+    dirty = true;
+  }
   const moving = next.distance !== player.distance;
   if (moving && (next.velocity[0] || next.velocity[2])) {
     const target = Math.atan2(next.velocity[0],next.velocity[2]);
@@ -216,7 +234,8 @@ function advancePlayer(elapsed, time, right, down) {
 }
 
 function followPlayer(cx,cz,aspect) {
-  const {frame,door} = read(api.camera_frame(firstPerson,view.yaw*rad,view.pitch*rad,armLength));
+  const args = [firstPerson,view.yaw*rad,view.pitch*rad,armLength];
+  const {frame,door} = read(online ? api.camera_at(...player.position,...args) : api.camera_frame(...args));
   $('door').hidden = door === null;
   if (door !== null) $('door').querySelector('span').textContent = door ? 'Close door' : 'Open door';
   const local = ([x,y,z]) => new THREE.Vector3(x-cx*64,y,z-cz*64);

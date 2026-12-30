@@ -139,7 +139,8 @@ impl World {
             }
             Err(i) => self.changes.buildings.insert(i, building),
         }
-        self.lots.append(&mut lots);
+        self.lots
+            .extend(lots.into_iter().map(|(coord, lot)| (coord, lot.into())));
         Ok(())
     }
 

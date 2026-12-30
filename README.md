@@ -108,6 +108,14 @@ After building the world explorer, open [Harbor Row](http://127.0.0.1:4173/web/w
 
 The [village save](examples/world/harbor.json) uses [frustum-architecture](crates/frustum-architecture/README.md) to generate nine buildings, each spanning multiple plots. [frustum-camera](crates/frustum-camera/README.md) provides first-person and collision-aware chase views. **V** cycles through those views and the aerial explorer. Use the [MCP world tools](mcp/README.md#explore-a-world) to place buildings, pave streets and check walking routes.
 
+## Play together
+
+<img src="docs/harbor-multiplayer.png" alt="Two players in the Harbor Row market square" width="600">
+
+After the [world explorer setup](#explore-a-procedural-world), run `npm run multiplayer` and open [Harbor Row](http://127.0.0.1:4174/) in two tabs. Walk toward the entrance and press **E** to open or close the doors for everyone.
+
+The [Rust multiplayer server](crates/frustum-server/README.md) runs physics, streams nearby changes and saves player checkpoints and world edits to SQLite. All five biomes continue beyond the village. The [live MCP tools](mcp/README.md#edit-a-live-multiplayer-world) can inspect and edit the world while players are connected.
+
 ## Walk as a minifigure
 
 <img src="docs/world-walk.png" alt="A Frustum minifigure at the riverside trailhead" width="600">

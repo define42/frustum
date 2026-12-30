@@ -95,7 +95,7 @@ The [physics controller](../frustum-physics/README.md) reads nearby columns and 
 
 Use `nearby_door` to find an entrance and `use_door(&player)` to toggle it during play. The interaction preserves the player's position and refuses a change that would intersect the current body or its respawn point. After editor changes, spawn a fresh player. The [camera library](../frustum-camera/README.md) uses the same scene for line-of-sight queries.
 
-World saves include terrain, paving, building plans and door states. Player and camera state are local. The [MCP tools](../../mcp/README.md#explore-a-world) and browser each keep a separate player.
+World saves include terrain, paving, building plans and door states. Player and camera state are local. The offline [MCP tools](../../mcp/README.md#explore-a-world) and browser each keep a separate player. For shared play, [frustum-server](../frustum-server/README.md) runs the controller for each guest and stores checkpoints separately in SQLite.
 
 ## Generation and edits
 
@@ -103,4 +103,4 @@ Version 1 uses integer noise in world coordinates for hills, mountain ridges, cl
 
 A terrain edit replaces the ground height and clears the previous feature. Raising water creates grassland. Placing a structure replaces the feature while preserving height. A world accepts up to 4,096 edited plots and 128 named buildings. For a chunk to stay within the 100,000-part budget at every elevation, each feature may contain up to 1,523 parts. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings.
 
-Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides and building plans. Existing version 1 saves without buildings or paving remain readable. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. There is no network server or shared player state in this crate.
+Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides and building plans. Existing version 1 saves without buildings or paving remain readable. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. The [multiplayer server](../frustum-server/README.md) uses `WorldAction` to validate and apply [live edits from MCP](../../mcp/README.md#edit-a-live-multiplayer-world).

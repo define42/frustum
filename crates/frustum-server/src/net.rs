@@ -1,0 +1,273 @@
+//! HTTP and WebSocket transport. The bounded mailbox serializes world access
+//! on one simulation thread. A watch channel coalesces missed frames for slow
+//! sockets without losing a region update or blocking another player.
+use crate::game::{Admin, Command, Game};
+use axum::{
+    body::Bytes,
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        ConnectInfo, DefaultBodyLimit, State,
+    },
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, oneshot, watch},
+    time::{self, timeout, Instant},
+};
+
+type Task = Box<dyn FnOnce(&mut Game) + Send>;
+
+struct Server {
+    html: Bytes,
+    bearer: String,
+    sender: mpsc::Sender<Task>,
+    frames: watch::Receiver<u64>,
+}
+
+impl Server {
+    async fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Game) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(Box::new(move |game| {
+                let _ = tx.send(f(game));
+            }))
+            .await
+            .ok()?;
+        rx.await.ok()
+    }
+}
+
+async fn simulate(
+    mut game: Game,
+    mut work: mpsc::Receiver<Task>,
+    frames: watch::Sender<u64>,
+    mut stop: oneshot::Receiver<()>,
+) -> Result<(), String> {
+    let mut clock = time::interval(Duration::from_secs_f64(frustum_world::DT));
+    clock.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = &mut stop => break,
+            _ = clock.tick() => {
+                let tick = game.step();
+                if tick.is_multiple_of(3) {
+                    frames.send_replace(tick);
+                }
+            }
+            item = work.recv() => match item {
+                Some(job) => job(&mut game),
+                None => break,
+            },
+        }
+    }
+    game.flush()
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("termination signal");
+        tokio::select! { _=term.recv()=>{}, _=tokio::signal::ctrl_c()=>{} }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    html: String,
+    token: String,
+    game: Game,
+) -> Result<(), String> {
+    let (sender, work) = mpsc::channel(128);
+    let (frames, receiver) = watch::channel(0);
+    let (stop, stopped) = oneshot::channel();
+    let mut simulation = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Handle::current().block_on(simulate(game, work, frames, stopped))
+    });
+    let server = Arc::new(Server {
+        html: html.into(),
+        bearer: format!("Bearer {token}"),
+        sender,
+        frames: receiver,
+    });
+    let app = Router::new()
+        .route(
+            "/",
+            get(|State(s): State<Arc<Server>>| async move {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    s.html.clone(),
+                )
+            }),
+        )
+        .route("/health", get(|| async { Json(json!({"ok":true})) }))
+        .route("/ws", get(upgrade))
+        .route(
+            "/api/live",
+            post(live).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .with_state(server);
+    let result = tokio::select! {
+        r=axum::serve(listener,app.into_make_service_with_connect_info::<std::net::SocketAddr>())=>r.map_err(|e|e.to_string()),
+        _=shutdown()=>Ok(()),
+        r=&mut simulation=>return r.map_err(|e|e.to_string())?,
+    };
+    let _ = stop.send(());
+    simulation.await.map_err(|e| e.to_string())??;
+    result
+}
+
+fn error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({"error":message}))).into_response()
+}
+
+async fn live(
+    State(s): State<Arc<Server>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    // The local MCP client sends a bearer token. This endpoint never accepts
+    // browser requests or player session tokens.
+    if !peer.ip().is_loopback()
+        || headers.contains_key(header::ORIGIN)
+        || headers
+            .get(header::AUTHORIZATION)
+            .is_none_or(|value| value.as_bytes() != s.bearer.as_bytes())
+    {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Live editing requires the server token",
+        );
+    }
+    let Ok(operation) = serde_json::from_slice::<Admin>(&body) else {
+        return error(StatusCode::BAD_REQUEST, "Invalid live operation");
+    };
+    let Some(result) = s.run(move |game| game.admin(operation)).await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Server stopping");
+    };
+    match result {
+        Ok(result) => Json(result).into_response(),
+        Err(e) if e.starts_with("Stale world revision") => error(StatusCode::CONFLICT, &e),
+        Err(e) => error(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    }
+}
+
+async fn upgrade(
+    State(s): State<Arc<Server>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+        let source = origin.to_str().ok().and_then(|o| {
+            o.strip_prefix("https://")
+                .or_else(|| o.strip_prefix("http://"))
+        });
+        if host.is_none() || source != host {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    ws.max_message_size(4096)
+        .max_frame_size(4096)
+        .on_upgrade(move |socket| connection(s, socket))
+}
+
+async fn write(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(
+        timeout(Duration::from_secs(5), socket.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+fn failure(e: &str) -> Message {
+    Message::Text(json!({"type":"error","error":e}).to_string().into())
+}
+
+async fn connection(s: Arc<Server>, mut socket: WebSocket) {
+    let Ok(Some(Ok(Message::Text(msg)))) = timeout(Duration::from_secs(5), socket.recv()).await
+    else {
+        return;
+    };
+    let Ok(Command::Join { token, reconnect }) = serde_json::from_str(&msg) else {
+        write(&mut socket, failure("Expected join")).await;
+        return;
+    };
+    let (id, token) = match s.run(move |game| game.join(token, reconnect)).await {
+        None => return,
+        Some(Ok(joined)) => joined,
+        Some(Err(e)) => {
+            write(&mut socket, failure(&e)).await;
+            return;
+        }
+    };
+    let welcome = json!({"type":"welcome","id":id,"token":token});
+    if write(&mut socket, Message::Text(welcome.to_string().into())).await {
+        connected(&s, &mut socket, id).await;
+    }
+    let _ = s.run(move |game| game.leave(id)).await;
+}
+
+async fn connected(s: &Server, socket: &mut WebSocket, id: u32) {
+    let mut frames = s.frames.clone();
+    let mut last = None;
+    let mut window = Instant::now();
+    let mut received = window;
+    let mut count = 0;
+    let mut ping = time::interval(Duration::from_secs(15));
+    ping.tick().await;
+    loop {
+        let outgoing = tokio::select! {
+            frame = frames.changed() => {
+                if frame.is_err() { break; }
+                let Some((msg, key)) = s.run(move |game| game.snapshot(id, last)).await else {
+                    break;
+                };
+                last = Some(key);
+                Message::Text(msg.into())
+            }
+            _ = ping.tick() => {
+                if received.elapsed() >= Duration::from_secs(45) { break; }
+                Message::Ping(Bytes::new())
+            }
+            msg = socket.recv() => {
+                received = Instant::now();
+                if window.elapsed() >= Duration::from_secs(1) {
+                    window = received;
+                    count = 0;
+                }
+                count += 1;
+                if count > 180 { break; }
+                match msg {
+                    Some(Ok(Message::Text(data))) => match serde_json::from_str(&data) {
+                        Ok(action) => match s.run(move |game| game.play(id, action)).await {
+                            Some(Ok(())) => continue,
+                            Some(Err(e)) => failure(&e),
+                            None => break,
+                        },
+                        Err(_) => failure("Invalid command"),
+                    },
+                    Some(Ok(Message::Pong(_) | Message::Ping(_))) => continue,
+                    _ => break,
+                }
+            }
+        };
+        if !write(socket, outgoing).await {
+            break;
+        }
+    }
+}

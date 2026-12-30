@@ -72,7 +72,7 @@ function read(ptr) {
   return value;
 }
 
-function openWorld(seed, changes) {
+function loadRegion(seed, changes) {
   const save = changes ? new TextEncoder().encode(JSON.stringify(changes)) : new Uint8Array();
   const ptr = api.reserve_input(pack.length + save.length);
   if (!ptr) throw new Error('Content is too large');
@@ -80,13 +80,18 @@ function openWorld(seed, changes) {
   bytes.set(pack);
   bytes.set(save, pack.length);
   current = read(api.init_world(seed, pack.length));
+  cache.clear();
+  anchor = null;
+  dirty = true;
+}
+
+function openWorld(seed, changes) {
+  loadRegion(seed, changes);
   leaveWalk();
   paused = null;
   document.querySelector('.brand span').textContent = current.buildings?.some(b=>b.id==='harbor-house') ? 'Harbor Row' : 'World explorer';
   $('seed').value = current.seed;
   updateInput();
-  cache.clear();
-  anchor = null;
   reset();
   if (current.edits.length || current.buildings?.length) {
     const edits = [...current.edits,...(current.buildings ?? [])];
@@ -320,6 +325,7 @@ function draw() {
   const reach = player ? 0 : Math.hypot(width/2, height/(2*Math.sin(pitch))+48/Math.tan(pitch));
   const radius = player ? 2 : clamp(Math.ceil(reach/64 + .5), 1, 7);
   const lod = player ? 3 : view.span < 93 ? 2 : view.span < 280 ? 1 : 0;
+  online?.view(player ? null : [cx,cz], radius);
   if (!anchor || cx !== anchor.cx || cz !== anchor.cz || radius !== anchor.radius || lod !== anchor.lod) {
     stream(cx,cz,radius,lod);
   }
@@ -454,7 +460,7 @@ $('mapView').onclick = () => {
 };
 $('plus').onclick = () => zoom(.72);
 $('minus').onclick = () => zoom(1/.72);
-$('reset').onclick = () => player ? enterWalk(...spawnXZ, firstPerson) : reset();
+$('reset').onclick = () => player ? respawn() : reset();
 $('compass').onclick = () => { view.yaw = 0; dirty = true; };
 $('full').hidden = !document.fullscreenEnabled;
 $('full').onclick = async () => {
@@ -537,7 +543,8 @@ function frame(time) {
     const speed = view.span * Math.min(.09,elapsed) * .55;
     pan(right*speed,down*speed);
   }
-  if (dirty) draw();
+  if (online?.crowd.draw(Math.floor(view.x/64),Math.floor(view.z/64),time)) dirty = true;
+  if (dirty && current) draw();
   requestAnimationFrame(frame);
 }
 
@@ -546,6 +553,19 @@ try {
   pack = parseBytes(payload.pack);
   api = (await WebAssembly.instantiate(parseBytes(payload.wasm))).instance.exports;
   initRenderer();
+  if (document.documentElement.hasAttribute('data-multiplayer')) {
+    setupWalking();
+    online = connectMultiplayer();
+  } else {
+    startOffline(payload);
+  }
+  frame(0);
+} catch (e) {
+  console.error(e);
+  notify('Unable to open the world. ' + e.message, false);
+}
+
+function startOffline(payload) {
   if (payload.village) {
     $('village').hidden = false;
     $('village').onclick = () => {
@@ -559,8 +579,4 @@ try {
   openWorld(17427, harbor || trail || (window.location.hash === '#riverbank' ? payload.village : null));
   if (harbor) enterWalk(4,36);
   if (trail) enterWalk(4,4);
-  frame(0);
-} catch (e) {
-  console.error(e);
-  notify('Unable to open the world. ' + e.message, false);
 }

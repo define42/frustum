@@ -1,0 +1,75 @@
+# frustum-server
+
+Play in a shared Frustum world with up to 32 simultaneous guests. The Rust server owns the clock, player movement, doors and world edits. Each browser renders the terrain and animates the minifigures.
+
+<img src="../../docs/harbor-multiplayer.png" alt="Two minifigures in Harbor Row's market square with the second player's name above their blue jacket" width="720">
+
+## Try it in two tabs
+
+From the repository root, use stable Rust, Node.js 22 or newer and a WebGL 2 browser.
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm ci
+npm run multiplayer
+```
+
+Open [the game](http://127.0.0.1:4174/) in two tabs. The first player starts in Market Square facing Harbor House. In the first tab, walk toward the open entrance with **W**. When the door prompt appears, press **E** and watch the doors close in the other tab. The **?** menu shows the seed, revision and online count.
+
+**V** cycles between chase, first person and explorer. Press **M** to explore from above, then **M** again to return to your player. Jumping to a distant plot in the explorer moves the camera only. **R** returns your player to their spawn. See the [full controls](../../examples/world/README.md#play-harbor-row) for touch and keyboard movement.
+
+For later starts, run `cargo run --locked --release -p frustum-server` with the existing assets. Use `npm run world` after changing the viewer, Wasm generator or content pack. The standalone `target/world/index.html` still works offline.
+
+## Select a world
+
+The default [Harbor Row save](../../examples/world/harbor.json) places a village in the procedural world on seed 42. A new database can also start with pristine terrain or another saved world.
+
+```sh
+cargo run --locked -p frustum-server -- --seed 17427 --db frustum-data/alpine.sqlite3
+cargo run --locked -p frustum-server -- --world examples/world/trail.json --db frustum-data/trail.sqlite3 --spawn 4 4
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--bind` | `127.0.0.1:4174` | HTTP and WebSocket listener |
+| `--assets` | `target/world` | Directory containing matching `index.html` and `world.frcp` |
+| `--db` | `frustum-data/world.sqlite3` | SQLite file for one world, its revision and player checkpoints |
+| `--world` | `examples/world/harbor.json` | Initial [Changes](../frustum-world/README.md) JSON for a fresh database |
+| `--seed` | unset | Create pristine terrain from an unsigned 32-bit seed. Mutually exclusive with `--world` |
+| `--spawn X Z` | `4 36` for the default village, otherwise `4 4` | Find a dry starting point near these coordinates in studs |
+| `--token-file` | `frustum-data/live.token` | Private token for the local MCP client, generated on first use |
+
+An existing database keeps its saved seed and edits. The server checks the generator version and content checksum on every start. Keep a matching copy of the pack with backups. Use a separate database for each world and one running server per database.
+
+## Biomes and streaming
+
+The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. Forest, grassland, desert, alpine and ocean biomes, rivers, lakes and mountains continue beyond the village. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.
+
+The server sends the seed, generator version, pack checksum and only the plot edits and complete building plans intersecting the current region. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. Walking keeps a 5 × 5 chunk window. The explorer can request up to 15 × 15 chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
+
+## Session and network behavior
+
+- `GET /` serves the game. `GET /health` checks the HTTP listener. Open a same-origin WebSocket at `/ws` and send `{"type":"join"}` within five seconds.
+- The private `welcome` reply includes a public player ID and a random reconnect token. The browser stores the token in tab session storage. An automatic reconnect requests the checkpoint with `{"type":"join","token":"…","reconnect":true}`. Reloading the tab normally preserves its checkpoint. Closing it can discard the credential. Player IDs and shirt colors can change after reconnecting.
+- The server steps [physics](../frustum-physics/README.md) at 60 Hz. Send `{"type":"input","movement":[0,-1],"jump":false,"sprint":true}` for world X/Z movement. Input expires after one second without an update. Clients cannot submit positions or simulation time. Players collide with the landscape and buildings and can pass through each other.
+- At 20 Hz the server sends the latest `snapshot` with tick, world revision, online count, nearby players, local player, chunk center and radius. The first snapshot and region or revision changes include `changes`. Slow connections can skip frames.
+- `{"type":"door","revision":1}` toggles the nearest reachable door at the specified revision. `{"type":"respawn"}` returns to the original spawn. `{"type":"view","chunk":[-1,2],"radius":3}` changes the explorer region. Set `chunk` to `null` to follow the player.
+- The server saves dry checkpoints every two seconds, on disconnect, during world edits and at orderly shutdown. It rechecks clearance on resume. A crash can lose recent movement. World edits are committed before broadcast.
+
+## Live MCP editing
+
+Follow [the MCP setup](../../mcp/README.md#edit-a-live-multiplayer-world) to enable `inspect_live_world` and `edit_live_world`. The latter accepts 1–64 edits against the inspected revision. Each batch validates on a copy of the world. The server rejects stale revisions, invalid actions and changes that obstruct connected players or invalidate their spawn points. Successful edits persist and reach connected clients automatically.
+
+Keep the database, backups and token private. New files use owner-only permissions on Unix. This is a guest server for trusted environments. Anyone with access to the game can join and operate nearby doors. Use TLS and access control at a reverse proxy before sharing over an untrusted network. Forward the original Host and WebSocket upgrade for `/ws`. Keep `POST /api/live` private to the server machine. It requires a loopback connection and the server bearer token.
+
+## Test
+
+```sh
+cargo test --locked -p frustum-server
+npm run world
+cargo build --locked -p frustum-server
+cargo build --locked --manifest-path mcp/Cargo.toml
+node examples/world/verify-server.mjs
+```
+
+The end-to-end check uses a temporary database and an ephemeral loopback port. It compares native and Wasm plots at both signed grid extremes, checks all five biomes, operates a door, applies an MCP edit with both players online, tests rollback and restarts the server to verify the save.

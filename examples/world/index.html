@@ -23,6 +23,7 @@
     <button class="panel" id="walk" aria-pressed="false" title="Switch between walking and exploring (M)">
       <svg viewBox="0 0 24 24"><circle cx="14" cy="4" r="2"/><path d="m6 13 1-4 5-1 4 4 3 1M12 8l-2 7 4 2 2 5m-6-7-2 4-4 2"/></svg><span>Walk</span>
     </button>
+    <div class="panel" id="online" role="status"><i></i><strong>Connecting</strong><span></span></div>
     <form class="panel" id="seedForm">
       <label for="seed">Seed</label><input id="seed" inputmode="numeric" pattern="[0-9]{1,10}" required maxlength="10" autocomplete="off" title="Enter a seed and press Return">
       <button type="submit" id="shuffle" title="Random seed" aria-label="Random seed">
@@ -60,14 +61,15 @@
   <button id="harbor" hidden>Play Harbor Row</button>
   <dl><dt>Camera</dt><dd>Press V to cycle between chase, first person and explorer. Drag to look around.</dd>
   <dt>Doors</dt><dd>Press E or tap the action near an entrance.</dd>
-  <dt>Walk</dt><dd>Press M or choose Walk to start on dry land. Press M again to return to the explorer.</dd>
+  <dt>Walk</dt><dd id="walkHelp">Press M or choose Walk to start on dry land. Press M again to return to the explorer.</dd>
   <dt>On foot</dt><dd>Move with WASD or arrows. Hold Shift to sprint. Press Space to jump or R to respawn. On touchscreens use the joystick and jump button.</dd>
   <dt>Explore</dt><dd>WASD, arrow keys or drag with two fingers or the right mouse button.</dd>
   <dt>Orbit</dt><dd>Drag with one finger or the left mouse button.</dd>
   <dt>Zoom</dt><dd>Scroll, pinch or use + and −.</dd>
   <dt>Focus</dt><dd>Click a plot to center it. Tap the minimap for an overhead view.</dd>
-  <dt>New world</dt><dd>Enter a seed and press Return, or shuffle to choose one.</dd></dl>
-  <h3>Jump to a plot</h3>
+  <dt class="offline">New world</dt><dd class="offline">Enter a seed and press Return, or shuffle to choose one.</dd></dl>
+  <p id="session"></p>
+  <h3 id="plotTitle">Jump to a plot</h3>
   <form id="jump"><label>X <input type="number" id="x" required></label><label>Z <input type="number" id="z" required></label><button>Go</button></form>
   <button id="trail" hidden>Walk the riverside trail</button>
   <button id="village" hidden>Visit Riverbank village</button>

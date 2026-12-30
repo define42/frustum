@@ -179,13 +179,43 @@ pub extern "C" fn tick_duration() -> f64 {
 
 #[no_mangle]
 pub extern "C" fn camera_frame(first: bool, yaw: f64, pitch: f64, distance: f64) -> *const u8 {
+    camera_for(None, first, yaw, pitch, distance)
+}
+
+/// Use the server's authoritative position without creating or stepping a
+/// second physics player in the viewer.
+#[no_mangle]
+pub extern "C" fn camera_at(
+    x: f64,
+    y: f64,
+    z: f64,
+    first: bool,
+    yaw: f64,
+    pitch: f64,
+    distance: f64,
+) -> *const u8 {
+    camera_for(Some([x, y, z]), first, yaw, pitch, distance)
+}
+
+fn camera_for(
+    position: Option<[f64; 3]>,
+    first: bool,
+    yaw: f64,
+    pitch: f64,
+    distance: f64,
+) -> *const u8 {
     output(|s| {
         if !yaw.is_finite() || !(-1.55..=1.55).contains(&pitch) || !(2.0..=48.).contains(&distance)
         {
             return Err("Invalid camera request".into());
         }
         let world = s.world.as_ref().ok_or("Missing world")?;
-        let position = s.player.as_ref().ok_or("Missing player")?.state().position;
+        let position = position
+            .or_else(|| s.player.as_ref().map(|p| p.state().position))
+            .ok_or("Missing player")?;
+        if !position.into_iter().all(f64::is_finite) {
+            return Err("Invalid camera position".into());
+        }
         let frame = if first {
             crate::camera::first_person(position, yaw, pitch)
         } else {

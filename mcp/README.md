@@ -40,14 +40,16 @@ The client starts one process and communicates over **stdio**. Each process owns
 | `--input FILE` | Load an editable or resolved [v1 blueprint](../examples/tree/README.md). Defaults to an empty model. |
 | `--output-dir DIR` | Write exports here. Defaults to `frustum-exports` in the working directory. |
 | `--content-dir DIR` | Enable [content](#manage-a-content-library) and [world](#explore-a-world) tools. Open or create the local library directory. Disabled by default. |
-| `--preview-port 4174` | Use a fixed local port. By default the OS chooses a free port for each session. |
-| `--no-preview` | Disable HTTP. The PNG renderer and all editing tools still work. |
+| `--live-server URL` | Connect [live multiplayer tools](#edit-a-live-multiplayer-world) to a numeric loopback HTTP address. Requires `--live-token-file`. |
+| `--live-token-file FILE` | Absolute path to the multiplayer server’s token file. Requires `--live-server`. |
+| `--preview-port 4175` | Use a fixed local port for the model viewer. By default the OS chooses a free port for each session. |
+| `--no-preview` | Disable the local HTTP model viewer. The PNG renderer and all enabled editing tools still work. |
 
 The browser connects to the server's own machine at `127.0.0.1`. Its three read-only routes serve the viewer, revision information and the current GLB. The viewer checks for new revisions, keeps the camera and layer controls, and lets you save the GLB. For consecutive revisions, the viewer can reuse unchanged GLB bytes from the last download. The server sends a full snapshot on first load, a skipped revision, a cache miss or when a delta would save no space. The viewer retries a failed delta with a full download. Edits go through MCP only. A remote client can use the PNG and embedded exports without reaching the preview port.
 
 ## Tool reference
 
-[Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Buildings](#build-a-street-and-check-access) · [Player](#move-a-player) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+[Multiplayer](#edit-a-live-multiplayer-world) · [Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Buildings](#build-a-street-and-check-access) · [Player](#move-a-player) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
 
 | Tool | Example arguments |
 | --- | --- |
@@ -69,6 +71,39 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 `get_model` returns the resolved `blueprint`, or `null` for an empty model. Omit filters to read the entire assembly. To inspect specific placements, supply `instanceIds`. For large models use `limit` and `offset` and continue at `nextOffset` until it is null. A filtered blueprint contains only the requested placements. Use `details: true` to include readable sizes, shapes, turns, colours and positions.
 
 A **brickId** is a 64-bit design ID represented as a hex string. Two identical bricks share it. A numeric **instanceId** identifies one placement. Moving or recolouring a brick preserves its instance ID. Use the actual IDs returned by `add_bricks` or `get_model`. A full JSON export preserves them for the next session.
+
+### Edit a live multiplayer world
+
+With [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
+
+```sh
+codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
+  --live-server http://127.0.0.1:4174 \
+  --live-token-file "$PWD/frustum-data/live.token"
+```
+
+The two live tools are disabled by default and work independently of `--content-dir`. They operate on the shared multiplayer world. The MCP session’s model, world and undo history stay separate. Keep the token private. MCP reads the file at startup, so restart the MCP process after rotating the token.
+
+| Tool | Example arguments |
+| --- | --- |
+| `inspect_live_world` | `{"chunk":[0,0],"includeChanges":true}` |
+| `edit_live_world` | `{"revision":7,"edits":[{"kind":"door","id":"home","open":true}]}` |
+
+Inspect first. The response includes the live `revision`, simulation `tick`, seed, players and counts. Both inspection arguments are optional. Request a chunk to see its plots or use `includeChanges` to see the saved edits and building plans. Replace the example revision and building ID with values from that inspection.
+
+Send 1–64 ordered actions in `edits`. **Live changes affect connected players.** Use plot coordinates and Quad-layer elevations as in [world editing](#explore-a-world). The following table shows the fields alongside each `kind`.
+
+| Kind | Fields |
+| --- | --- |
+| `door` | `id`, `open` |
+| `building` | `building` containing the complete [placement and plan](#build-a-street-and-check-access) |
+| `removeBuilding` | `id` |
+| `terrain` | `plot`, `elevation` |
+| `structure` | `plot`, `template` |
+| `pave` | `from`, `to`, `elevation`, `paving` |
+| `regenerate` | `chunk` |
+
+After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The client connects directly to the configured numeric IPv4 or IPv6 loopback address, bypasses proxies and rejects redirects. Calls have a five-second deadline, a 64 KiB request limit and a 1 MiB response limit.
 
 ### Manage a content library
 

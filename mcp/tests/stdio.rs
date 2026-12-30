@@ -29,6 +29,14 @@ impl Server {
     }
 
     fn configured(preview: bool, content: bool) -> Self {
+        Self::launch(preview, content, |_, _| {})
+    }
+
+    fn launch(
+        preview: bool,
+        content: bool,
+        configure: impl FnOnce(&mut Command, &std::path::Path),
+    ) -> Self {
         let nonce = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
@@ -46,6 +54,7 @@ impl Server {
         if content {
             command.arg("--content-dir").arg(dir.join("content"));
         }
+        configure(&mut command, &dir);
         let mut child = command
             .current_dir(&dir)
             .arg("--output-dir")
@@ -1629,4 +1638,151 @@ fn world_map_marks_visible_buildings_and_streets_only() {
     }
     let outside = s.run("preview_world", json!({"origin":[2,2],"size":[1,1]}));
     assert_eq!(outside["legend"], terrain["structuredContent"]["legend"]);
+}
+
+#[test]
+fn live_options_are_paired_and_local_only() {
+    for flags in [
+        vec!["--live-server", "http://127.0.0.1:4174"],
+        vec!["--live-token-file", "/unused"],
+        vec![
+            "--live-server",
+            "http://192.0.2.1:4174",
+            "--live-token-file",
+            "/unused",
+        ],
+        vec![
+            "--live-server",
+            "http://127.0.0.1:4174",
+            "--live-token-file",
+            "relative.token",
+        ],
+    ] {
+        let reply = Command::new(env!("CARGO_BIN_EXE_frustum-mcp"))
+            .args(flags)
+            .arg("--no-preview")
+            .output()
+            .unwrap();
+        assert!(!reply.status.success());
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("--live-"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_tools_use_the_configured_server_revision_and_keep_secrets_private() {
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        response::{IntoResponse, Redirect},
+        routing::post,
+        Json, Router,
+    };
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, received) = mpsc::channel();
+    let app = Router::new().route(
+        "/api/live",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let sent = sent.clone();
+            async move {
+                assert!(headers["authorization"] == format!("Bearer {TOKEN}"));
+                sent.send(body.clone()).unwrap();
+                match body["chunk"][0].as_i64() {
+                    Some(1) => return Redirect::temporary("/elsewhere").into_response(),
+                    Some(2) => return "x".repeat(1024 * 1024 + 1).into_response(),
+                    Some(3) => {
+                        return (StatusCode::FORBIDDEN, Json(json!({"error":TOKEN})))
+                            .into_response()
+                    }
+                    _ => {}
+                }
+                if body["op"] == "edit" {
+                    if body["revision"] != 77 {
+                        return (
+                            StatusCode::CONFLICT,
+                            Json(json!({"error":"stale revision"})),
+                        )
+                            .into_response();
+                    }
+                    return Json(
+                        json!({"revision":78,"applied":body["edits"].as_array().unwrap().len()}),
+                    )
+                    .into_response();
+                }
+                Json(json!({"revision":77,"tick":42,"players":[{"id":"visitor"}]})).into_response()
+            }
+        }),
+    );
+    let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut server = Server::launch(false, false, |cmd, dir| {
+        let path = dir.join("live.token");
+        fs::write(&path, format!("{TOKEN}\n")).unwrap();
+        cmd.arg("--live-server")
+            .arg(url)
+            .arg("--live-token-file")
+            .arg(path)
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "");
+    });
+    let tools = handshake(&mut server);
+    let list = tools["tools"].as_array().unwrap();
+    let edit = list
+        .iter()
+        .find(|t| t["name"] == "edit_live_world")
+        .unwrap();
+    assert!(edit["inputSchema"].to_string().contains("removeBuilding"));
+    assert!(list.iter().any(|t| t["name"] == "inspect_live_world"));
+    assert!(!list.iter().any(|t| t["name"] == "create_world"));
+    assert!(!tools.to_string().contains(TOKEN));
+    let before = server.run("get_statistics", json!({}));
+    let live = server.run(
+        "inspect_live_world",
+        json!({"chunk":[-7,1],"includeChanges":true}),
+    );
+    assert_eq!(live["revision"], 77);
+    assert_eq!(live["players"][0]["id"], "visitor");
+    assert_eq!(
+        received.try_recv().unwrap(),
+        json!({"op":"inspect","chunk":[-7,1],"includeChanges":true})
+    );
+
+    let edits = json!([
+        {"kind":"building","building":{"id":"a","plot":[1,1],"elevation":6,"plan":{"kind":"house","open":true,"direction":0,"palette":"classic"}}},
+        {"kind":"door","id":"a","open":false},
+        {"kind":"removeBuilding","id":"a"},
+        {"kind":"terrain","plot":[3,4],"elevation":12},
+        {"kind":"structure","plot":[3,4],"template":"oak"},
+        {"kind":"pave","from":[0,0],"to":[0,1],"elevation":12,"paving":"path"},
+        {"kind":"regenerate","chunk":[2,-3]}
+    ]);
+    let result = server.run("edit_live_world", json!({"revision":77,"edits":edits}));
+    assert_eq!(result["revision"], 78);
+    assert_eq!(result["applied"], 7);
+    assert_eq!(
+        received.try_recv().unwrap(),
+        json!({"op":"edit","revision":77,"edits":edits})
+    );
+    assert_eq!(server.run("get_statistics", json!({})), before);
+
+    for invalid in [
+        json!([]),
+        json!(vec![edits[0].clone(); 65]),
+        json!([{"kind":"removeBuilding","id":"a".repeat(65536)}]),
+    ] {
+        assert_eq!(
+            server.call("edit_live_world", json!({"revision":77,"edits":invalid}))["isError"],
+            true
+        );
+    }
+    assert!(received.try_recv().is_err());
+    let stale = server.call("edit_live_world", json!({"revision":76,"edits":edits}));
+    assert_eq!(stale["isError"], true);
+    assert!(stale.to_string().contains("stale revision"));
+    for (x, error) in [(1, "redirects"), (2, "1 MiB"), (3, "sensitive")] {
+        let r = server.call("inspect_live_world", json!({"chunk":[x,0]}));
+        assert_eq!(r["isError"], true);
+        assert!(r.to_string().contains(error));
+        assert!(!r.to_string().contains(TOKEN));
+    }
+    mock.abort();
 }

@@ -2,6 +2,7 @@
 //! No generated chunk is retained by the world. Consumers choose their cache size.
 #![deny(unsafe_code)]
 
+mod action;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
 mod physics;
@@ -10,6 +11,7 @@ mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+pub use action::WorldAction;
 pub use frustum_architecture::{Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
@@ -20,7 +22,7 @@ use frustum_brick::{id::BrickId, Height};
 use frustum_content::{Feature, Pack, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub const GENERATOR_VERSION: u32 = 1;
 /// Width and depth of one chunk in plots.
@@ -117,11 +119,13 @@ pub struct Chunk {
 }
 
 /// A read-only base world with a sparse list of plot overrides in coordinate order.
-#[derive(Debug)]
+/// Clones share the immutable pack and lot geometry. Edits replace only the
+/// affected lots, allowing a server to validate a transaction on a copy.
+#[derive(Clone, Debug)]
 pub struct World {
-    pack: Pack,
+    pack: Arc<Pack>,
     changes: Changes,
-    lots: BTreeMap<[i32; 2], settlement::Lot>,
+    lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
 }
 
 impl World {
@@ -144,7 +148,7 @@ impl World {
             buildings: Vec::new(),
         };
         Ok(Self {
-            pack,
+            pack: Arc::new(pack),
             changes,
             lots: BTreeMap::new(),
         })

@@ -14,6 +14,10 @@ npm run world
 
 Open `target/world/index.html` in a browser. Alternatively, run `npm start` and visit [the explorer in Brick Studio](http://127.0.0.1:4173/web/world.html). The same build writes the reusable pack to `target/world/world.frcp`.
 
+## Multiplayer
+
+Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:4174/) in two tabs. Each tab gets its own minifigure. The [Rust server](../../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../../mcp/README.md#edit-a-live-multiplayer-world). The seed and save come from the server. In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
+
 ## Play Harbor Row
 
 Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1:4173/web/world.html#village). You start in the market square facing the red-roofed house.
@@ -46,7 +50,7 @@ The [camera](../../crates/frustum-camera/README.md) moves closer when a wall blo
 
 Choose **? → Walk the riverside trail** or open [the trail directly](http://127.0.0.1:4173/web/world.html#walk). Walk north with **W**. The steps are one Full brick high. Keep moving and press **Space** at each of the two granite boulders. At the top, the flowers mark the far side of the chunk boundary. Going south from the start leads into the river and returns you to dry land.
 
-In any world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
+In an offline world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
 
 Choose **? → Visit Riverbank village** to inspect [15 original plot edits](riverbank.json) made through MCP. The bundled examples appear when the embedded pack and generator match their saves.
 

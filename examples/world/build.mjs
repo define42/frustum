@@ -41,7 +41,7 @@ try {
   const assets = {
     IMPORTS: JSON.stringify({ imports }), RUNTIME: JSON.stringify({ wasm, pack, village, trail, harbor }).replaceAll('<', '\\u003c'),
     STYLE: read('examples/world/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
-    SCRIPT: ['avatar', 'walk', 'viewer'].map(name => read('examples/world/' + name + '.mjs')).join('\n'),
+    SCRIPT: ['avatar', 'walk', 'multiplayer', 'viewer'].map(name => read('examples/world/' + name + '.mjs')).join('\n'),
     LICENSE: three('../LICENSE') + '\n' + read('web/Inter-LICENSE.txt'),
   };
   const html = read('examples/world/index.html').replace(/@@(\w+)@@/g, (_, key) => assets[key]);

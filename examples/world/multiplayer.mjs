@@ -1,0 +1,129 @@
+// The offline bundle also works over file://. Only the Rust server marks its
+// page as multiplayer, and the socket always uses that page's own origin.
+let online;
+
+function connectMultiplayer() {
+  const crowd = createCrowd(api,scene);
+  const badge = $('online'), status = badge.querySelector('strong'), count = badge.querySelector('span');
+  const key = 'frustum.player';
+  let token, socket, id, revision, latest, previous, received, lastView, lastRegion;
+  let input, lastSent = -Infinity, retry = 500, connected = false;
+  try { token = sessionStorage.getItem(key); } catch { /* ephemeral guest */ }
+  $('walkHelp').textContent = 'Press M to explore freely. Press M again to return to your player. Moving the camera leaves your player in place.';
+  $('plotTitle').textContent = 'Move the explorer camera to a plot';
+  $('help').title = $('help').ariaLabel = 'Controls and server details';
+  document.title = 'Multiplayer · Frustum';
+  notify('Joining the world…', false);
+
+  function send(message) {
+    if (!connected || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify(message));
+  }
+
+  function view(chunk,radius) {
+    const next = [chunk,radius].join();
+    if (!connected || next === lastView) return;
+    lastView = next;
+    send({type:'view',chunk,radius});
+  }
+
+  function steer(dx,dz,jump,sprint) {
+    if (!connected) return;
+    const now = performance.now();
+    const sameButtons = input && jump === input.jump && sprint === input.sprint;
+    if (sameButtons && ((input.movement[0] === dx && input.movement[1] === dz)
+        || (now-lastSent < 25 && (dx || dz)))) return;
+    input = {type:'input',movement:[dx,dz],jump,sprint};
+    lastSent = now;
+    send(input);
+  }
+
+  function stop() { steer(0,0,false,false); }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseControls(); });
+  setInterval(() => {
+    if (input && (input.movement[0] || input.movement[1] || input.jump)) send(input);
+  },200);
+
+  function move(dx,dz,jump,sprint,now) {
+    steer(dx,dz,jump,sprint);
+    if (!previous || latest.respawns !== previous.respawns) return latest;
+    // Interpolate the camera and local avatar over one snapshot interval.
+    const t = clamp((now-received)/50,0,1);
+    const mix = (a,b) => a+(b-a)*t;
+    return { ...latest, position:latest.position.map((v,i)=>mix(previous.position[i],v)),
+      distance:mix(previous.distance,latest.distance) };
+  }
+
+  function update(data) {
+    if (data.type === 'error') { notify(data.error); return; }
+    if (data.type === 'welcome') {
+      id = data.id;
+      token = data.token;
+      try { sessionStorage.setItem(key,token); } catch { /* ephemeral guest */ }
+      return;
+    }
+    const self = data.players.find(p => p.id === id);
+    if (!self) throw new Error('Missing local player');
+    if (data.changes) {
+      const region = JSON.stringify(data.changes);
+      if (region !== lastRegion) {
+        loadRegion(data.changes.seed,data.changes);
+        lastRegion = region;
+        document.querySelector('.brand span').textContent = current.buildings?.some(b=>b.id==='harbor-house')
+          ? 'Harbor Row' : 'World explorer';
+      }
+    }
+    previous = connected ? latest : null;
+    latest = self;
+    received = performance.now();
+    revision = data.revision;
+    crowd.sync(data.players,id);
+    if (!connected) {
+      connected = true;
+      retry = 500;
+      lastView = null;
+      dirty = true;
+      badge.classList.add('connected');
+      status.textContent = 'Player ' + id;
+      $('status').hidden = true;
+      if (!avatar || player) enterWalk(undefined,undefined,firstPerson);
+      else avatar.setPlayerId(id);
+    }
+    const total = data.online + ' online';
+    if (count.textContent !== total) count.textContent = total;
+    const details = total + ' · Seed ' + current.seed + ' · Revision ' + revision;
+    if (badge.title !== details) badge.title = $('session').textContent = details;
+  }
+
+  function connect() {
+    const url = new URL('/ws',window.location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    socket = new WebSocket(url);
+    socket.onopen = () => socket.send(JSON.stringify({type:'join',token,reconnect:Boolean(id)}));
+    socket.onmessage = event => {
+      try { update(JSON.parse(event.data)); }
+      catch (e) {
+        connected = false;
+        socket.onclose = null;
+        socket.close();
+        badge.classList.remove('connected');
+        status.textContent = 'Disconnected';
+        count.textContent = '';
+        notify('Unable to load the shared world. ' + e.message, false);
+      }
+    };
+    socket.onclose = () => {
+      connected = false;
+      input = null;
+      releaseControls();
+      crowd.clear();
+      badge.classList.remove('connected');
+      status.textContent = 'Reconnecting';
+      count.textContent = '';
+      setTimeout(connect,retry);
+      retry = Math.min(8000,retry*2);
+    };
+  }
+  connect();
+  return { crowd, send, view, move, stop, get self(){ return latest; }, get revision(){ return revision; } };
+}
