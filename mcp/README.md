@@ -410,6 +410,8 @@ For a hinged leaf in the model editor, use `{"at":[0,0,0],"shape":"door","doorDe
 
 Leave 4 × 1 studs and 20 Quad layers clear, with wall support at the hinge side. A separate 4 × 1 Quad Tile can share the mounting origin. The editor validates the closed mounting position. Building plans control movement in the world.
 
+Above a pair of hinged leaves, an 8 × 2 Full brick can serve as a lintel. For a rigid side connection, place adjacent Full bricks at the same height across the two studs at each end. Both `validate_model` and `simulate_gravity` check these supports. The hinge posts alone cannot hold the lintel.
+
 For a semicircular opening, place a Full 4 × 1 `archBrick` on a 4 × 1 brick. The outer two studs seat in the feet. The middle two clear the opening without connecting. The Quad arch is lower and would hit those middle studs. Use separate supports under its feet. Arches spanning one or two cells have no pockets. Every size has a fully studded top.
 
 Placement and validation check each tapered stud against the facets of the arch. The opening still counts as occupied for body collisions, so a separate brick in the tunnel can trigger an overlap warning.

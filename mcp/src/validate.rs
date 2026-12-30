@@ -215,8 +215,8 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
 }
 
 // Side clips require solid wall faces at the bottom and top of the hinge.
-// Query just these cells and the underside of any lintel. Rebuild the links
-// from the current model even when the editor reused its vertical contacts.
+// Query just these cells and the underside and ends of any lintel. Rebuild
+// the links even when the editor reused its vertical contacts.
 pub(crate) fn door_links(model: &Model, mut link: impl FnMut(usize, usize)) {
     let mut probes = HashMap::new();
     let mut doors = Vec::new();
@@ -225,12 +225,18 @@ pub(crate) fn door_links(model: &Model, mut link: impl FnMut(usize, usize)) {
             continue;
         }
         let [x, y, z] = p.pos.map(i64::from);
-        let at = |u, h| {
-            let (dx, dz) = rotate_cell(p.brick, u, 0);
+        let at = |u, h, v| {
+            let (dx, dz) = rotate_cell(p.brick, u, v);
             [x + i64::from(dx), y + i64::from(h), z + i64::from(dz)]
         };
-        let keys = [at(-1, 1), at(-1, DOOR_HEIGHT - 1), at(0, DOOR_HEIGHT)];
-        for key in keys {
+        let keys = [
+            at(-1, 1, 0),
+            at(-1, DOOR_HEIGHT - 1, 0),
+            at(0, DOOR_HEIGHT, 0),
+        ];
+        // The door can occupy either row beneath the two-stud-deep beam.
+        let supports = [-1, 0, 1].map(|v| at(-1, DOOR_HEIGHT, v));
+        for key in keys.into_iter().chain(supports) {
             probes.insert(key, None);
         }
         doors.push((i, keys));
@@ -262,29 +268,46 @@ pub(crate) fn door_links(model: &Model, mut link: impl FnMut(usize, usize)) {
         };
         link(i, lower);
         link(i, upper);
-        // A double entrance can span an entire eight-stud plot. The beam
-        // above it bears on the ends of the walls rather than the leaves.
+        // A double entrance can span an entire eight-stud plot. Each end
+        // of the lintel attaches to the floor beams in its own course.
         let Some(j) = beam else { continue };
         let beam = &model.parts[j];
         let dir = model.parts[i].brick.direction;
-        let axis = usize::from(dir % 2);
+        let axis = 2 * usize::from(dir % 2);
         let [w, d] = crate::editor::footprint(beam.brick);
         let end = usize::from(dir / 2);
         if beam.brick.shape != Shape::Brick
             || beam.brick.height != Height::Full
             || [w, d] != if axis == 0 { [8, 2] } else { [2, 8] }
             || keys[2][1] != i64::from(beam.pos[1])
-            || keys[2][2 * axis] - i64::from(beam.pos[2 * axis]) != 7 * end as i64
+            || keys[2][axis] - i64::from(beam.pos[axis]) != 7 * end as i64
         {
             continue;
         }
-        let row = keys[2][2 - 2 * axis];
-        lintels.entry((j, row)).or_insert([None; 2])[end] = Some(upper);
+        let support = |offset| {
+            let mut key = beam.pos.map(i64::from);
+            key[axis] += [-1, 8][end];
+            key[2 - axis] += offset;
+            let k = probes[&key]?;
+            let p = &model.parts[k];
+            (p.pos[1] == beam.pos[1]
+                && p.brick.shape == Shape::Brick
+                && p.brick.height == Height::Full)
+                .then_some(k)
+        };
+        if let [Some(a), Some(b)] = [0, 1].map(support) {
+            let row = keys[2][2 - axis];
+            lintels.entry((j, row)).or_insert([None; 2])[end] = Some([a, b]);
+        }
     }
-    for ((beam, _), walls) in lintels {
-        if let [Some(left), Some(right)] = walls {
-            link(beam, left);
-            link(beam, right);
+    for ((beam, _), ends) in lintels {
+        if let [Some(left), Some(right)] = ends {
+            for [a, b] in [left, right] {
+                link(beam, a);
+                if a != b {
+                    link(beam, b);
+                }
+            }
         }
     }
 }
@@ -473,6 +496,9 @@ mod tests {
                 parts.push(part([x, layer, 0], Brick::new(1, 1)));
             }
         }
+        for x in [-1, 8] {
+            parts.push(part([x, 24, 0], Brick::new(1, 2)));
+        }
         let mut index = Index::default();
         for turns in 0..4 {
             let mut scene = model(
@@ -500,6 +526,16 @@ mod tests {
             scene.parts[0].brick.direction = (turns + 2) % 4;
             assert_eq!(check(&scene)["connectedComponents"], 3);
             scene.parts[0].brick.direction = turns;
+            // Both full end faces must meet beams at the lintel's height.
+            scene.parts.last_mut().unwrap().brick.height = Height::Quad;
+            assert_eq!(check(&scene)["connectedComponents"], 2);
+            let narrow = Piece::new([8, 24, 0], Brick::new(1, 1)).turned(turns);
+            *scene.parts.last_mut().unwrap() = part(narrow.at, narrow.brick);
+            assert_eq!(check(&scene)["connectedComponents"], 2);
+            scene.parts.pop();
+            assert_eq!(check(&scene)["connectedComponents"], 2);
+            scene.parts.pop();
+            assert_eq!(check(&scene)["connectedComponents"], 2);
             scene.parts.pop(); // Missing the upper clip on the right wall.
             assert_eq!(check(&scene)["connectedComponents"], 3);
         }

@@ -1,7 +1,7 @@
 //! World coordinates in studs. Query borrowed plot data directly so walking
 //! never builds a chunk, expands a stack of ground bricks or generates a mesh.
 use crate::{homestead, World, PLOT_STUDS};
-use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
+use frustum_brick::{architecture::Piece, id::BrickId, Dimensions, Height, Shape};
 use frustum_content::Placement;
 use frustum_physics::{Collider, Player, Scene, Uphill};
 
@@ -14,7 +14,27 @@ const SPAWN_MARGIN: f64 = 1.75; // Leave room for both arms at a new or restored
 const QUERY_MARGIN: f64 = 2.35;
 const OVERHANG: f64 = 1.125; // Seated feet past the front of a 2 × 1 mounting grid.
 
-pub(super) fn body(part: &Placement, x: f64, layer: i32, z: f64) -> Collider {
+#[derive(Clone, Copy)]
+pub(super) enum Query<'a> {
+    Solids,
+    Player,
+    Door(&'a str),
+}
+
+impl Query<'_> {
+    // Feet and cameras use the flat deck. A swinging panel needs to
+    // clear the stud tips too. A smooth Quad above them covers them fully.
+    fn studs(self) -> f64 {
+        if matches!(self, Self::Door(_)) {
+            let d = Dimensions::default();
+            d.stud_height / d.pitch
+        } else {
+            0.
+        }
+    }
+}
+
+pub(super) fn body(part: &Placement, x: f64, layer: i32, z: f64, query: Query) -> Collider {
     let brick = BrickId::try_from(part.brick_id)
         .expect("validated pack ID")
         .brick()
@@ -40,7 +60,11 @@ pub(super) fn body(part: &Placement, x: f64, layer: i32, z: f64) -> Collider {
         );
     }
     let layers = if brick.height == Height::Full { 4 } else { 1 };
-    Collider::solid([x, y, z], [x + w, f64::from(layer + layers) / 3., z + d])
+    let mut top = f64::from(layer + layers) / 3.;
+    if brick.shape == Shape::Brick {
+        top += query.studs();
+    }
+    Collider::solid([x, y, z], [x + w, top, z + d])
 }
 
 impl Scene for World {
@@ -63,7 +87,7 @@ impl Scene for World {
     /// Local collision queries only. Oversized requests fail closed as solid,
     /// as do the outer edges of the signed plot grid.
     fn visit(&self, min: [f64; 2], max: [f64; 2], emit: &mut dyn FnMut(Collider)) {
-        self.contacts(min, max, false, None, &mut |c, _| emit(c));
+        self.contacts(min, max, Query::Solids, &mut |c, _| emit(c));
     }
 
     fn visit_player(
@@ -72,7 +96,7 @@ impl Scene for World {
         max: [f64; 2],
         emit: &mut dyn FnMut(Collider, Option<Uphill>),
     ) {
-        self.contacts(min, max, true, None, emit);
+        self.contacts(min, max, Query::Player, emit);
     }
 }
 
@@ -108,8 +132,7 @@ impl World {
         &self,
         min: [f64; 2],
         max: [f64; 2],
-        smooth_stairs: bool,
-        skip_building: Option<&str>,
+        query: Query,
         emit: &mut dyn FnMut(Collider, Option<Uphill>),
     ) {
         // Natural houses always open inward. Only saved plans can project
@@ -147,10 +170,10 @@ impl World {
                 {
                     continue;
                 }
-                if skip_building
-                    .is_some_and(|id| self.lots.get(&[px, pz]).is_some_and(|lot| lot.id() == id))
-                {
-                    continue;
+                if let Query::Door(id) = query {
+                    if self.lots.get(&[px, pz]).is_some_and(|lot| lot.id() == id) {
+                        continue;
+                    }
                 }
                 let column = self
                     .column([px, pz])
@@ -161,7 +184,7 @@ impl World {
                     visible(
                         Collider::solid(
                             [x, f64::from(crate::BEDROCK) / 3., z],
-                            [x + side, floor, z + side],
+                            [x + side, floor + query.studs(), z + side],
                         ),
                         None,
                     );
@@ -182,7 +205,7 @@ impl World {
                 ground(x, z, SIDE, top);
                 if let Some(feature) = column.feature {
                     let [ox, oz] = feature.offset;
-                    let flights = if smooth_stairs {
+                    let flights = if matches!(query, Query::Player) {
                         self.flights(feature.id, [px, pz], top)
                     } else {
                         [None; 2]
@@ -198,7 +221,13 @@ impl World {
                     }
                     for p in feature.parts {
                         let [dx, dy, dz] = p.at;
-                        let c = body(p, x + f64::from(ox + dx), top + dy, z + f64::from(oz + dz));
+                        let c = body(
+                            p,
+                            x + f64::from(ox + dx),
+                            top + dy,
+                            z + f64::from(oz + dz),
+                            query,
+                        );
                         // Only the enclosed tread courses are replaced.
                         // Leave the deck, newels and any ceilings as exact boxes.
                         if flights.iter().flatten().any(|(f, _)| {
@@ -261,10 +290,10 @@ impl World {
                     for x in candidates(px, near[0]) {
                         for z in candidates(pz, near[1]) {
                             let d = (x - near[0]).powi(2) + (z - near[1]).powi(2);
-                            // Keep the respawn point clear of either door position.
+                            // Leave room to pull the door from the new start.
                             if d >= distance
                                 || (indoors && self.nearby_door([x, y, z]).is_some())
-                                || self.door_blocks_respawn([x, y, z])
+                                || self.door_sweeps_spawn([x, y, z])
                             {
                                 continue;
                             }

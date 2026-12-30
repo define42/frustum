@@ -327,6 +327,7 @@ impl World {
         let action = self.door_action(player.state().position, leaf, reverse)?;
         let mut next = self.clone();
         let building = action.apply(&mut next)?;
+        self.check_door_swings(&next, std::iter::once(player.state().position))?;
         if !player.has_clearance(&next) {
             return Err("Step clear of the doorway".into());
         }

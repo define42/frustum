@@ -93,7 +93,10 @@ fn interiors_support_spawns_without_operating_a_door_through_the_back_wall() {
     assert_eq!(p.state().position, [12., 7. / 3., 27.5]);
     assert!(w.nearby_door(p.state().position).is_none());
     assert!(w.use_door(&p).is_err());
-    let inside = Player::spawn(&w, [12., 7. / 3., 44.]).unwrap();
+    // At 44 the south doors would clip the player's shoulders while closing.
+    let near = Player::spawn(&w, [12., 7. / 3., 44.]).unwrap();
+    assert!(w.use_door(&near).unwrap_err().contains("swing"));
+    let inside = Player::spawn(&w, [12., 7. / 3., 43.]).unwrap();
     assert_eq!(w.use_door(&inside).unwrap().id, "south");
     assert!(w.building_at([0, 0]).unwrap().plan.open);
 

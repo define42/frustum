@@ -1,17 +1,19 @@
-//! Only an outward swing can leave the site validated by the building generator.
-//! Cache both the landing position and the arc so a closed door also has a
-//! safe approach when the world chooses a respawn point.
-use crate::{DoorLayout, DoorLeaf, Structure, World, PLOT_STUDS};
+//! Only outward swings can leave the site validated by the building generator.
+//! Both directions need clearance from players while a leaf moves.
+use crate::{physics::Query, DoorLayout, DoorLeaf, Structure, World, PLOT_STUDS};
 use frustum_brick::{id::BrickId, Shape, DOOR_INSET};
 use frustum_content::Placement;
-use frustum_physics::Collider;
+use frustum_physics::{Collider, RADIUS};
+
+const REACH: f64 = 4. - DOOR_INSET;
 
 #[derive(Debug)]
 pub(super) struct StreetDoor {
     leaf: DoorLeaf,
-    open: bool,
-    poses: [Collider; 3],
-    sweep: Collider,
+    open_outward: bool,
+    closed: Collider,
+    street: Collider,
+    room: Collider,
     pivot: [f64; 2],
 }
 
@@ -39,15 +41,12 @@ impl StreetDoor {
                 u + f64::from(x),
                 building.elevation + y,
                 v + f64::from(z),
+                Query::Solids,
             )
         };
         let outward = if left { 1 } else { -1 };
         let panel = bounds(outward);
         let closed = bounds(0);
-        let sweep = Collider::solid(
-            std::array::from_fn(|i| panel.min[i].min(closed.min[i])),
-            std::array::from_fn(|i| panel.max[i].max(closed.max[i])),
-        );
         // The narrow axes of the two perpendicular poses intersect at the hinge.
         let pivot = [0, 2].map(|i| {
             let b = if panel.max[i] - panel.min[i] < 1. {
@@ -59,17 +58,24 @@ impl StreetDoor {
         });
         Some(Self {
             leaf,
-            open: part.swing == outward,
-            poses: [closed, panel, bounds(-outward)],
-            sweep,
+            open_outward: part.swing == outward,
+            closed,
+            street: panel,
+            room: bounds(-outward),
             pivot,
         })
     }
 
-    fn intersects(&self, c: Collider) -> bool {
+    fn sweep(&self, panel: Collider) -> Collider {
+        Collider::solid(
+            std::array::from_fn(|i| panel.min[i].min(self.closed.min[i])),
+            std::array::from_fn(|i| panel.max[i].max(self.closed.max[i])),
+        )
+    }
+
+    fn intersects(&self, s: Collider, c: Collider) -> bool {
         // Face contact (e.g. a level doorstep) is harmless. Clip the query
         // rectangle to the quarter-circle traced by the tip of the leaf.
-        let s = self.sweep;
         if c.water || (0..3).any(|i| c.min[i] >= s.max[i] - 1e-5 || c.max[i] <= s.min[i] + 1e-5) {
             return false;
         }
@@ -77,7 +83,42 @@ impl StreetDoor {
             let p = self.pivot[i];
             p - p.clamp(c.min[2 * i], c.max[2 * i])
         });
-        dx * dx + dz * dz < (4. - DOOR_INSET).powi(2)
+        dx * dx + dz * dz < REACH.powi(2)
+    }
+
+    fn hits_player(&self, panel: Collider, position: [f64; 3]) -> bool {
+        let sweep = self.sweep(panel);
+        if !sweep.blocks_player(position) {
+            return false;
+        }
+        // The square corners of a panel extend slightly beyond the tip arc.
+        if self.closed.blocks_player(position) || panel.blocks_player(position) {
+            return true;
+        }
+        // Outside the quadrant the nearest pose is one of those two endpoints.
+        // A player standing flush against the door can still push it away.
+        let mut distance2 = 0.;
+        for (axis, hinge) in [0, 2].into_iter().zip(self.pivot) {
+            let delta = position[axis] - hinge;
+            let toward = (sweep.min[axis] + sweep.max[axis]) * 0.5 - hinge;
+            if delta * toward < 0. {
+                return false;
+            }
+            distance2 += delta * delta;
+        }
+        distance2 < (REACH + RADIUS).powi(2)
+    }
+
+    fn open_panel(&self, building: &Structure) -> Option<Collider> {
+        let plan = &building.plan;
+        let primary = plan.primary_door();
+        let door = if self.leaf == DoorLeaf::Right {
+            plan.right_door.unwrap_or(primary)
+        } else {
+            primary
+        };
+        door.open
+            .then_some(if door.outward { self.street } else { self.room })
     }
 }
 
@@ -94,20 +135,89 @@ impl World {
     /// Screen permanent spawn points against all three door positions,
     /// even when the current pose leaves the player clear.
     pub fn door_blocks_respawn(&self, position: [f64; 3]) -> bool {
+        self.street_doors().any(|(_, d)| {
+            [d.closed, d.street, d.room]
+                .iter()
+                .any(|c| c.blocks_player(position))
+        })
+    }
+
+    // Choose new starts where the player can operate the door immediately.
+    // Existing checkpoints may lie in a clear part of the arc after an edit.
+    pub(super) fn door_sweeps_spawn(&self, position: [f64; 3]) -> bool {
         self.street_doors()
-            .any(|(_, d)| d.poses.iter().any(|c| c.blocks_player(position)))
+            .any(|(_, d)| d.hits_player(d.room, position) || d.hits_player(d.street, position))
+    }
+
+    /// Check moving leaves between two world revisions. Only current bodies
+    /// occupy the arc. A dormant respawn point only needs clear landing poses.
+    pub fn check_door_swings(
+        &self,
+        next: &World,
+        players: impl Iterator<Item = [f64; 3]> + Clone,
+    ) -> Result<(), String> {
+        // A generated house gains an indexed plan on its first edit and
+        // loses it again on returning to its original pose. Use either index.
+        let changed = self
+            .changes
+            .buildings
+            .iter()
+            .map(|b| (self, b, next))
+            .chain(
+                next.changes
+                    .buildings
+                    .iter()
+                    .filter(|b| self.structure(&b.id).is_none())
+                    .map(|b| (next, b, self)),
+            );
+        for (world, building, other) in changed {
+            let lot = &world.lots[&building.plot];
+            if other
+                .lots
+                .get(&building.plot)
+                .is_some_and(|l| std::sync::Arc::ptr_eq(lot, l))
+            {
+                continue;
+            }
+            let Some(peer) = other.building_at(building.plot) else {
+                continue;
+            };
+            if peer.id != building.id
+                || peer.plot != building.plot
+                || peer.elevation != building.elevation
+                || peer.plan.kind != building.plan.kind
+                || peer.plan.direction != building.plan.direction
+                || peer.plan.door_layout != building.plan.door_layout
+            {
+                continue;
+            }
+            for door in &lot.doors {
+                let sides = [door.open_panel(building), door.open_panel(&peer)];
+                if sides[0] == sides[1] {
+                    continue;
+                }
+                // Reversing an open leaf sweeps both halves via closed.
+                for panel in sides.into_iter().flatten() {
+                    if players.clone().any(|p| door.hits_player(panel, p)) {
+                        return Err("A player is in the door's swing path".into());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn blocked_doors(&self) -> impl Iterator<Item = (&str, DoorLeaf)> {
         self.street_doors().filter_map(|(id, door)| {
-            if !door.open {
+            if !door.open_outward {
                 return None;
             }
-            let [x, _, z] = door.sweep.min;
-            let [u, _, v] = door.sweep.max;
+            let sweep = door.sweep(door.street);
+            let [x, _, z] = sweep.min;
+            let [u, _, v] = sweep.max;
             let mut blocked = false;
-            self.contacts([x, z], [u, v], false, Some(id), &mut |c, _| {
-                blocked |= door.intersects(c);
+            self.contacts([x, z], [u, v], Query::Door(id), &mut |c, _| {
+                blocked |= door.intersects(sweep, c);
             });
             blocked.then_some((id, door.leaf))
         })
@@ -129,7 +239,7 @@ impl World {
         opening_outward: bool,
         change: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if !opening_outward && !self.street_doors().any(|(_, door)| door.open) {
+        if !opening_outward && !self.street_doors().any(|(_, door)| door.open_outward) {
             return change(self);
         }
         let mut next = self.clone();

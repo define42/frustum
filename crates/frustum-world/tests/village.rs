@@ -73,6 +73,22 @@ fn check_home_entrance(mut world: World) {
     assert!(!world.use_door(&outside).unwrap().plan.open);
     let mut restored = World::restore(world.changes().clone(), pack()).unwrap();
     assert!(!restored.building_at(home.plot).unwrap().plan.open);
+    // The open house has no saved plan. Both directions still need to
+    // detect a player between the left leaf's endpoints.
+    let [u, v] = entrance_point(home.plan.direction, -2., 8.);
+    let inside = Player::spawn(
+        &restored,
+        [
+            center[0] + u - 12.,
+            f64::from(home.elevation + 4) / 3.,
+            center[1] + v - 12.,
+        ],
+    )
+    .unwrap();
+    assert!(restored
+        .use_door_leaf(&inside, DoorLeaf::Both, true)
+        .is_err());
+    assert!(!restored.building_at(home.plot).unwrap().plan.open);
     for _ in 0..80 {
         outside.step(&restored, walk);
     }
@@ -81,6 +97,8 @@ fn check_home_entrance(mut world: World) {
         f64::from(home.elevation + 5) / 3.
     );
     assert!(restored.use_door(&outside).unwrap().plan.open);
+    assert!(restored.changes().buildings.is_empty());
+    assert!(restored.use_door(&inside).is_err());
     assert!(restored.changes().buildings.is_empty());
     restored.remove_building(&home.id).unwrap();
     let mut cleared = World::restore(restored.changes().clone(), pack()).unwrap();
@@ -154,7 +172,8 @@ fn closed_house(plan: Plan) -> (World, Player, Player) {
     let mut world = World::new(201, pack()).unwrap();
     let at = |distance| entrance_point(plan.direction, 0., distance);
     let [x, z] = at(16.);
-    let [u, v] = at(8.);
+    // One stud back from the inward sweep, just in front of the stairs.
+    let [u, v] = at(7.);
     let approach = [x, z].map(|n| (n / f64::from(PLOT_STUDS)).floor() as i32);
     world.edit_terrain(approach, 9).unwrap();
     world
@@ -283,6 +302,101 @@ fn pulling_a_leaf_into_the_player_does_not_change_the_door() {
 }
 
 #[test]
+fn moving_leaves_check_the_whole_player_in_both_directions() {
+    for direction in 0..4 {
+        for (outward, height, distance) in [(true, 3., 13.75), (false, 13. / 3., 8.)] {
+            let (mut w, outside, inside) = closed_house(Plan {
+                direction,
+                ..Plan::default()
+            });
+            let clear = if outward { outside } else { inside };
+            let [x, z] = entrance_point(direction, -2., distance);
+            let position = [x, height, z];
+            // Both end poses fit, but the left leaf passes through this player.
+            let player = Player::spawn(&w, position).unwrap();
+            assert!(!w.door_blocks_respawn(position));
+            for open in [true, false] {
+                let before = w.changes().clone();
+                assert!(w
+                    .use_door_leaf(&player, DoorLeaf::Left, true)
+                    .unwrap_err()
+                    .contains("swing"));
+                assert_eq!(w.changes(), &before);
+                // The stationary leaf does not prevent using the other one.
+                w.use_door_leaf(&player, DoorLeaf::Right, true).unwrap();
+                // A former position in the arc cannot lock the door.
+                let moved = Player::resume(&w, position, clear.state().position).unwrap();
+                let result = w.use_door_leaf(&moved, DoorLeaf::Left, true).unwrap();
+                assert_eq!(result.door_open(DoorLeaf::Left), open);
+                assert!(player.has_clearance(&w));
+            }
+        }
+    }
+}
+
+#[test]
+fn sweep_includes_the_players_radius_but_respects_height_and_the_curved_tip() {
+    let (closed, _, _) = closed_house(Plan::default());
+    let mut inward = closed.clone();
+    inward.set_door("test", true).unwrap();
+    let mut outward = closed.clone();
+    outward
+        .set_door_leaf("test", DoorLeaf::Both, true, Some(true))
+        .unwrap();
+    // Both centres are beyond the 3.85-stud tip. Only the nearer cylinder
+    // overlaps the curve. Both are inside the sweep's bounding rectangle.
+    let shoulder = [12., 13. / 3., 20.];
+    let check = |from: &World, to: &World, p| from.check_door_swings(to, std::iter::once(p));
+    assert!(check(&closed, &inward, shoulder).is_err());
+    assert!(check(&inward, &closed, shoulder).is_err());
+    assert!(check(&closed, &inward, [12., 13. / 3., 19.]).is_ok());
+    assert!(check(&closed, &inward, [12., 11., 20.]).is_ok());
+    assert!(check(&closed, &outward, shoulder).is_ok());
+    // Live edits can reverse a leaf in a single transaction.
+    for p in [shoulder, [10., 3., 25.75]] {
+        assert!(check(&inward, &outward, p).is_err());
+        assert!(check(&outward, &inward, p).is_err());
+        assert!(check(&outward, &outward, p).is_ok());
+    }
+}
+
+#[test]
+fn outward_swings_clear_smooth_tiles_but_stop_at_exposed_studs() {
+    for door_tiles in [true, false] {
+        let (mut w, _, _) = closed_house(Plan {
+            door_tiles,
+            ..Plan::default()
+        });
+        let approach = [1, 3];
+        // The panel starts above layer 14. Terrain and paving can have
+        // identical walking heights but different clearance above the deck.
+        w.edit_terrain(approach, 14).unwrap();
+        let p = w.spawn_player([12., 28.]).unwrap();
+        assert_eq!(p.state().position, [12., 14. / 3., 28.]);
+        let before = w.changes().clone();
+        assert!(w
+            .use_door_leaf(&p, DoorLeaf::Left, true)
+            .unwrap_err()
+            .contains("blocked"));
+        assert_eq!(w.changes(), &before);
+        w.pave(approach, approach, 13, Paving::Path).unwrap();
+        let paved = w.spawn_player([12., 28.]).unwrap();
+        assert_eq!(paved.state().position, p.state().position);
+        w.use_door_leaf(&paved, DoorLeaf::Left, true).unwrap();
+        let open = w.changes().clone();
+        assert!(w.edit_terrain(approach, 14).is_err());
+        assert_eq!(w.changes(), &open);
+        w.edit_terrain(approach, 13).unwrap();
+        let mut old = w.changes().clone();
+        old.edits[0].elevation = Some(14);
+        let restored = World::restore(old, pack()).unwrap();
+        let fixed = restored.building_at([0, 0]).unwrap();
+        assert!(!fixed.plan.open && fixed.plan.outward);
+        assert_eq!(fixed.plan.door_tiles, door_tiles);
+    }
+}
+
+#[test]
 fn single_doors_only_accept_whole_entrance_actions() {
     for door_layout in [DoorLayout::Left, DoorLayout::Right] {
         let (mut world, outside, inside) = closed_house(Plan {
@@ -313,7 +427,7 @@ fn outward_swings_respect_other_buildings_in_either_placement_order() {
     let back = house("back", [0, 8]);
     w.place_building(front.clone()).unwrap();
     w.place_building(back.clone()).unwrap();
-    let inside = Player::spawn(&w, [12., 13. / 3., 60.]).unwrap();
+    let inside = Player::spawn(&w, [12., 13. / 3., 59.]).unwrap();
     let before = w.changes().clone();
     assert!(w.use_door(&inside).unwrap_err().contains("blocked"));
     assert_eq!(w.changes(), &before);
@@ -454,6 +568,15 @@ fn street_spawns_clear_single_doors_in_both_hinge_layouts() {
             assert!(p.has_clearance(&w));
         }
     }
+
+    // The corner of the open panel reaches just past the circular tip.
+    let (w, _, _) = closed_house(Plan {
+        door_layout: DoorLayout::Left,
+        ..Plan::default()
+    });
+    assert!(w.door_blocks_respawn([10.28, 3., 27.349]));
+    let spawn = w.spawn_player([10.28, 27.349]).unwrap();
+    assert!(!w.door_blocks_respawn(spawn.state().position));
 
     for (id, near) in [("orchard-house", [58., 18.]), ("ferry-house", [22., -62.])] {
         let mut w = harbor();

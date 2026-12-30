@@ -586,6 +586,10 @@ impl Game {
         for edit in edits {
             edit.apply(&mut candidate)?;
         }
+        self.world.check_door_swings(
+            &candidate,
+            self.guests.values().map(|g| g.player.state().position),
+        )?;
         candidate.spawn_player(self.spawn)?;
         let mut players = Vec::new();
         for g in self.guests.values() {
@@ -1329,22 +1333,47 @@ mod tests {
             position: [12.5, 3., 34.],
             spawn: [10.15, 3., 34.],
         };
+        let neighbor = Checkpoint {
+            token: "3".repeat(64),
+            position: [12.5, 3., 36.],
+            spawn: checkpoint.position,
+        };
         game.store
-            .save(2, None, std::slice::from_ref(&checkpoint))
+            .save(2, None, &[checkpoint.clone(), neighbor.clone()])
             .unwrap();
         let (id, token) = game.join(Some(checkpoint.token), true).unwrap();
         let saved = game.store.load(&token).unwrap().unwrap();
         assert_eq!(saved.position, checkpoint.position);
         assert_ne!(saved.spawn, checkpoint.spawn);
+        let (other, _) = game.join(Some(neighbor.token), true).unwrap();
+        let pull = || Command::Door {
+            revision: 2,
+            leaf: DoorLeaf::Both,
+            reverse: true,
+        };
+        // The resumed player is between the poses. Neither guest can pull
+        // the door through them, even though the final panel would fit.
+        for guest in [id, other] {
+            assert!(game.play(guest, pull()).unwrap_err().contains("swing"));
+            assert_eq!(game.revision, 2);
+            assert!(!game.world.building_at([0, 1]).unwrap().plan.open);
+            assert_eq!(&game.store.reload().unwrap(), game.world.changes());
+        }
         game.play(
             id,
-            Command::Door {
-                revision: 2,
-                leaf: DoorLeaf::Both,
-                reverse: true,
+            Command::Input {
+                seq: 1,
+                movement: [0., 1.],
+                jump: false,
+                sprint: false,
             },
         )
         .unwrap();
+        for _ in 0..16 {
+            game.step();
+        }
+        // The neighbor's saved start in the arc is safe in every resting pose.
+        game.play(other, pull()).unwrap();
         assert!(game.world.building_at([0, 1]).unwrap().plan.outward);
         game.play(id, Command::Respawn {}).unwrap();
         assert_eq!(game.guests[&id].player.state().position, saved.spawn);

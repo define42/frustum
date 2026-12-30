@@ -190,6 +190,64 @@ mod tests {
     }
 
     #[test]
+    fn a_lintel_on_an_independent_pillar_cannot_suspend_the_hinge_posts() {
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let mut scene = model(vec![
+            part(1, 0, 4, door),
+            part(
+                2,
+                4,
+                4,
+                Brick {
+                    direction: 2,
+                    ..door
+                },
+            ),
+            part(3, 0, 24, Brick::new(8, 2)),
+        ]);
+        for x in [-1, 8] {
+            for y in (4..24).step_by(4) {
+                let id = scene.parts.len() as u64 + 1;
+                scene.parts.push(part(id, x, y, Brick::new(1, 1)));
+            }
+        }
+        // The pillar seats the lintel one row behind the hanging doors.
+        for y in (0..24).step_by(4) {
+            let id = scene.parts.len() as u64 + 1;
+            let mut pillar = part(id, 3, y, Brick::new(1, 1));
+            pillar.pos[2] = 0;
+            scene.parts.push(pillar);
+        }
+        let mut editor = Editor::new(scene.clone()).unwrap();
+        assert_eq!(editor.validate().unwrap()["connectedComponents"], 3);
+        let fall = run(&scene).unwrap();
+        assert_eq!(fall["moveCount"], 12);
+        editor
+            .update(from_value(json!({"changes":fall["changes"]})).unwrap())
+            .unwrap();
+        for p in &editor.model.parts {
+            let before = &scene.parts[p.instance_id.unwrap() as usize - 1];
+            let hanging = before.pos[2] == -1 && before.pos[1] < 24;
+            assert_eq!(p.pos[1], before.pos[1] - 4 * i32::from(hanging));
+        }
+
+        // Actual floor beams tie the posts to the supported lintel.
+        scene.parts.push(part(20, -1, 24, Brick::new(1, 2)));
+        scene.parts.push(part(21, 8, 24, Brick::new(1, 2)));
+        assert_eq!(run(&scene).unwrap()["moveCount"], 0);
+        // Smooth upper clips hold the leaves but cannot seat the floor beams.
+        for p in &mut scene.parts {
+            if p.pos[1] == 20 && p.pos[2] == -1 {
+                p.brick.shape = Shape::Tile;
+            }
+        }
+        assert_eq!(run(&scene).unwrap()["moveCount"], 12);
+    }
+
+    #[test]
     fn bridge_carries_a_hanging_brick_while_a_loose_tile_falls() {
         let one = Brick::new(1, 1);
         let tile = Brick {
