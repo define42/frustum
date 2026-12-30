@@ -2,7 +2,7 @@ import { ellipseDistance, lightReflective, lightPlastic } from "./studio-materia
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-function highlightEdges({ geometry, round, body }) {
+function highlightEdges({ geometry, round, arch, body }) {
   // The walls and inclines trace every rim. Including flat strips would make
   // EdgesGeometry highlight their unmatched T-junctions as well.
   const { position, normal } = geometry.attributes;
@@ -13,13 +13,16 @@ function highlightEdges({ geometry, round, body }) {
   }
   walls.setIndex(indices);
   const edges = new T.EdgesGeometry(walls, 8);
-  if (round) {
+  if (round || arch) {
     // At the narrow ends of an ellipse adjacent facets can exceed 8°.
     // Keep the rim highlights without drawing seams down the curved wall.
     const lines = edges.attributes.position, visible = [];
     for (let i = 0; i < lines.count; i += 2) {
       const a = lines.getY(i), b = lines.getY(i+1);
-      if (Math.min(a,b) !== 0 || Math.max(a,b) !== Math.fround(body)) visible.push(i,i+1);
+      if (round && Math.min(a,b) === 0 && Math.max(a,b) === Math.fround(body)) continue;
+      if (arch && a === b && a > 0 && a <= Math.fround(arch.rise) && lines.getX(i) === lines.getX(i+1) &&
+          Math.abs(lines.getX(i)) < arch.radiusX) continue;
+      visible.push(i,i+1);
     }
     edges.setIndex(visible);
   }
@@ -81,6 +84,7 @@ function workplane() {
     uniforms: {
       halfSize: { value: new T.Vector2() }, scale: { value: 1 }, pitch: { value: 10 },
       baseCenter: { value: new T.Vector2() }, innerBase: { value: false }, roundBase: { value: false },
+      tunnel: { value: new T.Vector2() },
       grid: { value: 1 }, alpha: { value: 1 }, light: { value: 0 }, fade: { value: 1 },
     },
     vertexShader: `
@@ -92,13 +96,14 @@ function workplane() {
       }`,
     fragmentShader: `
       varying vec2 floorPos;
-      uniform vec2 halfSize, baseCenter;
+      uniform vec2 halfSize, baseCenter, tunnel;
       uniform bool innerBase, roundBase;
       uniform float scale, pitch, grid, alpha, light, fade;
       ${ellipseDistance}
       float baseDistance(vec2 p) {
         if (roundBase) return max(ellipseDistance(p, halfSize), 0.);
-        vec2 corner = max(abs(p - baseCenter) - halfSize, vec2(0.));
+        // An arch casts a contact shadow only under its two feet.
+        vec2 corner = max(max(abs(p - baseCenter) - halfSize, tunnel - abs(p)), vec2(0.));
         if (!innerBase) return length(corner);
         // Each arm of the L extends the flat corner across one full axis.
         vec2 outer = max(abs(p) - halfSize - abs(baseCenter), vec2(0.));
@@ -207,6 +212,9 @@ export function viewport(canvas, axes, onManual) {
     if (!state || !height || !width) return;
     // See both roof faces or the low end and stud row in the default slope view.
     let preset = directions[view];
+    if (view === 'Perspective' && state.arch) {
+      preset = Math.abs(Math.sin(state.yaw)) > .5 ? [1,.48,-.46] : [-.46,.48,-1];
+    }
     if (view === 'Perspective' && state.slope) {
       if (state.slope.ridgeTile) preset = [-1,.81,-.48];
       else if (state.slope.inverted) preset = u.innerBase.value ? [-1,.62,-.74] : [1,.94,.74];
@@ -301,6 +309,7 @@ export function viewport(canvas, axes, onManual) {
     u.innerBase.value = underside?.runX !== undefined && !underside.convex;
     const dx = (underside?.runX ?? 0) / 2, dz = (underside?.run ?? 0) / 2;
     const cos = Math.cos(next.yaw), sin = Math.sin(next.yaw);
+    u.tunnel.value.set(Math.abs(cos), Math.abs(sin)).multiplyScalar(next.arch?.radiusX ?? 0);
     const center = u.baseCenter.value.set(dx * cos + dz * sin, dz * cos - dx * sin);
     u.halfSize.value.set(w/2 - Math.abs(center.x), l/2 - Math.abs(center.y));
     u.scale.value=extent;

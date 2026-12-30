@@ -11,12 +11,24 @@ function roundCell(model, geometry) {
   return new Vector2(width / 2, model.round?.radiusLimit ?? 0);
 }
 
+function archProfile(model) {
+  const { radiusX = 0, rise = 0 } = model.arch ?? {};
+  return new Vector3(radiusX, rise, Math.round(Math.abs(Math.sin(model.yaw))));
+}
+
 const cellMask = `
   uniform vec2 roundCell;
   bool hasConnector(vec2 center, vec2 halfSpan) {
     if (roundCell.y == 0.) return true;
     vec2 corner = (abs(center) + roundCell.x) / halfSpan;
     return dot(corner,corner) < roundCell.y * roundCell.y;
+  }
+  // The cross-section lies in XY, or ZY after a quarter turn.
+  uniform vec3 arch;
+  vec2 section(vec3 p) { return arch.z == 0. ? p.xy : p.zy; }
+  vec3 archNormal(vec3 p) {
+    vec2 n = -normalize(section(p) / (arch.xy * arch.xy));
+    return arch.z == 0. ? vec3(n, 0.) : vec3(0., n.y, n.x);
   }
 `;
 
@@ -68,6 +80,7 @@ export function lightReflective(material, model, geometry, rotation, triangleSca
       studPitch: { value: geometry.pitch },
       studWidth: { value: model.hasStuds ? geometry.baseSize : 0 },
       roundCell: { value: roundCell(model, geometry) },
+      arch: { value: archProfile(model) },
       studRise: { value: geometry.studHeight },
       studioTurn: rotation,
       lightTransmission: { value: material.transmission },
@@ -88,6 +101,14 @@ export function lightReflective(material, model, geometry, rotation, triangleSca
         if (abs(n.y) < .01 && length(uv) >= roundCell.y) {
           vec2 side = normalize(uv / bodySize.xz);
           normal = normalize(mat3(viewMatrix) * vec3(side.x,0.,side.y)) * sign(dot(n.xz,side));
+          nonPerturbedNormal = normal;
+        }
+      } else if (arch.x > 0. && abs(section(partPosition).x) < arch.x && partPosition.y <= arch.y) {
+        vec3 side = archNormal(partPosition);
+        float facing = dot(inverseTransformDirection(normal,viewMatrix), side);
+        // The two flat end faces are perpendicular to the tunnel wall.
+        if (abs(facing) > .01) {
+          normal = normalize(mat3(viewMatrix) * side) * sign(facing);
           nonPerturbedNormal = normal;
         }
       }
@@ -176,8 +197,9 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
       trim: { value: clearance / 2 },
       studRise: { value: studHeight },
       studHalf: { value: model.hasStuds ? baseSize / 2 : 0 },
-      socketHalf: { value: includeBottomPockets ? pocketBaseSize / 2 : 0 },
+      socketHalf: { value: includeBottomPockets && model.arch?.pocketCount !== 0 ? pocketBaseSize / 2 : 0 },
       roundCell: { value: roundCell(model, geometry) },
+      arch: { value: archProfile(model) },
       slope: { value: new Vector3(Math.cos(angle),Math.sin(angle),Math.tan(angle)) }
     });
     shader.vertexShader = 'centroid varying vec3 partPosition;\n' + shader.vertexShader.replace(
@@ -202,6 +224,7 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
         float across = dot(crossPlane.xz, p.xz) + crossPlane.w;
         bool overhang = roofPlane.y < 0. &&
           (convexCorner || crossPlane.y == 0. ? max(along, across) : min(along, across)) > 0.;
+        if (abs(section(p).x) < arch.x) overhang = true;
         bool stud = studHalf > 0. && p.y > body + eps;
         bool pocket = activeCell && !overhang && socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
         if (stud || pocket) {
@@ -221,6 +244,9 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
           vec2 gradient = p.xz / (halfSpan * halfSpan);
           float blend = abs(fallback.y) < .01 ? 1. : saturate(1. + ellipseDistance(p.xz, halfSpan) / radius);
           face.xz = gradient * (blend / max(length(gradient), 1e-8));
+        } else if (arch.x > 0.) {
+          float blend = saturate(1. - ellipseDistance(section(p), arch.xy) / radius);
+          face += blend * archNormal(p);
         }
         occlusion = 1. - .68 * exp(-p.y / (.39 * studPitch));
         if (roofPlane.y != 0.) {

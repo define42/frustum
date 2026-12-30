@@ -32,6 +32,8 @@ pub enum Shape {
     RidgeTile = 8,
     /// Circular or elliptical body with square connectors inside the rim.
     RoundBrick = 9,
+    /// Full stud grid above a tunnel running along Z.
+    ArchBrick = 10,
 }
 
 impl TryFrom<u8> for Shape {
@@ -49,6 +51,7 @@ impl TryFrom<u8> for Shape {
             7 => Ok(Self::InvertedInnerCorner),
             8 => Ok(Self::RidgeTile),
             9 => Ok(Self::RoundBrick),
+            10 => Ok(Self::ArchBrick),
             _ => Err(Error::UnsupportedShape(code)),
         }
     }

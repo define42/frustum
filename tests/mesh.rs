@@ -88,6 +88,7 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
         (Shape::InvertedInnerCorner, 8, 5, 188, 226),
         (Shape::RidgeTile, 0, 8, 120, 144),
         (Shape::RoundBrick, 4, 4, 396, 396),
+        (Shape::ArchBrick, 8, 0, 248, 272),
     ] {
         for height in [Height::Full, Height::Quad] {
             let brick = Brick {
@@ -98,6 +99,63 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
             check_modes(&brick, studs, pockets, compact, print);
         }
     }
+}
+
+#[test]
+fn arch_brick_has_a_continuous_roof_between_two_feet() {
+    let mut part = Brick {
+        shape: Shape::ArchBrick,
+        ..Brick::new(4, 1)
+    };
+    for (height, rise) in [(Height::Full, 10.0), (Height::Quad, 2.5)] {
+        part.height = height;
+        part.dimensions.include_bottom_pockets = true;
+        check_modes(&part, 4, 2, 228, 240);
+        let mesh = part.mesh().unwrap();
+        assert!(mesh.slope.is_none());
+        for z in [-4.9, 4.9] {
+            assert!(mesh.positions.contains(&[0.0, rise, z]));
+            for x in [-10.0, 10.0] {
+                assert!(mesh.positions.contains(&[x, 0.0, z]));
+            }
+        }
+        part.dimensions.include_bottom_pockets = false;
+        check_modes(&part, 4, 0, 196, 208);
+    }
+    let arch = |n| Brick {
+        shape: Shape::ArchBrick,
+        ..Brick::new(n, n)
+    };
+    check_modes(&arch(1), 1, 0, 160, 160);
+    check_modes(&arch(3), 9, 6, 344, 384);
+    check_modes(&arch(32), 1024, 64, 13336, 17552);
+}
+
+#[test]
+fn arch_clearance_uses_the_printed_segments() {
+    let mut arch = Brick {
+        shape: Shape::ArchBrick,
+        ..Brick::new(20, 1)
+    };
+    assert!(!arch.arch_clears_stud(0));
+    assert!(arch.arch_clears_stud(1));
+    // At width 21 the stud tip fits the ideal ellipse but touches the mesh.
+    arch.studs_x = 21;
+    assert!(!arch.arch_clears_stud(1));
+    assert!(!arch.arch_clears_stud(19));
+    assert!(arch.arch_clears_stud(2));
+    arch.studs_x = 5;
+    arch.height = Height::Quad;
+    for x in 0..5 {
+        assert_eq!(arch.arch_clears_stud(x), x == 2);
+    }
+    // On a narrow opening the tip can clear even when the base is too wide.
+    arch.studs_x = 1;
+    arch.height = Height::Full;
+    arch.dimensions.base_size = 6.0;
+    assert!(!arch.arch_clears_stud(0));
+    arch.dimensions.base_size = 4.8;
+    assert!(arch.arch_clears_stud(0));
 }
 
 #[test]

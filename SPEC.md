@@ -1,6 +1,6 @@
 # Frustum brick specification
 
-The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)**, **[Convex Inverted Slope](#convex-inverted-slope)**, **[Inverted Inner Corner](#inverted-inner-corner)**, **[Ridge Tile](#ridge-tile)** and **[Round Brick](#round-brick)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick.
+The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)**, **[Convex Inverted Slope](#convex-inverted-slope)**, **[Inverted Inner Corner](#inverted-inner-corner)**, **[Ridge Tile](#ridge-tile)**, **[Round Brick](#round-brick)** and **[Arch Brick](#arch-brick)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick.
 
 All dimensions are nominal and in millimetres. Use the exact fractions in models and round only for display. Manufacturing tolerances and pull-off force remain open.
 
@@ -370,9 +370,39 @@ At standard dimensions, a 1 × 1 has one stud and pocket with about 0.13 mm of m
 
 Both decks share the same perimeter. Additional vertices at populated row centres and midway between adjacent rows let the triangles meet edge to edge, including in the preview. The 3 × 3 uses 72 wall segments and 444 triangles with pockets. The JavaScript generator reports the actual stud count in `geometry.userData.studCount` and stores `radiusLimit`, `segments` and `pocketCount` in `geometry.userData.round`.
 
+## Arch Brick
+
+The **Arch Brick** (shape type 10) has a flat top with one stud per grid cell. An opening spans the centre of the local X axis and runs the full length along Z. Turning the brick 90° or 270° aligns the tunnel with the world X axis.
+
+### Reference 4 × 1 Arch Brick
+
+The body measures 39.80 × 9.80 mm across the base. The four studs lie at X = −15, −5, +5 and +15 mm. The two pockets lie at X = ±15 mm. The Full arch has a semicircular opening of radius 10 mm. The Quad keeps the same width and reduces the rise to 2.50 mm.
+
+| Height | Opening width × rise (mm) | Thickness above crown (mm) | Amber Arch Brick ID |
+| --- | ---: | ---: | --- |
+| Full | 20 × 10 | 3⅓ | `0x1730002B9AD48003` |
+| Quad | 20 × 2.50 | ⅚ | `0x1730002B9AD48403` |
+
+On a standard 4 × 1 base, the Full arch seats on the two outer studs. The middle studs pass into the opening without touching it. The Quad arch hits the middle studs, so use supports beneath the feet alone. The [assembly validator](mcp/README.md) checks seated studs against the arch profile. It counts the whole footprint as occupied when checking for overlapping brick bodies.
+
+### Opening profile
+
+At widths of three cells or more, each foot occupies one outer column with a pocket for each row along Z. Disabling pockets leaves both feet flat. For widths of one or two cells, the opening spans half the body width and both feet are plain. The rise is always three quarters of the body height `H`.
+
+```text
+radiusX = (Nx − 2) × pitch / 2      for Nx ≥ 3
+radiusX = (Nx × pitch − clearance) / 4      otherwise
+rise    = 3 × H / 4
+θ       = i × π / 32                i = 0 … 32
+x       = −radiusX × cos(θ)
+y       = rise × sin(θ)
+```
+
+Connect successive points with straight segments and extrude them along Z. The 32 curved wall panels use 64 triangles. Each end wall uses 35 triangles. Together with the two outer sides, the top and the feet, the 4 × 1 has 228 triangles in the preview and GLB, and 240 in the STL. The JavaScript generator stores `radiusX`, `rise`, `segments` and `pocketCount` in `geometry.userData.arch`.
+
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. The ten defined shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5), Convex Inverted Slope (6), Inverted Inner Corner (7), Ridge Tile (8) and Round Brick (9). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. The eleven defined shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5), Convex Inverted Slope (6), Inverted Inner Corner (7), Ridge Tile (8), Round Brick (9) and Arch Brick (10). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -408,11 +438,11 @@ Writers must clear all six reserved bits (59, 55, 51, 47, 43 and 11). Reject any
 
 Read `direction` as clockwise quarter turns around the vertical axis through the brick centre. Look down from +Y with −Z up and +X right. For codes 0, 1, 2 and 3, the local −Z axis points toward −Z, +X, +Z and −X respectively. The default is 0.
 
-A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and grid counts stay unchanged. A 180° turn can look identical on a Brick, Tile, Ridge Tile or Round Brick. Preserve all [four direction codes](docs/brick-id.md#direction).
+A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and grid counts stay unchanged. A 180° turn can look identical on a Brick, Tile, Ridge Tile, Round Brick or Arch Brick. Preserve all [four direction codes](docs/brick-id.md#direction).
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–9. Codes 10–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–10. Codes 11–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 

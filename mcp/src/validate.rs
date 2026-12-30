@@ -21,6 +21,7 @@ fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
     let side = b.studs_x > 1 && x == i32::from(b.studs_x) - 1;
     let (stud, seat) = match b.shape {
         Shape::Brick => (true, true),
+        Shape::ArchBrick => (true, b.studs_x >= 3 && (x == 0 || side)),
         Shape::RoundBrick => {
             let fits = b.round_connector(x as u8, z as u8);
             (fits, fits)
@@ -97,6 +98,8 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
     };
     let mut result = Vec::with_capacity((w * l) as usize);
     for x in 0..w {
+        // The entire tunnel has the same profile along local Z.
+        let arch_clear = b.shape == Shape::ArchBrick && b.arch_clears_stud(x as u8);
         for z in 0..l {
             if b.shape == Shape::RoundBrick && !round_intersects(b, x, z, b.dimensions.pitch) {
                 continue;
@@ -111,6 +114,7 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
             let blocks_stud = !pocket
                 && match b.shape {
                     Shape::RoundBrick => round_intersects(b, x, z, b.dimensions.base_size),
+                    Shape::ArchBrick => !arch_clear,
                     _ => !clears_stud(b, underside, x, z),
                 };
             result.push(Cell {
@@ -229,7 +233,7 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
         "separated": &separated[..separated.len().min(MAX_SEPARATED)],
         "separatedCount": separated.len(),
         "separatedTruncated": separated.len() > MAX_SEPARATED,
-        "limitations": "Uses full cells for inclined bodies and partially covered round edges. Only seated studs connect parts. Does not assess load, balance or print tolerances."
+        "limitations": "Uses full cells for inclined bodies, arch openings and partially covered round edges. Only seated studs connect parts. Does not assess load, balance or print tolerances."
     }))
 }
 
@@ -380,6 +384,58 @@ mod tests {
         // A 7 × 7 disc leaves that entire corner cell free.
         stack.parts[1].brick = round(7);
         assert_eq!(validate(&stack, &[1, 2]).unwrap()["collisions"], json!([]));
+    }
+
+    #[test]
+    fn arch_feet_and_tunnel_clearance_follow_the_local_span() {
+        let arch = Brick {
+            shape: Shape::ArchBrick,
+            height: Height::Quad,
+            direction: 1,
+            ..Brick::new(5, 2)
+        };
+        // After the turn the feet are at world Z=0 and Z=4. Only the
+        // centre stud clears the low tunnel between them.
+        let layout = cells(arch).unwrap();
+        assert_eq!(layout.len(), 10);
+        for cell in layout {
+            assert!(cell.stud);
+            assert_eq!(cell.pocket, matches!(cell.dz, 0 | 4));
+            assert_eq!(cell.blocks_stud, matches!(cell.dz, 1 | 3));
+        }
+        for width in [1, 2] {
+            let narrow = Brick {
+                studs_x: width,
+                height: Height::Full,
+                ..arch
+            };
+            assert!(cells(narrow)
+                .unwrap()
+                .iter()
+                .all(|c| c.stud && !c.pocket && c.blocks_stud));
+        }
+    }
+
+    #[test]
+    fn arch_opening_clears_a_stud_but_reserves_the_body_cell() {
+        let arch = Brick {
+            shape: Shape::ArchBrick,
+            ..Brick::new(4, 1)
+        };
+        let plate = Brick {
+            height: Height::Quad,
+            ..Brick::new(1, 1)
+        };
+        let mut stack = model(vec![part([1, 0, 0], plate), part([0, 1, 0], arch)]);
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["connectedComponents"], 2);
+        assert_eq!(report["collisions"], json!([]));
+        stack.parts[1].brick.height = Height::Quad;
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"][0]["kind"], "studInterference");
+        stack.parts[1] = part([0, 0, 0], arch);
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"][0]["kind"], "bodyOverlap");
     }
 
     #[test]

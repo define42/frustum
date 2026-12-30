@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
 import {
-  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER, INVERTED_SLOPE,
+  ARCH_BRICK, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER, INVERTED_SLOPE,
   RECTANGULAR, RIDGE_TILE, ROUND_BRICK, SLOPE, TILE, encodeBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
@@ -18,6 +18,7 @@ const invertedInner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, {
 const tile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: TILE });
 const ridgeTile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: RIDGE_TILE });
 const roundBrick = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: ROUND_BRICK });
+const archBrick = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: ARCH_BRICK });
 
 function close(actual, expected, tolerance = 0.00005) {
   assert.ok(Math.abs(actual - expected) < tolerance, `${actual} ≠ ${expected}`);
@@ -904,5 +905,69 @@ test('Round Brick rotates the elliptical wall and its connector grid together', 
     close(probe(mesh, 5, 5).point.y, 40 / 3 + 2.2);
     const [x, z] = direction % 2 ? [15, 0] : [0, 15];
     close(probe(mesh, x, z).point.y, 40 / 3);
+  }
+});
+
+test('4×1 Arch Brick spans a clear tunnel between two pocketed feet', () => {
+  for (const height of ['full', 'quad']) {
+    const h = height === 'full' ? 40 / 3 : 10 / 3;
+    const rise = height === 'full' ? 10 : 2.5;
+    const print = archBrick(4, 1, { height, allowTJunctions: false });
+    const preview = archBrick(4, 1, { height });
+    close(checkSolid(print), checkTriangles(preview, false));
+    assert.equal(print.attributes.position.count / 3, 240);
+    assert.equal(preview.attributes.position.count / 3, 228);
+    assert.equal(print.userData.studCount, 4);
+    assert.deepEqual(print.userData.arch, { radiusX: 10, rise, segments: 32, pocketCount: 2 });
+    const mesh = new Mesh(print);
+    for (const x of [-15, -5, 5, 15]) close(probe(mesh, x, 0).point.y, h + 2.2);
+    for (const sign of [-1, 1]) {
+      close(probe(mesh, sign * 15, 0, true).point.y, 2.2);
+      close(probe(mesh, sign * 11, 0, true).point.y, 0);
+      close(probe(mesh, sign * 10 / Math.SQRT2, 0, true).point.y, rise / Math.SQRT2);
+    }
+    for (const z of [-4.8, 0, 4.8]) close(probe(mesh, 0, z, true).point.y, rise);
+    // Look through the opening, then aim just above its crown.
+    for (const sign of [-1, 1]) {
+      const wallAt = y => new Raycaster(new Vector3(0, y, -20 * sign), new Vector3(0, 0, sign)).intersectObject(mesh);
+      assert.equal(wallAt(rise - 0.1).length, 0);
+      close(wallAt(rise + 0.1)[0].point.z, -4.9 * sign);
+    }
+  }
+});
+
+test('Arch Brick changes span with width, extrudes along Z, and retains plain feet below three cells', () => {
+  for (const [x, z] of [[1, 1], [1, 32], [2, 4], [3, 2], [6, 3], [32, 32]]) {
+    for (const includeBottomPockets of [true, false]) {
+      const geometry = archBrick(x, z, { includeBottomPockets, allowTJunctions: false });
+      checkSolid(geometry);
+      const { arch, studCount } = geometry.userData;
+      assert.equal(studCount, x * z);
+      const count = includeBottomPockets && x >= 3 ? 2 * z : 0;
+      assert.equal(arch.pocketCount, count);
+      close(arch.radiusX, x >= 3 ? 5 * (x - 2) : (10 * x - 0.2) / 4);
+      const mesh = new Mesh(geometry);
+      close(probe(mesh, 0, (z - 1) * 5, true).point.y, 10);
+      const foot = (arch.radiusX + 5 * x - 0.1) / 2;
+      for (const side of [-1, 1]) {
+        close(probe(mesh, side * foot, (z - 1) * 5, true).point.y, count ? 2.2 : 0);
+      }
+    }
+  }
+  const options = { pitch: 12, clearance: 0.4, height: 'quad', studHeight: 4 };
+  assert.throws(() => archBrick(3, 1, options), /pocket/);
+  const narrow = archBrick(2, 1, { ...options, allowTJunctions: false });
+  checkSolid(narrow);
+  close(narrow.userData.arch.rise, 3);
+  close(narrow.userData.arch.radiusX, 5.9);
+});
+
+test('Arch Brick rotates the opening and both feet through all four directions', () => {
+  for (let direction = 0; direction < 4; direction++) {
+    const id = encodeBrickId(4, 1, 'full', '#E5AD52', { shapeType: ARCH_BRICK, direction });
+    const mesh = createBrickMesh(id);
+    const bottomAt = x => (direction % 2 ? probe(mesh, 0, x, true) : probe(mesh, x, 0, true)).point.y;
+    close(bottomAt(0), 10);
+    for (const x of [-15, 15]) close(bottomAt(x), 2.2);
   }
 });

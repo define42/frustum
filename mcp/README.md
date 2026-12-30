@@ -84,7 +84,7 @@ To make a two-piece stack, first call `create_model` with `{"name":"Stack"}`, th
 
 - `at` is the minimum corner `[x,y,z]`. Each coordinate ranges from −32800 to 32800. X and Z count 10 mm cells. Y counts Quad layers of 10/3 mm. A `full` body adds four layers and a `quad` adds one.
 - `size` is the world footprint after rotation, 1–32 cells on each axis. `direction` counts clockwise quarter-turns from above, 0–3. A turn alone keeps the local dimensions and the minimum corner.
-- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope`, `invertedInnerCorner`, `ridgeTile` and `roundBrick`. New parts default to `brick`, `full` and direction 0.
+- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope`, `invertedInnerCorner`, `ridgeTile`, `roundBrick` and `archBrick`. New parts default to `brick`, `full` and direction 0.
 - `color` accepts a palette name or a six-digit sRGB value such as `#2461DB`. The ID stores the nearest RGB666 colour. The server uses the blueprint format's standard nonmetallic finish.
 - A batch either succeeds completely or leaves the model and undo history unchanged. Each success advances the revision. The last 32 edits are undoable. The editor supports up to 10,000 parts and 1,000,000 display triangles.
 
@@ -93,6 +93,10 @@ To build a corner overhang, place a 2 × 2 `invertedInnerCorner` on a 2 × 2 `in
 To cap a roof, use `ridgeTile`. It has a pocket under every cell and a smooth top with no studs. The central ridge runs along X for directions 0 and 2, or along Z for directions 1 and 3.
 
 For a column, stack 3 × 3 `roundBrick` parts. Each has five studs and five pockets in a cross. A rectangular base with studs in all nine cells would interfere at the four corners. Unequal dimensions give an elliptical footprint. Sizes 1 × 2, 2 × 1 and 2 × 2 have no connectors, so `find_placements` returns no matches for them.
+
+For a semicircular opening, place a Full 4 × 1 `archBrick` on a 4 × 1 brick. The outer two studs seat in the feet. The middle two clear the opening without connecting. The Quad arch is lower and would hit those middle studs. Use separate supports under its feet. Arches spanning one or two cells have no pockets. Every size has a fully studded top.
+
+Placement and validation check each tapered stud against the facets of the arch. The opening still counts as occupied for body collisions, so a separate brick in the tunnel can trigger an overlap warning.
 
 ### Pick a brick and inspect a connection
 
@@ -163,7 +167,7 @@ Group names and checkpoints live in the current process. The v1 model export ret
 
 `render_model` returns PNG image content in the tool response. Yaw starts at +Z and turns towards +X. Pitch runs from −90° underneath to 90° overhead. Each image dimension accepts 64–1600 pixels. The server frames the entire model automatically.
 
-`get_statistics` reports counts by shape, unique designs, dimensions in millimetres including studs, and display triangles. `validate_model` checks occupied cells, stud clearance and connected components. Overlapping and disconnected pieces can be edited. The report lists up to 32 collision pairs and 64 placements outside the largest component. Round bricks leave cells wholly outside the ellipse free. Partly covered cells and inclined bodies occupy full grid cells, so the report may flag overlaps even when the surfaces clear. Validation does not predict strength, balance or print tolerances.
+`get_statistics` reports counts by shape, unique designs, dimensions in millimetres including studs, and display triangles. `validate_model` checks occupied cells, stud clearance and connected components. Overlapping and disconnected pieces can be edited. The report lists up to 32 collision pairs and 64 placements outside the largest component. Round bricks leave cells wholly outside the ellipse free. Partly covered cells, arch openings and inclined bodies occupy full grid cells for body collisions, so the report may flag overlaps even when the surfaces clear. Validation does not predict strength, balance or print tolerances.
 
 `export_model` always writes a fresh file in the configured directory and returns its path. An optional `name` is a file stem of 1–100 ASCII letters, digits, hyphens or underscores. Existing names receive a numeric suffix. With `embed: true`, the result also includes an MCP resource containing the file.
 

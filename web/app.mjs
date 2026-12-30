@@ -1,6 +1,6 @@
 import {
   BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, packRGB666,
+  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, packRGB666,
 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { StudFitError, PocketFitError, hasPocketRow } from '../src/frustum-brick.mjs';
@@ -62,6 +62,7 @@ const examples = {
   convexInvertedExample: { ...standard(), ...preset('Plastic'), color: '#FFFFFF', shapeType: CONVEX_INVERTED_SLOPE, studsZ: 2 },
   ridgeTileExample: { ...standard(), ...preset('Plastic'), color: studioColor('#C45A2A'), shapeType: RIDGE_TILE, studsX: 3, studsZ: 3 },
   roundBrickExample: { ...standard(), ...preset('Plastic'), color: studioColor('#2576C2'), shapeType: ROUND_BRICK, studsX: 3, studsZ: 3 },
+  archBrickExample: { ...standard(), ...preset('Plastic'), color: studioColor('#E5AD52'), shapeType: ARCH_BRICK, studsX: 4, studsZ: 1 },
 };
 for (const [id, example] of Object.entries(examples)) listen(id,'click',()=>{
   apply(example);
@@ -70,6 +71,7 @@ for (const [id, example] of Object.entries(examples)) listen(id,'click',()=>{
 const headings = ['−Z', '+X', '+Z', '−X'];
 const corners = ['−X −Z', '+X −Z', '+X +Z', '−X +Z'];
 const ridgeAxis = direction => direction % 2 ? 'Z' : 'X';
+const tunnelAxis = direction => direction % 2 ? 'X' : 'Z';
 for (const button of directionButtons) {
   button.onclick = () => apply({ ...part, direction: Number(button.dataset.direction) });
 }
@@ -171,7 +173,7 @@ function apply(next, source, error = 'geoError') {
       $('baseSize').closest('.property').hidden=false;
       $('dimensionsPanel').open=true;
     }
-    // Resizing an inverted slope can restore the base and its stored pockets.
+    // Resizing an inverted slope or arch can restore the base and its stored pockets.
     if (e instanceof PocketFitError && !hasPocketRow(part.shapeType, part.studsZ, part.studsX) && next.geometry === part.geometry) {
       showPockets(true);
       pocketControls(false,part.geometry.includeBottomPockets);
@@ -180,7 +182,7 @@ function apply(next, source, error = 'geoError') {
     setText(error,e.message);
     return false;
   }
-  const changedShape = current ? part.shapeType !== next.shapeType : !!model.slope;
+  const changedShape = current ? part.shapeType !== next.shapeType : !!(model.slope || model.arch);
   part = next;
   current = model;
   viewer?.update(model, part);
@@ -200,7 +202,9 @@ function apply(next, source, error = 'geoError') {
   const shapeName = shapeNames[part.shapeType];
   $('shapeName').textContent=model.placeholder ? 'Unassigned' : shapeName ?? 'Rectangular';
   const noFit = model.round && !model.hasStuds;
+  const hasBase = hasPocketRow(part.shapeType, part.studsZ, part.studsX);
   setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or choose a listed shape to export a model.' :
+    model.arch && !hasBase ? 'The feet are too narrow for pockets. Set Width (X) to at least 3 cells to add them.' :
     noFit ? 'No studs or pockets fit inside this outline. Try a 3 × 3 footprint or reduce the stud and pocket widths.' : '');
   setText('placeholder',model.placeholder ? 'Type '+part.shapeType+' · Rectangular placeholder' : '');
   for (const button of all('[data-export]:not([data-export=json])')) {
@@ -214,7 +218,8 @@ function apply(next, source, error = 'geoError') {
   for (const button of directionButtons) {
     const direction = Number(button.dataset.direction);
     pressed(button, part.direction === direction);
-    button.title = ridgeTile ? 'Ridge along '+ridgeAxis(direction) : 'Face '+(corner ? corners : headings)[direction];
+    button.title = ridgeTile ? 'Ridge along '+ridgeAxis(direction) : model.arch ? 'Tunnel along '+tunnelAxis(direction) :
+      'Face '+(corner ? corners : headings)[direction];
   }
   for (const button of metalButtons) pressed(button, part.metalness === Number(button.dataset.metalness));
   for(const el of all('[data-preset]')) {
@@ -254,8 +259,7 @@ function apply(next, source, error = 'geoError') {
   const g=part.geometry;
   // Both widths still control the fit when the round outline excludes all cells.
   const studless = !model.hasStuds && !model.round;
-  const inverted = !!model.slope?.inverted;
-  const hasBase = hasPocketRow(part.shapeType, part.studsZ, part.studsX);
+  const raisedBase = !!(model.slope?.inverted || model.arch);
   const pockets = hasBase && g.includeBottomPockets;
   const ranges=geometryRanges(g,part.height,studless,pockets);
   for (const [key,[,step]] of Object.entries(profiles)) {
@@ -267,7 +271,7 @@ function apply(next, source, error = 'geoError') {
   showPockets(hasBase || editingPocket);
   $('pockets').checked=g.includeBottomPockets;
   const singlePocket = model.slope?.convex || part.studsX === 1 || (corner && part.studsZ === 1);
-  $('pocketLabel').textContent=inverted ? (singlePocket ? 'Base pocket' : 'Base pockets') : 'Bottom pockets';
+  $('pocketLabel').textContent=raisedBase ? (singlePocket ? 'Base pocket' : 'Base pockets') : 'Bottom pockets';
   $('geometryTitle').textContent=!hasBase ? 'Stud geometry' : tile ? 'Tile & pocket geometry' : studless ? 'Pocket geometry' : 'Stud & pocket geometry';
   $('baseSize').closest('.property').hidden=studless && source !== $('baseSize') && source !== $('baseSizeRange');
   const depthLabel=studless ? 'Pocket depth' : profiles.studHeight[0];
@@ -275,7 +279,7 @@ function apply(next, source, error = 'geoError') {
   $('studHeightRange').setAttribute('aria-label',depthLabel+' slider');
   pocketControls(studless,pockets || editingPocket);
   $('tips').textContent=noFit ? 'No top studs · Flat bottom' : (studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+
-    (pockets ? ' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm' : inverted ? ' · No pockets' : ' · Flat bottom');
+    (pockets ? ' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm' : raisedBase ? ' · No pockets' : ' · Flat bottom');
   $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full')+(shapeName?' '+shapeName:'');
   let detail = tile ? 'Smooth top' : '';
   if (model.slope) {
@@ -285,17 +289,23 @@ function apply(next, source, error = 'geoError') {
       'X '+degrees(angleXDegrees)+' · Z '+degrees(angleDegrees) : degrees(angleDegrees)+(corner || ridgeTile ? ' faces' : ' slope');
   }
   if (model.round) detail = part.studsX === part.studsZ ? 'Circular' : 'Elliptical';
-  if (model.slope || model.round) {
+  if (model.arch) {
+    const opening = [2 * model.arch.radiusX, model.arch.rise].map(n => +n.toFixed(2));
+    detail = opening.join(' × ')+' mm opening';
+  }
+  if (model.slope || model.round || model.arch) {
     detail += ' · '+(model.hasStuds ? model.studCount+' top stud'+(model.studCount===1?'':'s') : 'No top studs');
   }
-  if (inverted || tile || model.round) {
-    const count = model.round?.pocketCount ?? model.slope?.pocketCount ?? part.studsX * part.studsZ;
-    detail += ' · '+(!inverted && (!pockets || !count) ? 'Flat bottom' : count+' pocket'+(count===1?'':'s'));
+  if (raisedBase || tile || model.round) {
+    const count = model.arch?.pocketCount ?? model.round?.pocketCount ?? model.slope?.pocketCount ?? part.studsX * part.studsZ;
+    detail += ' · '+(!raisedBase && (!pockets || !count) ? 'Flat bottom' : count+' pocket'+(count===1?'':'s'));
   }
   setText('shapeInfo',detail);
-  $('name').parentElement.classList.toggle('long-name',corner || inverted || ridgeTile || !!model.round);
+  $('name').parentElement.classList.toggle('long-name',corner || raisedBase || ridgeTile || !!model.round);
   $('degrees').textContent=part.direction*90+'°';
-  $('facing').textContent=' · '+(ridgeTile ? ridgeAxis(part.direction)+' ridge' : (corner?corners:headings)[part.direction]);
+  const facing = ridgeTile ? ridgeAxis(part.direction)+' ridge' : model.arch ? tunnelAxis(part.direction)+' tunnel' :
+    (corner ? corners : headings)[part.direction];
+  $('facing').textContent=' · '+facing;
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
   $('dimensions').title='Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
   $('triangles').hidden=model.placeholder;

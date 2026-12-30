@@ -2,15 +2,16 @@ import * as THREE from 'three';
 import { addRoundBrick } from './round-brick.mjs';
 import {
   RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
-  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK,
 } from './brick-id.mjs';
 
 export const SUPPORTED_SHAPES = Object.freeze([
   RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
-  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK,
 ]);
 
 export function hasPocketRow(shapeType, studsZ, studsX) {
+  if (shapeType === ARCH_BRICK) return studsX >= 3;
   if (shapeType === INVERTED_INNER_CORNER) return studsX > 1 || studsZ > 1;
   if (shapeType === CONVEX_INVERTED_SLOPE) return studsX > 1 && studsZ > 1;
   return shapeType !== INVERTED_SLOPE || studsZ > 1;
@@ -47,6 +48,8 @@ export class PocketFitError extends RangeError {}
  * Its crest runs parallel to X above a complete grid of optional pockets.
  * The Round Brick (shapeType 9) has a circular or elliptical footprint.
  * Only complete stud and pocket profiles fit on the curved deck.
+ * The Arch Brick (shapeType 10) has a full stud grid above a tunnel along Z.
+ * At widths of three cells or more, both feet accept a column of pockets.
  * Level faces allow T-junctions by default. For a print mesh
  * whose triangles share complete edges, set allowTJunctions to false.
  */
@@ -203,10 +206,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
 
   // The full footprint, a rear row, a side column or a single seating cell.
   // The feature centres always stay on the original grid.
-  function addFlatDeck(underside, startX = 0, startZ = 0) {
-    const left = edge(startX, studsX), front = edge(startZ, studsZ);
+  function addFlatDeck(underside, startX = 0, startZ = 0, endX = studsX) {
+    const left = edge(startX, studsX), right = edge(endX, studsX), front = edge(startZ, studsZ);
     const y = underside ? 0 : height;
-    const rim = corners(left, xMax, front, zMax, y);
+    const rim = corners(left, right, front, zMax, y);
     if (underside ? !pockets : tile) {
       if (underside) addQuad(...rim);
       else addQuad(rim[0], rim[3], rim[2], rim[1]);
@@ -216,7 +219,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     const rows = [];
     for (let iz = startZ; iz < studsZ; iz++) {
       const near = [], far = [];
-      for (let ix = startX; ix < studsX; ix++) {
+      for (let ix = startX; ix < endX; ix++) {
         const [a, b, c, d] = addFeature(ix, iz, underside);
         near.push(a, b);
         far.push(d, c);
@@ -227,9 +230,9 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     // Run continuous strips along the longer axis. In each intervening
     // column, fill just the gaps between openings. A single cell saves
     // no triangles, so keep its edges fully matched.
-    const width = studsX - startX, length = studsZ - startZ;
+    const width = endX - startX, length = studsZ - startZ;
     if (allowTJunctions && width * length > 1) {
-      const xs = [left, ...rows[0].map(p => p.x), xMax];
+      const xs = [left, ...rows[0].map(p => p.x), right];
       const zs = [front, ...rows.map(row => row[0].z), zMax];
       const alongZ = length >= width;
       const [across, along] = alongZ ? [xs, zs] : [zs, xs];
@@ -364,6 +367,50 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
 
   const deck = corners(xMin, xMax, zMin, zMax, height);
   const bottom = corners(xMin, xMax, zMin, zMax, 0);
+  if (shapeType === ARCH_BRICK) {
+    // Leave one cell for each foot. Narrow decorative arches instead
+    // devote half the overall width to the opening and have plain feet.
+    const radiusX = studsX >= 3 ? edge(studsX - 1, studsX) : xMax / 2;
+    const rise = height * 0.75, segments = 32;
+    addFlatDeck(false);
+    if (pockets) {
+      addFlatDeck(true, 0, 0, 1);
+      addFlatDeck(true, studsX - 1);
+    } else {
+      addQuad(...corners(xMin, -radiusX, zMin, zMax, 0));
+      addQuad(...corners(radiusX, xMax, zMin, zMax, 0));
+    }
+    addQuad(bottom[1], deck[1], deck[2], bottom[2]);
+    addQuad(bottom[3], deck[3], deck[0], bottom[0]);
+
+    // Extrude the half ellipse. Exact endpoints match the two flat feet.
+    const near = [], far = [];
+    for (let i = 0; i <= segments; i++) {
+      const theta = Math.PI * i / segments;
+      const x = i === segments / 2 ? 0 : -radiusX * Math.cos(theta);
+      const y = i === segments ? 0 : rise * Math.sin(theta);
+      near.push(new THREE.Vector3(x, y, zMin));
+      far.push(new THREE.Vector3(x, y, zMax));
+    }
+    for (let i = 0; i < segments; i++) addQuad(near[i], near[i + 1], far[i + 1], far[i]);
+
+    // Fan each half of the wall from its upper corner. The triangle
+    // above the crown keeps the entire edge of the top deck intact.
+    function archWall(arc, left, right, back) {
+      const triangle = (a, b, c) => back ? addTriangle(a, c, b, true) : addTriangle(a, b, c, true);
+      triangle(bottom[left], deck[left], arc[0]);
+      for (let i = 0; i < segments; i++) {
+        triangle(deck[i < segments / 2 ? left : right], arc[i + 1], arc[i]);
+      }
+      triangle(deck[left], deck[right], arc[segments / 2]);
+      triangle(deck[right], bottom[right], arc[segments]);
+    }
+    archWall(near, 0, 1, false);
+    archWall(far, 3, 2, true);
+    const arch = { radiusX, rise, segments, pocketCount: pockets ? 2 * studsZ : 0 };
+    return finish({ studCount, arch });
+  }
+
   const bends = []; // Wall order follows corners() around −Z, +X, +Z, −X.
   if (slope) {
     // The only non-level vertices are the toe corners. Each incline is

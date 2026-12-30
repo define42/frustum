@@ -100,6 +100,7 @@ input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{appearance:non
 #convexInvertedExample::before{background:#fff}
 #ridgeTileExample::before{background:#c25928}
 #roundBrickExample::before{background:#2475c2}
+#archBrickExample::before{background:#e7ae51}
 .examples button:last-child:nth-child(odd),.shape-row button:last-child:nth-child(odd){grid-column:1/-1}
 .segment.shape-row{width:100%;height:auto}
 .segment.shape-row button{min-height:calc(var(--height) - 8px);text-wrap:balance}

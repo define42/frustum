@@ -62,6 +62,7 @@ fn editable_json_controls_all_shapes_and_the_grid() {
         "invertedInnerCorner",
         "ridgeTile",
         "roundBrick",
+        "archBrick",
     ]
     .iter()
     .enumerate()
@@ -164,6 +165,9 @@ fn names_are_data_in_the_viewer_and_glb() {
 // For the standard taper and slopes the closest point on a stud is its
 // +X,+Z tip corner in the upper part's local frame.
 fn clears_stud(upper: Brick, x: i32, z: i32, lower: Brick) -> bool {
+    if upper.shape == Shape::ArchBrick {
+        return upper.arch_clears_stud(x as u8);
+    }
     let Some(slope) = upper.mesh().unwrap().slope.filter(|s| s.inverted) else {
         return false;
     };
@@ -218,6 +222,7 @@ fn trees_form_one_connected_assembly_without_collisions() {
                     let side = w > 1 && x == w - 1;
                     let (stud, seat) = match b.shape {
                         Shape::Brick => (true, true),
+                        Shape::ArchBrick => (true, w >= 3 && (x == 0 || x == w - 1)),
                         Shape::RoundBrick => {
                             let fits = b.round_connector(x as u8, z as u8);
                             (fits, fits)

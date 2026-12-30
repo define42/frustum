@@ -1,6 +1,7 @@
 //! Build in local coordinates at f64 precision. Match Studio's f32 vertex
 //! buffers, including rounding the Round Brick rim before computing normals.
 
+mod arch;
 mod deck;
 mod round;
 
@@ -156,6 +157,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         InvertedSlope => (grid, row),
         ConvexInvertedSlope => (grid, corner),
         InvertedInnerCorner => (grid, arms),
+        ArchBrick => (grid, if x.count >= 3 { 2 * z.count } else { 0 }),
     };
     let pocket_count = if d.include_bottom_pockets { seats } else { 0 };
     let inset = d.stud_height * d.angle_degrees.to_radians().tan();
@@ -174,7 +176,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         return Err(Error::PocketFit);
     }
 
-    let slope = if matches!(brick.shape, Brick | Tile | RoundBrick) {
+    let slope = if matches!(brick.shape, Brick | Tile | RoundBrick | ArchBrick) {
         None
     } else {
         let inverted = matches!(
@@ -208,6 +210,8 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         let n = profile.connector_count();
         let pockets = if d.include_bottom_pockets { n } else { 0 };
         (n, pockets, 4 * profile.rim_len())
+    } else if brick.shape == ArchBrick {
+        (stud_count, pocket_count, 4 * arch::SEGMENTS + 16)
     } else {
         (stud_count, pocket_count, 20)
     };
@@ -233,6 +237,8 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     };
     if let Some(profile) = round {
         builder.round_body(&profile);
+    } else if brick.shape == ArchBrick {
+        builder.arch_body();
     } else {
         builder.body();
     }

@@ -89,7 +89,7 @@ pub fn simulate(model: &Model, args: Gravity) -> Result<Value, String> {
         .collect();
     Ok(json!({
         "groundLayer": ground, "moveCount": changes.len(), "changes": changes,
-        "limitations": "Vertical Quad-grid motion only. Treats seated connections as rigid and counts inclined bodies and partially covered round edges as full cells. Ignores rotation, mass, friction and tipping. No changes applied."
+        "limitations": "Vertical Quad-grid motion only. Treats seated connections as rigid and counts inclined bodies, arch openings and partially covered round edges as full cells. Ignores rotation, mass, friction and tipping. No changes applied."
     }))
 }
 

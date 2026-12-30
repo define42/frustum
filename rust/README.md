@@ -1,6 +1,6 @@
 # Frustum for Rust
 
-Generate a triangle mesh for any of the ten Frustum shapes in pure Rust.
+Generate a triangle mesh for any of the eleven Frustum shapes in pure Rust.
 No renderer, JavaScript runtime or external crates are required.
 
 ```rust
@@ -44,6 +44,7 @@ See `examples/tree/README.md` for the blueprint format.
 - `Shape::InvertedInnerCorner` keeps a full stud grid above two sloping underside faces. A 2 × 2 has four studs and three pockets along the +X and +Z edges.
 - `Shape::RidgeTile` has two smooth roof faces meeting at local Z = 0. Each face spans half the body length. A 3 × 3 has no studs and nine underside pockets by default.
 - `Shape::RoundBrick` is circular for equal side counts and elliptical otherwise. A cell carries a stud and optional pocket only if both square profiles fit inside the rim. Use `brick.round_connector(x, z)` to check a local cell before rotation. At standard dimensions a 3 × 3 has five connectors in a cross. The 1 × 2, 2 × 1 and 2 × 2 sizes have none.
+- `Shape::ArchBrick` has a studded top and a tunnel along local Z. The opening spans the middle columns and rises to three quarters of the body height. At widths of at least three cells, each foot has one column of pockets by default. Narrower arches have a smaller opening and no pockets. Use `brick.arch_clears_stud(x)` to check clearance in a local column.
 - `mesh()` uses the compact Studio layout. It allows T-junctions where long flat strips meet shorter edges.
 - `print_mesh()` matches every triangle edge to its neighbour. Both methods return non-indexed, flat-shaded vertex buffers in millimetres, centred on X and Z with Y up. Three consecutive positions form one triangle with outward winding. Normals and UVs use the same vertex order.
 - `direction` counts clockwise quarter-turns from above. Positions and normals include the turn. The slope profile describes the local shape before rotation.

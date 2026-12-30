@@ -42,9 +42,15 @@ impl Builder {
 
     // The full footprint, a rear row, a side column or one corner cell.
     pub(super) fn flat_deck(&mut self, down: bool, start_x: usize, start_z: usize) {
+        self.deck_region(down, start_x, self.x.count, start_z);
+    }
+
+    // An Arch Brick uses a separate region for each foot.
+    pub(super) fn deck_region(&mut self, down: bool, start_x: usize, end_x: usize, start_z: usize) {
         let (left, front) = (self.x.edge(start_x), self.z.edge(start_z));
+        let right = self.x.edge(end_x);
         let y = if down { 0.0 } else { self.height };
-        let rim = corners(left, self.x.half, front, self.z.half, y);
+        let rim = corners(left, right, front, self.z.half, y);
         let count = if down {
             self.mesh.pocket_count
         } else {
@@ -58,13 +64,13 @@ impl Builder {
 
         // Even intervals inside these rows cover feature bases, odd ones
         // cover gaps. Derive both layouts from the exact same base corners.
-        let width = self.x.count - start_x;
+        let width = end_x - start_x;
         let length = self.z.count - start_z;
         let mut rows = Vec::with_capacity(length * 2);
         for iz in start_z..self.z.count {
             let mut near = Vec::with_capacity(width * 2);
             let mut far = Vec::with_capacity(width * 2);
-            for ix in start_x..self.x.count {
+            for ix in start_x..end_x {
                 let [a, b, c, d] = self.feature(ix, iz, down);
                 near.extend([a, b]);
                 far.extend([d, c]);
@@ -74,7 +80,7 @@ impl Builder {
         if self.compact && width * length > 1 {
             let mut xs = vec![left];
             xs.extend(rows[0].iter().map(|p| p.x));
-            xs.push(self.x.half);
+            xs.push(right);
             let mut zs = vec![front];
             zs.extend(rows.iter().map(|r| r[0].z));
             zs.push(self.z.half);

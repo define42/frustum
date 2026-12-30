@@ -272,6 +272,54 @@ fn round_column_connects_on_five_studs_and_exports() {
 }
 
 #[test]
+fn full_arch_bridges_a_studded_base_while_the_quad_needs_clearance() {
+    let mut server = Server::start(false);
+    initialize(&mut server);
+    server.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[-1,0,0],"size":[5,2],"color":"#ff0000"}
+        ]}),
+    );
+    let mut query = json!({"size":[4,1],"shape":"archBrick","at":[0,4,0],"limit":1});
+    let full = server.run("find_placements", query.clone());
+    assert_eq!(
+        full["placements"],
+        json!([{"at":[0,4,0],"supportCount":2,"aboveCount":0}])
+    );
+    query["height"] = json!("quad");
+    assert_eq!(
+        server.run("find_placements", query)["placements"],
+        json!([])
+    );
+    let stats = server.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[0,4,0],"size":[4,1],"shape":"archBrick","color":"#E5AD52"},
+            {"at":[0,4,1],"size":[4,1],"shape":"archBrick","color":"#E5AD52"}
+        ]}),
+    );
+    assert_eq!(stats["byShape"]["archBrick"], 2);
+    let links = server.run(
+        "get_neighbors",
+        json!({"instanceId":stats["instanceIds"][0]}),
+    );
+    assert_eq!(links["below"][0]["studCount"], 2);
+    assert_eq!(
+        server.run("get_available_studs", json!({"layer":8}))["total"],
+        8
+    );
+    assert_eq!(server.run("validate_model", json!({}))["valid"], true);
+    assert_eq!(
+        server.run("optimize_bricks", json!({"apply":true}))["savedCount"],
+        0
+    );
+    let model = server.run("get_model", json!({"details":true}));
+    assert_eq!(model["details"][1]["shape"], "archBrick");
+    check_outputs(&mut server, &model["blueprint"]["parts"]);
+}
+
+#[test]
 fn edit_validate_render_and_export_over_stdio() {
     let mut server = Server::start(false);
     initialize(&mut server);
