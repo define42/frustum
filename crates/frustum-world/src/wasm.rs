@@ -193,15 +193,16 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                         ));
                     }
                 }
+                let tone = col.ground_tone(world.seed(), plot)?;
                 tiles.push(Tile {
                     surface: col.surface,
                     basin: col.basin,
                     shore: col.shore,
                     beach: col.beach,
                     ground: format!("0x{:016X}", col.ground),
-                    tone: format!("0x{:016X}", col.ground_tone(world.seed(), plot)?),
+                    tone: format!("0x{tone:016X}"),
                     plates: col
-                        .plates(world.seed(), plot)?
+                        .plates(tone)?
                         .into_iter()
                         .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
                         .collect(),

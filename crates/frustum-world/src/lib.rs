@@ -136,7 +136,7 @@ pub struct VisiblePlot<'a> {
     /// Ground brick ID including the low-frequency terrain tint.
     pub tone: u64,
     /// Top plates as (brick ID, minimum local X, minimum local Z) in studs.
-    /// A detailed shore has one 2×2 plate per entry in `shore.heights`.
+    /// One 8×8 plate on flat plots or a 2×2 plate per entry in `shore.heights`.
     pub plates: Vec<(u64, i32, i32)>,
     pub feature: Option<Feature<'a>>,
 }
@@ -467,13 +467,14 @@ impl World {
 
     pub fn visible_plot(&self, coord: [i32; 2]) -> Result<VisiblePlot<'_>, String> {
         let column = self.column(coord)?;
+        let tone = column.ground_tone(self.seed(), coord)?;
         Ok(VisiblePlot {
             surface: column.surface,
             basin: column.basin,
             shore: column.shore,
             beach: column.beach,
-            tone: column.ground_tone(self.seed(), coord)?,
-            plates: column.plates(self.seed(), coord)?,
+            tone,
+            plates: column.plates(tone)?,
             feature: column.feature,
         })
     }
@@ -532,8 +533,8 @@ struct Blend {
     weight: u8,
 }
 
-/// A stack of 8 × 8 bricks starting at Y = -1 on land or at the bed in water. The top course uses
-/// smaller Quad plates where the terrain is visible.
+/// A stack of 8 × 8 bricks starting at Y = -1 on land or at the bed in water.
+/// Only contoured shores need separate stacks for the 2 × 2 cells.
 struct Column<'a> {
     blend: Option<Blend>,
     surface: Surface,
@@ -566,7 +567,7 @@ impl Column<'_> {
             return shore.count();
         }
         let height = self.surface.elevation as usize;
-        height / 4 + height % 4 + self.plate_count() + self.feature.map_or(0, |f| f.parts.len())
+        height / 4 + height % 4 + 1 + self.feature.map_or(0, |f| f.parts.len())
     }
 
     fn append(
@@ -580,23 +581,17 @@ impl Column<'_> {
             return Err(format!("Chunk exceeds {MAX_PARTS} parts"));
         }
         let prefix = format!("tile/{x}/{z}");
+        let tone = self.ground_tone(seed, [x, z])?;
         if let Some(shore) = &self.shore {
-            let plates = self.plates(seed, [x, z])?;
-            return shore.append(&prefix, [u, v], plates, out);
+            return shore.append(&prefix, [u, v], self.plates(tone)?, out);
         }
         let top = self.floor();
         append_fill(&prefix, [u, -1, v], top - 1, self.ground, out)?;
-        for (i, (brick_id, dx, dz)) in self.plates(seed, [x, z])?.into_iter().enumerate() {
-            out.push(Placement {
-                key: if i == 0 {
-                    format!("{prefix}/ground")
-                } else {
-                    format!("{prefix}/ground-{i}")
-                },
-                at: [u + dx, top - 1, v + dz],
-                brick_id,
-            });
-        }
+        out.push(Placement {
+            key: format!("{prefix}/ground"),
+            at: [u, top - 1, v],
+            brick_id: self.flat_plate(tone),
+        });
         if let Some(Feature {
             id: _,
             parts,
