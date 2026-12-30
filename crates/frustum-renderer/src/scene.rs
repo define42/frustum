@@ -1,0 +1,248 @@
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3, Vec4};
+use std::collections::BTreeMap;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub color: [f32; 3],
+}
+
+// Terrain columns and simplified distant bricks share this mesh.
+pub fn cube() -> Vec<Vertex> {
+    let mut vertices = Vec::with_capacity(36);
+    for (a, b) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
+        for (u, v) in [(a, b), (b, a)] {
+            let normal = u.cross(v);
+            let origin = normal.max(Vec3::ZERO);
+            for p in [Vec3::ZERO, u, u + v, u + v, v, Vec3::ZERO] {
+                vertices.push(Vertex {
+                    position: (origin + p).into(),
+                    normal: normal.into(),
+                    color: [1.; 3],
+                });
+            }
+        }
+    }
+    vertices
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Instance {
+    pub offset: [f32; 3],
+    pub scale: [f32; 3],
+    pub paint: [f32; 3],
+    pub terrain: f32,
+}
+
+#[cfg(test)]
+impl Instance {
+    pub const IDENTITY: Self = Self {
+        offset: [0.; 3],
+        scale: [1.; 3],
+        paint: [1.; 3],
+        terrain: 0.,
+    };
+}
+
+#[derive(Clone, Copy)]
+pub struct Bounds {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Bounds {
+    const EMPTY: Self = Self {
+        min: Vec3::INFINITY,
+        max: Vec3::NEG_INFINITY,
+    };
+
+    pub fn from_vertices(vertices: &[Vertex]) -> Self {
+        let mut bounds = Self::EMPTY;
+        for v in vertices {
+            let p = Vec3::from(v.position);
+            bounds.min = bounds.min.min(p);
+            bounds.max = bounds.max.max(p);
+        }
+        bounds
+    }
+
+    fn extend(&mut self, mesh: Self, instance: Instance) {
+        let offset = Vec3::from(instance.offset);
+        let scale = Vec3::from(instance.scale);
+        self.min = self.min.min(mesh.min * scale + offset);
+        self.max = self.max.max(mesh.max * scale + offset);
+    }
+
+    // Test the most positive corner of the box against each clip plane.
+    pub fn visible(self, planes: &[Vec4; 6]) -> bool {
+        planes.iter().all(|plane| {
+            let n = plane.truncate();
+            let corner = Vec3::select(n.cmpge(Vec3::ZERO), self.max, self.min);
+            n.dot(corner) + plane.w >= 0.
+        })
+    }
+
+    fn hit(self, eye: Vec3, ray: Vec3) -> Option<f32> {
+        let mut near = 0f32;
+        let mut far = f32::INFINITY;
+        for i in 0..3 {
+            if ray[i].abs() < 1e-7 {
+                if eye[i] < self.min[i] || eye[i] > self.max[i] {
+                    return None;
+                }
+            } else {
+                let a = (self.min[i] - eye[i]) / ray[i];
+                let b = (self.max[i] - eye[i]) / ray[i];
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+            }
+        }
+        (near <= far).then_some(near)
+    }
+}
+
+pub fn planes(matrix: Mat4) -> [Vec4; 6] {
+    let [x, y, z, w] = matrix.transpose().to_cols_array_2d().map(Vec4::from);
+    // WebGPU's clip volume has Z in [0,w], unlike X and Y in [-w,w].
+    [w + x, w - x, w + y, w - y, z, w - z]
+}
+
+pub struct Batch {
+    pub mesh: usize,
+    pub start: u64,
+    pub count: u32,
+    pub bounds: Bounds,
+}
+
+#[derive(Default)]
+pub struct Scene {
+    pub batches: Vec<Batch>,
+    pub instances: Vec<Instance>,
+    columns: Vec<Bounds>,
+}
+
+impl Scene {
+    /// Each packed record contains the design index and one Instance. Group by
+    /// mesh and spatial cell so walking past a wall doesn't draw every stud.
+    pub fn build(records: &[f32], meshes: &[Bounds], walking: bool) -> Self {
+        let mut groups = BTreeMap::<_, Vec<Instance>>::new();
+        let mut scene = Self::default();
+        for row in records.as_chunks::<11>().0 {
+            let mesh = row[0] as usize;
+            let mut instance = *bytemuck::from_bytes::<Instance>(bytemuck::cast_slice(&row[1..]));
+            let [x, _, z] = instance.offset;
+            let cell = if walking && mesh != 0 { 16. } else { 64. };
+            let key = (mesh, (x / cell).floor() as i32, (z / cell).floor() as i32);
+            if instance.terrain > 0. {
+                let mut bounds = Bounds::EMPTY;
+                bounds.extend(meshes[0], instance);
+                scene.columns.push(bounds);
+                // Pick the whole column regardless of LOD. At close zoom a
+                // separate surface plate replaces the uppermost Quad.
+                if instance.terrain == 2. {
+                    instance.scale[1] -= 1. / 3.;
+                    if instance.scale[1] <= 0. {
+                        continue;
+                    }
+                }
+            }
+            groups.entry(key).or_default().push(instance);
+        }
+        for ((mesh, _, _), instances) in groups {
+            let mut bounds = Bounds::EMPTY;
+            for &instance in &instances {
+                bounds.extend(meshes[mesh], instance);
+            }
+            scene.batches.push(Batch {
+                mesh,
+                start: (scene.instances.len() * size_of::<Instance>()) as u64,
+                count: instances.len() as u32,
+                bounds,
+            });
+            scene.instances.extend(instances);
+        }
+        scene
+    }
+
+    pub fn pick(&self, view_proj: Mat4, x: f32, y: f32) -> Option<[i32; 2]> {
+        let inverse = view_proj.inverse();
+        let origin = inverse.project_point3(Vec3::new(x, y, 0.));
+        let ray = (inverse.project_point3(Vec3::new(x, y, 1.)) - origin).normalize();
+        self.columns
+            .iter()
+            .filter_map(|column| column.hit(origin, ray).map(|d| (column.min, d)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(p, _)| [p.x as i32 / 8, p.z as i32 / 8])
+    }
+}
+
+pub fn explorer(focus: Vec3, yaw: f32, pitch: f32, w: f32, h: f32) -> (Mat4, Vec3) {
+    let direction = Vec3::new(
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    );
+    let eye = focus + 655. * direction;
+    let projection = Mat4::orthographic_rh(-w / 2., w / 2., -h / 2., h / 2., 1., 1400.);
+    (projection * Mat4::look_to_rh(eye, -direction, Vec3::Y), eye)
+}
+
+pub fn perspective(eye: Vec3, target: Vec3, fov: f32, aspect: f32, shift: f32) -> Mat4 {
+    let mut projection = Mat4::perspective_rh(fov, aspect, 0.08, 165.);
+    projection.z_axis.y = shift;
+    projection * Mat4::look_at_rh(eye, target, Vec3::Y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_instances_and_picks_signed_columns() {
+        let mesh = Bounds::from_vertices(&cube());
+        let scene = Scene::build(
+            &[
+                0., -8., 0., 0., 8., 4., 8., 1., 1., 1., 1., 0., 0., 0., 0., 8., 6., 8., 1., 1.,
+                1., 1., 0., 8., 0., 0., 8., 3., 8., 1., 1., 1., 1.,
+            ],
+            &[mesh],
+            false,
+        );
+        assert_eq!(scene.batches.len(), 2);
+        let batch = &scene.batches[1];
+        assert_eq!((batch.mesh, batch.start, batch.count), (0, 40, 2));
+        assert_eq!(batch.bounds.max, Vec3::new(16., 6., 8.));
+        let (vp, _) = explorer(Vec3::new(-4., 4., 4.), 0., 1.4, 32., 32.);
+        assert_eq!(scene.pick(vp, 0., 0.), Some([-1, 0]));
+        assert_eq!(scene.pick(vp, 0.5, 0.), Some([0, 0]));
+        assert_eq!(scene.pick(vp, -0.5, 0.), None);
+    }
+
+    #[test]
+    fn exact_water_plate_remains_pickable_without_a_filler_column() {
+        let scene = Scene::build(
+            &[0., 0., -1. / 3., 0., 8., 1. / 3., 8., 1., 1., 1., 2.],
+            &[Bounds::from_vertices(&cube())],
+            false,
+        );
+        assert!(scene.batches.is_empty());
+        let (vp, _) = explorer(Vec3::new(4., 0., 4.), 0., 1.4, 32., 32.);
+        assert_eq!(scene.pick(vp, 0., 0.), Some([0, 0]));
+    }
+
+    #[test]
+    fn camera_culls_behind_and_shifts_the_chase_view() {
+        let matrix = perspective(Vec3::Z * 5., Vec3::ZERO, 1.2, 1.5, 0.24);
+        assert!((matrix.project_point3(Vec3::ZERO).y + 0.24).abs() < 1e-5);
+        let mut bounds = Bounds::EMPTY;
+        bounds.extend(Bounds::from_vertices(&cube()), Instance::IDENTITY);
+        assert!(bounds.visible(&planes(matrix)));
+        bounds.min.z += 10.;
+        bounds.max.z += 10.;
+        assert!(!bounds.visible(&planes(matrix)));
+    }
+}

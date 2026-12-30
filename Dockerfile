@@ -1,16 +1,13 @@
 ARG NODE_IMAGE=node:24-bookworm-slim
 ARG RUST_IMAGE=rust:1-slim-bookworm
 
-FROM ${NODE_IMAGE} AS viewer-deps
-WORKDIR /build
-COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts --no-audit --no-fund
+FROM ${NODE_IMAGE} AS node
 
 FROM ${RUST_IMAGE} AS build
 WORKDIR /build
-COPY --from=viewer-deps /usr/local/bin/node /usr/local/bin/node
-COPY --from=viewer-deps /build/node_modules ./node_modules
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY . .
+ENV CARGO_PROFILE_DEV_DEBUG=0
 RUN rustup target add wasm32-unknown-unknown \
     && cargo build --locked --release -p frustum-server \
     && node examples/world/build.mjs \

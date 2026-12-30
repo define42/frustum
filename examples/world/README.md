@@ -1,18 +1,19 @@
 # Frustum world explorer
 
-Walk through an original brick landscape as a minifigure or explore it from above. The explorer uses the [Rust world generator](../../crates/frustum-world/README.md) compiled to WebAssembly, with GPU instancing and a moving cache of chunks. It bundles the content pack, WebAssembly, Three.js and the UI in a single HTML file.
+Walk through an original brick landscape as a minifigure or explore it from above. The [world generator](../../crates/frustum-world/README.md) and [wgpu renderer](../../crates/frustum-renderer) are Rust crates compiled to WebAssembly. The offline explorer and the multiplayer game share the same renderer. The build embeds both Wasm modules, the content pack, font and UI in one HTML file.
+
+The viewer selects WebGPU when the browser provides an adapter. Use HTTPS or localhost for WebGPU. On browsers without a WebGPU adapter, wgpu uses its WebGL 2 backend. Open **?** and look under **Renderer** to see which backend is active.
 
 ## Run locally
 
-Use stable Rust with rustup, Node.js 22 or newer and a WebGL 2 browser. From the repository root, run
+Use stable Rust with rustup, Node.js 22 or newer and a browser supporting WebGPU or WebGL 2. From the repository root, run
 
 ```sh
 rustup target add wasm32-unknown-unknown
-npm ci
 npm run world
 ```
 
-Open `target/world/index.html` in a browser. Alternatively, run `npm start` and visit [the explorer in Brick Studio](http://127.0.0.1:4173/web/world.html). The same build writes the reusable pack to `target/world/world.frcp`.
+Open `target/world/index.html` in a browser. Alternatively, run `npm ci` and `npm start` and visit [the explorer in Brick Studio](http://127.0.0.1:4173/web/world.html). The same build writes the reusable pack to `target/world/world.frcp`.
 
 ## Multiplayer
 
@@ -58,6 +59,12 @@ Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to
 
 The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines the buried stacks into columns, simplifies distant details and uses exact surface meshes for close views. It rebases the camera at chunk boundaries to maintain precision far from the origin.
 
+## Renderer
+
+The browser streams chunks and selects detail levels. Rust uploads one mesh per design, batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. A change to the scene refreshes the sun shadow map. Minifigures share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.
+
+JavaScript handles browser events, the HUD, WebSocket messages and the handoff between the generator and renderer. The build runs [frustum-bindgen](../../crates/frustum-bindgen) using Cargo.lock, so no global wasm-bindgen installation is needed. Brick Studio uses Three.js separately.
+
 ## Customize the world
 
 Edit [harbor.json](harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
@@ -69,10 +76,18 @@ To use MCP edits in the browser, launch the server with `--content-dir` pointing
 ## Verify the build
 
 ```sh
-cargo test --locked -p frustum-architecture -p frustum-camera -p frustum-physics -p frustum-world
+cargo test --locked -p frustum-renderer -p frustum-architecture -p frustum-camera -p frustum-physics -p frustum-world
 cargo build --locked --manifest-path mcp/Cargo.toml
 npm run world
 node examples/world/verify.mjs
 ```
 
 The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+
+To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
+
+```sh
+python3 examples/world/verify-renderer.py
+# Optionally check a local server running Harbor Row with a fresh database.
+python3 examples/world/verify-renderer.py --url http://127.0.0.1:8080
+```

@@ -1,6 +1,6 @@
 # frustum-server
 
-Play in a shared Frustum world with up to 32 simultaneous guests. The Rust server owns the clock, player movement, doors and world edits. Each browser renders the terrain and animates the minifigures.
+Play in a shared Frustum world with up to 32 simultaneous guests. The Rust server owns the clock, player movement, doors and world edits. The [wgpu renderer](../frustum-renderer) runs in each browser. It draws the terrain, minifigures and player labels. The server needs no GPU.
 
 <img src="../../docs/harbor-multiplayer.png" alt="Two minifigures in Harbor Row's market square with the second player's name above their blue jacket" width="720">
 
@@ -26,11 +26,10 @@ This configuration is for testing. App Platform [uses temporary local storage](h
 
 ## Try it in two tabs
 
-From the repository root, use stable Rust, Node.js 22 or newer and a WebGL 2 browser.
+Use stable Rust, Node.js 22 or newer and a browser with WebGPU or WebGL 2. Run these commands from the repository root.
 
 ```sh
 rustup target add wasm32-unknown-unknown
-npm ci
 npm run multiplayer
 ```
 

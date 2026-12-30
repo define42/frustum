@@ -1,0 +1,563 @@
+use crate::{
+    avatar::{self, Player},
+    pipeline::{self, Pipelines, Targets},
+    scene::{self, Bounds, Scene, Vertex},
+};
+use bytemuck::{bytes_of, cast_slice, Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+use wasm_bindgen::prelude::*;
+use wgpu::{self as w, util::DeviceExt};
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Frame {
+    view_proj: [[f32; 4]; 4],
+    light: [[f32; 4]; 4],
+    inverse: [[f32; 4]; 4],
+    eye: [f32; 4],
+    foot: [f32; 4],
+    viewport: [f32; 4],
+}
+
+struct Mesh {
+    buffer: w::Buffer,
+    vertices: u32,
+}
+
+struct Poses {
+    mesh: Mesh,
+    atlas: w::Texture,
+    group: w::BindGroup,
+    rows: u32,
+}
+
+struct Label {
+    group: w::BindGroup,
+    size: [f32; 2],
+}
+
+fn vertex_buffer(device: &w::Device, label: &str, data: &[u8]) -> w::Buffer {
+    device.create_buffer_init(&w::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: data,
+        usage: w::BufferUsages::VERTEX,
+    })
+}
+
+// Reuse the avatar and label buffers as players move. The static meshes,
+// instances and sun depth pass only change when the chunk window changes.
+struct Stream(w::Buffer);
+
+impl Stream {
+    fn new(device: &w::Device, size: u64) -> Self {
+        Self(device.create_buffer(&w::BufferDescriptor {
+            label: Some("Dynamic vertices"),
+            size,
+            usage: w::BufferUsages::VERTEX | w::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }))
+    }
+
+    fn upload(&mut self, device: &w::Device, queue: &w::Queue, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if bytes.len() as u64 > self.0.size() {
+            *self = Self::new(device, bytes.len().next_power_of_two() as u64);
+        }
+        queue.write_buffer(&self.0, 0, bytes);
+    }
+}
+
+#[wasm_bindgen]
+pub struct Renderer {
+    backend: String,
+    device: w::Device,
+    queue: w::Queue,
+    surface: w::Surface<'static>,
+    config: w::SurfaceConfiguration,
+    pipelines: Pipelines,
+    targets: Targets,
+    frame: Frame,
+    uniform: w::Buffer,
+    meshes: Vec<Mesh>,
+    bounds: Vec<Bounds>,
+    scene: Scene,
+    instances: w::Buffer,
+    shadow_dirty: bool,
+    poses: Option<Poses>,
+    people: Vec<Player>,
+    bodies: Stream,
+    lost: Arc<AtomicBool>,
+    labels: HashMap<u32, Label>,
+    nameplates: Vec<[f32; 5]>,
+    names: Stream,
+    visible_labels: Vec<u32>,
+}
+
+fn error(e: impl std::fmt::Display) -> JsValue {
+    JsError::new(&e.to_string()).into()
+}
+
+#[wasm_bindgen]
+impl Renderer {
+    pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<Self, JsValue> {
+        console_error_panic_hook::set_once();
+        let instance = w::util::new_instance_with_webgpu_detection(&Default::default()).await;
+        let surface = instance
+            .create_surface(w::SurfaceTarget::Canvas(canvas))
+            .map_err(error)?;
+        let adapter = instance
+            .request_adapter(&w::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(|_| error("No compatible WebGPU or WebGL 2 adapter"))?;
+        let backend = if adapter.get_info().backend == w::Backend::BrowserWebGpu {
+            "webgpu"
+        } else {
+            "webgl2"
+        };
+        let (device, queue) = adapter
+            .request_device(&w::DeviceDescriptor {
+                required_limits: w::Limits::downlevel_webgl2_defaults()
+                    .using_resolution(adapter.limits()),
+                ..Default::default()
+            })
+            .await
+            .map_err(error)?;
+        let mut config = surface
+            .get_default_config(&adapter, 1, 1)
+            .ok_or_else(|| error("No canvas format"))?;
+        // Use the same explicit sRGB transfer on non-sRGB WebGPU and WebGL surfaces.
+        if let Some(format) = surface
+            .get_capabilities(&adapter)
+            .formats
+            .into_iter()
+            .find(|f| !f.is_srgb())
+        {
+            config.format = format;
+        }
+        let samples = if [config.format, pipeline::DEPTH].iter().all(|&format| {
+            adapter
+                .get_texture_format_features(format)
+                .flags
+                .sample_count_supported(4)
+        }) {
+            4
+        } else {
+            1
+        };
+        let uniform = device.create_buffer(&w::BufferDescriptor {
+            label: Some("Camera and sun"),
+            size: size_of::<Frame>() as u64,
+            usage: w::BufferUsages::UNIFORM | w::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        device.push_error_scope(w::ErrorFilter::Validation);
+        let pipelines = Pipelines::new(&device, config.format, samples, &uniform);
+        if let Some(e) = device.pop_error_scope().await {
+            return Err(error(e));
+        }
+        let targets = Targets::new(&device, &config, samples);
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&lost);
+        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
+        let instances = vertex_buffer(&device, "Empty region", &[0; 4]);
+        let mut renderer = Self {
+            backend: backend.into(),
+            surface,
+            config,
+            pipelines,
+            targets,
+            uniform,
+            frame: Frame::zeroed(),
+            meshes: Vec::new(),
+            bounds: Vec::new(),
+            scene: Scene::default(),
+            instances,
+            lost,
+            shadow_dirty: true,
+            poses: None,
+            people: Vec::new(),
+            bodies: Stream::new(&device, 4),
+            labels: HashMap::new(),
+            nameplates: Vec::new(),
+            names: Stream::new(&device, 4),
+            visible_labels: Vec::new(),
+            device,
+            queue,
+        };
+        renderer.add_mesh(&scene::cube());
+        Ok(renderer)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn backend(&self) -> String {
+        self.backend.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32, ratio: f32) {
+        let max = self.device.limits().max_texture_dimension_2d;
+        let pixels = |n: u32| ((n as f32 * ratio).round() as u32).clamp(1, max);
+        self.config.width = pixels(width);
+        self.config.height = pixels(height);
+        self.frame.viewport = [width as f32, height as f32, 0., 0.];
+        self.surface.configure(&self.device, &self.config);
+        self.targets = Targets::new(&self.device, &self.config, self.pipelines.samples);
+    }
+
+    pub fn mesh(&mut self, data: &[f32]) -> u32 {
+        let vertices: Vec<_> = data
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|&[x, y, z, nx, ny, nz]| Vertex {
+                position: [x, y, z],
+                normal: [nx, ny, nz],
+                color: [1.; 3],
+            })
+            .collect();
+        self.add_mesh(&vertices)
+    }
+
+    pub fn scene(&mut self, records: &[f32], lod: u32) {
+        self.scene = Scene::build(records, &self.bounds, lod == 3);
+        self.instances = vertex_buffer(
+            &self.device,
+            "World instances",
+            cast_slice(&self.scene.instances),
+        );
+        let extent = match lod {
+            0 => 320.,
+            1 => 220.,
+            _ => 110.,
+        };
+        let center = Vec3::new(32., 0., 32.);
+        let light = Mat4::orthographic_rh(-extent, extent, -extent, extent, 10., 1000.)
+            * Mat4::look_at_rh(center + Vec3::new(-185., 325., 145.), center, Vec3::Y);
+        self.frame.light = light.to_cols_array_2d();
+        self.shadow_dirty = true;
+    }
+
+    pub fn explore(&mut self, focus: &[f32], yaw: f32, pitch: f32, width: f32, height: f32) {
+        let (view, eye) = scene::explorer(Vec3::from_slice(focus), yaw, pitch, width, height);
+        self.camera(view, eye, None);
+    }
+
+    pub fn walk(
+        &mut self,
+        eye: &[f32],
+        target: &[f32],
+        fov: f32,
+        aspect: f32,
+        shift: f32,
+        foot: &[f32],
+    ) {
+        let eye = Vec3::from_slice(eye);
+        let view = scene::perspective(eye, Vec3::from_slice(target), fov, aspect, shift);
+        self.camera(view, eye, Some(Vec3::from_slice(foot)));
+    }
+
+    pub fn pick(&self, x: f32, y: f32) -> Vec<i32> {
+        let matrix = Mat4::from_cols_array_2d(&self.frame.view_proj);
+        self.scene
+            .pick(matrix, x, y)
+            .map(Vec::from)
+            .unwrap_or_default()
+    }
+
+    pub fn pose(&mut self, frame: u32, data: &[f32]) -> Result<(), JsValue> {
+        if data.is_empty() || !data.len().is_multiple_of(27) || frame > avatar::POSES as u32 {
+            return Err(error("Invalid avatar pose"));
+        }
+        let count = data.len() / 9;
+        if frame == 0 {
+            let mesh = Mesh {
+                buffer: vertex_buffer(
+                    &self.device,
+                    "Neutral avatar",
+                    cast_slice(&avatar::neutral(data)),
+                ),
+                vertices: count as u32,
+            };
+            let rows = (2 * count).div_ceil(avatar::WIDTH) as u32;
+            let atlas = pipeline::texture(
+                &self.device,
+                "Shared avatar poses",
+                w::TextureFormat::Rgba32Float,
+                avatar::WIDTH as u32,
+                rows * avatar::POSES as u32,
+                1,
+                w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
+            );
+            let view = atlas.create_view(&Default::default());
+            let group = self.device.create_bind_group(&w::BindGroupDescriptor {
+                label: Some("Pose atlas"),
+                layout: &self.pipelines.people.pipeline.get_bind_group_layout(1),
+                entries: &[w::BindGroupEntry {
+                    binding: 0,
+                    resource: w::BindingResource::TextureView(&view),
+                }],
+            });
+            self.poses = Some(Poses {
+                mesh,
+                atlas,
+                group,
+                rows,
+            });
+        } else {
+            let poses = self
+                .poses
+                .as_ref()
+                .ok_or_else(|| error("Missing neutral pose"))?;
+            if poses.mesh.vertices as usize != count {
+                return Err(error("Mismatched avatar poses"));
+            }
+            let mut dest = poses.atlas.as_image_copy();
+            dest.origin.y = (frame - 1) * poses.rows;
+            self.queue.write_texture(
+                dest,
+                cast_slice(&avatar::texels(data)),
+                w::TexelCopyBufferLayout {
+                    bytes_per_row: Some(avatar::WIDTH as u32 * 16),
+                    ..Default::default()
+                },
+                w::Extent3d {
+                    height: poses.rows,
+                    ..poses.atlas.size()
+                },
+            );
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn avatar(
+        &mut self,
+        id: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        yaw: f32,
+        weights: &[f32],
+        remote: bool,
+    ) {
+        let Some(poses) = &self.poses else { return };
+        self.people
+            .push(Player::new(id, [x, y, z, yaw], weights, poses.rows));
+        if remote {
+            if let Some(label) = self.labels.get(&id) {
+                let [w, h] = label.size;
+                self.nameplates.push([x, y + 6.05, z, w, h]);
+                self.visible_labels.push(id);
+            }
+        }
+    }
+
+    pub fn label(&mut self, id: u32, width: u32, height: u32, pixels: &[u8]) {
+        // The small 2D text canvas is rasterized at 3x CSS resolution.
+        let texture = pipeline::texture(
+            &self.device,
+            "Player label",
+            w::TextureFormat::Rgba8UnormSrgb,
+            width * 3,
+            height * 3,
+            1,
+            w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
+        );
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            pixels,
+            w::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 12),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        let view = texture.create_view(&Default::default());
+        let sampler = self.device.create_sampler(&w::SamplerDescriptor {
+            min_filter: w::FilterMode::Linear,
+            mag_filter: w::FilterMode::Linear,
+            ..Default::default()
+        });
+        let group = pipeline::bindings(
+            &self.device,
+            &self.pipelines.label,
+            &[
+                (0, self.uniform.as_entire_binding()),
+                (3, w::BindingResource::TextureView(&view)),
+                (4, w::BindingResource::Sampler(&sampler)),
+            ],
+        );
+        self.labels.insert(
+            id,
+            Label {
+                group,
+                size: [width as f32, height as f32],
+            },
+        );
+    }
+
+    #[wasm_bindgen(js_name = removeLabel)]
+    pub fn remove_label(&mut self, id: u32) {
+        self.labels.remove(&id);
+    }
+
+    pub fn render(&mut self) -> Result<bool, JsValue> {
+        let result = self.draw();
+        self.people.clear();
+        self.visible_labels.clear();
+        self.nameplates.clear();
+        result
+    }
+}
+
+impl Renderer {
+    fn add_mesh(&mut self, vertices: &[Vertex]) -> u32 {
+        let index = self.meshes.len() as u32;
+        self.bounds.push(Bounds::from_vertices(vertices));
+        self.meshes.push(Mesh {
+            buffer: vertex_buffer(&self.device, "Design", cast_slice(vertices)),
+            vertices: vertices.len() as u32,
+        });
+        index
+    }
+
+    fn camera(&mut self, view: Mat4, eye: Vec3, foot: Option<Vec3>) {
+        self.frame.view_proj = view.to_cols_array_2d();
+        self.frame.inverse = view.inverse().to_cols_array_2d();
+        self.frame.eye = eye.extend(f32::from(foot.is_some())).into();
+        self.frame.foot = foot
+            .unwrap_or(-100. * Vec3::Y)
+            .extend(f32::from(!self.config.format.is_srgb()))
+            .into();
+    }
+
+    fn world_pass(&self, pass: &mut w::RenderPass, shader: &pipeline::Pass, matrix: [[f32; 4]; 4]) {
+        let planes = scene::planes(Mat4::from_cols_array_2d(&matrix));
+        pass.set_pipeline(&shader.pipeline);
+        pass.set_bind_group(0, &shader.group, &[]);
+        let mut last = None;
+        for batch in &self.scene.batches {
+            if !batch.bounds.visible(&planes) {
+                continue;
+            }
+            let mesh = &self.meshes[batch.mesh];
+            if last != Some(batch.mesh) {
+                pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+                last = Some(batch.mesh);
+            }
+            // WebGL 2 cannot draw with a non-zero first instance. Rebase
+            // the start of the buffer instead, without a second upload.
+            pass.set_vertex_buffer(1, self.instances.slice(batch.start..));
+            pass.draw(0..mesh.vertices, 0..batch.count);
+        }
+    }
+
+    fn draw(&mut self) -> Result<bool, JsValue> {
+        let output = match self.surface.get_current_texture() {
+            Ok(frame) => frame,
+            Err(w::SurfaceError::Outdated | w::SurfaceError::Lost) => {
+                self.surface.configure(&self.device, &self.config);
+                return Ok(false);
+            }
+            Err(w::SurfaceError::Timeout) => return Ok(false),
+            Err(e) => return Err(error(e)),
+        };
+        let view = output.texture.create_view(&Default::default());
+        self.queue
+            .write_buffer(&self.uniform, 0, bytes_of(&self.frame));
+        self.bodies
+            .upload(&self.device, &self.queue, cast_slice(&self.people));
+        self.names
+            .upload(&self.device, &self.queue, cast_slice(&self.nameplates));
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let pipelines = &self.pipelines;
+        if self.shadow_dirty {
+            let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
+                label: Some("Sun"),
+                depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),
+                ..Default::default()
+            });
+            self.world_pass(&mut pass, &pipelines.shadow, self.frame.light);
+            self.shadow_dirty = false;
+        }
+        {
+            let color = self.targets.color.as_ref();
+            let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
+                label: Some("World"),
+                color_attachments: &[Some(w::RenderPassColorAttachment {
+                    view: color.unwrap_or(&view),
+                    depth_slice: None,
+                    resolve_target: color.map(|_| &view),
+                    ops: w::Operations {
+                        load: w::LoadOp::Clear(w::Color {
+                            r: 0.61,
+                            g: 0.77,
+                            b: 0.8,
+                            a: 1.,
+                        }),
+                        store: if color.is_some() {
+                            w::StoreOp::Discard
+                        } else {
+                            w::StoreOp::Store
+                        },
+                    },
+                })],
+                depth_stencil_attachment: Some(depth(&self.targets.depth, w::StoreOp::Discard)),
+                ..Default::default()
+            });
+            self.world_pass(&mut pass, &pipelines.solid, self.frame.view_proj);
+            if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
+                pass.set_pipeline(&pipelines.people.pipeline);
+                pass.set_bind_group(0, &pipelines.people.group, &[]);
+                pass.set_bind_group(1, &poses.group, &[]);
+                pass.set_vertex_buffer(0, poses.mesh.buffer.slice(..));
+                pass.set_vertex_buffer(1, self.bodies.0.slice(..));
+                pass.draw(0..poses.mesh.vertices, 0..self.people.len() as u32);
+            }
+            if self.frame.eye[3] > 0. {
+                pass.set_pipeline(&pipelines.sky.pipeline);
+                pass.set_bind_group(0, &pipelines.sky.group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if !self.visible_labels.is_empty() {
+                pass.set_pipeline(&pipelines.label);
+                for (i, id) in self.visible_labels.iter().enumerate() {
+                    pass.set_bind_group(0, &self.labels[id].group, &[]);
+                    pass.set_vertex_buffer(0, self.names.0.slice(i as u64 * 20..));
+                    pass.draw(0..6, 0..1);
+                }
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        output.present();
+        Ok(true)
+    }
+}
+
+fn depth(view: &w::TextureView, store: w::StoreOp) -> w::RenderPassDepthStencilAttachment<'_> {
+    w::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(w::Operations {
+            load: w::LoadOp::Clear(1.),
+            store,
+        }),
+        stencil_ops: None,
+    }
+}

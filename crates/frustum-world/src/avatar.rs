@@ -45,7 +45,7 @@ pub(crate) fn mesh(frame: i32) -> Result<Vec<u8>, String> {
         },
     };
     let mesh = brick.mesh().map_err(|e| e.to_string())?;
-    // Three.js vertex colours are linear. Convert the 256 channel values once
+    // Renderer vertex colours are linear. Convert the 256 channel values once
     // per frame instead of evaluating a power for every vertex.
     let linear: [f32; 256] = std::array::from_fn(|i| {
         let c = i as f32 / 255.;

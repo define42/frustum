@@ -90,15 +90,14 @@ cargo run --example tree -- --input target/region.json --out target/region.glb
 
 <img src="docs/world-explorer.png" alt="The Riverbank village with four red-roofed cottages beside a river below a snowy mountain" width="600">
 
-The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](examples/world/README.md) runs that same Rust code in WebAssembly. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
+The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](examples/world/README.md) runs the generator and [wgpu renderer](crates/frustum-renderer) in WebAssembly. Both the offline and multiplayer clients use WebGPU where available and fall back to WebGL 2 through wgpu. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
 
 ```sh
 rustup target add wasm32-unknown-unknown
-npm ci
 npm run world
 ```
 
-Open `target/world/index.html` offline, or run `npm start` and visit [World explorer](http://127.0.0.1:4173/web/world.html). The [world tools in MCP](mcp/README.md#explore-a-world) let you locate plots, edit terrain and place structures. Import saved edits into the explorer with **? → Open saved world**.
+Open `target/world/index.html` offline, or run `npm ci` and `npm start` and visit [World explorer](http://127.0.0.1:4173/web/world.html). The [world tools in MCP](mcp/README.md#explore-a-world) let you locate plots, edit terrain and place structures. Import saved edits into the explorer with **? → Open saved world**.
 
 ## Play Harbor Row
 

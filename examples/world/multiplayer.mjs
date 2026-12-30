@@ -3,7 +3,7 @@
 let online;
 
 function connectMultiplayer() {
-  const crowd = createCrowd(api,scene);
+  const crowd = createCrowd(api);
   const badge = $('online'), status = badge.querySelector('strong'), count = badge.querySelector('span');
   const key = 'frustum.player';
   let token, socket, id, revision, latest, previous, received, lastView, lastRegion;
@@ -106,6 +106,7 @@ function connectMultiplayer() {
         connected = false;
         socket.onclose = null;
         socket.close();
+        crowd.clear();
         badge.classList.remove('connected');
         status.textContent = 'Disconnected';
         count.textContent = '';

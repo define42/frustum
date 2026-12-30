@@ -23,7 +23,7 @@ function walkingUI(active) {
   $('walk').querySelector('span').textContent = active ? 'Explore' : 'Walk';
   $('reset').title = $('reset').ariaLabel = active ? 'Respawn (R)' : 'Return to origin';
   $('mapView').disabled = active;
-  avatar.object.visible = active && !firstPerson;
+  avatar.visible = active && !firstPerson;
   $('door').hidden = true;
   const label = active ? (firstPerson ? 'First person' : 'Chase') : 'Explorer';
   $('cameraMode').querySelector('span').textContent = label;
@@ -36,7 +36,6 @@ function leaveWalk() {
   if (!player) return;
   paused = { player, yaw:view.yaw, pitch:view.pitch, firstPerson };
   player = null;
-  footShadow.y = -100;
   Object.assign(view,orbit);
   walkingUI(false);
 }
@@ -47,14 +46,8 @@ function enterWalk(x, z, first = false) {
     const resume = paused && x === undefined && view.x === paused.player.position[0] && view.z === paused.player.position[2];
     if (online && !online.self) return;
     const start = online ? online.self : resume ? paused.player : read(api.spawn_player(x ?? view.x, z ?? view.z));
-    if (!avatar) {
-      avatar = createAvatar(api);
-      // The terrain shadow map is baked per chunk, so do not paint the
-      // moving player's silhouette into it.
-      avatar.object.castShadow = false;
-      scene.add(avatar.object);
-    }
-    if (online) avatar.setPlayerId(online.self.id);
+    if (!avatar) avatar = createAvatar(api);
+    avatar.setPlayerId(online?.self?.id);
     if (overview()) $('mapView').click();
     if (!player) orbit = { span:view.span, yaw:view.yaw, pitch:view.pitch };
     player = start;
@@ -215,7 +208,7 @@ function advancePlayer(elapsed, time, right, down) {
   if (moving && (next.velocity[0] || next.velocity[2])) {
     const target = Math.atan2(next.velocity[0],next.velocity[2]);
     const turn = Math.atan2(Math.sin(target-facing),Math.cos(target-facing));
-    facing = THREE.MathUtils.damp(facing,facing+turn,20,ticks*dt);
+    facing += turn*(1-Math.exp(-20*ticks*dt));
     if (!firstPerson && !pointers.size && course) {
       const diff = target - Math.PI - view.yaw*rad;
       const angle = Math.atan2(Math.sin(diff),Math.cos(diff));
@@ -238,18 +231,17 @@ function followPlayer(cx,cz,aspect) {
   const {frame,door} = read(online ? api.camera_at(...player.position,...args) : api.camera_frame(...args));
   $('door').hidden = door === null;
   if (door !== null) $('door').querySelector('span').textContent = door ? 'Close door' : 'Open door';
-  const local = ([x,y,z]) => new THREE.Vector3(x-cx*64,y,z-cz*64);
-  avatar.object.position.copy(local(player.position));
-  avatar.object.position.y += .14;
-  avatar.object.rotation.y = facing;
-  avatar.object.visible = frame.showAvatar;
-  footShadow.copy(avatar.object.position);
-  perspective.aspect = aspect;
-  perspective.fov = (aspect < 1 ? 82 : 68) * (firstPerson ? lens : 1);
-  // Frame the player below center with more room to see what's ahead.
-  perspective.clearViewOffset();
-  if (frame.showAvatar) perspective.setViewOffset(innerWidth,innerHeight,0,-.12*innerHeight,innerWidth,innerHeight);
-  perspective.updateProjectionMatrix();
-  perspective.position.copy(local(frame.eye));
-  perspective.lookAt(local(frame.target));
+  const local = ([x,y,z]) => [x - cx*64, y, z - cz*64];
+  const foot = local(player.position);
+  foot[1] += .14;
+  [avatar.x,avatar.y,avatar.z] = foot;
+  avatar.yaw = facing;
+  avatar.visible = frame.showAvatar;
+  return {
+    eye: local(frame.eye),
+    target: local(frame.target),
+    fov: (aspect < 1 ? 82 : 68) * (firstPerson ? lens : 1) * Math.PI / 180,
+    shift: frame.showAvatar ? .24 : 0,
+    foot,
+  };
 }

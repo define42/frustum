@@ -1,0 +1,9 @@
+[package]
+name = "frustum-bindgen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Generate inline Wasm bindings for the offline world viewer"
+
+[dependencies]
+wasm-bindgen-cli-support = "=0.2.131"
