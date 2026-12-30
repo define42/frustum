@@ -1,5 +1,11 @@
 //! One neutral type-42 mesh and thirteen poses shared by the crowd.
-use crate::Vertex;
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub color: [f32; 3],
+}
 
 type Rgb = [f32; 3];
 

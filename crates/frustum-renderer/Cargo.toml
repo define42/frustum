@@ -20,4 +20,5 @@ web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
 wgpu = { version = "27.0.1", default-features = false, features = ["std", "webgpu", "webgl", "wgsl"] }
 
 [dev-dependencies]
+frustum-brick = { path = "../.." }
 naga = { version = "27", features = ["wgsl-in"] }

@@ -16,18 +16,19 @@ struct Frame {
 struct Brick {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
-    @location(2) color: vec3f,
+    @location(2) edges: vec4f,
     @location(3) offset: vec3f,
     @location(4) scale: vec3f,
     @location(5) paint: vec3f,
-    @location(6) terrain: f32,
+    @location(6) material: f32,
 }
 struct Surface {
     @builtin(position) clip: vec4f,
     @location(0) point: vec3f,
     @location(1) normal: vec3f,
     @location(2) albedo: vec3f,
-    @location(3) terrain: f32,
+    @location(3) @interpolate(flat) material: f32,
+    @location(4) rims: vec4f,
 }
 const HORIZON = vec3f(0.61, 0.79, 0.86);
 fn encode(c: vec3f) -> vec3f {
@@ -40,10 +41,78 @@ fn encode(c: vec3f) -> vec3f {
     return frame.light * vec4f(v.position * v.scale + v.offset, 1.0);
 }
 
+// Box instances are the fast path for pavers, distant bricks and terrain.
+// Measure all four rims in studs *after* scaling the shared unit cube.
+fn box_rims(v: Brick) -> vec4f {
+    let a = v.position * v.scale;
+    let b = v.scale - a;
+    let u = select(vec2f(a.x,b.x), vec2f(a.z,b.z), abs(v.normal.x) > 0.5);
+    let w = select(vec2f(a.y,b.y), vec2f(a.z,b.z), abs(v.normal.y) > 0.5);
+    return vec4f(u,w);
+}
+
 @vertex fn brick(v: Brick) -> Surface {
     let point = v.position * v.scale + v.offset;
+    let rims = select(64.0 * v.edges, box_rims(v), all(v.edges == vec4f(-1.0)));
     return Surface(frame.view_proj * vec4f(point, 1.0), point,
-        normalize(v.normal / v.scale), v.color * v.paint, v.terrain);
+        normalize(v.normal / v.scale), v.paint, v.material, rims);
+}
+
+// Signed distances are linear on each triangle. Their screen derivatives
+// tell us how far a pixel spans and which way the surface curves at a rim.
+const RADIUS = 0.045;
+struct Finish {
+    normal: vec3f,
+    occlusion: f32,
+}
+
+fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
+    let dx = dpdx(v.point);
+    let dy = dpdy(v.point);
+    let sx = dpdx(v.rims);
+    let sy = dpdy(v.rims);
+    let recess = v.rims < vec4f(-0.5);
+    let d = select(v.rims, -v.rims - 1.0, recess);
+    if detail <= 0.0 || all(d > vec4f(0.18)) { return Finish(face, 1.0); }
+
+    let span = abs(sx) + abs(sy);
+    let half_pixel = 0.5 * min(span, vec4f(0.20));
+    let coverage = 1.0 - smoothstep(-half_pixel,vec4f(RADIUS)+half_pixel,d);
+    let weight = detail * coverage * (1.0 - smoothstep(vec4f(0.045),vec4f(0.22),span));
+
+    // Solve for the tangent-space gradient of the weighted distance. The
+    // negative encoding of a recessed rim also reverses its lighting tilt.
+    let x = cross(dy, face);
+    let y = cross(face, dx);
+    let area = dot(x, dx);
+    let tilt = (x*dot(sx,weight) + y*dot(sy,weight)) * sign(area)/max(abs(area),1e-12);
+    let normal = normalize(face - 0.91 * tilt);
+    let rim = max(max(weight.x,weight.y),max(weight.z,weight.w));
+    return Finish(normal, 1.0 - 0.36*rim);
+}
+
+// A broad GGX lobe gives moulded plastic a soft sun glint. Use a dielectric
+// Fresnel response and the sky/ground gradient as a cheap environment map.
+fn plastic(n: vec3f, view: vec3f, light: vec3f, sun: f32, roughness: f32) -> vec3f {
+    let nv = clamp(dot(n,view),0.0,1.0);
+    let nl = max(dot(n,light),0.0);
+    let sum = light + view;
+    let halfway = sum * inverseSqrt(max(1e-8,dot(sum,sum)));
+    let nh = clamp(dot(n,halfway),0.0,1.0);
+    let vh = clamp(dot(view,halfway),0.0,1.0);
+    let a2 = roughness*roughness*roughness*roughness;
+    let den = 1.0 + (a2 - 1.0)*nh*nh;
+    let distribution = a2 / (3.141593*den*den);
+    let k = 0.5*roughness*roughness;
+    let masking = mix(nv,1.0,k) * mix(nl,1.0,k);
+    let f = 0.04 + 0.96*pow(1.0-vh,5.0);
+    let glint = sun * distribution * f / (4.0*masking);
+
+    let elevation = reflect(-view,n).y;
+    let sky = mix(HORIZON,vec3f(0.12,0.36,0.8),smoothstep(0.0,0.95,elevation));
+    let environment = mix(vec3f(0.12,0.085,0.06),sky,smoothstep(-0.40,0.18,elevation));
+    let fresnel = 0.04 + max(0.0,0.96-roughness)*pow(1.0-nv,5.0);
+    return vec3f(1.0,0.95,0.86)*(glint/(1.0+glint)) + environment*(0.39*fresnel);
 }
 
 // Distant studs fade into a flat surface before they become subpixel.
@@ -61,27 +130,43 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
 }
 
 @fragment fn shade(v: Surface) -> @location(0) vec4f {
-    let n = normalize(v.normal);
+    let face = normalize(v.normal);
     let sunlight = normalize(vec3f(-185.0,325.0,145.0));
-    let px = max(vec2f(0.001), fwidth(v.point.xz));
-    let light = (frame.light * vec4f(v.point + n * 0.09,1.0)).xyz;
+    let pixel = fwidth(v.point);
+    let px = max(vec2f(0.001), pixel.xz);
+    let to_eye = frame.eye.xyz - v.point;
+    let walking = frame.eye.w > 0.5;
+    let ortho = vec3f(frame.view_proj[0].z,frame.view_proj[1].z,frame.view_proj[2].z);
+    let view = normalize(select(-ortho,to_eye,walking));
+    // Explorer has a fixed, far-away orthographic eye. Pixel footprint
+    // governs detail there, while walking also fades it from 36 to 84 studs.
+    let detail = 1.0 - select(smoothstep(0.12,0.36,length(pixel)),
+                              smoothstep(36.0,84.0,length(to_eye)),walking);
+    let finish = rounded(v,face,detail);
+    let n = finish.normal;
+    let light = (frame.light * vec4f(v.point + face * 0.09,1.0)).xyz;
     let uv = light.xy * vec2f(0.5,-0.5) + 0.5;
     let lit = textureSampleCompare(shadow,shadow_sampler,uv,light.z - 0.00015);
     let fade = smoothstep(0.92,1.0,max(abs(light.x),abs(light.y)));
     let sun = max(dot(n,sunlight),0.0) * mix(lit,1.0,fade);
-    let ambient = mix(vec3f(0.34,0.39,0.45), vec3f(0.53,0.53,0.54), n.y*0.5+0.5);
+    let ambient = mix(vec3f(0.29,0.255,0.24), vec3f(0.54,0.61,0.71), n.y*0.5+0.5);
     var color = v.albedo * (ambient + vec3f(0.69,0.60,0.48)*sun);
-    if v.terrain > 0.5 {
-        color *= courses(v.point,n,max(px.x,px.y));
+    if v.material > 0.5 {
+        color *= courses(v.point,face,max(px.x,px.y));
     }
+    if detail > 0.0 {
+        // Preserve the ID's finish ordering, broadening sharp highlights
+        // to keep tiny bevels from sparkling when the camera moves.
+        let roughness = select(select(0.25,0.44,v.material>0.5),-1.0-v.material,v.material<0.0);
+        color += detail * plastic(n,view,sunlight,sun,0.26+0.74*roughness);
+    }
+    color *= finish.occlusion;
     let gap = frame.foot.y - v.point.y;
     if gap > -0.12 && gap < 6.0 {
         let delta = v.point.xz - frame.foot.xz - vec2f(0.45,-0.35)*(gap+0.6);
         let contact = 1.0 - smoothstep(0.5, 2.3+0.24*gap, length(delta*vec2f(0.9,1.15)));
         color *= 1.0 - 0.48*contact*(1.0-gap/6.0);
     }
-    let half_vector = normalize(sunlight + normalize(frame.eye.xyz - v.point));
-    color += vec3f(0.048*sun*pow(max(dot(half_vector,n),0.0),14.0));
     let fog = frame.eye.w * smoothstep(56.0,128.0,1.0 / v.clip.w);
     return vec4f(encode(mix(color,HORIZON,fog)),1.0);
 }
@@ -155,5 +240,5 @@ struct Figure {
     let point = v.transform.xyz + turn*p;
     var dye = v.color;
     if dye.r < 0.0 { dye = select(v.jacket,v.sleeve,dye.r < -1.5); }
-    return Surface(frame.view_proj * vec4f(point,1.),point,normalize(turn*n),dye,0.);
+    return Surface(frame.view_proj * vec4f(point,1.),point,normalize(turn*n),dye,0.,vec4f(64.));
 }

@@ -1,5 +1,8 @@
 //! Shared shader and attachment setup for the world and shadow passes.
-use super::{scene::Instance, Vertex};
+use super::{
+    avatar,
+    scene::{Instance, Vertex},
+};
 use wgpu as w;
 
 pub const DEPTH: w::TextureFormat = w::TextureFormat::Depth24Plus;
@@ -102,7 +105,7 @@ impl Pipelines {
             w::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
                 step_mode: w::VertexStepMode::Vertex,
-                attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+                attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Snorm16x4],
             },
             w::VertexBufferLayout {
                 array_stride: size_of::<Instance>() as u64,
@@ -111,7 +114,11 @@ impl Pipelines {
             },
         ];
         let figures = [
-            bricks[0].clone(),
+            w::VertexBufferLayout {
+                array_stride: size_of::<avatar::Vertex>() as u64,
+                step_mode: w::VertexStepMode::Vertex,
+                attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+            },
             w::VertexBufferLayout {
                 array_stride: size_of::<crate::avatar::Player>() as u64,
                 step_mode: w::VertexStepMode::Instance,

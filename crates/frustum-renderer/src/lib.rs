@@ -3,15 +3,14 @@
 
 #[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod bevel;
 #[cfg(target_arch = "wasm32")]
 mod gpu;
 #[cfg(target_arch = "wasm32")]
 mod pipeline;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod scene;
-
-#[cfg(any(test, target_arch = "wasm32"))]
-use scene::Vertex;
 
 #[cfg(test)]
 mod tests {

@@ -52,6 +52,46 @@ def open_viewer(page, args):
         page.goto(local + "#village")
 
 
+def check_wall(page, args, backend):
+    """Four identical bricks at 96 pixels per stud, viewed square on."""
+    actual = page.evaluate("""
+    async () => {
+      const wall = document.createElement('canvas');
+      wall.id = 'wall';
+      wall.style.cssText = 'position:fixed;inset:0;z-index:100';
+      document.body.append(wall);
+      const r = await wasm_bindgen.Renderer.create(wall);
+      r.resize(384, 256, 1);
+      const {wasm} = JSON.parse(document.querySelector('#assets').textContent);
+      const bytes = Uint8Array.from(atob(wasm), c => c.charCodeAt(0));
+      const api = (await WebAssembly.instantiate(bytes)).instance.exports;
+      const ptr = api.read_mesh(0x1730000000008001n); // Full 2 x 1 brick
+      const mesh = r.mesh(new Float32Array(api.memory.buffer, ptr, api.output_len()/4));
+      const records = [];
+      // Close the 0.02-stud clearance so only the shader can reveal the joints.
+      for (const x of [-1.99, -0.01]) for (const y of [-4/3, 0]) {
+        records.push(mesh, x, y, -0.99, 1, 1, 1, 0.56, 0.32, 0.14, 0);
+      }
+      r.scene(new Float32Array(records), 3);
+      r.explore([0,0,0], 0, 0, 4, 8/3);
+      r.render();
+      return r.backend;
+    }""")
+    assert actual == backend
+    path = args.out / f"{backend}-wall.png"
+    image = Image.open(io.BytesIO(page.locator("#wall").screenshot(path=path))).convert("L")
+
+    def contrast(box):
+        low, high = image.crop(box).getextrema()
+        return high - low
+
+    # The joints cross at (192, 128). The top-left face spans both triangles.
+    assert contrast((180, 32, 204, 96)) >= 10, f"Missing vertical joint in {path}"
+    assert contrast((48, 116, 144, 140)) >= 10, f"Missing horizontal joint in {path}"
+    assert contrast((16, 16, 176, 112)) < 6, f"Unexpected interior edge in {path}"
+    print(path, "brick joints and flat face verified", flush=True)
+
+
 def exercise(page, args, backend):
     previous = None
 
@@ -146,6 +186,10 @@ def exercise(page, args, backend):
         camera("Chase")
         page.wait_for_function("p => document.querySelector('#coords').textContent === p", arg=start)
         shot("return")
+        # Stop the chase camera's idle animation while rendering the test wall.
+        page.keyboard.press("v")
+        camera("First person")
+        check_wall(page, args, backend)
 
 
 def check(pw, args, backend):

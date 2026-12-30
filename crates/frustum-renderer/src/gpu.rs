@@ -221,17 +221,7 @@ impl Renderer {
     }
 
     pub fn mesh(&mut self, data: &[f32]) -> u32 {
-        let vertices: Vec<_> = data
-            .as_chunks::<6>()
-            .0
-            .iter()
-            .map(|&[x, y, z, nx, ny, nz]| Vertex {
-                position: [x, y, z],
-                normal: [nx, ny, nz],
-                color: [1.; 3],
-            })
-            .collect();
-        self.add_mesh(&vertices)
+        self.add_mesh(&crate::bevel::vertices(data))
     }
 
     pub fn scene(&mut self, records: &[f32], lod: u32) {

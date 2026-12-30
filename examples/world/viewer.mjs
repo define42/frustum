@@ -8,7 +8,7 @@ const view = { x: 4, z: 4, yaw: 25, pitch: 42, span: 215 };
 const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
 const decoder = new TextDecoder();
-let api, pack, renderer, anchor, current, previousView, message;
+let api, pack, roughness, renderer, anchor, current, previousView, message;
 let width, height, dirty = true, stopped = false;
 
 function notify(text, transient = true) {
@@ -114,15 +114,18 @@ function design(hex) {
   const color = [28,22,16].map(bit => linear(channel(bit)));
   const size = [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
   if (field(45, 1)) [size[0], size[2]] = [size[2], size[0]];
-  const info = { id, color, size, shape: field(34, 63) };
+  // Negative values encode the plastic finish in the existing instance
+  // record. Zero is default plastic, positive values identify terrain.
+  const material = -1 - roughness[field(12, 15)];
+  const info = { id, color, size, material, shape: field(34, 63) };
   designs.set(hex, info);
   return info;
 }
 
 const meshesByDesign = new Map();
 function geometry(info) {
-  // A change in paint does not require a separate instanced draw call.
-  const key = info.id & ~(0x3ffffn << 16n);
+  // Pieces with different paints or finishes can share the same mesh.
+  const key = info.id & ~(0x3fffffn << 12n);
   if (meshesByDesign.has(key)) return meshesByDesign.get(key);
   const ptr = api.read_mesh(info.id);
   const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len()).slice();
@@ -162,8 +165,8 @@ function stream(cx, cz, radius, lod) {
   let bricks = 0;
   // Mesh 0 is the reusable unit cube. The ten remaining floats match
   // frustum-renderer's Instance. Upload once per region or detail change.
-  const instance = (mesh, color, x, y, z, w = 1, h = 1, d = 1, terrain = 0) => {
-    records.push(mesh,x,y,z,w,h,d,...color,terrain);
+  const instance = (mesh, color, x, y, z, w = 1, h = 1, d = 1, material = 0) => {
+    records.push(mesh,x,y,z,w,h,d,...color,material);
   };
   for (let dz = -radius; dz <= radius; dz++) {
     for (let dx = -radius; dx <= radius; dx++) {
@@ -185,12 +188,18 @@ function stream(cx, cz, radius, lod) {
         // Preserve the full picking volume even where the top layer
         // is rendered separately with an exact plate mesh (terrain 2).
         instance(0, color, u, -1/3, v, 8, (t.elevation + 1)/3, 8, plate ? 2 : 1);
-        if (plate) instance(geometry(design(t.ground)), color, u, (t.elevation-1)/3, v);
+        if (plate) {
+          const ground = design(t.ground);
+          instance(geometry(ground), color, u, (t.elevation-1)/3, v, 1,1,1, ground.material);
+        }
         for (const [hex, px, py, pz] of t.parts) {
           const info = design(hex);
           const detailed = exact || info.shape === 42 || (info.shape > 0 && distance < (lod === 3 ? 100 : lod ? 205 : 145));
-          if (detailed && !(covered && info.shape === 3)) instance(geometry(info), info.color, dx*64+px, py/3, dz*64+pz);
-          else instance(0, info.color, dx*64+px, py/3, dz*64+pz, ...info.size);
+          if (detailed && !(covered && info.shape === 3)) {
+            instance(geometry(info), info.color, dx*64+px, py/3, dz*64+pz, 1,1,1, info.material);
+          } else {
+            instance(0, info.color, dx*64+px, py/3, dz*64+pz, ...info.size, info.material);
+          }
         }
       }
     }
@@ -463,6 +472,7 @@ function advance(time) {
 try {
   const payload = JSON.parse($('assets').textContent);
   pack = parseBytes(payload.pack);
+  roughness = payload.roughness;
   api = (await WebAssembly.instantiate(parseBytes(payload.wasm))).instance.exports;
   await initRenderer(parseBytes(payload.renderer));
   if (document.documentElement.hasAttribute('data-multiplayer')) {

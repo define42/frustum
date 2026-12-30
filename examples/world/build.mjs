@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ROUGHNESS_VALUES } from '../../src/brick-id.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 process.chdir(root);
@@ -41,7 +42,7 @@ try {
   const village = example('riverbank'), trail = example('trail'), harbor = example('harbor');
   const scripts = ['avatar', 'walk', 'multiplayer', 'viewer'].map(name => read('examples/world/' + name + '.mjs'));
   const assets = {
-    RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor }).replaceAll('<', '\\u003c'),
+    RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, roughness: ROUGHNESS_VALUES }).replaceAll('<', '\\u003c'),
     STYLE: read('examples/world/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
     BINDINGS: inlineScript(read(join(staging, 'renderer.js'))),
     SCRIPT: inlineScript(scripts.join('\n')),

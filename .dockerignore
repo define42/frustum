@@ -3,6 +3,8 @@
 !Cargo.toml
 !Cargo.lock
 !rust/**
+!src/brick-id.mjs
+!src/figure-settings.mjs
 !crates/**
 !examples/world/**
 !web/inter.woff2

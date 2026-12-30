@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub(crate) struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
-    pub color: [f32; 3],
+    pub edges: [i16; 4],
 }
 
 // Terrain columns and simplified distant bricks share this mesh.
@@ -21,7 +21,8 @@ pub fn cube() -> Vec<Vertex> {
                 vertices.push(Vertex {
                     position: (origin + p).into(),
                     normal: normal.into(),
-                    color: [1.; 3],
+                    // Reserved marker for an instance-scaled box in the shader.
+                    edges: [i16::MIN; 4],
                 });
             }
         }
@@ -35,7 +36,8 @@ pub struct Instance {
     pub offset: [f32; 3],
     pub scale: [f32; 3],
     pub paint: [f32; 3],
-    pub terrain: f32,
+    /// Zero for default plastic, -1 - roughness for a finish, 1 or 2 for terrain.
+    pub material: f32,
 }
 
 #[cfg(test)]
@@ -44,7 +46,7 @@ impl Instance {
         offset: [0.; 3],
         scale: [1.; 3],
         paint: [1.; 3],
-        terrain: 0.,
+        material: 0.,
     };
 }
 
@@ -137,13 +139,13 @@ impl Scene {
             let [x, _, z] = instance.offset;
             let cell = if walking && mesh != 0 { 16. } else { 64. };
             let key = (mesh, (x / cell).floor() as i32, (z / cell).floor() as i32);
-            if instance.terrain > 0. {
+            if instance.material > 0. {
                 let mut bounds = Bounds::EMPTY;
                 bounds.extend(meshes[0], instance);
                 scene.columns.push(bounds);
                 // Pick the whole column regardless of LOD. At close zoom a
                 // separate surface plate replaces the uppermost Quad.
-                if instance.terrain == 2. {
+                if instance.material == 2. {
                     instance.scale[1] -= 1. / 3.;
                     if instance.scale[1] <= 0. {
                         continue;
