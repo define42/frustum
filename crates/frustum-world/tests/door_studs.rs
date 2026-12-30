@@ -19,6 +19,8 @@ fn house(door_layout: DoorLayout, elevation: i32, template: &str) -> World {
         ("smooth-step", Shape::Tile, 8, 8, 0),
         ("west-studs", Shape::Slope, 8, 8, 1),
         ("east-studs", Shape::Slope, 8, 8, 3),
+        ("ramp-away", Shape::Slope, 8, 7, 0),
+        ("ramp-toward", Shape::Slope, 8, 7, 2),
     ] {
         let mut p = Parameters::new(w, d, 0x888888);
         p.shape_type = shape as u8;
@@ -107,4 +109,48 @@ fn a_rotated_stud_row_blocks_only_the_leaf_on_its_side() {
         assert!(w.set_door_leaf("home", blocked, true, Some(true)).is_err());
         assert_eq!(w.changes(), &before);
     }
+}
+
+#[test]
+fn a_single_leaf_clears_the_low_corners_of_the_bundled_granite() {
+    // At elevation 10 the tallest point within reach is below layer 13.18,
+    // even though the corners' full-height bounding boxes reach layer 15.
+    for layout in [DoorLayout::Left, DoorLayout::Right] {
+        let mut raised = house(layout, 12, "granite");
+        assert!(raised
+            .set_door_leaf("home", DoorLeaf::Both, true, Some(true))
+            .unwrap_err()
+            .contains("blocked"));
+        let mut clear = house(layout, 10, "granite");
+        clear
+            .set_door_leaf("home", DoorLeaf::Both, true, Some(true))
+            .unwrap();
+    }
+
+    // One layer higher, the crag rises past the sill but stays outside
+    // the left hinge's arc. The slab beneath that leaf is still low enough.
+    let mut w = house(DoorLayout::Left, 11, "granite");
+    w.set_door_leaf("home", DoorLeaf::Both, true, Some(true))
+        .unwrap();
+}
+
+#[test]
+fn turning_or_raising_a_ramp_can_obstruct_an_open_door() {
+    // Both ramp orientations reach layer 15. Only the low end of the
+    // south-rising ramp fits beneath the leaf's 2.35-stud overhang.
+    let mut w = house(DoorLayout::Double, 11, "ramp-away");
+    w.set_door_leaf("home", DoorLeaf::Both, true, Some(true))
+        .unwrap();
+    let before = w.changes().clone();
+    assert!(w
+        .place_structure(APPROACH, "ramp-toward")
+        .unwrap_err()
+        .contains("blocked"));
+    assert_eq!(w.changes(), &before);
+
+    let mut raised = house(DoorLayout::Double, 12, "ramp-away");
+    assert!(raised
+        .set_door_leaf("home", DoorLeaf::Both, true, Some(true))
+        .unwrap_err()
+        .contains("blocked"));
 }

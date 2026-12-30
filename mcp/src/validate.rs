@@ -203,128 +203,141 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
     Ok(result)
 }
 
-// Keep only the columns occupied by a door, its hinge and the possible
-// lintel ends. Rebuild them even if the editor reused its vertical contacts.
-pub(crate) fn door_links(model: &Model, mut link: impl FnMut(usize, usize)) {
-    let parts = &model.parts;
-    let mut columns = HashMap::<_, Vec<usize>>::new();
-    let mut doors = Vec::new();
-    for (i, p) in parts.iter().enumerate() {
-        if p.brick.shape != Shape::Door {
-            continue;
-        }
-        let [x, _, z] = p.pos.map(i64::from);
-        let at = |u, v| {
-            let (dx, dz) = p.brick.rotate_cell(u, v);
-            [x + i64::from(dx), z + i64::from(dz)]
-        };
-        let row = [0, 1, 2, 3].map(|u| at(u, 0));
-        // The door can occupy either row beneath the two-stud-deep beam.
-        let supports = [-1, 0, 1].map(|v| at(-1, v));
-        for key in row.into_iter().chain(supports) {
-            columns.entry(key).or_default();
-        }
-        doors.push((i, row, at(-1, 0)));
-    }
-    if doors.is_empty() {
-        return;
-    }
-    for (i, p) in parts.iter().enumerate() {
-        let [x, _, z] = p.pos.map(i64::from);
-        let b = p.brick;
-        for u in 0..i32::from(b.studs_x) {
-            for v in 0..i32::from(b.studs_z) {
-                let (dx, dz) = b.rotate_cell(u, v);
-                let Some(column) = columns.get_mut(&[x + i64::from(dx), z + i64::from(dz)]) else {
-                    continue;
-                };
-                // An empty corner can share a hinge cell without masking it.
-                if b.shape != Shape::RoundBrick || round_intersects(b, u, v, b.dimensions.pitch) {
-                    column.push(i);
-                }
-            }
-        }
-    }
-    let base = |i: usize| i64::from(parts[i].pos[1]);
-    for column in columns.values_mut() {
-        column.sort_unstable_by_key(|&i| base(i));
-    }
-    let above = |key, y| {
-        let column = columns.get(&key)?;
-        column
-            .get(column.partition_point(|&i| base(i) < y))
-            .copied()
-    };
-    let clip = |key, y| {
-        let column = columns.get(&key)?;
-        let &i = column[..column.partition_point(|&i| base(i) <= y)].last()?;
-        let b = parts[i].brick;
-        (matches!(b.shape, Shape::Brick | Shape::Tile)
-            && y < base(i) + i64::from(b.height_layers()))
-        .then_some(i)
-    };
+type Key = [i64; 2];
 
-    let mut lintels = HashMap::new();
-    for (i, row, hinge) in doors {
-        let top = base(i) + i64::from(DOOR_HEIGHT);
-        let (Some(lower), Some(upper)) = (clip(hinge, base(i) + 1), clip(hinge, top - 1)) else {
-            continue;
-        };
-        link(i, lower);
-        link(i, upper);
-
-        // A hinged leaf and its posts can settle independently of the floor
-        // above. Only the first piece over every cell of both leaves can be
-        // the lintel. An unrelated higher course must not gain side links.
-        let Some(j) = above(row[0], top) else {
-            continue;
-        };
-        let beam = &parts[j];
-        let dir = parts[i].brick.direction;
-        let axis = usize::from(dir % 2);
-        let end = usize::from(dir / 2);
-        let [w, d] = crate::editor::footprint(beam.brick);
-        let origin = [i64::from(beam.pos[0]), i64::from(beam.pos[2])];
-        if beam.brick.shape != Shape::Brick
-            || beam.brick.height != Height::Full
-            || [w, d] != if axis == 0 { [8, 2] } else { [2, 8] }
-            || row[0][axis] - origin[axis] != 7 * end as i64
-            || row[1..].iter().any(|&cell| above(cell, top) != Some(j))
-        {
-            continue;
-        }
-        let support = |offset| {
-            let mut key = origin;
-            key[axis] += [-1, 8][end];
-            key[1 - axis] += offset;
-            let k = above(key, base(j))?;
-            let p = &parts[k];
-            (p.pos[1] == beam.pos[1]
-                && p.brick.shape == Shape::Brick
-                && p.brick.height == Height::Full)
-                .then_some(k)
-        };
-        if let [Some(a), Some(b)] = [0, 1].map(support) {
-            lintels.entry((j, row[0][1 - axis])).or_insert([None; 2])[end] = Some([a, b]);
-        }
-    }
-    for ((beam, _), ends) in lintels {
-        if let [Some(left), Some(right)] = ends {
-            for [a, b] in [left, right] {
-                link(beam, a);
-                if a != b {
-                    link(beam, b);
-                }
-            }
-        }
-    }
+struct DoorSpan {
+    part: usize,
+    bottom: i64,
+    top: i64,
 }
 
-fn connect_doors(model: &Model, neighbors: &mut [Vec<usize>]) {
-    door_links(model, |a, b| {
-        neighbors[a].push(b);
-        neighbors[b].push(a);
-    });
+struct DoorProbe {
+    part: usize,
+    row: [Key; 4],
+    hinge: Key,
+}
+
+// Only retain cells at a door, its hinge and the possible lintel ends.
+// Use the collision pass's actual occupied intervals, in bottom-up order.
+// Mounting boxes miss extended arms and include the empty threshold layer.
+#[derive(Default)]
+pub(crate) struct DoorColumns {
+    columns: HashMap<Key, Vec<DoorSpan>>,
+    probes: Vec<DoorProbe>,
+}
+
+impl DoorColumns {
+    pub fn new(model: &Model) -> Self {
+        let mut result = Self::default();
+        for (i, p) in model.parts.iter().enumerate() {
+            if p.brick.shape != Shape::Door {
+                continue;
+            }
+            let [x, _, z] = p.pos.map(i64::from);
+            let at = |u, v| {
+                let (dx, dz) = p.brick.rotate_cell(u, v);
+                [x + i64::from(dx), z + i64::from(dz)]
+            };
+            let row = [0, 1, 2, 3].map(|u| at(u, 0));
+            // The door can occupy either row beneath the two-stud-deep beam.
+            let supports = [-1, 0, 1].map(|v| at(-1, v));
+            for key in row.into_iter().chain(supports) {
+                result.columns.entry(key).or_default();
+            }
+            result.probes.push(DoorProbe {
+                part: i,
+                row,
+                hinge: at(-1, 0),
+            });
+        }
+        result
+    }
+
+    pub fn record(&mut self, key: Key, part: usize, bottom: i64, top: i64) {
+        if let Some(column) = self.columns.get_mut(&key) {
+            column.push(DoorSpan { part, bottom, top });
+        }
+    }
+
+    pub fn links(self, model: &Model, mut link: impl FnMut(usize, usize)) {
+        let Self { columns, probes } = self;
+        let parts = &model.parts;
+        let base = |i: usize| i64::from(parts[i].pos[1]);
+        let above = |key, y| {
+            let column = columns.get(&key)?;
+            column
+                .get(column.partition_point(|s| s.bottom < y))
+                .map(|s| s.part)
+        };
+        let clip = |key, y| {
+            let column = columns.get(&key)?;
+            let s = column[..column.partition_point(|s| s.bottom <= y)].last()?;
+            (y < s.top && matches!(parts[s.part].brick.shape, Shape::Brick | Shape::Tile))
+                .then_some(s.part)
+        };
+        let mut lintels = HashMap::new();
+        for DoorProbe { part, row, hinge } in probes {
+            let top = base(part) + i64::from(DOOR_HEIGHT);
+            let (Some(lower), Some(upper)) = (clip(hinge, base(part) + 1), clip(hinge, top - 1))
+            else {
+                continue;
+            };
+            link(part, lower);
+            link(part, upper);
+
+            // A hinged leaf and its posts can settle independently of the floor
+            // above. Only the first piece over every cell of both leaves can be
+            // the lintel. An unrelated higher course must not gain side links.
+            let Some(j) = above(row[0], top) else {
+                continue;
+            };
+            let beam = &parts[j];
+            let dir = parts[part].brick.direction;
+            let axis = usize::from(dir % 2);
+            let end = usize::from(dir / 2);
+            let [w, d] = crate::editor::footprint(beam.brick);
+            let origin = [i64::from(beam.pos[0]), i64::from(beam.pos[2])];
+            if beam.brick.shape != Shape::Brick
+                || beam.brick.height != Height::Full
+                || [w, d] != if axis == 0 { [8, 2] } else { [2, 8] }
+                || row[0][axis] - origin[axis] != 7 * end as i64
+                || row[1..].iter().any(|&cell| above(cell, top) != Some(j))
+            {
+                continue;
+            }
+            let support = |offset| {
+                let mut key = origin;
+                key[axis] += [-1, 8][end];
+                key[1 - axis] += offset;
+                let k = above(key, base(j))?;
+                let p = &parts[k];
+                (p.pos[1] == beam.pos[1]
+                    && p.brick.shape == Shape::Brick
+                    && p.brick.height == Height::Full)
+                    .then_some(k)
+            };
+            if let [Some(a), Some(b)] = [0, 1].map(support) {
+                lintels.entry((j, row[0][1 - axis])).or_insert([None; 2])[end] = Some([a, b]);
+            }
+        }
+        for ((beam, _), ends) in lintels {
+            if let [Some(left), Some(right)] = ends {
+                for [a, b] in [left, right] {
+                    link(beam, a);
+                    if a != b {
+                        link(beam, b);
+                    }
+                }
+            }
+        }
+    }
+
+    fn connect(self, model: &Model, neighbors: &mut [Vec<usize>]) {
+        self.links(model, |a, b| {
+            neighbors[a].push(b);
+            neighbors[b].push(a);
+        });
+    }
 }
 
 // Report components relative to the largest one, breaking ties in model order.
@@ -387,12 +400,15 @@ pub(crate) fn validate_with_foundation(
         neighbors[pair[0]].push(pair[1]);
         neighbors[pair[1]].push(pair[0]);
     }
-    for (i, cell) in ordered_cells(model)? {
+    let ordered = ordered_cells(model)?;
+    let mut doors = DoorColumns::new(model);
+    for (i, cell) in ordered {
         let [x0, y, z0] = model.parts[i].pos.map(i64::from);
         let layer = y + i64::from(cell.bottom);
         let top = y + i64::from(cell.top);
         let (u, v) = (x0 + i64::from(cell.dx), z0 + i64::from(cell.dz));
         let at = [u, layer, v];
+        doors.record([u, v], i, layer, top);
         if collisions.len() <= MAX_COLLISIONS {
             let active = columns.entry((u, v)).or_default();
             active.retain(|&(end, _)| end > layer);
@@ -424,7 +440,7 @@ pub(crate) fn validate_with_foundation(
         }
     }
 
-    connect_doors(model, &mut neighbors);
+    doors.connect(model, &mut neighbors);
     let truncated = collisions.len() > MAX_COLLISIONS;
     let reports: Vec<_> = collisions
         .into_iter()
@@ -550,6 +566,39 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_hinge_tile_connects_in_either_insertion_order() {
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let tile = Brick {
+            shape: Shape::Tile,
+            height: Height::Quad,
+            ..Brick::new(4, 1)
+        };
+        // The upper threshold also forms the top clip of the lower door.
+        let mut scene = model(vec![
+            part([-5, 0, 0], Brick::new(4, 1)),
+            part([-2, 4, 0], Brick::new(2, 1)),
+            part([0, 4, 0], door),
+            part([-4, 23, 0], tile),
+            part([-4, 23, 0], door),
+        ]);
+        for layer in (4..44).step_by(4) {
+            scene.parts.push(part([-5, layer, 0], Brick::new(1, 1)));
+        }
+        let mut ids: Vec<_> = (1..=scene.parts.len() as u64).collect();
+        let mut index = Index::default();
+        for _ in 0..2 {
+            let report = validate(&scene, &ids).unwrap();
+            assert_eq!(report["valid"], true, "{report}");
+            assert_eq!(index.check(&scene, &ids).unwrap(), report);
+            scene.parts.swap(3, 4);
+            ids.swap(3, 4);
+        }
+    }
+
+    #[test]
     fn only_the_first_unobstructed_span_over_a_hinged_pair_can_be_a_lintel() {
         let door = Brick {
             shape: Shape::Door,
@@ -578,7 +627,17 @@ mod tests {
         }
         let spans = |m: &Model| {
             let mut links = Vec::new();
-            door_links(m, |a, b| {
+            let mut doors = DoorColumns::new(m);
+            for (i, cell) in ordered_cells(m).unwrap() {
+                let [x, y, z] = m.parts[i].pos;
+                doors.record(
+                    [x + cell.dx, z + cell.dz].map(i64::from),
+                    i,
+                    (y + cell.bottom).into(),
+                    (y + cell.top).into(),
+                );
+            }
+            doors.links(m, |a, b| {
                 if m.parts[a].brick.shape == Shape::Brick {
                     links.push((a, b));
                 }

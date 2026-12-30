@@ -184,7 +184,7 @@ See `examples/tree/README.md` for the blueprint format.
 - `Shape::ArchBrick` has a studded top and a tunnel along local Z. The opening spans the middle columns and rises to three quarters of the body height. At widths of at least three cells, each foot has one column of pockets by default. Narrower arches have a smaller opening and no pockets. Use `brick.arch_clears_stud(x)` to check clearance in a local column.
 - `mesh()` uses the compact Studio layout. It allows T-junctions where long flat strips meet shorter edges.
 - `print_mesh()` matches every triangle edge to its neighbour. Both methods return non-indexed, flat-shaded vertex buffers in millimetres, centred on X and Z with Y up. Three consecutive positions form one triangle with outward winding. Normals and UVs use the same vertex order.
-- `direction` counts clockwise quarter-turns from above. Positions and normals include the turn. The slope profile describes the local shape before rotation.
+- `direction` counts clockwise quarter-turns from above. Positions and normals include the turn. Use `brick.slope_profile()` to read the same local incline dimensions as `mesh.slope` before rotation, without allocating a mesh.
 - `write_stl(writer)` builds the print mesh and writes a binary STL in millimetres with Z up.
 
 ## Custom dimensions

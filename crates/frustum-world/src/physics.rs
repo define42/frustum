@@ -1,7 +1,7 @@
 //! World coordinates in studs. Query borrowed plot data directly so walking
 //! never builds a chunk, expands a stack of ground bricks or generates a mesh.
 use crate::{homestead, World, PLOT_STUDS};
-use frustum_brick::{architecture::Piece, id::BrickId, Brick, Shape};
+use frustum_brick::{architecture::Piece, id::BrickId, Brick, Incline, Shape, DOOR_HEIGHT};
 use frustum_content::Placement;
 use frustum_physics::{Collider, Player, Scene, Uphill};
 
@@ -48,6 +48,57 @@ fn studs(brick: &Brick, x: f64, y: f64, z: f64, emit: &mut impl FnMut(Collider, 
                 None,
             );
         }
+    }
+}
+
+// A leaf sweeps the same arc at every height. Project only material in its
+// vertical span onto the ground. A sloping body needs at most two rectangles.
+fn door_obstacle(
+    brick: &Brick,
+    bounds: Collider,
+    sill: i32,
+    emit: &mut impl FnMut(Collider, Option<Uphill>),
+) {
+    let bottom = f64::from(sill) / 3.;
+    let top = f64::from(sill + DOOR_HEIGHT - 1) / 3.;
+    if bounds.max[1] <= bottom || bounds.min[1] >= top {
+        return;
+    }
+    let Some(slope) = brick.slope_profile() else {
+        return emit(bounds, None);
+    };
+
+    // Measure the required thickness from the flat face. For an inverted
+    // part the top of the door can pass under the sloping underside.
+    let thickness = if slope.inverted {
+        bounds.max[1] - top
+    } else {
+        bottom - bounds.min[1]
+    };
+    let d = brick.dimensions;
+    let gap = d.clearance / (2. * d.pitch);
+    let rise = (thickness - slope.toe / d.pitch).max(0.);
+    let cut = |axis: Incline| gap + rise / axis.grade;
+    // Insets from local −X, −Z, +X and +Z rotate with the brick.
+    let mut section = |mut inset: [f64; 4]| {
+        inset.rotate_right(usize::from(brick.direction));
+        let mut c = bounds;
+        c.min[0] += inset[0];
+        c.min[2] += inset[1];
+        c.max[0] -= inset[2];
+        c.max[2] -= inset[3];
+        emit(c, None);
+    };
+    let z = cut(slope.z);
+    match slope.x {
+        Some(x) if slope.convex => section([cut(x), z, gap, gap]),
+        Some(x) => {
+            // Either arm of the valley can reach the panel.
+            section([cut(x), gap, gap, gap]);
+            section([gap, z, gap, gap]);
+        }
+        None if brick.shape == Shape::RidgeTile => section([gap, z, gap, z]),
+        None => section([gap, z, gap, gap]),
     }
 }
 
@@ -249,6 +300,10 @@ impl World {
                         if query.check_studs(top + dy + brick.height_layers()) {
                             studs(&brick, u, c.max[1], v, &mut visible);
                         }
+                        if let Query::Door { sill, .. } = query {
+                            door_obstacle(&brick, c, sill, &mut visible);
+                            continue;
+                        }
                         // Only the enclosed tread courses are replaced.
                         // Leave the deck, newels and any ceilings as exact boxes.
                         if flights.iter().flatten().any(|(f, _)| {
@@ -336,5 +391,80 @@ impl World {
             }
         }
         best.ok_or_else(|| "No clear dry spawn found nearby".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frustum_brick::Lod;
+
+    fn check_profile(brick: Brick) {
+        // The medium mesh has the same inclined faces without studs or pockets.
+        let mesh = brick.mesh_lod(Lod::Medium).unwrap();
+        let inverted = mesh.slope.unwrap().inverted;
+        let [w, d] = Piece::new([0; 3], brick).footprint().map(f64::from);
+        let bounds = Collider::solid([0.; 3], [w, 4. / 3., d]);
+        for layer in 1..4 {
+            // Test the sill on a raised approach and the top under a low overhang.
+            let sill = if inverted {
+                layer - (DOOR_HEIGHT - 1)
+            } else {
+                layer
+            };
+            let mut sections = Vec::new();
+            door_obstacle(&brick, bounds, sill, &mut |c, _| sections.push(c));
+            let (triangles, _) = mesh.positions.as_chunks::<3>();
+            for (face, n) in triangles.iter().zip(mesh.normals.iter().step_by(3)) {
+                if n[1] == 0. || (n[1] < 0.) != inverted {
+                    continue;
+                }
+                // Sample inside each triangle, close to each corner and its centre.
+                for weights in [[8., 1., 1.], [1., 8., 1.], [1., 1., 8.], [3., 3., 4.]] {
+                    let [x, y, z] = std::array::from_fn(|i| {
+                        face.iter()
+                            .zip(weights)
+                            .map(|(p, k)| f64::from(p[i]) * k)
+                            .sum::<f64>()
+                            / (10. * brick.dimensions.pitch)
+                    });
+                    let covered = sections.iter().any(|c| {
+                        (c.min[0]..c.max[0]).contains(&(x + w / 2.))
+                            && (c.min[2]..c.max[2]).contains(&(z + d / 2.))
+                    });
+                    assert_eq!(
+                        covered,
+                        (y * 3. > f64::from(layer)) != inverted,
+                        "{:?} turn {}, layer {layer}, sample {x},{y},{z}",
+                        brick.shape,
+                        brick.direction
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn door_obstacles_follow_rotated_inclines_above_and_below_the_panel() {
+        for shape in [
+            Shape::Slope,
+            Shape::InnerCorner,
+            Shape::ConvexCorner,
+            Shape::RidgeTile,
+            Shape::InvertedSlope,
+            Shape::InvertedInnerCorner,
+            Shape::ConvexInvertedSlope,
+        ] {
+            for direction in 0..4 {
+                for (width, depth) in [(1, 1), (3, 5)] {
+                    let brick = Brick {
+                        shape,
+                        direction,
+                        ..Brick::new(width, depth)
+                    };
+                    check_profile(brick);
+                }
+            }
+        }
     }
 }

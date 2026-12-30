@@ -1,10 +1,8 @@
 //! Keep the last checked draft, even if an edit is rejected. A rollback is
 //! another placement diff. IDs, never the transient layer order, key contacts.
-use super::{cells, report, validate, Brick, Model};
+use super::{cells, report, validate, Brick, DoorColumns, DoorSpan, Key, Model};
 use serde_json::Value;
 use std::collections::{hash_map::Entry, HashMap, HashSet};
-
-type Key = [i64; 2];
 
 struct Placement {
     pos: [i32; 3],
@@ -138,7 +136,19 @@ impl Index {
                 neighbors[j].push(i);
             }
         }
-        super::connect_doors(model, &mut neighbors);
+        // The refreshed columns already contain the sorted occupied spans.
+        // Read only hinge and lintel columns, including unchanged placements.
+        let mut doors = DoorColumns::new(model);
+        for (key, selected) in &mut doors.columns {
+            if let Some(col) = self.columns.get(key) {
+                selected.extend(col.spans.iter().map(|s| DoorSpan {
+                    part: order[&s.id],
+                    bottom: s.bottom,
+                    top: s.top,
+                }));
+            }
+        }
+        doors.connect(model, &mut neighbors);
         Ok(report(ids, &neighbors, Vec::new(), false))
     }
 }

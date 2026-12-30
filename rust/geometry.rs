@@ -117,6 +117,46 @@ impl Axis {
     }
 }
 
+impl Brick {
+    /// Inclined faces of a valid part in local millimetres, before rotation.
+    /// Uses the same profile as the mesh without allocating vertex buffers.
+    pub fn slope_profile(&self) -> Option<Slope> {
+        use Shape::*;
+        if self.studs_x == 0
+            || self.studs_z == 0
+            || matches!(
+                self.shape,
+                Brick | Tile | RoundBrick | ArchBrick | Door | Minifigure
+            )
+        {
+            return None;
+        }
+        let d = self.dimensions;
+        let full = 4.0 * (d.pitch / 3.0);
+        let height = f64::from(self.height_layers()) * (d.pitch / 3.0);
+        let inverted = matches!(
+            self.shape,
+            InvertedSlope | ConvexInvertedSlope | InvertedInnerCorner
+        );
+        let convex = matches!(self.shape, ConvexCorner | ConvexInvertedSlope);
+        // Keep the 25° reference slope's end heights as the run changes.
+        // Leave material above the pocket ceilings, even on Quad parts.
+        let drop = (2.0 * d.pitch - d.clearance / 2.0) * 25_f64.to_radians().tan() * height / full;
+        let mut toe = height - drop;
+        if !inverted && d.include_bottom_pockets {
+            toe = toe.max(d.stud_height + (0.04 * d.pitch).min((height - d.stud_height) / 2.0));
+        }
+        Some(crate::Slope {
+            toe,
+            z: Axis::new(self.studs_z, d).incline(height - toe, self.shape == RidgeTile),
+            x: (convex || matches!(self.shape, InnerCorner | InvertedInnerCorner))
+                .then(|| Axis::new(self.studs_x, d).incline(height - toe, false)),
+            inverted,
+            convex,
+        })
+    }
+}
+
 struct Builder {
     x: Axis,
     z: Axis,
@@ -220,33 +260,15 @@ pub(super) fn generate(
         }
     }
 
-    let slope = if matches!(brick.shape, Brick | Tile | RoundBrick | ArchBrick | Door) {
-        None
-    } else {
-        let inverted = matches!(
-            brick.shape,
-            InvertedSlope | ConvexInvertedSlope | InvertedInnerCorner
-        );
-        let convex = matches!(brick.shape, ConvexCorner | ConvexInvertedSlope);
-        // Keep the 25° reference slope's end heights as the run changes.
-        // Leave material above the pocket ceilings, even on Quad parts.
-        let drop = (2.0 * d.pitch - d.clearance / 2.0) * 25_f64.to_radians().tan() * height / full;
-        let mut toe = height - drop;
-        if !inverted && pocket_count > 0 {
-            toe = toe.max(d.stud_height + (0.04 * d.pitch).min((height - d.stud_height) / 2.0));
-            if toe as f32 <= d.stud_height as f32 || toe as f32 >= height as f32 {
-                return Err(Error::PocketFit);
-            }
+    let slope = brick.slope_profile();
+    if let Some(s) = slope {
+        if !s.inverted
+            && pocket_count > 0
+            && (s.toe as f32 <= d.stud_height as f32 || s.toe as f32 >= height as f32)
+        {
+            return Err(Error::PocketFit);
         }
-        Some(crate::Slope {
-            toe,
-            z: z.incline(height - toe, brick.shape == RidgeTile),
-            x: (convex || matches!(brick.shape, InnerCorner | InvertedInnerCorner))
-                .then(|| x.incline(height - toe, false)),
-            inverted,
-            convex,
-        })
-    };
+    }
 
     // Validate the original part and compute its profile first. A Quad slope's
     // toe must stay at the same height even when the pockets disappear.

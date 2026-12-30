@@ -2,7 +2,7 @@
 
 use crate::{
     blueprint::Model,
-    validate::{door_links, ordered_cells},
+    validate::{ordered_cells, DoorColumns},
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -34,16 +34,20 @@ pub fn simulate(model: &Model, args: Gravity) -> Result<Value, String> {
     // An edge j -> i requires drop[i] <= drop[j] + gap.
     let mut columns = HashMap::<_, (usize, i32, bool)>::new();
     let mut edges = vec![Vec::new(); parts.len()];
-    for (i, cell) in ordered_cells(model)? {
+    let ordered = ordered_cells(model)?;
+    let mut doors = DoorColumns::new(model);
+    for (i, cell) in ordered {
         let p = &parts[i];
         let id = p.instance_id.ok_or("Missing instanceId")?;
         let [x, y, z] = p.pos;
+        let bottom = y + cell.bottom;
         let top = y + cell.top;
-        let at = (x + cell.dx, z + cell.dz);
+        let at = [x + cell.dx, z + cell.dz];
+        doors.record(at.map(i64::from), i, bottom.into(), top.into());
         let Some((j, below, stud)) = columns.insert(at, (i, top, cell.stud)) else {
             continue;
         };
-        let gap = y + cell.bottom - below - i32::from(stud && cell.blocks_stud);
+        let gap = bottom - below - i32::from(stud && cell.blocks_stud);
         if gap < 0 {
             return Err(format!(
                 "Instances {} and {id} intersect. Resolve collisions before simulating gravity.",
@@ -59,7 +63,7 @@ pub fn simulate(model: &Model, args: Gravity) -> Result<Value, String> {
 
     // A clipped leaf and its wall must drop by the same amount, even
     // without a threshold underneath. Include both ends of a fixed lintel.
-    door_links(model, |a, b| {
+    doors.links(model, |a, b| {
         edges[a].push((b, 0));
         edges[b].push((a, 0));
     });
@@ -186,6 +190,106 @@ mod tests {
             assert_eq!(loose["moveCount"], 1);
             assert_eq!(loose["changes"][0]["instanceId"], 7);
             assert_eq!(loose["changes"][0]["at"][1], 0);
+        }
+    }
+
+    #[test]
+    fn a_settled_door_does_not_hide_its_threshold_from_a_lower_hinge() {
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let threshold = Brick {
+            shape: Shape::Tile,
+            height: Height::Quad,
+            ..Brick::new(4, 1)
+        };
+        // The tile at layer 23 supports the lower leaf's upper hinge.
+        // The upper leaf settles onto the tile at the same mounting layer.
+        let mut scene = model(vec![
+            part(1, -2, 0, Brick::new(1, 1)),
+            part(2, -2, 4, Brick::new(2, 1)),
+            part(3, 0, 4, door),
+            part(4, -4, 23, threshold),
+            part(5, -4, 27, door),
+        ]);
+        for _ in 0..2 {
+            let mut editor = Editor::new(scene.clone()).unwrap();
+            let fall = run(&editor.model).unwrap();
+            assert_eq!(fall["changes"], json!([{"instanceId":5,"at":[-4,23,-1]}]));
+            editor
+                .update(from_value(json!({"changes":fall["changes"]})).unwrap())
+                .unwrap();
+            assert_eq!(run(&editor.model).unwrap()["moveCount"], 0);
+            assert_eq!(editor.validate().unwrap()["separated"], json!([5]));
+            scene.parts.swap(3, 4);
+        }
+    }
+
+    #[test]
+    fn a_figure_reaching_above_the_door_interrupts_the_lintel() {
+        use crate::validate::{validate, Index};
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let mut visitor = Brick {
+            shape: Shape::Minifigure,
+            ..Brick::new(2, 1)
+        };
+        visitor.figure.pose = frustum_brick::Pose::named("waving").unwrap();
+        let mut parts = Vec::new();
+        let mut add = |x, y, z, brick| {
+            let mut item = part(parts.len() as u64 + 1, x, y, brick);
+            item.pos[2] = z;
+            parts.push(item);
+        };
+        add(-1, 0, -2, Brick::new(10, 4));
+        add(0, 4, 0, door);
+        add(
+            4,
+            4,
+            0,
+            Brick {
+                direction: 2,
+                ..door
+            },
+        );
+        add(0, 48, 0, Brick::new(8, 2));
+        for x in [-1, 8] {
+            for y in (4..48).step_by(4) {
+                add(x, y, 1, Brick::new(1, 1));
+                if y < 24 {
+                    add(x, y, 0, Brick::new(1, 1));
+                }
+            }
+            add(x, 48, 0, Brick::new(1, 2));
+        }
+        for y in (4..20).step_by(4) {
+            add(2, y, -2, Brick::new(2, 2));
+        }
+        add(2, 20, -2, visitor);
+        let ids: Vec<_> = (1..=parts.len() as u64).collect();
+        let mut scene = model(parts);
+        let mut index = Index::default();
+        // The feet sit below the door top. At z = -1 the body reaches into
+        // its row above the leaves. Only the beam disconnects and falls.
+        for z in [-2, -1, -2] {
+            scene.parts.last_mut().unwrap().pos[2] = z;
+            let report = validate(&scene, &ids).unwrap();
+            assert_eq!(report["collisions"], json!([]));
+            assert_eq!(index.check(&scene, &ids).unwrap(), report);
+            let fall = run(&scene).unwrap();
+            if z == -1 {
+                assert_eq!(report["separated"], json!([4]));
+                assert_eq!(fall["moveCount"], 1);
+                assert_eq!(fall["changes"][0]["instanceId"], 4);
+                let y = fall["changes"][0]["at"][1].as_i64().unwrap();
+                assert!((25..48).contains(&y));
+            } else {
+                assert_eq!(report["valid"], true);
+                assert_eq!(fall["moveCount"], 0);
+            }
         }
     }
 
