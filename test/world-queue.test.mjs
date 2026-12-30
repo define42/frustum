@@ -12,6 +12,12 @@ const source = ['diagnostics','walk','viewer'].map(name =>
 function game(backend = 'webgpu') {
   const nodes = {}, events = {};
   const node = id => nodes[id] ??= {dataset:{},addEventListener(){}};
+  for (const id of ['xray','meshView','wireframe','overdraw','showTriangles']) {
+    const box=node(id);
+    box.checked=false;
+    box.click=()=>{box.checked=!box.checked; box.onchange();};
+  }
+  node('scene').focus=()=>{};
   node('scene').dataset.backend = backend;
   node('telemetry').hidden = true;
   const document = {getElementById:node,addEventListener(name,fn){events[name]=fn;}};
@@ -50,9 +56,12 @@ function game(backend = 'webgpu') {
       reports:{begin(){},frame(start,end,submitted){state.reports.push(submitted);}},
     },
     drawAvatars(){state.staged++;},
-    gpu:{
+    gpu:state.gpu={
+      cameraTriangles:4000, shadowTriangles:500, diagnosticTriangles:48, cachedTriangles:2000,
+      triangles:4548, shadowCpuMs:0,
       get framesInFlight(){state.reads++; return state.pending;},
       setXray(value){state.xray=value;}, setMeshView(value){state.mesh=value;},
+      setWireframe(value){state.wireframe=value;}, setOverdraw(value){state.overdraw=value;},
       walk(point){eye=point[0];}, waterTime(){},
       render(){state.pending++; state.drawn.push(eye); return true;},
     },
@@ -69,11 +78,6 @@ function game(backend = 'webgpu') {
 test('X-ray and mesh redraw an idle view independently and the legend clears both', () => {
   const v=game('webgl2');
   const xray=v.node('xray'), mesh=v.node('meshView'), legend=v.node('renderLegend');
-  for (const box of [xray,mesh]) {
-    box.checked=false;
-    box.click=()=>{box.checked=!box.checked; box.onchange();};
-  }
-  v.node('scene').focus=()=>{};
   v.stop();
   v.step(0);
   v.key('x',{repeat:true});
@@ -103,6 +107,72 @@ test('X-ray and mesh redraw an idle view independently and the legend clears bot
   check(6,false,false);
   v.step(112);
   assert.equal(v.drawn.length,6);
+});
+
+test('full wireframe and overdraw each replace every other geometry mode', () => {
+  const v=game('webgl2');
+  const controls=['xray','meshView','wireframe','overdraw'];
+  const legends=['xrayLegend','meshLegend','wireframeLegend','overdrawLegend'];
+  v.stop();
+  function check(...active) {
+    const expected=controls.map(id=>active.includes(id));
+    assert.deepEqual(controls.map(id=>v.node(id).checked),expected);
+    assert.deepEqual(legends.map(id=>!v.node(id).hidden),expected);
+    assert.deepEqual([v.xray,v.mesh,v.wireframe,v.overdraw],expected);
+    assert.equal(v.node('renderLegend').hidden,!active.length);
+    const before=v.drawn.length;
+    v.step(16*before);
+    assert.equal(v.drawn.length,before+1);
+  }
+  v.key('x');
+  v.key('t');
+  check('xray','meshView');
+  v.key('F');
+  v.key('f',{repeat:true});
+  v.key('o',{metaKey:true});
+  check('wireframe');
+  v.node('overdraw').click();
+  check('overdraw');
+  v.node('meshView').click();
+  check('meshView');
+  v.key('o');
+  check('overdraw');
+  v.key('f');
+  check('wireframe');
+  v.key('x');
+  check('xray');
+  v.key('o');
+  v.key('o');
+  check();
+});
+
+test('triangle counts follow the last successful draw independently of overlays and telemetry', () => {
+  const v=game();
+  v.stop();
+  v.step(0);
+  v.node('showTriangles').click();
+  assert.equal(v.node('triangleStats').hidden,false);
+  const counts=()=>['submitted','camera','shadow','diagnostic','cached']
+    .map(name=>v.node(name+'Triangles').textContent);
+  assert.deepEqual(counts(),['4,548','4,000','500','48','2,000']);
+  v.step(16);
+  assert.equal(v.drawn.length,1); // inspecting a frame does not replace it
+  v.key('o');
+  v.pending=3;
+  Object.assign(v.gpu,{triangles:4202,cameraTriangles:2,shadowTriangles:0,diagnosticTriangles:4200});
+  v.step(32);
+  assert.equal(v.node('submittedTriangles').textContent,'4,548');
+  v.pending=0;
+  v.step(48);
+  assert.deepEqual(counts(),['4,202','2','0','4,200','2,000']);
+  v.node('renderLegend').onclick();
+  v.node('guide').open=true; // the local recorder pauses with Help open
+  Object.assign(v.gpu,{triangles:2,diagnosticTriangles:0});
+  v.step(64);
+  assert.deepEqual(counts(),['2','2','0','0','2,000']);
+  assert.equal(v.node('triangleStats').hidden,false);
+  v.node('showTriangles').click();
+  assert.equal(v.node('triangleStats').hidden,true);
 });
 
 test('three outstanding WebGPU frames pause drawing but keep the latest input and camera', () => {

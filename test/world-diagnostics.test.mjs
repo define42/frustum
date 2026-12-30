@@ -7,6 +7,24 @@ const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta
 const create = runInNewContext(script('diagnostics')+'\ncreateFrameLog');
 const cached = {shadowTriangles:0,shadowCpuMs:0};
 
+test('local frame samples preserve every triangle count and clear them on updates without a draw', () => {
+  const log = create();
+  const gpu = {...cached, triangles:1520, cameraTriangles:1000, shadowTriangles:400,
+    diagnosticTriangles:120, cachedTriangles:2000};
+  log.begin(0);
+  log.finish(1,true,'Chase',gpu);
+  log.begin(30);
+  log.finish(50,false,'Chase',gpu);
+  const [update,frame] = log.records();
+  assert.equal(frame.triangles,frame.cameraTriangles+frame.shadowTriangles+frame.diagnosticTriangles);
+  assert.equal(frame.cachedTriangles,2000);
+  for (const [key,value] of Object.entries(gpu)) {
+    if (key === 'shadowCpuMs') continue;
+    assert.equal(frame[key],value);
+    assert.equal(update[key],0);
+  }
+});
+
 test('a late callback is paired with the work that preceded it, including a shadow refresh', () => {
   const log = create();
   log.begin(101);
@@ -203,6 +221,8 @@ test('a draw across both timer boundaries stays with its CPU peak, interval and 
   assert.equal(first.diagnostics.meanMs.otherMs,40);
   assert.equal(first.peakCallbackGapMs,48);
   const [spike] = first.diagnostics.slowFrames;
+  for (const key of ['triangles','cameraTriangles','diagnosticTriangles','cachedTriangles'])
+    assert.equal(key in spike,false);
   assert.equal(spike.cpuMs,first.peakCpuMs);
   assert.equal(spike.intervalMs,48);
   assert.equal(spike.shadowTriangles,first.shadowTriangles);

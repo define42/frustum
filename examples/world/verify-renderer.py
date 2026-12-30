@@ -84,10 +84,12 @@ def check_wall(page, args, backend):
       // Each triangle has three vertices with six f32 components. All four
       // instances appear in the initial shadow pass and both colour passes.
       const triangles = 4 * api.output_len() / 72;
-      if (!r.render() || r.triangles !== triangles * 2 || r.shadowTriangles !== triangles) {
+      if (!r.render() || r.triangles !== triangles * 2 || r.shadowTriangles !== triangles ||
+          r.cameraTriangles !== triangles || r.cachedTriangles !== 0 || r.diagnosticTriangles !== 0) {
         throw Error('Incorrect shadow triangle count');
       }
-      if (!r.render() || r.triangles !== triangles || r.shadowTriangles !== 0) {
+      if (!r.render() || r.triangles !== triangles || r.shadowTriangles !== 0 ||
+          r.cameraTriangles !== triangles || r.cachedTriangles !== 0 || r.diagnosticTriangles !== 0) {
         throw Error('Incorrect cached shadow triangle count');
       }
       return r;
@@ -117,6 +119,7 @@ def check_wall(page, args, backend):
     check_water_cache(renderer, wall)
     check_water_visibility(renderer, wall)
     check_diagnostics(renderer, wall)
+    check_wireframe_and_overdraw(renderer, wall)
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
     check_sky(renderer, wall)
@@ -622,6 +625,135 @@ def check_diagnostics(renderer, wall):
     frame()
     renderer.evaluate("r => r.setShadows(true,false)")
     print("Verified triangle mesh, hidden solids, panes, water and CPU culling", flush=True)
+
+
+def check_wireframe_and_overdraw(renderer, wall):
+    """Compare actual triangle coverage and submission counts on both backends."""
+    renderer.evaluate("""r => {
+      r.setShadows(false,false);
+      r.explore([0,2,0],0,0,12,8);
+    }""")
+
+    def frame(mode, camera, diagnostic, scene=None, *, cached=0, lod=2):
+        counts = renderer.evaluate("""(r,[mode,scene,lod]) => {
+          if (scene) r.scene(new Float32Array(scene),lod);
+          // Enable only the requested mode. The renderer must switch off
+          // incompatible overlays. A null mode repeats the last draw.
+          if (mode === 'wire') r.setWireframe(true);
+          if (mode === 'heat') r.setOverdraw(true);
+          if (mode === 'mesh+xray') { r.setMeshView(true); r.setXray(true); }
+          if (mode === 'off') { r.setWireframe(false); r.setOverdraw(false); }
+          if (!r.render()) throw Error('Missing diagnostic frame');
+          return [r.cameraTriangles,r.cachedTriangles,r.shadowTriangles,r.diagnosticTriangles,r.triangles];
+        }""", [mode, scene, lod])
+        expected = [camera, cached, 0, diagnostic, camera + diagnostic]
+        assert counts == expected, (mode, counts, expected)
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    def same(a, b, message):
+        bounds = ImageChops.difference(a, b).getbbox()
+        assert bounds is None, (message, bounds)
+
+    def heat(image, xy, layers):
+        palette = (0x0C1520, 0x599FFA, 0x27C3BF, 0x9BE06A, 0xF4DB56, 0xFF903D, 0xFF4B5A, 0xFF8BD6)
+        band = sum(layers >= n for n in (1, 2, 3, 5, 9, 17, 33))
+        expected = palette[band].to_bytes(3, 'big')
+        actual = image.getpixel(xy)
+        assert max(abs(a-b) for a, b in zip(actual, expected)) <= 3, (xy, layers, actual)
+
+    # Six adjacent squares contain one through six copies of the same
+    # box. Only front faces count, even where all depths are identical.
+    single, stacked = [], []
+    for copies in range(1, 7):
+        box = [0,2*copies-8,1,0, 2,2,1, .32,.32,.32,0]
+        single += box
+        stacked += box * copies
+    normal = frame('off', 72, 0, single)
+    same(normal, frame(None, 252, 0, stacked), "Coincident copies changed the scene")
+    image = frame('heat', 252, 253)
+    for copies in range(1, 7):
+        heat(image, (64*copies-32, 118), copies)
+    heat(image, (32,32), 0)
+    same(image, frame(None, 252, 253), "Overdraw accumulated across frames")
+    same(normal, frame('off', 252, 0), "Disabling overdraw left a heatmap")
+    dense = [8, 9, 16, 17, 32, 33]
+    boxes = []
+    for i, copies in enumerate(dense):
+        boxes += single[11*i:11*(i+1)] * copies
+    total = sum(dense) * 12
+    image = frame('heat', total, total+1, boxes)
+    for i, copies in enumerate(dense):
+        heat(image, (64*i+32, 118), copies)
+
+    # The wall hides a box, a pane and one clockwise triangle. Full
+    # wireframe must include the triangle, while overdraw culls its back.
+    back = renderer.evaluate("""r => r.mesh(new Float32Array([
+      0,0,0, 0,0,-1,  0,2,0, 0,0,-1,  2,0,0, 0,0,-1
+    ]))""")
+    barrier = [0,-6,-2,0, 12,8,1, .32,.32,.32,0]
+    solid = [0,-3,1,-7, 2,2,1, .8,.1,.1,0]
+    pane = [0,1,1,-7, 2,2,1, .1,.1,.8,-128-(4<<14)]
+    triangle = [back,-1,1,-7, 1,1,1, .8,.1,.1,0]
+    plain = frame('off', 12, 0, barrier)
+    lines = frame('wire', 12, 12)
+    image = frame('heat', 37, 38, barrier + solid + pane + triangle)
+    for x, layers in [(128,2), (168,1), (256,2)]:
+        heat(image, (x,140), layers)
+    frame('mesh+xray', 37, 74)
+    edges = ImageChops.difference(lines, frame('wire', 37, 37))
+    for x in (96,224):
+        assert max(ImageStat.Stat(edges.crop((x-1,104,x+2,136))).mean) > 5, ("Missing wire edge", x)
+    # Only the back face has an edge along y=x-64. The rasterizer can
+    # assign pixel centres on the diagonal to either adjacent triangle.
+    for x in range(170,182):
+        assert max(edges.getpixel((x,x-64+dy))[2] for dy in (-1,0,1)) > 15, ("Missing back edge", x)
+    same(plain, frame('off', 37, 0), "Disabling wireframe left an overlay")
+
+    # Far water fully replaces the colour of the coral without writing
+    # depth. Both surfaces still contribute at the middle of the image.
+    renderer.evaluate("""r => {
+      r.landscape(new Uint8Array(48));
+      r.walk([0,80,0],[0,0,-150],1,1.5,0,[0,-100,0]);
+    }""")
+    water = [0,-64,-10,-210, 128,10,90, .01,.3,.64,5]
+    coral = [0,-6,-9,-166, 12,6,12, .95,.01,.01,0]
+    sea = frame('off', 3, 0, water)
+    lines = frame('wire', 3, 2)
+    same(sea, frame('off', 15, 0, water + coral), "Coral visible through distant water")
+    coral_edges = ImageChops.difference(lines, frame('wire', 15, 14))
+    assert coral_edges.crop((184,122,200,136)).getbbox(), "Missing underwater wireframe"
+    image = frame('heat', 15, 15)
+    heat(image, (192,128), 2)
+    heat(image, (222,128), 1)
+
+    # LOD 2 leaves the hidden wall targets in the camera draw list.
+    # Replay reuses two boxes, draws one copy and two water triangles,
+    # and counts the extra fullscreen resolve only for overdraw.
+    renderer.evaluate("""r => {
+      r.landscape(new Uint8Array());
+      r.walk([0,2,5],[0,2,-6],1,1.5,0,[0,-100,0]);
+      r.waterTime(0);
+    }""")
+    lake = [0,0,-6,-16, 8,6,8, .03,.24,.63,5]
+    scene = barrier + solid + lake
+    normal = frame('off', 28, 0, scene)
+    wire = frame('wire', 3, 26, cached=24)
+    same(wire, frame(None, 28, 26, scene), "Wireframe changed on a cache hit")
+    image = frame('heat', 3, 27, cached=24)
+    heat(image, (150,128), 2)  # hidden box
+    heat(image, (240,157), 2)  # hidden water
+    heat(image, (64,96), 1)    # wall only
+    same(image, frame(None, 28, 27, scene), "Overdraw changed on a cache hit")
+    same(normal, frame('off', 3, 0, cached=24), "Diagnostics changed the cached scene")
+
+    # Walking occlusion now rejects both hidden batches before submission.
+    culled = frame('heat', 13, 13, scene, lod=3)
+    heat(culled, (150,128), 1)
+    heat(culled, (240,157), 1)
+    same(frame('wire', 13, 12), frame(None, 13, 12, barrier, lod=3), "Wireframe drew a culled batch")
+    frame('off', 13, 0)
+    renderer.evaluate("r => r.setShadows(true,false)")
+    print("Verified wireframe, overdraw, exclusive modes and triangle accounting", flush=True)
 
 
 def check_water_optics(renderer, wall):

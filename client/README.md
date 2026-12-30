@@ -55,6 +55,8 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 | H or **? → Stats** | Show or hide position and performance |
 | X or **? → Overlays → X-ray** | Reveal triangles hidden behind opaque surfaces |
 | T or **? → Overlays → Triangle mesh** | Outline visible triangles |
+| F or **? → Overlays → Full wireframe** | Show all triangle edges through walls, including back faces |
+| O or **? → Overlays → Overdraw heatmap** | Count layers of geometry per pixel |
 | E or door button | Open or close the entire entrance |
 | [ or ] | Operate the left or right leaf as seen from the street |
 | Shift + E, [ or ] | Pull the door toward you when opening. Otherwise it swings away from you. |
@@ -105,11 +107,18 @@ For a fixed offline time, put the hour before the tour name, as in `index.html?t
 
 Under **? → Shadows**, **Sun shadows** controls shadows cast by solid objects in sunlight and moonlight. **Cloud shadows** controls the shade that clouds cast on the world. The sky stays visible with either setting off. Both start enabled and the browser remembers your choices when local storage is available. If you need a faster view, try switching off **Sun shadows** first to skip the shadow map pass.
 
+## Drawing overlays
+
+Choose **? → Overlays** or use a shortcut. Tap the on-screen legend to return to the normal view. All overlays start off. They add rendering work, so turn them off before measuring normal performance. Objects culled before submission stay hidden.
+
+- **X-ray** (X) shows triangles hidden behind opaque surfaces. Amber marks solids and cyan marks glass and water.
+- **Triangle mesh** (T) draws mint edges over dark faces to show visible triangles. Combine it with X-ray to compare visible and hidden geometry.
+- **Full wireframe** (F) replaces the other views. It draws every triangle edge without testing depth. Mint edges mark front faces and lilac edges mark back faces.
+- **Overdraw heatmap** (O) also replaces the other views. It counts layers of camera geometry at each pixel before depth testing. It includes cached scenery and keeps normal face culling. The legend runs from blue for one layer to pink for 33 or more. A high count can include fragments the GPU rejects before shading.
+
+Enable **Triangle counts** to inspect the last rendered frame in any view, even with the performance strip hidden. **Submitted** is the sum of **Camera** (including sky, background copies and labels), **Shadows** and **Diagnostics** (extra overlay draws). **Cached** counts scenery triangles reused from a previous frame. They are excluded from the submitted total. The counts stay visible when you dismiss the legend.
+
 ## Position and performance
-
-Choose **? → Overlays** to inspect what the renderer draws. **X-ray** (X) highlights triangles hidden behind opaque surfaces. Amber marks solid geometry and cyan marks glass and water. **Triangle mesh** (T) draws mint edges over dark faces to show visible triangles. Use either overlay or both together. Tap the legend to switch both off.
-
-The overlays show only triangles submitted for drawing. Objects the renderer culls before submission stay hidden. Both overlays start off and add rendering work when enabled. Turn them off before measuring normal performance.
 
 The strip at the top left shows **X, Y, Z** rounded to whole studs. It follows the figure’s feet while walking and the camera’s focus on the terrain while exploring. The minimap still shows plot coordinates for the jump form. In multiplayer, the player badge shows how many people are online.
 
@@ -133,7 +142,7 @@ Reports include the client version, touch capability, display and renderer setti
 
 Tap the chart on the performance strip or use **? → Stats → View frame report**. Choose **Show stage timings while playing** to pin the breakdown for the slowest frame in each one-second window. To check a particular route, clear the history, close the report, walk the route and reopen the report. Choose a frame from the list to inspect it. **Save JSON** downloads `frustum-frames.json`.
 
-The [local recorder](diagnostics.mjs) starts after the first successful draw. It keeps totals, the latest 120 samples over 16.7 ms and the slowest such sample since clearing. The report opens on that slowest sample, then groups recent entries by duration. In the JSON download, `worstFrame` preserves the longest delay even after it leaves the newest-first `slowFrames` list. Each sample includes timings, camera mode, resolution, chunk counts and shadow triangles. The download includes the client version and omits positions and inputs.
+The [local recorder](diagnostics.mjs) starts after the first successful draw. It keeps totals, the latest 120 samples over 16.7 ms and the slowest such sample since clearing. The report opens on that slowest sample, then groups recent entries by duration. In the JSON download, `worstFrame` preserves the longest delay even after it leaves the newest-first `slowFrames` list. Each sample includes timings, camera mode, resolution, chunk counts and the [triangle breakdown](#drawing-overlays). The download includes the client version and omits positions and inputs.
 
 Recording continues while the strip is hidden. It pauses in Help, in the report and in hidden tabs. Returning to the tab starts a fresh measurement window and preserves local history. Closing or reloading the tab discards that history. Clearing it leaves the current multiplayer reporting window intact.
 

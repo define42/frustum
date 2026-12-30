@@ -29,11 +29,15 @@ The renderer builds these faces from solid boxes and the bodies of opaque rectan
 
 ### Inspecting triangles
 
-The browser exposes two independent overlays through **? → Overlays**. **T** (`setMeshView`) traces triangles that pass the normal camera depth test. **X** (`setXray`) traces only portions farther away than the nearest opaque surface. Amber marks hidden solids and cyan marks hidden glass and water. Glass and water normally read depth without writing it, so they do not hide other triangles from the diagnostic.
+The browser exposes four views through **? → Overlays**. **T** (`setMeshView`) traces triangles that pass the normal camera depth test. **X** (`setXray`) traces only portions farther away than the nearest opaque surface. Amber marks hidden solids and cyan marks hidden glass and water. Glass and water normally read depth without writing it, so they do not hide other triangles from X-ray. T and X can run together.
 
-The [overlay shader](src/mesh_view.wgsl) derives triangle edges from vertex indices and screen-space derivatives. It uses the same camera transforms, active detail levels, instance buffers, culling and back-face rules as the regular scene. The overlays include characters and the distant landscape. They exclude shadow maps, sky, fullscreen effects and labels. A procedural stud or an embossed joint can appear in the shaded image without adding any triangles.
+**F** (`setWireframe`) and **O** (`setOverdraw`) each replace the other overlays. Both ignore camera depth. Full wireframe disables back-face culling and draws mint front edges and lilac back edges. Overdraw retains normal face culling and increments an 8-bit counter per pixel with additive blending. A fullscreen pass maps the counts to seven colour bands. Coincident surfaces each contribute, as do faces beneath water. The renderer releases the counter texture when overdraw is disabled or the canvas changes size.
 
-The renderer creates each overlay's pipelines on first use. While enabled, each overlay replays the camera geometry against the completed opaque depth buffer, including the geometry represented by a cached water background. The overlay never writes to the depth buffer or the cached image. Triangle statistics include these extra draws. The highlight shows geometric overlap, which can include fragments the GPU rejects before shading. Turn the overlays off to measure normal performance.
+The [overlay shader](src/mesh_view.wgsl) derives triangle edges from vertex indices and screen-space derivatives. It uses the same camera transforms, active detail levels, instance buffers and CPU culling as the regular scene. The overlays include characters and the distant landscape. They exclude shadow maps, sky, fullscreen effects and labels. A procedural stud or an embossed joint can appear in the shaded image without adding any triangles.
+
+The renderer creates each overlay's pipelines on first use. Each replays the camera geometry, including the geometry represented by a cached water background. The overlay never writes to the depth buffer or the cached image. Overlap can include fragments the GPU rejects before shading. Turn off the geometry overlays to measure normal performance.
+
+**Triangle counts** can run independently. For the last successful frame, `triangles` equals `cameraTriangles` (including sky, copies and labels) plus `shadowTriangles` and `diagnosticTriangles` (including the heatmap colour pass). The separate `cachedTriangles` counter reports opaque geometry reused from the water background. A shadow cache hit contributes zero shadow triangles. Counts measure submitted primitives, including triangles later clipped or culled on the GPU.
 
 ### Walking and sprinting
 

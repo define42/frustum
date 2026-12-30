@@ -3,7 +3,7 @@ use crate::{
     gait::AvatarGait,
     lighting::{Lighting, DAY},
     page,
-    pipeline::{self, Frame, Pipelines, Targets},
+    pipeline::{self, Frame, OverlayKind, Pipelines, Targets},
     scene::{self, visibility::Visibility, Bounds, Instance, Prepared, Scene, Vertex},
 };
 use bytemuck::{bytes_of, cast_slice, Zeroable};
@@ -59,11 +59,30 @@ impl Poses {
     }
 }
 
-#[derive(Default)]
 struct Overlay {
+    kind: OverlayKind,
     enabled: bool,
-    pipelines: OnceCell<pipeline::Wireframe>,
+    pipelines: OnceCell<pipeline::OverlayPipelines>,
     poses: OnceCell<w::BindGroup>,
+}
+
+impl Overlay {
+    fn new(kind: OverlayKind) -> Self {
+        Self {
+            kind,
+            enabled: false,
+            pipelines: OnceCell::new(),
+            poses: OnceCell::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Triangles {
+    camera: u64,
+    cached: u64,
+    shadow: u64,
+    diagnostic: u64,
 }
 
 struct Label {
@@ -211,6 +230,8 @@ struct Scenery {
     frame: Option<Frame>,
     people: Vec<Player>,
     distant_glass: bool,
+    // Opaque camera geometry only. The sky and copy pass are fullscreen.
+    triangles: u64,
     // Preserve the actual terrain ranges when replaying a cached view.
     terrain: Vec<Range<u32>>,
 }
@@ -240,8 +261,7 @@ impl Scenery {
 #[wasm_bindgen]
 pub struct Renderer {
     backend: String,
-    triangles: u64,
-    shadow_triangles: u64,
+    triangles: Triangles,
     shadow_cpu_ms: f64,
     visibility: Visibility,
     device: w::Device,
@@ -250,8 +270,8 @@ pub struct Renderer {
     surface: w::Surface<'static>,
     config: w::SurfaceConfiguration,
     pipelines: Pipelines,
-    mesh_view: Overlay,
-    xray: Overlay,
+    overlays: [Overlay; 4],
+    overlay_shader: OnceCell<w::ShaderModule>,
     targets: Targets,
     scenery: Scenery,
     frame: Frame,
@@ -344,15 +364,20 @@ impl Renderer {
         let mut renderer = Self {
             backend: backend.into(),
             pending: (backend == "webgpu").then(|| Arc::new(AtomicU32::new(0))),
-            triangles: 0,
-            shadow_triangles: 0,
+            triangles: Triangles::default(),
             shadow_cpu_ms: 0.,
             visibility: Visibility::default(),
             surface,
             config,
             pipelines,
-            mesh_view: Overlay::default(),
-            xray: Overlay::default(),
+            overlays: [
+                OverlayKind::Mesh,
+                OverlayKind::Xray,
+                OverlayKind::Wireframe,
+                OverlayKind::Overdraw,
+            ]
+            .map(Overlay::new),
+            overlay_shader: OnceCell::new(),
             targets,
             scenery: Scenery::default(),
             uniform,
@@ -396,13 +421,32 @@ impl Renderer {
     /// Triangles submitted across all passes of the last successful render.
     #[wasm_bindgen(getter)]
     pub fn triangles(&self) -> f64 {
-        self.triangles as f64 // Return a JavaScript Number instead of a BigInt.
+        let t = &self.triangles;
+        (t.camera + t.shadow + t.diagnostic) as f64
+    }
+
+    /// Camera draws this frame, including sky, scenery copy and player labels.
+    #[wasm_bindgen(getter = cameraTriangles)]
+    pub fn camera_triangles(&self) -> f64 {
+        self.triangles.camera as f64
+    }
+
+    /// Opaque scenery reused by water. Excluded from the submitted total.
+    #[wasm_bindgen(getter = cachedTriangles)]
+    pub fn cached_triangles(&self) -> f64 {
+        self.triangles.cached as f64
+    }
+
+    /// Extra draws for inspection, including the overdraw colour pass.
+    #[wasm_bindgen(getter = diagnosticTriangles)]
+    pub fn diagnostic_triangles(&self) -> f64 {
+        self.triangles.diagnostic as f64
     }
 
     /// Shadow pass contribution to the last successful render, zero on a cache hit.
     #[wasm_bindgen(getter = shadowTriangles)]
     pub fn shadow_triangles(&self) -> f64 {
-        self.shadow_triangles as f64
+        self.triangles.shadow as f64
     }
 
     /// CPU milliseconds encoding the sun depth pass in the latest render attempt.
@@ -451,19 +495,25 @@ impl Renderer {
     /// Trace visible triangles using the scene's existing depth buffer.
     #[wasm_bindgen(js_name = setMeshView)]
     pub fn set_mesh_view(&mut self, enabled: bool) {
-        if enabled && !self.mesh_view.enabled && !self.xray.enabled && self.landscape.is_some() {
-            self.scenery.invalidate();
-        }
-        self.mesh_view.enabled = enabled;
+        self.set_overlay(OverlayKind::Mesh, enabled);
     }
 
     /// Show only fragments that lie behind the nearest opaque surface.
     #[wasm_bindgen(js_name = setXray)]
     pub fn set_xray(&mut self, enabled: bool) {
-        if enabled && !self.mesh_view.enabled && !self.xray.enabled && self.landscape.is_some() {
-            self.scenery.invalidate();
-        }
-        self.xray.enabled = enabled;
+        self.set_overlay(OverlayKind::Xray, enabled);
+    }
+
+    /// Outline every submitted camera triangle, including back faces.
+    #[wasm_bindgen(js_name = setWireframe)]
+    pub fn set_wireframe(&mut self, enabled: bool) {
+        self.set_overlay(OverlayKind::Wireframe, enabled);
+    }
+
+    /// Count camera layers per pixel before depth rejection.
+    #[wasm_bindgen(js_name = setOverdraw)]
+    pub fn set_overdraw(&mut self, enabled: bool) {
+        self.set_overlay(OverlayKind::Overdraw, enabled);
     }
 
     #[wasm_bindgen(getter)]
@@ -910,8 +960,9 @@ impl Renderer {
                 w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
             );
             let group = Poses::bind(&self.device, &self.pipelines.people.pipeline, &atlas);
-            self.mesh_view.poses.take();
-            self.xray.poses.take();
+            for overlay in &mut self.overlays {
+                overlay.poses.take();
+            }
             self.poses = Some(Poses {
                 mesh,
                 atlas,
@@ -1041,6 +1092,26 @@ impl Renderer {
 }
 
 impl Renderer {
+    fn set_overlay(&mut self, kind: OverlayKind, enabled: bool) {
+        // The visible mesh and X-ray can be combined. Each other mode
+        // needs the entire image to keep its colours meaningful.
+        let exclusive = |kind| matches!(kind, OverlayKind::Wireframe | OverlayKind::Overdraw);
+        if enabled && self.landscape.is_some() && !self.overlays.iter().any(|o| o.enabled) {
+            // Record the terrain ranges if this view was cached without them.
+            self.scenery.invalidate();
+        }
+        for overlay in &mut self.overlays {
+            if overlay.kind == kind {
+                overlay.enabled = enabled;
+            } else if enabled && (exclusive(kind) || exclusive(overlay.kind)) {
+                overlay.enabled = false;
+            }
+            if overlay.kind == OverlayKind::Overdraw && !overlay.enabled {
+                self.targets.overdraw.take();
+            }
+        }
+    }
+
     fn push_avatar(
         &mut self,
         id: u32,
@@ -1308,13 +1379,14 @@ impl Renderer {
         triangles += self.page_faces(pass, &self.pipelines.faces);
         self.scenery.terrain.clear();
         if let Some((buffer, landscape)) = &self.landscape {
+            let record = self.overlays.iter().any(|o| o.enabled);
             pass.set_pipeline(&self.pipelines.landscape.pipeline);
             pass.set_bind_group(0, &self.pipelines.landscape.group, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             let [x, _, z, _] = self.frame.landscape;
             for range in landscape.visible(&view, IVec2::new(x as i32, z as i32)) {
                 triangles += (range.len() / 3) as u64;
-                if self.mesh_view.enabled || self.xray.enabled {
+                if record {
                     self.scenery.terrain.push(range.clone());
                 }
                 pass.draw(range, 0..1);
@@ -1367,11 +1439,12 @@ impl Renderer {
 
     // Replay the same camera geometry over the finished image, before labels.
     // Keep shadow draws, fullscreen effects and staged chunks out of the mesh.
-    fn overlay_pass(&self, pass: &mut w::RenderPass, hidden: bool) -> u64 {
-        let overlay = if hidden { &self.xray } else { &self.mesh_view };
-        let pipes = overlay.pipelines.get_or_init(|| {
-            pipeline::Wireframe::new(&self.device, self.config.format, &self.uniform, hidden)
-        });
+    fn overlay_pass(
+        &self,
+        pass: &mut w::RenderPass,
+        overlay: &Overlay,
+        pipes: &pipeline::OverlayPipelines,
+    ) -> u64 {
         let mut count = self.world_pass(pass, &pipes.solid, WorldPass::Wire);
         count += self.people_pass(pass, &pipes.people, Some(overlay));
         if self.frame.eye[3] > 0. {
@@ -1471,7 +1544,7 @@ impl Renderer {
             .upload(&self.device, &self.queue, cast_slice(&self.nameplates));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let pipelines = &self.pipelines;
-        let mut triangles = 0;
+        let mut triangles = Triangles::default();
         let mut shadow_cpu_ms = 0.;
         if let Some(center) = refresh_shadow {
             let start = performance_now();
@@ -1480,49 +1553,56 @@ impl Renderer {
                 depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),
                 ..Default::default()
             });
-            triangles += self.world_pass(&mut pass, &pipelines.shadow, WorldPass::Shadow);
+            triangles.shadow = self.world_pass(&mut pass, &pipelines.shadow, WorldPass::Shadow);
             drop(pass); // Finish encoding before reading the clock.
             shadow_cpu_ms = performance_now() - start;
             self.shadow_center = Some(center);
         }
-        let shadow_triangles = triangles;
         {
+            let overdraw = self
+                .overlays
+                .iter()
+                .any(|o| o.enabled && o.kind == OverlayKind::Overdraw);
             // On a hit, keep the page visibility lists, opaque colour and
             // depth from the same draw. Blended geometry always draws live.
             let mut pass = if reuse {
-                color_pass(&mut encoder, &self.targets, &view, None)
+                triangles.cached = self.scenery.triangles;
+                color_pass(&mut encoder, &self.targets, &view, BACKGROUND, None)
             } else {
                 let mut pass = color_pass(
                     &mut encoder,
                     &self.targets,
                     capture.map_or(&view, |w| &w.image),
+                    BACKGROUND,
                     Some(w::Operations {
                         load: w::LoadOp::Clear(1.),
-                        store: if capturing {
+                        store: if capturing || overdraw {
                             w::StoreOp::Store
                         } else {
                             w::StoreOp::Discard
                         },
                     }),
                 );
-                triangles += self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
-                triangles += self.people_pass(&mut pass, &pipelines.people, None);
+                triangles.camera +=
+                    self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
+                triangles.camera += self.people_pass(&mut pass, &pipelines.people, None);
                 self.scenery.distant_glass = false;
                 if self.frame.eye[3] > 0. {
                     let (count, glass) = self.distant_pass(&mut pass);
-                    triangles += count;
+                    triangles.camera += count;
+                    self.scenery.triangles = triangles.camera;
                     self.scenery.distant_glass = glass;
                     pass.set_pipeline(&self.pipelines.sky.pipeline);
                     pass.set_bind_group(0, &self.pipelines.sky.group, &[]);
                     pass.draw(0..3, 0..1);
-                    triangles += 1;
+                    triangles.camera += 1;
                 }
                 if capturing {
                     drop(pass);
                     // The composition pass only reads depth. Keep it intact
                     // for the next frame, even when no water sheet is visible
                     // while looking down at the seabed.
-                    color_pass(&mut encoder, &self.targets, &view, None)
+                    color_pass(&mut encoder, &self.targets, &view, BACKGROUND, None)
                 } else {
                     pass
                 }
@@ -1532,7 +1612,7 @@ impl Renderer {
                     pass.set_pipeline(&water.copy.pipeline);
                     pass.set_bind_group(0, &water.copy.group, &[]);
                     pass.draw(0..3, 0..1);
-                    triangles += 1;
+                    triangles.camera += 1;
                 }
                 if sheets {
                     let shader = if self.visibility.underside_only {
@@ -1540,19 +1620,53 @@ impl Renderer {
                     } else {
                         &water.surface
                     };
-                    triangles += self.water_pass(&mut pass, shader);
+                    triangles.camera += self.water_pass(&mut pass, shader);
                 }
             }
             // Blend distant pieces first, then the detailed chunk window.
             if self.scenery.distant_glass {
-                triangles += self.page_instances(&mut pass, true, &self.pipelines.glass);
+                triangles.camera += self.page_instances(&mut pass, true, &self.pipelines.glass);
             }
-            triangles += self.glass_pass(&mut pass);
-            if self.mesh_view.enabled {
-                triangles += self.overlay_pass(&mut pass, false);
-            }
-            if self.xray.enabled {
-                triangles += self.overlay_pass(&mut pass, true);
+            triangles.camera += self.glass_pass(&mut pass);
+            for overlay in self.overlays.iter().filter(|o| o.enabled) {
+                let pipes = overlay.pipelines.get_or_init(|| {
+                    pipeline::OverlayPipelines::new(
+                        &self.device,
+                        self.config.format,
+                        &self.uniform,
+                        overlay.kind,
+                        &self.overlay_shader,
+                    )
+                });
+                if let Some(resolve) = &pipes.resolve {
+                    // Sum face coverage in a linear one-channel target. The
+                    // colour pass replaces only the display, never the cache.
+                    drop(pass);
+                    let target = self.targets.overdraw.get_or_init(|| {
+                        pipeline::OverdrawTarget::new(
+                            &self.device,
+                            &self.config,
+                            &self.uniform,
+                            resolve,
+                        )
+                    });
+                    let mut layers = color_pass(
+                        &mut encoder,
+                        &self.targets,
+                        &target.image,
+                        w::Color::BLACK,
+                        None,
+                    );
+                    triangles.diagnostic += self.overlay_pass(&mut layers, overlay, pipes);
+                    drop(layers);
+                    pass = color_pass(&mut encoder, &self.targets, &view, BACKGROUND, None);
+                    pass.set_pipeline(resolve);
+                    pass.set_bind_group(0, &target.group, &[]);
+                    pass.draw(0..3, 0..1);
+                    triangles.diagnostic += 1;
+                } else {
+                    triangles.diagnostic += self.overlay_pass(&mut pass, overlay, pipes);
+                }
             }
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&self.pipelines.label);
@@ -1560,7 +1674,7 @@ impl Renderer {
                     pass.set_bind_group(0, &self.labels[id].group, &[]);
                     pass.set_vertex_buffer(0, self.names.0.slice(i as u64 * 20..));
                     pass.draw(0..6, 0..1);
-                    triangles += 2;
+                    triangles.camera += 2;
                 }
             }
         }
@@ -1578,7 +1692,6 @@ impl Renderer {
             }
         }
         self.triangles = triangles;
-        self.shadow_triangles = shadow_triangles;
         self.shadow_cpu_ms = shadow_cpu_ms;
         Ok(true)
     }
@@ -1595,10 +1708,18 @@ fn depth(view: &w::TextureView, store: w::StoreOp) -> w::RenderPassDepthStencilA
     }
 }
 
+const BACKGROUND: w::Color = w::Color {
+    r: 0.61,
+    g: 0.77,
+    b: 0.8,
+    a: 1.,
+};
+
 fn color_pass<'a>(
     encoder: &'a mut w::CommandEncoder,
     targets: &Targets,
     output: &w::TextureView,
+    clear: w::Color,
     depth_ops: Option<w::Operations<f32>>,
 ) -> w::RenderPass<'a> {
     encoder.begin_render_pass(&w::RenderPassDescriptor {
@@ -1608,12 +1729,7 @@ fn color_pass<'a>(
             depth_slice: None,
             resolve_target: None,
             ops: w::Operations {
-                load: w::LoadOp::Clear(w::Color {
-                    r: 0.61,
-                    g: 0.77,
-                    b: 0.8,
-                    a: 1.,
-                }),
+                load: w::LoadOp::Clear(clear),
                 store: w::StoreOp::Store,
             },
         })],

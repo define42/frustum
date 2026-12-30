@@ -47,13 +47,25 @@
     <button class="panel" id="help" aria-label="Controls and saved worlds" title="Controls and saved worlds"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.8 2.4c-1.6 1-1.8 1.4-1.8 2.6m0 2.7v.1"/></svg></button>
     <button class="panel" id="full" aria-label="Toggle fullscreen" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
   </div>
-  <button id="renderLegend" class="panel" title="Turn off drawing overlays" aria-label="Turn off drawing overlays" aria-describedby="activeOverlays" hidden>
-    <span id="activeOverlays">
-      <span id="xrayLegend" hidden>X-ray <b>Solids</b> <b>Glass &amp; water</b></span>
-      <span id="meshLegend" hidden><svg viewBox="0 0 20 16" aria-hidden="true"><path d="M1 1h18v14H1zM1 1l8 14 10-14M9 15V1"/></svg> Triangle mesh</span>
-    </span>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
-  </button>
+  <div id="overlayReadout">
+    <button id="renderLegend" class="panel" title="Turn off drawing overlays" aria-label="Turn off drawing overlays" aria-describedby="activeOverlays" hidden>
+      <span id="activeOverlays">
+        <span id="xrayLegend" hidden>X-ray <b>Solids</b> <b>Glass &amp; water</b></span>
+        <span id="meshLegend" hidden><svg viewBox="0 0 20 16" aria-hidden="true"><path d="M1 1h18v14H1zM1 1l8 14 10-14M9 15V1"/></svg> Triangle mesh</span>
+        <span id="wireframeLegend" hidden>Full wireframe <b>Front</b> <b>Back</b></span>
+        <span id="overdrawLegend" hidden>Overdraw <span>Layers per pixel</span>
+          <span class="layers"><b>1</b><b>2</b><b>3–4</b><b>5–8</b><b>9–16</b><b>17–32</b><b>33+</b></span>
+        </span>
+      </span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+    </button>
+    <section id="triangleStats" class="panel" aria-label="Triangle counts for the last frame" hidden>
+      <div><strong>Submitted <span id="submittedTriangles">—</span> tri</strong><span>Cached <b id="cachedTriangles">—</b></span></div>
+      <span>Camera<b id="cameraTriangles">—</b></span>
+      <span>Shadows<b id="shadowTriangles">—</b></span>
+      <span>Diagnostics<b id="diagnosticTriangles">—</b></span>
+    </section>
+  </div>
   <section id="frameTimings" class="panel" aria-label="Slowest frame in the last second" hidden>
     <b id="frameThresholds"></b>
     <span id="stageTimes"></span>
@@ -116,7 +128,14 @@
     See triangles hidden behind opaque surfaces. Amber marks solids. Cyan marks glass and water.
     <label><input id="meshView" type="checkbox" autocomplete="off" aria-keyshortcuts="T" disabled> Triangle mesh (T)</label>
     Mint lines trace the edges of visible triangles.
-    <p>Both overlays add rendering work and skip objects culled before drawing. Tap the legend to turn them off.</p>
+    <p>Use X-ray and mesh together, or choose one of these views.</p>
+    <label><input id="wireframe" type="checkbox" autocomplete="off" aria-keyshortcuts="F" disabled> Full wireframe (F)</label>
+    See every triangle edge through walls. Mint marks front faces and lilac marks back faces.
+    <label><input id="overdraw" type="checkbox" autocomplete="off" aria-keyshortcuts="O" disabled> Overdraw heatmap (O)</label>
+    Count layers at each pixel before depth testing, including cached scenery. Normal face culling still applies.
+    <p>These views add rendering work. Objects culled before drawing stay hidden. Tap the legend to turn off the view.</p>
+    <label><input id="showTriangles" type="checkbox" autocomplete="off" disabled> Triangle counts</label>
+    Show the last frame’s triangle counts in any view. The submitted total excludes cached scenery.
   </dd>
   <dt id="reportSetting" hidden>Diagnostics</dt><dd>Multiplayer automatically shares performance and player position with server admins. <span id="reportDetails" hidden>Reports include stage averages and up to three slow samples.</span> Reports expire after 30 seconds.</dd>
   <dt>Renderer</dt><dd id="backend">Initializing wgpu…</dd></dl>
@@ -143,6 +162,7 @@
     <p id="frameCost"></p>
     <div id="stageBars"></div>
     <p id="frameWork"></p>
+    <p id="frameTriangles"></p>
     <p>Interval measures time to the next animation callback. Timer precision can put steady frames just over a threshold. Bars show CPU time including GPU submission. GPU work can finish later.</p>
   </section>
   <label class="framePin"><input type="checkbox" id="showTimings" autocomplete="off"> Show stage timings while playing</label>

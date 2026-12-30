@@ -5,6 +5,8 @@ use super::{
     scene::{Instance, Vertex, LANDSCAPE_STRIDE},
 };
 use crate::clouds;
+#[cfg(target_arch = "wasm32")]
+use std::cell::OnceCell;
 use wgpu as w;
 
 // Keep browser and headless uniforms in sync with Frame in world.wgsl.
@@ -57,6 +59,7 @@ pub fn texture(
 pub struct Targets {
     pub depth: w::TextureView,
     pub water: Option<WaterTargets>,
+    pub overdraw: OnceCell<OverdrawTarget>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -71,7 +74,49 @@ impl Targets {
             w::TextureUsages::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
-        Self { depth, water: None }
+        Self {
+            depth,
+            water: None,
+            overdraw: Default::default(),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+const COUNTS: w::TextureFormat = w::TextureFormat::R8Unorm;
+
+#[cfg(target_arch = "wasm32")]
+pub struct OverdrawTarget {
+    pub image: w::TextureView,
+    pub group: w::BindGroup,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl OverdrawTarget {
+    pub fn new(
+        device: &w::Device,
+        config: &w::SurfaceConfiguration,
+        frame: &w::Buffer,
+        resolve: &w::RenderPipeline,
+    ) -> Self {
+        let image = texture(
+            device,
+            "Overdraw layers",
+            COUNTS,
+            config.width,
+            config.height,
+            w::TextureUsages::RENDER_ATTACHMENT | w::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        let group = bindings(
+            device,
+            resolve,
+            &[
+                (0, frame.as_entire_binding()),
+                (5, w::BindingResource::TextureView(&image)),
+            ],
+        );
+        Self { image, group }
     }
 }
 
@@ -153,6 +198,7 @@ impl WaterTargets {
     }
 }
 
+#[derive(Clone)]
 pub struct Pass {
     pub pipeline: w::RenderPipeline,
     pub group: w::BindGroup,
@@ -305,10 +351,19 @@ impl Program<'_> {
     }
 }
 
-// Only built on first use. Both overlays read the opaque scene depth, even
-// when that depth was captured on an earlier water frame. Neither writes it.
 #[cfg(target_arch = "wasm32")]
-pub struct Wireframe {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OverlayKind {
+    Mesh,
+    Xray,
+    Wireframe,
+    Overdraw,
+}
+
+// Built on first use. Every diagnostic leaves scene depth intact, including
+// the captured depth of an earlier water frame.
+#[cfg(target_arch = "wasm32")]
+pub struct OverlayPipelines {
     pub solid: Pass,
     pub glass: Pass,
     pub water: Pass,
@@ -316,58 +371,87 @@ pub struct Wireframe {
     pub faces: Pass,
     pub landscape: Pass,
     pub people: Pass,
+    pub resolve: Option<w::RenderPipeline>,
 }
 
 #[cfg(target_arch = "wasm32")]
-impl Wireframe {
+impl OverlayPipelines {
     pub fn new(
         device: &w::Device,
         format: w::TextureFormat,
         frame: &w::Buffer,
-        hidden: bool,
+        kind: OverlayKind,
+        module: &OnceCell<w::ShaderModule>,
     ) -> Self {
-        let shader = device.create_shader_module(w::ShaderModuleDescriptor {
-            label: Some("Triangle overlays"),
-            source: w::ShaderSource::Wgsl(crate::mesh_shader().into()),
+        let shader = module.get_or_init(|| {
+            device.create_shader_module(w::ShaderModuleDescriptor {
+                label: Some("Triangle overlays"),
+                source: w::ShaderSource::Wgsl(crate::mesh_shader().into()),
+            })
         });
-        let (depth_compare, solid, transparent) = if hidden {
-            (
+        let (depth_compare, solid, transparent) = match kind {
+            OverlayKind::Xray => (
                 w::CompareFunction::Greater,
                 "hidden_mesh",
                 "hidden_transparent",
-            )
-        } else {
-            (
+            ),
+            OverlayKind::Mesh => (
                 w::CompareFunction::LessEqual,
                 "visible_mesh",
                 "transparent_mesh",
-            )
+            ),
+            OverlayKind::Wireframe => (w::CompareFunction::Always, "full_wire", "full_wire"),
+            OverlayKind::Overdraw => (w::CompareFunction::Always, "count_layer", "count_layer"),
         };
-        let program = Program {
+        let mut program = Program {
             device,
-            shader: &shader,
+            shader,
             format,
             depth_compare,
+        };
+        let (resolve, blend) = if kind == OverlayKind::Overdraw {
+            let resolve = program.create("copy_vertex", Some("overdraw_map"), &[], false, None);
+            program.format = COUNTS;
+            let add = w::BlendComponent {
+                src_factor: w::BlendFactor::One,
+                dst_factor: w::BlendFactor::One,
+                operation: w::BlendOperation::Add,
+            };
+            (
+                Some(resolve),
+                w::BlendState {
+                    color: add,
+                    alpha: add,
+                },
+            )
+        } else {
+            (None, w::BlendState::ALPHA_BLENDING)
         };
         let pass = |vs, fs, buffers: &[w::VertexBufferLayout], cull_back| {
             let pipeline = program.create(
                 vs,
                 Some(fs),
                 buffers,
-                cull_back,
-                Some(w::BlendState::ALPHA_BLENDING),
+                cull_back && kind != OverlayKind::Wireframe,
+                Some(blend),
             );
             let group = bindings(device, &pipeline, &[(0, frame.as_entire_binding())]);
             Pass { pipeline, group }
         };
+        let bricks = pass("mesh_brick", solid, &BRICKS, true);
         Self {
-            solid: pass("mesh_brick", solid, &BRICKS, true),
-            glass: pass("mesh_brick", transparent, &BRICKS, true),
+            glass: if solid == transparent {
+                bricks.clone()
+            } else {
+                pass("mesh_brick", transparent, &BRICKS, true)
+            },
+            solid: bricks,
             water: pass("mesh_water", transparent, &BRICKS, false),
             pages: pass("mesh_page", solid, &BRICKS, true),
             faces: pass("mesh_face", solid, &FACES, true),
             landscape: pass("mesh_land", solid, &TERRAIN, true),
             people: pass("mesh_figure", solid, &FIGURES, true),
+            resolve,
         }
     }
 }

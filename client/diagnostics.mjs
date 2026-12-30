@@ -7,6 +7,17 @@ const frameStages = [
   ['otherMs','Other'],
 ];
 
+const triangleFields = ['triangles','cameraTriangles','shadowTriangles','diagnosticTriangles','cachedTriangles'];
+let countFormat;
+function updateTriangleStats(frame) {
+  countFormat ??= new Intl.NumberFormat('en-US');
+  for (const key of triangleFields) {
+    const node = $(key === 'triangles' ? 'submittedTriangles' : key);
+    const count = countFormat.format(frame[key]);
+    if (node.textContent !== count) node.textContent = count;
+  }
+}
+
 function createFrameLog(capacity = 120) {
   const ms = value => Math.round(value * 10) / 10;
   const summary = {}, sample = {}, recent = [], peak = {};
@@ -85,7 +96,7 @@ function createFrameLog(capacity = 120) {
     const width = gpu.renderWidth, height = gpu.renderHeight;
     if (sample.resolution?.[0] !== width || sample.resolution?.[1] !== height)
       sample.resolution = [width,height];
-    sample.shadowTriangles = submitted ? gpu.shadowTriangles : 0;
+    for (const key of triangleFields) sample[key] = submitted ? gpu[key] : 0;
     sample.workerMs = ms(sample.workerMs);
     sample.shadowsMs = submitted ? Math.min(sample.renderMs,gpu.shadowCpuMs) : 0;
     sample.renderMs -= sample.shadowsMs;
@@ -128,10 +139,15 @@ function setupFrameReport() {
       value.textContent = duration(frame[key]);
     }
     $('frameWork').textContent = frame.resolution.join(' × ')+' · '+(frame.shifted ? 'Window moved · ' : '') +
-      frame.staged+' staged · '+frame.reused+' reused · '+frame.loaded+' loaded · '+
-      (frame.repacked ? frame.repacked+' repacked · ' : '')+
-      frame.shadowTriangles.toLocaleString('en-US')+' shadow triangles'+
+      frame.staged+' staged · '+frame.reused+' reused · '+frame.loaded+' loaded'+
+      (frame.repacked ? ' · '+frame.repacked+' repacked' : '')+
       (frame.staged ? ' · Chunk generation in worker '+duration(frame.workerMs) : '');
+    const count = n => n.toLocaleString('en-US');
+    $('frameTriangles').textContent = frame.submitted
+      ? count(frame.triangles)+' triangles submitted · '+count(frame.cameraTriangles)+' camera · '+
+        count(frame.shadowTriangles)+' shadows · '+count(frame.diagnosticTriangles)+' diagnostics · '+
+        count(frame.cachedTriangles)+' cached (excluded)'
+      : 'No triangles submitted during this update.';
   }
 
   function refresh() {

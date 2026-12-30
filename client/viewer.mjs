@@ -162,7 +162,8 @@ function geometry({id, meshId = id}, detail = 0) {
 async function initRenderer(bytes) {
   await wasm_bindgen({ module_or_path: bytes });
   renderer = await wasm_bindgen.Renderer.create(canvas);
-  $('xray').disabled = $('meshView').disabled = false;
+  for (const id of Object.values(overlayKeys)) $(id).disabled = false;
+  $('showTriangles').disabled = false;
   resize();
 }
 
@@ -635,13 +636,13 @@ $('seedForm').onsubmit = e => {
   openWorld(seed);
   canvas.focus();
 };
+const overlayKeys = {x:'xray', t:'meshView', f:'wireframe', o:'overdraw'};
 addEventListener('keydown', e => {
   if (stopped || e.target.tagName === 'INPUT' || $('guide').open || $('frameReport').open ||
       e.ctrlKey || e.metaKey || e.altKey) return;
   const key = e.key.toLowerCase();
   if (key === 'h' && !e.repeat) $('showStats').click();
-  if (key === 'x' && !e.repeat) $('xray').click();
-  if (key === 't' && !e.repeat) $('meshView').click();
+  if (!e.repeat && Object.hasOwn(overlayKeys,key)) $(overlayKeys[key]).click();
   walkKeys(e,key);
   if (['a','d','w','s','arrowleft','arrowup','arrowright','arrowdown'].includes(key)) {
     e.preventDefault();
@@ -670,18 +671,36 @@ $('showStats').onchange = () => {
 };
 function updateOverlays() {
   const xray = $('xray').checked, mesh = $('meshView').checked;
+  const wireframe = $('wireframe').checked, overdraw = $('overdraw').checked;
   renderer.setXray(xray);
   renderer.setMeshView(mesh);
+  renderer.setWireframe(wireframe);
+  renderer.setOverdraw(overdraw);
   $('xrayLegend').hidden = !xray;
   $('meshLegend').hidden = !mesh;
-  $('renderLegend').hidden = !xray && !mesh;
+  $('wireframeLegend').hidden = !wireframe;
+  $('overdrawLegend').hidden = !overdraw;
+  $('renderLegend').hidden = !xray && !mesh && !wireframe && !overdraw;
   dirty = true;
 }
-$('xray').onchange = $('meshView').onchange = updateOverlays;
+for (const id of Object.values(overlayKeys)) {
+  $(id).onchange = () => {
+    if ($(id).checked) {
+      if (id === 'wireframe' || id === 'overdraw') $('xray').checked = $('meshView').checked = false;
+      $('wireframe').checked = id === 'wireframe';
+      $('overdraw').checked = id === 'overdraw';
+    }
+    updateOverlays();
+  };
+}
 $('renderLegend').onclick = () => {
-  $('xray').checked = $('meshView').checked = false;
+  for (const id of Object.values(overlayKeys)) $(id).checked = false;
   updateOverlays();
   canvas.focus({preventScroll:true});
+};
+$('showTriangles').onchange = () => {
+  $('triangleStats').hidden = !$('showTriangles').checked;
+  if ($('showTriangles').checked) updateTriangleStats(renderer);
 };
 addEventListener('resize', () => {
   if (renderer && !stopped) {
@@ -743,10 +762,11 @@ function frame(time) {
     if (trace) {
       const camera = player ? (firstPerson ? 'First person' : 'Chase') : overview() ? 'Map' : 'Explorer';
       trace.finish(end,rendered,camera,renderer);
-      trace = null;
     }
+    if (rendered && $('showTriangles').checked) updateTriangleStats(trace?.sample ?? renderer);
+    trace = null;
     if (hud || reports) {
-      const triangles = submitted ? renderer.triangles : 0;
+      const triangles = submitted ? frameReport.log.sample.triangles : 0;
       if (hud && submitted) countFrame(metrics, start, end, triangles);
       reports?.frame(start, end, submitted, triangles);
     }
