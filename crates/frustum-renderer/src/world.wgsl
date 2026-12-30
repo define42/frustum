@@ -6,6 +6,7 @@ struct Frame {
     eye: vec4f,     // w switches on the walking sky and fog
     foot: vec4f,    // w selects explicit sRGB encoding
     viewport: vec4f,
+    landscape: vec4f, // xyz are chunk offsets, w is fog reach (zero until ready)
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow: texture_depth_2d;
@@ -31,6 +32,7 @@ struct Surface {
     @location(4) rims: vec4f,
 }
 const HORIZON = vec3f(0.61, 0.79, 0.86);
+const SUN = vec3f(-185.0,325.0,145.0);
 fn encode(c: vec3f) -> vec3f {
     // Surface formats vary between browser backends.
     if frame.foot.w == 0.0 { return c; }
@@ -153,6 +155,25 @@ fn schlick(cosine: f32, f0: f32, grazing: f32) -> f32 {
     return mix(f0, grazing, x2 * x2 * x);
 }
 
+fn daylight(n: vec3f, sun: f32) -> vec3f {
+    let ambient = mix(vec3f(0.29,0.255,0.24), vec3f(0.54,0.61,0.71), n.y*0.5+0.5);
+    return ambient + vec3f(0.69,0.60,0.48)*sun;
+}
+
+fn environment(elevation: f32) -> vec3f {
+    return mix(vec3f(0.12,0.085,0.06),sky_color(elevation),smoothstep(-0.40,0.18,elevation));
+}
+
+fn haze(color: vec3f, to_eye: vec3f, depth: f32) -> vec3f {
+    if frame.eye.w == 0.0 { return color; }
+    if frame.landscape.w == 0.0 {
+        return mix(color,HORIZON,smoothstep(56.0,128.0,depth));
+    }
+    // Radial haze meets the sky at a fixed distance in every direction.
+    let distance = length(to_eye);
+    return mix(color,sky_color(-to_eye.y/distance),smoothstep(56.0,frame.landscape.w,distance));
+}
+
 // GGX microfacets with height-correlated Smith visibility. The caller
 // supplies the cosine-weighted, shadowed sunlight exactly once.
 fn ggx(n: vec3f, view: vec3f, light: vec3f, nv: f32, roughness: f32, f0: f32) -> f32 {
@@ -189,7 +210,7 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
 
 @fragment fn shade(v: Surface) -> @location(0) vec4f {
     let face = normalize(v.normal);
-    let sunlight = normalize(vec3f(-185.0,325.0,145.0));
+    let sunlight = normalize(SUN);
     let pixel = fwidth(v.point);
     let px = max(vec2f(0.001), pixel.xz);
     let to_eye = frame.eye.xyz - v.point;
@@ -219,8 +240,7 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
     let lit = textureSampleCompare(shadow,shadow_sampler,uv,light.z - 0.00015);
     let fade = smoothstep(0.92,1.0,max(abs(light.x),abs(light.y)));
     let sun = max(dot(n,sunlight),0.0) * mix(lit,1.0,fade);
-    let ambient = mix(vec3f(0.29,0.255,0.24), vec3f(0.54,0.61,0.71), n.y*0.5+0.5);
-    var color = v.albedo * (ambient + vec3f(0.69,0.60,0.48)*sun);
+    var color = v.albedo * daylight(n,sun);
     if v.material.z == COLUMN {
         color *= courses(v.point,face,max(px.x,px.y));
     }
@@ -230,9 +250,7 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
         // Trade diffuse colour for reflected light at grazing angles.
         // The broad sky reflection stays visible as fine bevels fade.
         let elevation = reflect(-view,n).y;
-        let environment = mix(vec3f(0.12,0.085,0.06),sky_color(elevation),
-                              smoothstep(-0.40,0.18,elevation));
-        color = mix(color, environment, schlick(nv, f0, max(1.0 - roughness, f0)));
+        color = mix(color, environment(elevation), schlick(nv, f0, max(1.0 - roughness, f0)));
         if sun > 0.0 && nv > 0.0 && gloss > 0.0 {
             let glint = 2.4 * sun * ggx(n,view,sunlight,nv,roughness,f0);
             // Compress the direct reflection into the display range.
@@ -246,8 +264,35 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
         let contact = 1.0 - smoothstep(0.5, 2.3+0.24*gap, length(delta*vec2f(0.9,1.15)));
         color *= 1.0 - 0.48*contact*(1.0-gap/6.0);
     }
-    let fog = frame.eye.w * smoothstep(56.0,128.0,1.0 / v.clip.w);
-    return vec4f(encode(mix(color,HORIZON,fog)),1.0);
+    return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),1.0);
+}
+
+struct Distant {
+    @builtin(position) clip: vec4f,
+    @location(0) point: vec3f,
+    @location(1) @interpolate(flat) normal: vec3f,
+    @location(2) @interpolate(flat) paint: vec4f,
+}
+
+@vertex fn terrain(@location(0) packed: vec4i, @location(1) normal: vec4f,
+                   @location(2) paint: vec4f) -> Distant {
+    let point = vec3f(packed.xyz) * vec3f(1.0,1.0/3.0,1.0) + 64.0 * frame.landscape.xyz;
+    return Distant(frame.view_proj * vec4f(point,1.0),point,normal.xyz,paint);
+}
+
+// Match the local columns' diffuse light, broad sky reflection and water
+// tones without sampling the shadow map or evaluating individual studs.
+@fragment fn landscape(v: Distant) -> @location(0) vec4f {
+    let rgb = v.paint.rgb;
+    let linear = select(rgb/12.92,pow((rgb+0.055)/1.055,vec3f(2.4)),rgb > vec3f(0.04045));
+    let water = array<f32,4>(0.86,1.16,1.35,1.0)[min(3u,u32(round(v.paint.a*255.0)))];
+    let n = normalize(v.normal);
+    let sun = max(dot(n,normalize(SUN)),0.0);
+    let to_eye = frame.eye.xyz - v.point;
+    let view = normalize(to_eye);
+    let gloss = schlick(clamp(dot(n,view),0.0,1.0),0.04,0.56);
+    let color = mix(linear * water * daylight(n,sun),environment(reflect(-view,n).y),gloss);
+    return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),1.0);
 }
 
 struct Sky {

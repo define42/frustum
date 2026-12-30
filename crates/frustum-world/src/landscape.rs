@@ -1,0 +1,256 @@
+//! Cached, visual-only horizon for a snapshot of a world.
+//! Keep integer coordinates until the last subtraction, including at the grid limits.
+
+mod features;
+
+use crate::{origin, Surface, World, PLOTS, PLOT_STUDS, STUDS};
+use frustum_brick::id::BrickId;
+use std::collections::BTreeMap;
+
+/// Walking horizon in studs, excluding the one-chunk overlap.
+pub const LANDSCAPE_REACH: i32 = 1024;
+const REACH: i32 = LANDSCAPE_REACH / STUDS;
+const SIDE: usize = PLOTS as usize;
+
+/// A visual snapshot with cached geometry for the current horizon.
+pub struct Landscape {
+    world: World,
+    chunks: BTreeMap<([i32; 2], i32), Mesh>,
+}
+
+impl World {
+    /// Capture the current seed, pack and edits. The landscape owns its cache,
+    /// leaving the gameplay world's chunk and physics queries unchanged.
+    pub fn landscape(&self) -> Landscape {
+        Landscape {
+            world: self.clone(),
+            chunks: BTreeMap::new(),
+        }
+    }
+}
+
+// One extra ring on each edge keeps the previous mesh usable while a worker
+// prepares a new one. The renderer masks the current 5 × 5 local window.
+fn step([dx, dz]: [i32; 2]) -> Option<i32> {
+    let x = dx.abs();
+    let z = dz.abs();
+    if (x - 2).max(0).pow(2) + (z - 2).max(0).pow(2) > REACH * REACH {
+        return None;
+    }
+    match x.max(z) {
+        0..=1 => None,
+        2..=5 => Some(1),
+        6..=10 => Some(2),
+        _ => Some(4),
+    }
+}
+
+impl Landscape {
+    /// A little-endian triangle list, relative to the center chunk's origin.
+    /// Each 16-byte vertex has i16 X, Y, Z, two i8 chunk offsets, a signed
+    /// normalized byte normal (plus padding), then sRGB and a water code.
+    /// X and Z are studs and Y is Quad layers, just like local placements.
+    pub fn mesh(&mut self, center: [i32; 2]) -> Result<Vec<u8>, String> {
+        origin(center)?;
+        let radius = REACH + 1;
+        let mut next = BTreeMap::new();
+        let mut count = 0;
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let Some(size) = step([dx, dz]) else { continue };
+                let chunk = [center[0] + dx, center[1] + dz];
+                if origin(chunk).is_err() {
+                    continue;
+                }
+                let key = (chunk, size);
+                let mesh = match self.chunks.remove(&key) {
+                    Some(m) => m,
+                    None => tile(&self.world, chunk, size)?,
+                };
+                count += mesh.0.len();
+                next.insert(key, mesh);
+            }
+        }
+        self.chunks = next;
+        let mut bytes = Vec::with_capacity(count * 16);
+        for (([cx, cz], _), mesh) in &self.chunks {
+            let (dx, dz) = (cx - center[0], cz - center[1]);
+            for v in &mesh.0 {
+                let [x, y, z] = v.point.map(i32::from);
+                for n in [x + dx * STUDS, y, z + dz * STUDS] {
+                    bytes.extend((n as i16).to_le_bytes());
+                }
+                bytes.extend([dx as u8, dz as u8]);
+                bytes.extend(v.attributes);
+            }
+        }
+        Ok(bytes)
+    }
+}
+
+struct Vertex {
+    point: [u8; 3],
+    attributes: [u8; 8],
+}
+
+#[derive(Default)]
+struct Mesh(Vec<Vertex>);
+
+type Point = [i32; 3];
+
+impl Mesh {
+    // All four vertices of a quad share a normal. The vertical grid has
+    // three times the resolution of the horizontal grid.
+    fn face(&mut self, points: &[Point], rgb: u32, water: u8) {
+        let [x, y, z] = points[0];
+        let edge = |[u, v, w]: Point| [3 * (u - x), v - y, 3 * (w - z)];
+        let [a, b, c] = edge(points[1]);
+        let [d, e, f] = edge(points[2]);
+        let n = [b * f - c * e, c * d - a * f, a * e - b * d].map(|v| v as f32);
+        let length = n.iter().map(|v| v * v).sum::<f32>().sqrt();
+        debug_assert!(length > 0.);
+        let [u, v, w] = n.map(|v| (127. * v / length).round() as i8 as u8);
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let indices = [0, 1, 2, 0, 2, 3];
+        for &i in &indices[..3 * (points.len() - 2)] {
+            self.0.push(Vertex {
+                point: points[i].map(|x| u8::try_from(x).expect("chunk-local vertex")),
+                attributes: [u, v, w, 0, r, g, b, water],
+            });
+        }
+    }
+
+    fn triangle(&mut self, a: Point, b: Point, c: Point, color: u32) {
+        self.face(&[a, b, c], color, 255);
+    }
+
+    fn quad(&mut self, a: Point, b: Point, c: Point, d: Point, color: u32) {
+        self.face(&[a, b, c, d], color, 255);
+    }
+
+    fn block(&mut self, [x, y, z]: Point, [u, top, v]: Point, color: u32) {
+        let corners = [[x, top, z], [x, top, v], [u, top, v], [u, top, z]];
+        self.face(&corners, color, 255);
+        self.walls(corners, [y; 4], color);
+    }
+
+    fn walls(&mut self, corners: [Point; 4], levels: [i32; 4], color: u32) {
+        for (i, bottom) in levels.into_iter().enumerate() {
+            let a = corners[i];
+            let b = corners[(i + 1) % 4];
+            if a[1] > bottom {
+                self.quad(b, a, [a[0], bottom, a[2]], [b[0], bottom, b[2]], color);
+            }
+        }
+    }
+}
+
+// Four taps keep snowy summits from vanishing and let narrow channels
+// continue through coarser terrain. Select a real plot, including its biome.
+fn representative(world: &World, [x, z]: [i32; 2], size: i32) -> ([i32; 2], Surface) {
+    if size == 1 {
+        return ([x, z], world.sample([x, z]));
+    }
+    let a = size / 4;
+    let b = size - 1 - a;
+    let mut samples = [[a, a], [b, a], [a, b], [b, b]].map(|[dx, dz]| {
+        let p = [x + dx, z + dz];
+        (p, world.sample(p))
+    });
+    samples.sort_unstable_by_key(|(_, s)| s.elevation);
+    if samples[3].1.biome == "alpine" {
+        samples[3]
+    } else {
+        samples[1]
+    }
+}
+
+fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
+    let [ox, oz] = origin(chunk)?;
+    let mut mesh = Mesh::default();
+    let mut heights = [[0; SIDE]; SIDE];
+    let mut paint = [[(0, 0); SIDE]; SIDE];
+    let stride = size as usize;
+    for z in (0..SIDE).step_by(stride) {
+        for x in (0..SIDE).step_by(stride) {
+            let (p, surface) = representative(world, [ox + x as i32, oz + z as i32], size);
+            let col = world.ground(p, surface)?;
+            let y = surface.elevation;
+            let tone = if world.lots.contains_key(&p) || world.home_at(p).is_some() {
+                col.ground
+            } else {
+                if let Some(tree) = col.feature {
+                    let center = |i| (i as i32 * 2 + size) * PLOT_STUDS / 2;
+                    features::tree(&mut mesh, tree, [center(x), y, center(z)], size);
+                }
+                col.ground_tone(world.seed(), p)?
+            };
+            let rgb = BrickId::try_from(tone)
+                .map_err(|e| e.to_string())?
+                .decode()
+                .color;
+            let water = match surface.water {
+                Some("ocean") => 0,
+                Some("lake") => 1,
+                Some("river") => 2,
+                _ => 255,
+            };
+            paint[z][x] = (rgb, water);
+            for row in &mut heights[z..z + stride] {
+                row[x..x + stride].fill(y);
+            }
+        }
+    }
+
+    // Only the higher cell emits a wall. Chunk boundaries extend to sea
+    // level so any two resolutions meet without requiring a neighbour.
+    for z in (0..SIDE).step_by(stride) {
+        let mut start = 0;
+        for x in (0..SIDE).step_by(stride) {
+            let (rgb, water) = paint[z][x];
+            let y = heights[z][x];
+            let [u, v, right, back] = [x, z, x + stride, z + stride].map(|i| i as i32 * PLOT_STUDS);
+            let levels = [
+                if x > 0 { heights[z][x - 1] } else { 0 },
+                if z + stride < SIDE {
+                    heights[z + stride][x]
+                } else {
+                    0
+                },
+                if x + stride < SIDE {
+                    heights[z][x + stride]
+                } else {
+                    0
+                },
+                if z > 0 { heights[z - 1][x] } else { 0 },
+            ];
+            mesh.walls(
+                [[u, y, v], [u, y, back], [right, y, back], [right, y, v]],
+                levels,
+                rgb,
+            );
+            // Merge consecutive identical tops, particularly on open water.
+            if x + stride == SIDE
+                || heights[z][x + stride] != y
+                || paint[z][x + stride] != (rgb, water)
+            {
+                mesh.face(
+                    &[
+                        [start, y, v],
+                        [start, y, back],
+                        [right, y, back],
+                        [right, y, v],
+                    ],
+                    rgb,
+                    water,
+                );
+                start = right;
+            }
+        }
+    }
+    features::buildings(&mut mesh, world, chunk, &heights);
+    Ok(mesh)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

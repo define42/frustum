@@ -345,6 +345,22 @@ impl Builder {
     }
 }
 
+impl Plan {
+    /// Wall, post, roof and trim paints as 24-bit sRGB, including tower stone.
+    pub fn colors(&self) -> [u32; 4] {
+        let mut colors = match self.palette {
+            Palette::Classic => [0xffdfa0, 0x603a30, 0xc64733, 0xea893a],
+            Palette::Coastal => [0xfff7dc, 0x25445d, 0x287da1, 0x62c8bc],
+            Palette::Orchard => [0xf5dfaa, 0x583a44, 0x377464, 0x94bb68],
+        };
+        if self.kind == Kind::Tower {
+            colors[0] = 0xe0d5be;
+            colors[1] = 0x5c6380;
+        }
+        colors
+    }
+}
+
 /// Generate a building on a flat pad. Rotation is about the full footprint.
 /// Keys refer to the unrotated local brick corner, independent of direction.
 pub fn generate(plan: &Plan) -> Result<Building, String> {
@@ -356,11 +372,7 @@ pub fn generate(plan: &Plan) -> Result<Building, String> {
         Kind::Shop => [24, 16],
         Kind::Tower => [16, 16],
     };
-    let [wall, post, roof, trim] = match plan.palette {
-        Palette::Classic => [0xffdfa0, 0x603a30, 0xc64733, 0xea893a],
-        Palette::Coastal => [0xfff7dc, 0x25445d, 0x287da1, 0x62c8bc],
-        Palette::Orchard => [0xf5dfaa, 0x583a44, 0x377464, 0x94bb68],
-    };
+    let [wall, post, roof, trim] = plan.colors();
     let mut b = Builder {
         width,
         depth,
@@ -370,10 +382,6 @@ pub fn generate(plan: &Plan) -> Result<Building, String> {
         trim,
         parts: Vec::new(),
     };
-    if plan.kind == Kind::Tower {
-        b.wall = 0xe0d5be;
-        b.post = 0x5c6380;
-    }
     b.block(0, 0, 0, width, depth, STONE);
     b.storey(4, Some(plan.open));
     let side = if width == 16 { 6 } else { 8 };

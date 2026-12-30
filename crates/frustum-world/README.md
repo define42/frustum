@@ -46,6 +46,14 @@ Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its 
 
 `sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each stack starts at Y = −1 and uses Full bricks followed by Quad fillers. On exposed land, six studded Quad plates cover the top. Seeded layouts stagger the seams and shift the biome color slightly across patches of land. Water, paved plots and building foundations retain a single 8 × 8 plate. Physics and picking use the same continuous floor across all six plates. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
 
+## Distant landscape
+
+Call `let mut horizon = world.landscape();` once for a world snapshot, then `horizon.mesh([cx, cz])?` as the walking camera enters each new chunk. The snapshot shares its content pack and holds a bounded cache of chunk meshes. Create a fresh snapshot after changing the world. The mesh contains only scenery. Collision, picking and individual brick exports continue to use local data.
+
+The [generator](src/landscape.rs) samples every 8-stud plot around the local scene. Beyond five chunks it groups plots into 16-stud cells, then 32-stud cells beyond ten chunks. It favors high alpine samples to preserve peaks and lower terrain elsewhere to retain water channels. It merges adjacent matching tops, omits buried walls and closes chunk edges down to sea level. The same seed, pack and available edits determine terrain, tree paints and building sites at every range.
+
+The returned bytes are a triangle list grouped by owning chunk. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in absolute Quad layers), two signed bytes identifying the owning chunk relative to the center (X and Z), three signed normalized normal bytes plus one pad byte, and three sRGB bytes plus a water code (0 ocean, 1 lake, 2 river, 255 dry). The renderer uses the chunk offsets to hide the local window and cull off-screen chunks.
+
 ## Generated houses
 
 A biome can set `houseChance` to a percentage from 0 to 100. The [grassland biome](../../examples/world/content/biomes/grassland.json) considers a house in 48% of chunks where the center of the candidate site is grassland. The generator leaves chunk `[0,0]` open. It checks all nine plots for dry land within six Quads of the entrance height and finds two clear plots outside the door. It aligns the foundation with the approach so a minifigure can walk in and climb the stairs.

@@ -73,7 +73,7 @@ The strip identifies the active graphics backend and updates the following measu
 - **FPS** counts frames the renderer successfully submitted. A still view can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS.
 - **Peak** is the longest gap between consecutive rendered frames. It includes deliberate pauses between redraws.
 - **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
-- **tri/s** counts submitted triangles per second after culling, including instances, characters, sky, labels and any shadow map refresh.
+- **tri/s** counts submitted triangles per second after culling, including instances, distant landscape, characters, sky, labels and any shadow map refresh.
 
 The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines buried stacks into columns. At close range it draws the six surface plates on each exposed plot with exact meshes. At medium range it shades studs and joints on the same six plates. Each chunk sends repeated tree templates to the viewer once. Distant trees use a trunk and simplified foliage tiers. It rebases the camera at chunk boundaries to maintain precision far from the origin.
 
@@ -82,6 +82,10 @@ In multiplayer, the game shares [performance diagnostics](../../mcp/README.md#in
 Reports include the client version, touch capability, display and renderer settings, camera mode, activity, scene counts and timings. The server adds the player ID and position and keeps reports in memory for up to 30 seconds. To investigate a slowdown, give an admin your player number and move around the problem area for about ten seconds while they inspect the reports.
 
 ## Renderer
+
+In chase and first person, the local 5 × 5 chunks contain playable bricks. A separate [distant landscape](../../crates/frustum-world/README.md#distant-landscape) extends the view to **1,024 studs** with stepped hills, snowy peaks, water, tree crowns and building silhouettes. Smaller features and individual bricks appear as you approach. Multiplayer uses the seed and the edits available in the current server snapshot. The landscape adds no collisions, selectable objects or shadow casters. Explorer and map views keep their existing ranges.
+
+A [background worker](landscape.mjs) generates the landscape on entry and at chunk crossings. The previous mesh covers one extra ring while the next one loads. Fog stays close until a mesh is ready or if the browser blocks workers. To inspect the horizon, load seed **17427**, jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
 
 The browser selects a [brick mesh level](../../rust/README.md#levels-of-detail) for each plot based on its distance from the centre of the current chunk. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain plates and groups of distant trees use the separate optimizations described above.
 

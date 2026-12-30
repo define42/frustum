@@ -1,0 +1,143 @@
+//! Low-cost silhouettes for the background. Y is in Quad layers.
+use super::Mesh;
+use crate::{Kind, World, PLOTS, PLOT_STUDS};
+use frustum_brick::id::BrickId;
+use frustum_content::Feature;
+
+pub(super) fn tree(mesh: &mut Mesh, feature: Feature<'_>, [x, y, z]: [i32; 3], step: i32) {
+    if !feature.id.starts_with("tall-") {
+        return;
+    }
+    // Read the template's height and dominant leaf paint without constructing
+    // any brick geometry. The widest sprays preserve snow and autumn colours.
+    let design = |id| BrickId::try_from(id).expect("validated pack").decode();
+    let parts = feature.parts;
+    let Some(tip) = parts.iter().max_by_key(|p| p.at[1]) else {
+        return;
+    };
+    let height = (tip.at[1] + 4).clamp(12, 108);
+    let leaf = parts
+        .iter()
+        .filter(|p| p.at[1] >= height / 3)
+        .map(|p| design(p.brick_id))
+        .max_by_key(|p| u16::from(p.studs_x) * u16::from(p.studs_z))
+        .unwrap_or_else(|| design(tip.brick_id));
+    let conifer = feature.id.ends_with("fir") || feature.id.ends_with("pine");
+    let level = |percent| y + height * percent / 100;
+    let peak = design(tip.brick_id).color;
+    if step == 1 {
+        let trunk = parts.iter().min_by_key(|p| p.at[1]).unwrap();
+        mesh.block(
+            [x - 1, y, z - 1],
+            [x + 1, level(50), z + 1],
+            design(trunk.brick_id).color,
+        );
+    }
+    let mut crown = |r: i32, base, mid, top, color| {
+        let shoulder = level(mid);
+        let ring = [
+            [x - r, shoulder, z - r],
+            [x - r, shoulder, z + r],
+            [x + r, shoulder, z + r],
+            [x + r, shoulder, z - r],
+        ];
+        for i in 0..4 {
+            let a = ring[i];
+            let b = ring[(i + 1) % 4];
+            mesh.triangle(a, b, [x, level(top), z], color);
+            mesh.triangle(b, a, [x, level(base), z], leaf.color);
+        }
+    };
+    if step > 1 {
+        // A broad crown stands for a group of trees on coarser grids.
+        crown(
+            2 + 2 * step,
+            0,
+            if conifer { 40 } else { 65 },
+            100,
+            leaf.color,
+        );
+    } else if conifer {
+        // Keep the tiered silhouette and the contrasting cap of a snow fir.
+        crown(4, 33, 45, 63, leaf.color);
+        crown(3, 52, 65, 83, leaf.color);
+        crown(2, 73, 84, 100, peak);
+    } else {
+        crown(4, 35, 67, 86, leaf.color);
+        crown(3, 72, 81, 100, peak);
+    }
+}
+
+pub(super) fn buildings(mesh: &mut Mesh, world: &World, chunk: [i32; 2], heights: &[[i32; 8]; 8]) {
+    let [ox, oz] = crate::origin(chunk).expect("validated chunk");
+    let home = world.home_in(chunk, None).map(|h| h.structure());
+    for b in home.iter().chain(&world.changes().buildings) {
+        // Cull distant saves before converting plot offsets to stud units.
+        let x = b.plot[0].saturating_sub(ox);
+        let z = b.plot[1].saturating_sub(oz);
+        if !(-2..PLOTS).contains(&x) || !(-2..PLOTS).contains(&z) {
+            continue;
+        }
+        let [w, d] = world.building_size(&b.id).expect("registered building");
+        let (x0, x1) = (x.max(0), (x + w).min(PLOTS));
+        let (z0, z1) = (z.max(0), (z + d).min(PLOTS));
+        if x1 <= x0 || z1 <= z0 {
+            continue;
+        }
+        // Keep the roof at its real elevation even if the coarse terrain
+        // sampled a valley nearby. Extend the walls down to touch the ground.
+        let mut bottom = b.elevation;
+        for row in &heights[z0 as usize..z1 as usize] {
+            for &h in &row[x0 as usize..x1 as usize] {
+                bottom = bottom.min(h);
+            }
+        }
+        let [x0, z0, x1, z1] = [x0, z0, x1, z1].map(|p| p * PLOT_STUDS);
+        let [wall, _, roof, _] = b.plan.colors();
+        let eave = b.elevation
+            + match b.plan.kind {
+                Kind::House => 52,
+                Kind::Shop => 28,
+                Kind::Tower => 60,
+            };
+        mesh.block([x0, bottom, z0], [x1, eave, z1], wall);
+        if b.plan.kind != Kind::House {
+            mesh.block([x0, eave, z0], [x1, eave + 8, z1], roof);
+            continue;
+        }
+
+        // Clip the two slopes independently. The ridge follows the full
+        // footprint even when a house spans two or four different chunks.
+        let turn = b.plan.direction % 2 == 1;
+        let (left, right, front, back, ridge) = if turn {
+            (z0, z1, -x1, -x0, z * PLOT_STUDS + 12)
+        } else {
+            (x0, x1, z0, z1, x * PLOT_STUDS + 12)
+        };
+        let point = |u, h, v: i32| if turn { [-v, h, u] } else { [u, h, v] };
+        let height = |u: i32| eave + 24 - 2 * (u - ridge).abs();
+        let split = ridge.clamp(left, right);
+        for (a, b) in [(left, split), (split, right)] {
+            if a == b {
+                continue;
+            }
+            let top = |u, v| point(u, height(u), v);
+            mesh.quad(
+                top(a, front),
+                top(a, back),
+                top(b, back),
+                top(b, front),
+                roof,
+            );
+            for (u, v, end) in [(a, b, front), (b, a, back)] {
+                let base = point(u, eave, end);
+                if height(u) > eave {
+                    mesh.triangle(base, top(u, end), top(v, end), wall);
+                }
+                if height(v) > eave {
+                    mesh.triangle(base, top(v, end), point(v, eave, end), wall);
+                }
+            }
+        }
+    }
+}

@@ -8,7 +8,7 @@ const view = { x: 4, z: 4, yaw: 25, pitch: 42, span: 215 };
 const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
 const decoder = new TextDecoder();
-let api, pack, finishes, renderer, anchor, current, previousView, message;
+let api, pack, finishes, renderer, landscape, anchor, current, previousView, message;
 let width, height, dirty = true, stopped = false;
 
 function notify(text, transient = true) {
@@ -61,6 +61,7 @@ function loadRegion(seed, changes, content = pack) {
   bytes.set(content);
   bytes.set(save, content.length);
   current = read(api.init_world(seed, content.length));
+  landscape.reset(current.seed, content, save);
   cache.clear();
   templates.clear();
   anchor = null;
@@ -264,6 +265,7 @@ function stream(cx, cz, radius, lod) {
   for (const key of cache.keys()) if (!live.has(key)) cache.delete(key);
   renderer.scene(new Float32Array(records),lod);
   anchor = { cx, cz, radius, lod, bricks, instances:records.length/11 };
+  landscape.move(cx, cz, lod === 3);
   online?.reports?.scene(performance.now()-start);
   $('stats').textContent = bricks.toLocaleString('en-US') + ' bricks · ' + cache.size + ' chunks';
 }
@@ -585,7 +587,9 @@ try {
   const payload = JSON.parse($('assets').textContent);
   pack = parseBytes(payload.pack);
   finishes = payload.finishes;
-  api = (await WebAssembly.instantiate(parseBytes(payload.wasm))).instance.exports;
+  const world = await WebAssembly.instantiate(parseBytes(payload.wasm));
+  api = world.instance.exports;
+  landscape = createLandscape(world.module);
   await initRenderer(parseBytes(payload.renderer));
   if (document.documentElement.hasAttribute('data-multiplayer')) {
     setupWalking();

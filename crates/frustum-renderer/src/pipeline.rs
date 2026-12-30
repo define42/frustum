@@ -1,7 +1,7 @@
 //! Shared shader and attachment setup for the world and shadow passes.
 use super::{
     avatar,
-    scene::{Instance, Vertex},
+    scene::{Instance, Vertex, LANDSCAPE_STRIDE},
 };
 use wgpu as w;
 
@@ -66,6 +66,7 @@ pub struct Pass {
 
 pub struct Pipelines {
     pub solid: Pass,
+    pub landscape: Pass,
     pub people: Pass,
     pub sky: Pass,
     pub shadow: Pass,
@@ -113,6 +114,11 @@ impl Pipelines {
                 attributes: &w::vertex_attr_array![3 => Float32x3, 4 => Float32x3, 5 => Float32x3, 6 => Float32],
             },
         ];
+        let terrain = [w::VertexBufferLayout {
+            array_stride: LANDSCAPE_STRIDE as u64,
+            step_mode: w::VertexStepMode::Vertex,
+            attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Snorm8x4, 2 => Unorm8x4],
+        }];
         let figures = [
             w::VertexBufferLayout {
                 array_stride: size_of::<avatar::Vertex>() as u64,
@@ -204,6 +210,7 @@ impl Pipelines {
         };
         Self {
             solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
+            landscape: simple(create("terrain", Some("landscape"), &terrain, true, None)),
             people: shaded(create("figure", Some("shade"), &figures, true, None)),
             sky: simple(create("sky", Some("atmosphere"), &[], false, None)),
             shadow: simple(create("shadow_vertex", None, &bricks, true, None)),

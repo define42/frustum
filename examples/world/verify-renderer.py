@@ -104,6 +104,47 @@ def check_wall(page, args, backend):
     assert contrast((16, 16, 176, 112)) < 6, f"Unexpected interior edge in {path}"
     print(path, "brick joints and flat face verified", flush=True)
     check_plastic(renderer, wall)
+    check_landscape(renderer, wall)
+
+
+def check_landscape(renderer, wall):
+    """Look north at a red ridge 400 studs away, behind a green overlap tile."""
+    renderer.evaluate("""r => {
+      r.scene(new Float32Array(), 3);
+      const mesh = new Uint8Array(6 * 16);
+      let offset = 0;
+      for (const [z, rgb] of [[-400, [255,0,0]], [-112, [0,255,0]]]) {
+        for (const [x,y] of [[0,0], [64,0], [32,108]]) {
+          new Int16Array(mesh.buffer, offset, 3).set([x,y,z]);
+          mesh[offset+7] = Math.floor(z / 64);
+          mesh.set([0,0,127,0, ...rgb,255], offset + 8);
+          offset += 16;
+        }
+      }
+      r.landscape(mesh);
+    }""")
+
+    def sample(dz):
+        renderer.evaluate("""(r, dz) => {
+          r.landscapeOffset(0, dz);
+          r.walk([32,18,0], [32,18,-1], 1, 1.5, 0, [32,12,0]);
+          if (!r.render() || r.triangles !== (dz ? 3 : 2) || r.shadowTriangles || r.pick(0,0).length) {
+            throw Error('Expected only the sky and visible landscape triangles');
+          }
+        }""", dz)
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB").getpixel((192, 128))
+
+    # Chunk -2 is hidden under local bricks until the anchor moves one chunk.
+    far, near = sample(0), sample(-1)
+    assert far[0] > far[1] + 10 and near[1] > near[0] + 40, (far, near)
+    renderer.evaluate("""r => {
+      r.explore([32,18,0], 0, 0, 96, 64);
+      if (!r.render() || r.triangles) throw Error('Landscape visible in explorer');
+      r.landscape(new Uint8Array());
+      r.walk([32,18,0], [32,18,-1], 1, 1.5, 0, [32,12,0]);
+      if (!r.render() || r.triangles !== 1) throw Error('Landscape failed to clear');
+    }""")
+    print("Distant visibility, overlap and landscape isolation verified", flush=True)
 
 
 def check_plastic(renderer, wall):
@@ -238,6 +279,8 @@ def exercise(page, args, backend):
     hud.wait_for()
     canvas.focus()
     camera("Chase")
+    landscape = page.locator('#scene[data-landscape="1024"]')
+    landscape.wait_for()
     if not args.url:
         position = page.locator("#position")
         assert position.inner_text() == "4, 3, 36"
@@ -276,6 +319,7 @@ def exercise(page, args, backend):
 
     page.keyboard.press("v")
     camera("Explorer")
+    landscape.wait_for(state="detached")
     page.mouse.move(380, 240)
     page.mouse.down()
     page.mouse.move(480, 260, steps=3)
@@ -301,6 +345,7 @@ def exercise(page, args, backend):
         page.locator("#help").click()
         page.locator("#harbor").click()
         camera("Chase")
+        landscape.wait_for()
         page.wait_for_function("p => document.querySelector('#coords').textContent === p", arg=start)
         shot("return")
         # Stop the chase camera's idle animation while rendering the test wall.

@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -116,6 +116,61 @@ pub fn planes(matrix: Mat4) -> [Vec4; 6] {
     [w + x, w - x, w + y, w - y, z, w - z]
 }
 
+pub const LANDSCAPE_STRIDE: usize = 16;
+
+/// One contiguous vertex range per chunk in the packed landscape buffer.
+pub struct Landscape(Vec<(Vec3, Range<u32>)>);
+
+impl Landscape {
+    pub fn build(bytes: &[u8]) -> Self {
+        let faces = bytes.as_chunks::<{ 3 * LANDSCAPE_STRIDE }>().0;
+        let mut chunks = Vec::new();
+        let mut start = 0;
+        // The two signed bytes after XYZ identify the owning chunk even
+        // for vertices on a shared edge. All three vertices have the same owner.
+        for group in faces.chunk_by(|a, b| a[6..8] == b[6..8]) {
+            let chunk = Vec3::new(
+                f32::from(group[0][6] as i8),
+                0.,
+                f32::from(group[0][7] as i8),
+            );
+            let end = start + group.len() as u32 * 3;
+            chunks.push((chunk, start..end));
+            start = end;
+        }
+        Self(chunks)
+    }
+
+    pub fn visible(&self, view: Mat4, offset: Vec3) -> impl Iterator<Item = Range<u32>> + '_ {
+        let planes = planes(view);
+        let mut ranges = self
+            .0
+            .iter()
+            .filter_map(move |(anchor, range)| {
+                // After a rebase, a different 5x5 window is covered by local bricks.
+                let chunk = *anchor + offset;
+                if chunk.abs().max_element() <= 2. {
+                    return None;
+                }
+                let min = chunk * 64.;
+                let bounds = Bounds {
+                    min,
+                    max: min + Vec3::new(64., 255. / 3., 64.),
+                };
+                bounds.visible(&planes).then(|| range.clone())
+            })
+            .peekable();
+        // Adjacent visible chunks share a draw, with no per-frame allocation.
+        std::iter::from_fn(move || {
+            let mut range = ranges.next()?;
+            while let Some(next) = ranges.next_if(|next| next.start == range.end) {
+                range.end = next.end;
+            }
+            Some(range)
+        })
+    }
+}
+
 pub struct Batch {
     pub mesh: usize,
     pub start: u64,
@@ -196,8 +251,11 @@ pub fn explorer(focus: Vec3, yaw: f32, pitch: f32, w: f32, h: f32) -> (Mat4, Vec
     (projection * Mat4::look_to_rh(eye, -direction, Vec3::Y), eye)
 }
 
+/// Fade the landscape into the sky one chunk before the far clip plane.
+pub const HORIZON: f32 = 1024.;
+
 pub fn perspective(eye: Vec3, target: Vec3, fov: f32, aspect: f32, shift: f32) -> Mat4 {
-    let mut projection = Mat4::perspective_rh(fov, aspect, 0.08, 165.);
+    let mut projection = Mat4::perspective_rh(fov, aspect, 0.08, HORIZON + 64.);
     projection.z_axis.y = shift;
     projection * Mat4::look_at_rh(eye, target, Vec3::Y)
 }
@@ -257,6 +315,43 @@ mod tests {
         assert_eq!(scene.columns[0].max.y, 4.);
         let (vp, _) = explorer(Vec3::new(-2., 4., -1.), 0., 1.4, 32., 32.);
         assert_eq!(scene.pick(vp, 0., 0.), Some([-1, -1]));
+    }
+
+    #[test]
+    fn landscape_culls_chunks_and_merges_adjacent_visible_ranges_after_rebasing() {
+        let mut bytes = Vec::new();
+        for (x, z) in [
+            (-9, -3),
+            (0, -5),
+            (0, -5),
+            (0, -3),
+            (0, -2),
+            (0, 4),
+            (1, -5),
+        ] {
+            let mut vertex = [0; LANDSCAPE_STRIDE];
+            vertex[6..8].copy_from_slice(&[x as u8, z as u8]);
+            for _ in 0..3 {
+                bytes.extend(vertex);
+            }
+        }
+        let landscape = Landscape::build(&bytes);
+        assert_eq!(landscape.0.len(), 6);
+        let view = perspective(Vec3::ZERO, -Vec3::Z, 1., 1.5, 0.);
+        // Skip the side and rear chunks. The near overlap becomes visible
+        // after movement in +Z, while the -3 chunk drops out moving toward -Z.
+        assert!(landscape.visible(view, Vec3::ZERO).eq([3..12, 18..21]));
+        assert!(landscape.visible(view, -Vec3::Z).eq([3..15, 18..21]));
+        assert!(landscape.visible(view, Vec3::Z).eq([3..9, 18..21]));
+    }
+
+    #[test]
+    fn walking_projection_contains_the_horizon_without_moving_the_near_plane() {
+        let camera = perspective(Vec3::ZERO, -Vec3::Z, 1.2, 1.5, 0.);
+        let depth = |distance| camera.project_point3(-Vec3::Z * distance).z;
+        assert!(depth(0.08).abs() < 1e-5);
+        assert!((0.0..1.0).contains(&depth(1024.)));
+        assert!(depth(1200.) > 1.);
     }
 
     #[test]

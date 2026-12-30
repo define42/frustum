@@ -13,6 +13,12 @@ Run `npm run world` at the repository root after installing the `wasm32-unknown-
 5. A neutral type-42 mesh and thirteen generated poses are uploaded once. Each player contributes an 80-byte instance containing a transform, fabric colors and up to five active pose weights and offsets. The [vertex shader](src/world.wgsl) blends the poses using the vertex index to fetch matching positions and normals. Remote players also have depth-tested name labels.
 6. `render` draws the scene and clears the per-frame player list. A surface timeout or reconfiguration requests a retry. Full device loss pauses input and offers a reload.
 
+## Walking horizon
+
+`landscape(bytes)` uploads a [packed triangle list](../frustum-world/README.md#distant-landscape) in one buffer. The walking pass culls the local 5 × 5 window and off-screen chunks, then merges consecutive visible ranges. `landscapeOffset(dx, dz)` moves the previous mesh by whole chunks between uploads. The offset is the landscape center minus the current local center. A new upload resets it to zero.
+
+Local geometry and landscape share lighting and fade into the sky at 1,024 studs. The distant pass skips shadow maps, picking and stud shading. Uploading an empty array clears the buffer and restores the short fog range. Orthographic views skip this pass.
+
 ## Brick edges and finishes
 
 When a design is registered, [bevel.rs](src/bevel.rs) finds edges where two faces meet at a sharp angle. It checks overlapping segments on compact decks with T-junctions and skips coplanar diagonals and shallow steps around curves. Each vertex stores up to four signed edge distances in eight bytes. The sign distinguishes raised rims from recessed joints. Mesh 0 uses the dimensions of each scaled box to compute its distances in the vertex shader.

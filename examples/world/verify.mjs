@@ -98,6 +98,35 @@ try {
   const chunk = [-1, 0];
   for (const coord of [[0, 0], [3, -4], [-9, -3], chunk]) await compare(coord, original);
 
+  // The landscape is grouped by owner, including a one-chunk overlap.
+  // Positions stay relative even at opposite extremes of the signed grid.
+  function landscape(cx, cz) {
+    const ptr = wasm.read_landscape(cx, cz);
+    const bytes = Buffer.from(new Uint8Array(wasm.memory.buffer, ptr, wasm.output_len()));
+    assert.ok(bytes.length > 0 && bytes.length % 48 === 0);
+    const chunks = new Set();
+    for (let i=0; i<bytes.length; i+=16) {
+      const dx = bytes.readInt8(i+6), dz = bytes.readInt8(i+7);
+      if (i%48) assert.equal(bytes.readUInt16LE(i+6), bytes.readUInt16LE(i-10));
+      else chunks.add([dx,dz].join(','));
+      assert.ok(Math.max(Math.abs(dx),Math.abs(dz)) >= 2);
+      assert.ok(Math.abs(cx+dx+.5) < 2**28 && Math.abs(cz+dz+.5) < 2**28);
+      const x = bytes.readInt16LE(i) - dx*64, z = bytes.readInt16LE(i+4) - dz*64;
+      assert.ok(x >= 0 && x <= 64 && z >= 0 && z <= 64);
+    }
+    return {bytes,chunks};
+  }
+  assert.equal(wasm.landscape_reach(),1024);
+  const initialLandscape = landscape(0,0);
+  for (const key of ['2,0','0,-3','16,0','0,16','-16,0','0,-16']) {
+    assert.ok(initialLandscape.chunks.has(key));
+  }
+  landscape(-1,1);
+  assert.ok(initialLandscape.bytes.equals(landscape(0,0).bytes));
+  landscape(-(2**28),2**28-1);
+  assert.throws(() => output(wasm.read_landscape(2**28,0)), /outside/);
+  console.log('Distant landscape covers the horizon and rebases across signed chunks.');
+
   // The plot immediately west of zero is the final column in chunk -1.
   const edit = { plot: [-1, 0], elevation: 37, template: 'cottage' };
   await call('edit_terrain', { plot: edit.plot, elevation: edit.elevation });

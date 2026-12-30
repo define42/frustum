@@ -6,6 +6,7 @@ mod action;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
 mod homestead;
+mod landscape;
 pub mod live;
 mod physics;
 mod plates;
@@ -18,6 +19,7 @@ pub use action::WorldAction;
 pub use frustum_architecture::{Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
+pub use landscape::{Landscape, LANDSCAPE_REACH};
 pub use settlement::{Paving, Structure, MAX_BUILDINGS};
 pub use terrain::Surface;
 
@@ -308,18 +310,25 @@ impl World {
 
     fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
         let home = self.home_at(coord);
-        let surface = self.surface_at(coord, home);
+        let mut column = self.ground(coord, self.surface_at(coord, home))?;
+        if let Some(lot) = self.lots.get(&coord) {
+            column.feature = Some(lot.feature());
+        } else if let Some(house) = home {
+            column.feature = Some(house.feature(coord));
+        }
+        Ok(column)
+    }
+
+    // Shared by local bricks and distant samples. Keep architectural
+    // geometry lazy so a terrain query never needs to construct a house.
+    fn ground(&self, coord: [i32; 2], surface: Surface) -> Result<Column<'_>, String> {
         let sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
-        let feature = if let Some(lot) = self.lots.get(&coord) {
-            Some(lot.feature())
-        } else if let Some(edit) = self.edit(coord) {
+        let feature = if let Some(edit) = self.edit(coord) {
             edit.template
                 .as_deref()
                 .map(|id| self.pack.feature(id))
                 .transpose()?
                 .or_else(|| edit.paving.map(Paving::feature))
-        } else if let Some(house) = home {
-            Some(house.feature(coord))
         } else if surface.water.is_some() {
             None
         } else {

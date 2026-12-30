@@ -10,6 +10,7 @@ use std::cell::RefCell;
 #[derive(Default)]
 struct Session {
     world: Option<World>,
+    landscape: Option<crate::Landscape>,
     player: Option<Player>,
     input: Vec<u8>,
     output: Vec<u8>,
@@ -60,9 +61,27 @@ pub extern "C" fn init_world(seed: u32, pack_len: usize) -> *const u8 {
         };
         let result = serde_json::to_vec(world.changes()).map_err(|e| e.to_string())?;
         s.world = Some(world);
+        s.landscape = None;
         s.player = None;
         Ok(result)
     })
+}
+
+/// Packed horizon vertices. A separate worker session reuses the same
+/// snapshot and chunk cache until init_world supplies a new seed or save.
+#[no_mangle]
+pub extern "C" fn read_landscape(cx: i32, cz: i32) -> *const u8 {
+    output(|s| {
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        s.landscape
+            .get_or_insert_with(|| world.landscape())
+            .mesh([cx, cz])
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn landscape_reach() -> i32 {
+    crate::LANDSCAPE_REACH
 }
 
 #[derive(Serialize)]

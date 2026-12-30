@@ -41,7 +41,7 @@ try {
       ? save : null;
   };
   const village = example('riverbank'), trail = example('trail'), harbor = example('harbor');
-  const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'viewer'].map(name => read('examples/world/' + name + '.mjs'));
+  const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'landscape', 'viewer'].map(name => read('examples/world/' + name + '.mjs'));
   // Encode the ID's finish in the existing instance float. For nonstandard
   // IORs, store roughness in whole percent and Fresnel F0 in the fraction.
   const finishes = IOR_VALUES.map((ior, code) => {

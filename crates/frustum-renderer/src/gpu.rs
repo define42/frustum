@@ -24,6 +24,7 @@ struct Frame {
     eye: [f32; 4],
     foot: [f32; 4],
     viewport: [f32; 4],
+    landscape: [f32; 4],
 }
 
 struct Mesh {
@@ -93,6 +94,7 @@ pub struct Renderer {
     bounds: Vec<Bounds>,
     scene: Scene,
     instances: w::Buffer,
+    landscape: Option<(w::Buffer, scene::Landscape)>,
     shadow_dirty: bool,
     poses: Option<Poses>,
     people: Vec<Player>,
@@ -188,6 +190,7 @@ impl Renderer {
             bounds: Vec::new(),
             scene: Scene::default(),
             instances,
+            landscape: None,
             lost,
             shadow_dirty: true,
             poses: None,
@@ -253,6 +256,34 @@ impl Renderer {
 
     pub fn mesh(&mut self, data: &[f32]) -> u32 {
         self.add_mesh(&crate::bevel::vertices(data))
+    }
+
+    /// Replace the visual background independently of local picking and shadows.
+    /// An empty mesh restores the shorter fog range while generation catches up.
+    pub fn landscape(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        if !bytes.len().is_multiple_of(3 * scene::LANDSCAPE_STRIDE)
+            || bytes.len() as u64 > self.device.limits().max_buffer_size
+        {
+            return Err(error("Invalid landscape mesh"));
+        }
+        self.landscape = (!bytes.is_empty()).then(|| {
+            (
+                vertex_buffer(&self.device, "Distant landscape", bytes),
+                scene::Landscape::build(bytes),
+            )
+        });
+        self.frame.landscape = [0.; 4];
+        if self.landscape.is_some() {
+            self.frame.landscape[3] = scene::HORIZON;
+        }
+        Ok(())
+    }
+
+    /// Keep the previous mesh aligned across a chunk boundary until its replacement arrives.
+    #[wasm_bindgen(js_name = landscapeOffset)]
+    pub fn landscape_offset(&mut self, x: i32, z: i32) {
+        self.frame.landscape[0] = x as f32;
+        self.frame.landscape[2] = z as f32;
     }
 
     pub fn scene(&mut self, records: &[f32], lod: u32) {
@@ -564,6 +595,17 @@ impl Renderer {
                 triangles += u64::from(poses.mesh.vertices / 3) * self.people.len() as u64;
             }
             if self.frame.eye[3] > 0. {
+                if let Some((buffer, landscape)) = &self.landscape {
+                    pass.set_pipeline(&pipelines.landscape.pipeline);
+                    pass.set_bind_group(0, &pipelines.landscape.group, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    let view = Mat4::from_cols_array_2d(&self.frame.view_proj);
+                    let offset = Vec3::from_slice(&self.frame.landscape);
+                    for range in landscape.visible(view, offset) {
+                        triangles += (range.len() / 3) as u64;
+                        pass.draw(range, 0..1);
+                    }
+                }
                 pass.set_pipeline(&pipelines.sky.pipeline);
                 pass.set_bind_group(0, &pipelines.sky.group, &[]);
                 pass.draw(0..3, 0..1);
