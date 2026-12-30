@@ -56,7 +56,7 @@ pub const LOCAL_REACH: i32 = 1016;
 pub const PAGE_CHUNKS: i32 = 4;
 pub const MAX_PARTS: usize = frustum_content::MAX_PARTS;
 pub const MAX_EDITS: usize = 4096;
-// Reserve 35 Full bricks, three Quad fillers and a top plate per plot.
+// Keep the existing feature budget, including room for the tallest ground stacks.
 // Checking before accepting a pack or edit keeps every generated chunk readable.
 pub const MAX_FEATURE_PARTS: usize = MAX_PARTS / (PLOTS * PLOTS) as usize - 39;
 
@@ -135,8 +135,9 @@ pub struct VisiblePlot<'a> {
     pub beach: bool,
     /// Ground brick ID including the low-frequency terrain tint.
     pub tone: u64,
-    /// Top plates as (brick ID, minimum local X, minimum local Z) in studs.
-    /// One 8×8 plate on flat plots or a 2×2 plate per entry in `shore.heights`.
+    /// Exposed Full or Quad bricks as (ID, minimum local X, minimum local Z) in studs.
+    /// One 8×8 on flat plots. A shore rectangle spans cells at the same height.
+    /// Read that height at `shore.heights[(z / 2 * 4 + x / 2) as usize]`.
     pub plates: Vec<(u64, i32, i32)>,
     pub feature: Option<Feature<'a>>,
 }
@@ -534,7 +535,7 @@ struct Blend {
 }
 
 /// A stack of 8 × 8 bricks starting at Y = -1 on land or at the bed in water.
-/// Only contoured shores need separate stacks for the 2 × 2 cells.
+/// Contoured shores use separate stacks for level groups of 2 × 2 cells.
 struct Column<'a> {
     blend: Option<Blend>,
     surface: Surface,
@@ -566,8 +567,8 @@ impl Column<'_> {
         if let Some(shore) = &self.shore {
             return shore.count();
         }
-        let height = self.surface.elevation as usize;
-        height / 4 + height % 4 + 1 + self.feature.map_or(0, |f| f.parts.len())
+        // Flat water has one bed piece and a surface elevation of zero.
+        stack_count(self.surface.elevation + 1) + self.feature.map_or(0, |f| f.parts.len())
     }
 
     fn append(
@@ -586,11 +587,15 @@ impl Column<'_> {
             return shore.append(&prefix, [u, v], self.plates(tone)?, out);
         }
         let top = self.floor();
-        append_fill(&prefix, [u, -1, v], top - 1, self.ground, out)?;
+        let start = top - cap_layers(self.surface.elevation + 1);
+        let brick_id = self.flat_plate(tone)?;
+        if self.basin.is_none() {
+            append_fill(&prefix, [u, -1, v], start, brick_id, out)?;
+        }
         out.push(Placement {
             key: format!("{prefix}/ground"),
-            at: [u, top - 1, v],
-            brick_id: self.flat_plate(tone),
+            at: [u, start, v],
+            brick_id,
         });
         if let Some(Feature {
             id: _,
@@ -612,30 +617,45 @@ impl Column<'_> {
     }
 }
 
-// Pack all courses below the visible Quad, whether the footprint is a
-// complete plot or an individual shoreline cell.
+// A Full brick is four Quad layers. Fit Full bricks down from the walking
+// surface. Only the remainder at the foot of the stack needs thin pieces.
+fn stack_count(layers: i32) -> usize {
+    debug_assert!(layers > 0);
+    (layers / 4 + layers % 4) as usize
+}
+
+fn cap_layers(layers: i32) -> i32 {
+    if layers >= 4 {
+        4
+    } else {
+        1
+    }
+}
+
 fn append_fill(
     prefix: &str,
     [x, mut y, z]: [i32; 3],
     end: i32,
-    quad: u64,
+    cap: u64,
     out: &mut Vec<Placement>,
 ) -> Result<(), String> {
-    let full = if end - y >= 4 {
-        let mut design = BrickId::try_from(quad).map_err(|e| e.to_string())?.decode();
-        design.height = Height::Full;
+    debug_assert!(end >= y);
+    let first_full = y + (end - y) % 4;
+    let quad = if first_full > y {
+        let mut design = BrickId::try_from(cap).map_err(|e| e.to_string())?.decode();
+        design.height = Height::Quad;
         BrickId::encode(design).map_err(|e| e.to_string())?.raw()
     } else {
-        quad
+        cap
     };
     while y < end {
-        let tall = end - y >= 4;
+        let full = y >= first_full;
         out.push(Placement {
             key: format!("{prefix}/fill/{y}"),
             at: [x, y, z],
-            brick_id: if tall { full } else { quad },
+            brick_id: if full { cap } else { quad },
         });
-        y += if tall { 4 } else { 1 };
+        y += if full { 4 } else { 1 };
     }
     Ok(())
 }

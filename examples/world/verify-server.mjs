@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
+import { verifyTerrain } from './verify-terrain.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'frustum-live-'));
 const tokenFile = join(dir,'live.token');
@@ -423,6 +424,8 @@ async function compareChunks(client,forestGround) {
     assert.ifError(restored.error);
     assert.equal(restored.generatorVersion,client.changes.generatorVersion);
     const tiles = read(wasm.read_chunk(...chunk));
+    assert.equal(tiles.length,64);
+    tiles.forEach(verifyTerrain);
     const native = (await call('inspect_live_world',{chunk})).chunk;
     assert.equal(native.brickCount,tiles.reduce((sum,t) => sum+t.count,0));
     assert.deepEqual(native.plots,tiles.map(({count,feature,ground,tone,plates,parts,basin,beach,shore,...surface},i) => {

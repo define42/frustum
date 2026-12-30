@@ -1,6 +1,6 @@
 //! Refine the original plot fields only near water. Coordinates are in studs
 //! relative to a plot centre. Quantise the outline at the last step, when a
-//! 2×2 plate becomes dry land or part of the submerged shelf.
+//! 2×2 cell becomes dry land or part of the submerged shelf.
 
 use super::{bed, hash, noise, waterfall, Generator, Site, Surface};
 use crate::PLOT_STUDS;

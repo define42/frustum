@@ -219,6 +219,20 @@ function stream(cx, cz, radius, lod) {
   const instance = (mesh, color, x, y, z, w = 1, h = 1, d = 1, material = 0) => {
     records.push(mesh,x,y,z,w,h,d,...color,material);
   };
+  // A negative mesh index tells Rust how many Quad layers the stack
+  // has. Its support stays closed to bedrock across chunk boundaries.
+  const terrain = ([hex, ox, oz], u, v, top, base, exact, cap, covered = false) => {
+    const brick = design(hex);
+    const [w,h,d] = brick.size;
+    const x = u+ox, z = v+oz;
+    instance(cap ? base-top : 0,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,cap ? brick.material : 1);
+    if (!cap) return;
+    // A building or paving hides the studs, but the sides of its
+    // foundation can still be visible on a slope.
+    if (covered) instance(0,brick.color,x,top/3-h,z,w,h,d,brick.material);
+    else if (exact) instance(geometry(brick),brick.color,x,top/3-h,z,1,1,1,brick.material);
+    else instance(0,brick.color,x,top/3-h,z,w,h,d,3);
+  };
   for (let dz = -radius; dz <= radius; dz++) {
     for (let dx = -radius; dx <= radius; dx++) {
       const x = cx + dx, z = cz + dz;
@@ -236,27 +250,23 @@ function stream(cx, cz, radius, lod) {
         if (t.shore) {
           const { kind, water, heights } = t.shore;
           const tint = [16,8,0].map(bit => linear((water >> bit) & 255) * waterTint[kind]);
-          // One terrain column per exposed plate. Keep a single continuous
-          // wall underneath it and draw water only up to the waterline.
+          // Water keeps its 2×2 depth samples even when one brick spans
+          // several cells. Each rectangle starts at its minimum corner.
           for (let j = 0; j < heights.length; j++) {
-            const [hex, ox, oz] = t.plates[j];
-            const base = design(hex), px = u+ox, pz = v+oz, h = heights[j];
-            if (h < 0) instance(0,tint,px,h/3,pz,2,-h/3,2,waterMaterial[kind]);
-            const plate = exact || (lod > 0 && distance < 155 && h > 0);
-            instance(0,base.color,px,bottom/3,pz,2,(h-bottom)/3,2,plate ? 2 : 1);
-            if (exact) {
-              instance(geometry(base),base.color,px,(h-1)/3,pz,1,1,1,base.material);
-            } else if (plate) {
-              instance(0,base.color,px,(h-1)/3,pz,...base.size,3);
-            }
+            const h = heights[j];
+            if (h < 0) instance(0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
+          }
+          for (const brick of t.plates) {
+            const h = heights[brick[2]*2 + brick[1]/2];
+            terrain(brick,u,v,h,t.base,exact,exact || (lod > 0 && distance < 155 && h > 0));
           }
           continue;
         }
         const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
-        const plate = !covered && (t.water ? exact : lod > 0 && distance < 155);
+        const cap = t.water ? exact : lod > 0 && distance < 155;
         const floor = t.basin ? -t.basin.depth : t.elevation;
-        const color = topColor(t);
         if (t.basin) {
+          const color = topColor(t);
           const kind = waterMaterial[t.water];
           instance(0, color, u, floor/3, v, 8, -floor/3, 8, kind);
           // A bank outside this window may have edits we haven't received.
@@ -272,21 +282,7 @@ function stream(cx, cz, radius, lod) {
             instance(0, color, x+(dx-1)*1.5, h-.2, z+(dz-1)*1.5, 3, .2, 3, 6);
           }
         }
-        // Keep walls closed down to the deepest bed across chunk boundaries.
-        // Material 2 replaces the top Quad with the individual plates below.
-        const base = t.basin ? design(t.plates[0][0]).color : color;
-        instance(0, base, u, bottom/3, v, 8, (floor - bottom)/3, 8, plate ? 2 : 1);
-        if (plate) {
-          for (const [hex, ox, oz] of t.plates) {
-            const ground = design(hex);
-            const y = (floor-1)/3;
-            if (exact) {
-              instance(geometry(ground), ground.color, u+ox, y, v+oz, 1,1,1, ground.material);
-            } else {
-              instance(0, ground.color, u+ox, y, v+oz, ...ground.size, 3);
-            }
-          }
-        }
+        terrain(t.plates[0],u,v,floor,t.base,exact,cap,covered);
         if (t.distant && distance > (lod ? 195 : 115)) {
           for (const b of t.distant) {
             instance(0, b.color, u+b.x, t.elevation/3+b.y, v+b.z, b.right-b.x, b.top-b.y, b.back-b.z);
@@ -364,11 +360,11 @@ function location(x, z, yaw) {
     const t = tile(x+i,z+j);
     if (!t) continue;
     if (t.shore) {
-      for (let k=0;k<16;k++) {
-        const h = t.shore.heights[k];
-        ctx.fillStyle = h < 0 ? (h >= -3 ? '#48c7c7' : '#318cb7')
-          : design(t.plates[k][0]).css;
-        ctx.fillRect(i-.5+(k%4)/4,j-.5+Math.floor(k/4)/4,.27,.27);
+      for (const [hex, ox, oz] of t.plates) {
+        const h = t.shore.heights[oz*2 + ox/2];
+        const brick = design(hex);
+        ctx.fillStyle = h < 0 ? (h >= -3 ? '#48c7c7' : '#318cb7') : brick.css;
+        ctx.fillRect(i-.5+ox/8,j-.5+oz/8,brick.size[0]/8+.02,brick.size[2]/8+.02);
       }
     } else {
       ctx.fillStyle = radarColor(t);

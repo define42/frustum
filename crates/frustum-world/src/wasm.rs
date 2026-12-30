@@ -138,6 +138,8 @@ pub extern "C" fn read_meshed_brick_page(cx: i32, cz: i32) -> *const u8 {
 struct Tile {
     #[serde(flatten)]
     surface: crate::Surface,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<i32>,
     basin: Option<crate::Basin>,
     shore: Option<crate::Shore>,
     beach: bool,
@@ -196,6 +198,10 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                 let tone = col.ground_tone(world.seed(), plot)?;
                 tiles.push(Tile {
                     surface: col.surface,
+                    base: compact.then(|| {
+                        col.shore
+                            .map_or_else(|| col.basin.map_or(-1, |b| -b.depth - 1), |s| s.base())
+                    }),
                     basin: col.basin,
                     shore: col.shore,
                     beach: col.beach,

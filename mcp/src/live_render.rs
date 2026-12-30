@@ -22,6 +22,8 @@ const REACH: i32 = 12;
 pub const COLUMN: u32 = 1;
 pub const BOX: u32 = 2;
 pub const PLATE: u32 = 3;
+/// A terrain wall encodes its uncut thickness in Quads as `STACK + layers`.
+pub const STACK: u32 = 8;
 
 /// Shared local coordinates and camera for the server's native renderer.
 /// A backend returns packed RGB8, or None to use the CPU renderer.
@@ -228,49 +230,11 @@ impl Scene {
             };
             srgb(fabric::rgb(rgb).map(|c| c * tint))
         };
-        if let Some(shore) = tile.shore {
-            let water = water_color(shore.water, shore.kind);
-            let bottom = if self.submerged {
-                frustum_world::BEDROCK
-            } else {
-                -1
-            };
-            for ((raw, dx, dz), height) in tile.plates.into_iter().zip(shore.heights) {
-                let (u, v) = ((x + dx) as f32, (z + dz) as f32);
-                if height < 0 {
-                    if !self.submerged {
-                        self.check(2)?;
-                        self.face([u, 0., v], [2., 0., 2.], 1, true, water, BOX);
-                        continue;
-                    }
-                    self.check(2)?;
-                    self.face([u, 0., v], [2., 0., 2.], 1, false, 0x68d4df, BOX);
-                }
-                let paint = BrickId::try_from(raw)
-                    .map_err(|e| e.to_string())?
-                    .decode()
-                    .color;
-                self.cuboid(
-                    [u, bottom as f32 / 3., v],
-                    [2., (height - bottom) as f32 / 3., 2.],
-                    paint,
-                    None,
-                )?;
-                self.check(2)?;
-                self.face(
-                    [u, height as f32 / 3., v],
-                    [2., 0., 2.],
-                    1,
-                    true,
-                    paint,
-                    PLATE,
-                );
-            }
-            return Ok(());
-        }
         let mut y = tile.surface.elevation;
-        let mut ground = tile.tone;
-        if let Some(basin) = tile.basin {
+        let mut base = -1;
+        if let Some(shore) = tile.shore {
+            base = shore.base();
+        } else if let Some(basin) = tile.basin {
             let at = [x as f32, 0., z as f32];
             if !self.submerged {
                 let rgb = BrickId::try_from(tile.tone)
@@ -292,37 +256,64 @@ impl Scene {
             self.check(2)?;
             self.face(at, [side, 0., side], 1, false, 0x68d4df, BOX);
             y = -basin.depth;
-            ground = tile.plates[0].0;
+            base = y - 1;
         }
-        // Close cliffs and the sides of shallower beds down to the deepest
-        // water column. Keep region framing unchanged for surface views.
+        // Keep the region's surface framing. Divers also see the sides of
+        // shallower beds and the shared Quad beneath each detailed shore.
         let bottom = if self.submerged {
             frustum_world::BEDROCK
         } else {
             -1
         };
-        let tone = BrickId::try_from(ground)
-            .map_err(|e| e.to_string())?
-            .decode()
-            .color;
-        self.cuboid(
-            [x as f32, bottom as f32 / 3., z as f32],
-            [side, (y - bottom) as f32 / 3., side],
-            tone,
-            None,
-        )?;
+        if bottom < base {
+            let paint = tile.shore.map_or_else(|| tile.plates[0].0, |s| s.support());
+            let color = BrickId::try_from(paint)
+                .map_err(|e| e.to_string())?
+                .decode()
+                .color;
+            let seal = base - i32::from(tile.shore.is_some());
+            if bottom < seal {
+                self.cuboid(
+                    [x as f32, bottom as f32 / 3., z as f32],
+                    [side, (seal - bottom) as f32 / 3., side],
+                    color,
+                    None,
+                )?;
+            }
+            if seal < base {
+                self.walls([x as f32, z as f32], [side, side], seal, base, color)?;
+            }
+        }
         for (raw, dx, dz) in tile.plates {
             let id = BrickId::try_from(raw).map_err(|e| e.to_string())?;
-            let design = id.decode();
             let brick = id.brick().map_err(|e| e.to_string())?;
-            let [w, d] = Piece::new([0; 3], brick).footprint();
+            let [w, d] = Piece::new([0; 3], brick).footprint().map(|n| n as f32);
+            let (u, v) = ((x + dx) as f32, (z + dz) as f32);
+            let mut top = y;
+            if let Some(shore) = tile.shore {
+                top = shore.heights[(4 * (dz / 2) + dx / 2) as usize];
+                if top < 0 {
+                    self.check(2)?;
+                    let water = if self.submerged {
+                        0x68d4df
+                    } else {
+                        water_color(shore.water, shore.kind)
+                    };
+                    self.face([u, 0., v], [w, 0., d], 1, !self.submerged, water, BOX);
+                    if !self.submerged {
+                        continue;
+                    }
+                }
+            }
+            let color = id.decode().color;
+            self.walls([u, v], [w, d], base, top, color)?;
             self.check(2)?;
             self.face(
-                [(x + dx) as f32, y as f32 / 3., (z + dz) as f32],
-                [w as f32, 0., d as f32],
+                [u, top as f32 / 3., v],
+                [w, 0., d],
                 1,
                 true,
-                design.color,
+                color,
                 if brick.shape == Shape::Brick {
                     PLATE
                 } else {
@@ -368,6 +359,29 @@ impl Scene {
                         ..*t
                     }
                 }));
+            }
+        }
+        Ok(())
+    }
+
+    // One face per side. Both renderers shade joints down from the top,
+    // preserving the original stack even where sea level hides its base.
+    fn walls(
+        &mut self,
+        [x, z]: [f32; 2],
+        [w, d]: [f32; 2],
+        base: i32,
+        top: i32,
+        color: u32,
+    ) -> Result<(), String> {
+        let bottom = if self.submerged { base } else { base.max(-1) };
+        let kind = STACK + (top - base) as u32;
+        let at = [x, bottom as f32 / 3., z];
+        let size = [w, (top - bottom) as f32 / 3., d];
+        self.check(8)?;
+        for axis in [0, 2] {
+            for high in [false, true] {
+                self.face(at, size, axis, high, color, kind);
             }
         }
         Ok(())
@@ -573,17 +587,55 @@ mod tests {
         below.faces.clear();
         let bank = [3, -8];
         below.plot(&world, bank, [0, 0]).unwrap();
-        let heights = world.visible_plot(bank).unwrap().shore.unwrap().heights;
-        let tops = below
-            .faces
-            .iter()
-            .filter(|t| t.part == PLATE)
-            .map(|t| t.points[0][1]);
-        assert!(tops.eq(heights.into_iter().flat_map(|h| [h as f32 / 3.; 2])));
+        let tile = world.visible_plot(bank).unwrap();
+        let shore = tile.shore.unwrap();
+        assert!(tile.plates.len() < 16);
+        above.faces.clear();
+        above.plot(&world, bank, [0, 0]).unwrap();
+        for scene in [&above, &below] {
+            let mut covered = [false; 16];
+            let tops = scene
+                .faces
+                .iter()
+                .filter(|t| t.normal[1] > 0.)
+                .collect::<Vec<_>>();
+            assert_eq!(tops.len(), tile.plates.len() * 2);
+            for [face, _] in tops.as_chunks::<2>().0 {
+                let [[x, y, z], [_, _, end_z], [end_x, _, _]] = face.points;
+                for v in z as usize / 2..end_z as usize / 2 {
+                    for u in x as usize / 2..end_x as usize / 2 {
+                        let i = 4 * v + u;
+                        let height = shore.heights[i];
+                        let water = height < 0 && !scene.submerged;
+                        assert!(!covered[i]);
+                        assert_eq!(y, if water { 0. } else { height as f32 / 3. });
+                        assert_eq!(face.part, if water { BOX } else { PLATE });
+                        covered[i] = true;
+                    }
+                }
+            }
+            assert!(covered.into_iter().all(|c| c));
+        }
+        let seal = (shore.base() - 1) as f32 / 3.;
         assert!(below.faces.iter().any(|t| t.part == COLUMN
             && t.normal[1] == 0.
             && t.points.iter().any(|p| p[1] < bed)
-            && t.points.iter().any(|p| p[1] > 0.)));
+            && t.points.iter().any(|p| (p[1] - seal).abs() < 1e-5)));
+    }
+
+    #[test]
+    fn terrain_walls_encode_all_layers_even_when_clipped() {
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        for (base, top) in [(-1, 1), (-1, 142), (-19, 3)] {
+            scene.faces.clear();
+            scene.walls([0.; 2], [8.; 2], base, top, 0).unwrap();
+            assert_eq!(scene.faces.len(), 8);
+            for t in &scene.faces {
+                assert_eq!(t.part, STACK + (top - base) as u32);
+                let ys = t.points.map(|p| (3. * p[1]).round() as i32);
+                assert!(ys.contains(&-1) && ys.contains(&top));
+            }
+        }
     }
 
     #[test]

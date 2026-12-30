@@ -103,12 +103,39 @@ def check_wall(page, args, backend):
     assert contrast((48, 116, 144, 140)) >= 10, f"Missing horizontal joint in {path}"
     assert contrast((16, 16, 176, 112)) < 6, f"Unexpected interior edge in {path}"
     print(path, "brick joints and flat face verified", flush=True)
+    check_terrain_joints(renderer, wall)
     check_plastic(renderer, wall)
     check_water(renderer, wall)
     check_water_optics(renderer, wall)
     check_water_depth(renderer, wall)
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
+
+
+def check_terrain_joints(renderer, wall):
+    """Look squarely at a merged column with a Full brick cap."""
+    renderer.evaluate("""r => {
+      // Thirteen Quads from -1 to 12. One Quad filler below three Full
+      // bricks puts the first joint at sea level. The cap starts at 8/3.
+      r.scene(new Float32Array([
+        -13, 0,-55/3,-8, 8,67/3,8, .22,.56,.11,-1.25,
+          0, 0,  8/3,-8, 8, 4/3,8, .22,.56,.11,-1.25,
+      ]), 3);
+      r.explore([4,4/3,0], 0, 0, 8, 16/3);
+      if (!r.render()) throw Error('Missing terrain column');
+    }""")
+    image = Image.open(io.BytesIO(wall.screenshot())).convert("L")
+
+    def contrast(height):
+        # 48 pixels per stud, with sea level at row 192.
+        row = round(192 - 48 * height)
+        low, high = image.crop((96, row - 5, 288, row + 5)).getextrema()
+        return high - low
+
+    for height in (0, 4/3, 8/3):
+        assert contrast(height) >= 10, f"Missing terrain joint at Y={height}"
+    assert contrast(1) < 6, "Unexpected terrain joint at Y=1 inside a Full brick"
+    print("Verified terrain joints below a Full brick cap", flush=True)
 
 
 def check_water(renderer, wall):

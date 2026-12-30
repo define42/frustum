@@ -1,7 +1,7 @@
 //! Single-sample live screenshots. Use the editor's CPU depth, shadow and
 //! lighting code, but bound the working set independently of editor settings.
 use super::{ambient, dot, raster, rgb_png, Paint, Pixel, Shadow, Triangle, View, V};
-use crate::live_render::{Frame, PLATE};
+use crate::live_render::{Frame, PLATE, STACK};
 use std::time::Instant;
 
 const NEAR: f32 = 0.1;
@@ -182,6 +182,17 @@ fn studs(p: V, view: V, light: V, footprint: f32) -> f32 {
     1. + (0.08 * cap - 0.44 * wall - 0.36 * shadow) * smooth((0.7 - footprint) / 0.52)
 }
 
+// Distance in Quads to the nearest horizontal joint. Full courses start
+// at the walking surface, leaving at most three thin courses at the foot.
+fn joint_gap(depth: f32, layers: u32) -> f32 {
+    let pitch = if depth < (layers / 4 * 4) as f32 {
+        4.
+    } else {
+        1.
+    };
+    (depth - (depth / pitch).round() * pitch).abs()
+}
+
 pub(crate) fn draw(
     scene: &[Triangle],
     width: u32,
@@ -310,6 +321,12 @@ pub(crate) fn draw(
                 let (mut ao, edge) = ambient(&depth, w, h, [x, y], normal, radius, depth_scale);
                 if scene[id].part == PLATE && scene[id].normal[1] > 0.9 {
                     ao *= studs(pos, to_eye, light, footprint / to_eye[1].max(0.15));
+                } else if scene[id].part > STACK {
+                    // Both triangles on each wall reach the top of the stack.
+                    let [a, b, c] = scene[id].points;
+                    let top = a[1].max(b[1]).max(c[1]);
+                    let gap = joint_gap((top - pos[1]) * 3., scene[id].part - STACK);
+                    ao *= 1. - 0.25 * (1. - smooth(gap / 0.18)) * smooth(1. - footprint / 0.24);
                 }
                 let sun = shadow.visibility(pos);
                 let shade = std::array::from_fn(|i| {
@@ -341,6 +358,18 @@ mod tests {
             part: 0,
             rgb,
         }
+    }
+
+    #[test]
+    fn joints_follow_full_courses_and_bottom_quad_fillers() {
+        for layers in [1, 2, 3, 4, 6, 140, 143] {
+            for depth in 0..=layers {
+                let joint = depth % 4 == 0 || depth > layers - layers % 4;
+                assert_eq!(joint_gap(depth as f32, layers) == 0., joint);
+            }
+        }
+        assert_eq!(joint_gap(138., 143), 2.);
+        assert_eq!(joint_gap(140.5, 143), 0.5);
     }
 
     #[test]

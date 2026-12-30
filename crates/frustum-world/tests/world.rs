@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
-use frustum_content::{Pack, Registry};
+use frustum_content::{Pack, Placement, Registry};
 use frustum_world::{
     chunk_of, origin, Changes, Edit, Paving, Plan, Plot, Structure, World, GENERATOR_VERSION,
     MAX_EDITS, PLOTS, PLOT_STUDS,
@@ -54,7 +54,7 @@ fn check_chunk_queries(world: World) {
             assert_eq!(info.beach, plot.beach);
             assert_eq!(info.part_count, plot.parts.len());
             if plot.shore.is_none() {
-                check_flat_plate(&world, info.coord, &plot);
+                check_flat_stack(&world, info.coord, &plot);
             }
             for mut part in plot.parts {
                 part.at[0] += dx * PLOT_STUDS;
@@ -67,32 +67,63 @@ fn check_chunk_queries(world: World) {
     }
 }
 
-// Full exports, visible geometry and the distant tint must agree. Water
-// keeps its surface color separate from the plate on the bottom.
-fn check_flat_plate(world: &World, [x, z]: [i32; 2], plot: &Plot) -> u64 {
-    assert!(plot.shore.is_none());
-    let top = plot.basin.map_or(plot.surface.elevation, |bed| -bed.depth);
-    let mut plates = plot.parts.iter().filter(|p| p.at[1] == top - 1);
-    let cap = plates.next().unwrap();
-    assert!(plates.next().is_none(), "multiple plates at [{x}, {z}]");
-    assert_eq!(cap.key, format!("tile/{x}/{z}/ground"));
-    assert_eq!(cap.at, [0, top - 1, 0]);
-    let brick = BrickId::try_from(cap.brick_id).unwrap().brick().unwrap();
-    assert_eq!((brick.shape, brick.height), (Shape::Brick, Height::Quad));
-    assert_eq!(Piece::new(cap.at, brick).footprint(), [PLOT_STUDS; 2]);
-
-    let visible = world.visible_plot([x, z]).unwrap();
-    assert_eq!(visible.plates, [(cap.brick_id, 0, 0)]);
-    if plot.basin.is_some() {
-        assert_ne!(visible.tone, cap.brick_id);
-    } else {
-        assert_eq!(visible.tone, cap.brick_id);
+// The remainder belongs at the bottom, leaving the tallest possible brick
+// exposed. Every course has the cap's footprint, rotation and material.
+fn check_stack(parts: &[Placement], [x, z]: [i32; 2], bottom: i32, top: i32, cap: u64) -> usize {
+    assert!(top > bottom);
+    let layers = (top - bottom) as usize;
+    let quads = layers % 4;
+    let count = quads + layers / 4;
+    let mut expected = BrickId::try_from(cap).unwrap().decode();
+    let mut y = bottom;
+    for (i, part) in parts[..count].iter().enumerate() {
+        assert_eq!(part.at, [x, y, z]);
+        expected.height = if i < quads {
+            Height::Quad
+        } else {
+            Height::Full
+        };
+        assert_eq!(BrickId::try_from(part.brick_id).unwrap().decode(), expected);
+        y += if i < quads { 1 } else { 4 };
     }
-    cap.brick_id
+    assert_eq!(y, top);
+    assert_eq!(parts[count - 1].brick_id, cap);
+    count
+}
+
+// The sampler still reports the Quad design as its tone. A water plot
+// has a separate surface color and a single Quad on the bottom.
+fn check_flat_stack(world: &World, [x, z]: [i32; 2], plot: &Plot) -> u64 {
+    assert!(plot.shore.is_none());
+    let visible = world.visible_plot([x, z]).unwrap();
+    assert_eq!(visible.plates.len(), 1);
+    let (cap, dx, dz) = visible.plates[0];
+    assert_eq!([dx, dz], [0, 0]);
+    let id = BrickId::try_from(cap).unwrap();
+    let brick = id.brick().unwrap();
+    assert_eq!(brick.shape, Shape::Brick);
+    assert_eq!(Piece::new([0; 3], brick).footprint(), [PLOT_STUDS; 2]);
+
+    let (bottom, top) = if let Some(bed) = plot.basin {
+        assert_ne!(visible.tone, cap);
+        (-bed.depth - 1, -bed.depth)
+    } else {
+        let mut design = id.decode();
+        design.height = Height::Quad;
+        assert_eq!(BrickId::encode(design).unwrap().raw(), visible.tone);
+        (-1, plot.surface.elevation)
+    };
+    let count = check_stack(&plot.parts, [0, 0], bottom, top, cap);
+    assert_eq!(plot.parts[count - 1].key, format!("tile/{x}/{z}/ground"));
+    assert_eq!(
+        plot.parts.len(),
+        count + visible.feature.map_or(0, |f| f.parts.len())
+    );
+    visible.tone
 }
 
 #[test]
-fn stacks_start_at_minus_one_and_end_with_one_plot_sized_plate() {
+fn raised_land_fits_full_bricks_above_the_remaining_quads() {
     let world = World::new_with_version(42, pack(), 1).unwrap();
     let pos = [0, 0];
     let sea = world.plot(pos).unwrap();
@@ -101,13 +132,13 @@ fn stacks_start_at_minus_one_and_end_with_one_plot_sized_plate() {
     assert_eq!(bed.depth, 29);
     assert_eq!(sea.parts[0].at, [0, -bed.depth - 1, 0]);
     assert_eq!(sea.parts.len(), 1);
-    check_flat_plate(&world, pos, &sea);
+    check_flat_stack(&world, pos, &sea);
     check_raised_land(world, pos);
     let regional = World::new(42, pack()).unwrap();
     let ocean = [136, 0];
     let sea = regional.plot(ocean).unwrap();
     assert_eq!(sea.surface.water, Some("ocean"));
-    check_flat_plate(&regional, ocean, &sea);
+    check_flat_stack(&regional, ocean, &sea);
     check_raised_land(regional, ocean);
 }
 
@@ -119,30 +150,17 @@ fn check_raised_land(mut world: World, pos: [i32; 2]) {
         assert_eq!(plot.basin, None);
         assert_eq!(plot.surface.biome, "grassland");
         assert!(plot.surface.water.is_none() && plot.feature.is_none());
-        let (fill, plates) = plot.parts.split_at((top / 4 + top % 4) as usize);
-        let mut y = -1;
-        for p in fill {
-            assert_eq!(p.at, [0, y, 0]);
-            let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
-            assert_eq!(
-                (brick.shape, brick.studs_x, brick.studs_z),
-                (Shape::Brick, 8, 8)
-            );
-            y += if brick.height == Height::Full { 4 } else { 1 };
-        }
-        assert_eq!(y, top - 1);
-        assert_eq!(plates.len(), 1);
-        assert_eq!(plates[0].at, [0, top - 1, 0]);
+        check_flat_stack(&world, pos, &plot);
     }
 }
 
 #[test]
-fn flat_ground_uses_one_tinted_plate_with_the_biome_finish() {
-    check_ground_plates(World::new_with_version(26_289, pack(), 1).unwrap());
-    check_ground_plates(World::new(201, pack()).unwrap());
+fn flat_ground_keeps_the_tinted_biome_finish() {
+    check_ground_finish(World::new_with_version(26_289, pack(), 1).unwrap());
+    check_ground_finish(World::new(201, pack()).unwrap());
 }
 
-fn check_ground_plates(mut world: World) {
+fn check_ground_finish(mut world: World) {
     let mut colors = BTreeSet::new();
     for pos in [[0, 4], [-1, -8], [i32::MIN, i32::MAX], [i32::MAX, i32::MIN]]
         .into_iter()
@@ -155,7 +173,7 @@ fn check_ground_plates(mut world: World) {
             .sample_plot(plot.surface.biome, world.seed(), pos)
             .unwrap()
             .ground;
-        let id = check_flat_plate(&world, pos, &plot);
+        let id = check_flat_stack(&world, pos, &plot);
         let plate = BrickId::try_from(id).unwrap().decode();
         let mut expected = BrickId::try_from(ground).unwrap().decode();
         expected.color = plate.color;
@@ -168,7 +186,7 @@ fn check_ground_plates(mut world: World) {
 }
 
 #[test]
-fn foundations_and_paving_keep_a_single_biome_plate() {
+fn foundations_and_paving_keep_the_original_biome_finish() {
     check_foundations(World::new_with_version(42, pack(), 1).unwrap());
     check_foundations(World::new(42, pack()).unwrap());
 }
@@ -187,7 +205,7 @@ fn check_foundations(mut world: World) {
         let plot = world.plot(pos).unwrap();
         assert_eq!(plot.surface.elevation, 9);
         assert_eq!(
-            check_flat_plate(&world, pos, &plot),
+            check_flat_stack(&world, pos, &plot),
             world
                 .pack()
                 .sample_plot(plot.surface.biome, world.seed(), pos)
@@ -468,7 +486,7 @@ fn check_shorelines(mut world: World, plots: [[i32; 2]; 3]) {
         assert_eq!(shore.kind, kind);
         assert!(shore.heights.iter().any(|&y| y > 0));
         assert!(shore.heights.iter().any(|&y| y < 0));
-        assert_eq!(visible.plates.len(), 16);
+        assert!(visible.plates.len() < 16, "unmerged shore at {p:?}");
         let plot = world.plot(p).unwrap();
         assert_eq!(plot.shore, Some(shore));
         let chunk = world.chunk(chunk_of(p)).unwrap();
@@ -481,29 +499,38 @@ fn check_shorelines(mut world: World, plots: [[i32; 2]; 3]) {
             (base.studs_x, base.studs_z, base.height),
             (8, 8, Height::Quad)
         );
+        assert_eq!(support.at, [0, shore.base() - 1, 0]);
         assert!(support.at[1] >= frustum_world::BEDROCK);
-        let mut tops = [support.at[1] + 1; 16];
-        let mut keys = BTreeSet::new();
-        for part in &plot.parts[1..] {
-            assert!(keys.insert(&part.key));
-            let [x, y, z] = part.at;
+        let mut tops = [None; 16];
+        let mut count = 1; // One support shared by all stacks.
+        for (id, x, z) in visible.plates {
+            let cap = BrickId::try_from(id).unwrap();
+            let [w, d] = Piece::new([0; 3], cap.brick().unwrap()).footprint();
+            assert!([x, z, w, d].iter().all(|n| n % 2 == 0));
+            assert!(x >= 0 && z >= 0 && x + w <= PLOT_STUDS && z + d <= PLOT_STUDS);
             let i = (x / 2 + 4 * (z / 2)) as usize;
-            let b = BrickId::try_from(part.brick_id).unwrap().decode();
-            assert_eq!((b.studs_x, b.studs_z), (2, 2));
-            assert_eq!(tops[i], y);
-            tops[i] += if b.height == Height::Full { 4 } else { 1 };
-            if tops[i] == shore.heights[i] {
-                assert_eq!(b.height, Height::Quad);
-                assert_eq!(visible.plates[i], (part.brick_id, x, z));
-                if tops[i] < 0 {
-                    depths.insert(b.color);
+            let top = shore.heights[i];
+            count += check_stack(&plot.parts[count..], [x, z], shore.base(), top, id);
+            assert_eq!(
+                plot.parts[count - 1].key,
+                format!("tile/{}/{}/shore/{i}", p[0], p[1])
+            );
+            for v in z / 2..(z + d) / 2 {
+                for u in x / 2..(x + w) / 2 {
+                    assert!(tops[(u + 4 * v) as usize].replace(top).is_none());
                 }
             }
+            if top < 0 {
+                depths.insert(cap.decode().color);
+            }
         }
-        assert_eq!(tops, shore.heights);
+        assert_eq!(tops, shore.heights.map(Some));
+        assert_eq!(count, plot.parts.len());
+        let keys: BTreeSet<_> = plot.parts.iter().map(|p| &p.key).collect();
+        assert_eq!(keys.len(), count);
         world.edit_terrain(p, 8).unwrap();
         let restored = World::restore(world.changes().clone(), pack()).unwrap();
-        check_flat_plate(&restored, p, &restored.plot(p).unwrap());
+        check_flat_stack(&restored, p, &restored.plot(p).unwrap());
         world.regenerate_chunk(chunk_of(p)).unwrap();
         assert_eq!(world.plot(p).unwrap(), plot);
     }
@@ -514,11 +541,8 @@ fn check_shorelines(mut world: World, plots: [[i32; 2]; 3]) {
 fn placing_a_template_preserves_the_ground_at_a_biome_boundary() {
     let mut world = World::new(201, pack()).unwrap();
     let plot = [0, -1];
-    let (tone, plates) = {
-        let before = world.visible_plot(plot).unwrap();
-        (before.tone, before.plates)
-    };
-    assert_eq!(plates, [(tone, 0, 0)]);
+    let tone = check_flat_stack(&world, plot, &world.plot(plot).unwrap());
+    let plates = world.visible_plot(plot).unwrap().plates;
     // An explicit height edit at the same elevation keeps the local tint
     // but removes the contribution of the neighbouring forest.
     let mut unblended = world.clone();
@@ -532,4 +556,5 @@ fn placing_a_template_preserves_the_ground_at_a_biome_boundary() {
     assert_eq!(after.feature.unwrap().id, "flowers");
     assert_eq!(after.tone, tone);
     assert_eq!(after.plates, plates);
+    check_flat_stack(&world, plot, &world.plot(plot).unwrap());
 }

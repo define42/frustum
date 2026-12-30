@@ -524,8 +524,8 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
         let (_, triangles) = crate::editor::stats_with_limit(&model, remaining)
             .map_err(|why| format!("Validation stopped at plot {:?}. {why}", plot.coord))?;
         remaining -= triangles;
-        // All surface plates rest on the omitted fill. Only those plates
-        // share support. Features above them must connect through real studs.
+        // Flat plots start at the exposed brick, shores at the shared 8×8
+        // support. Everything above must connect through real studs.
         let foundation: Vec<_> = placements
             .iter()
             .enumerate()
@@ -651,7 +651,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Check grid collisions and stud connections for top plates and features in a chunk. Checks whole buildings across chunk boundaries and reports up to four failures.",
+        description = "Check grid collisions and stud connections for surface bricks, shore stacks and features in a chunk. Checks whole buildings across chunk boundaries and reports up to four failures.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_world(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {
