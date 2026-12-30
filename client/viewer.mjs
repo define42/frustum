@@ -72,7 +72,6 @@ function openWorld(seed, changes) {
   loadRegion(seed, changes);
   leaveWalk();
   paused = null;
-  document.querySelector('.brand span').textContent = current.buildings?.some(b=>b.id==='harbor-house') ? 'Harbor Row' : 'World explorer';
   $('seed').value = current.seed;
   updateInput();
   reset();

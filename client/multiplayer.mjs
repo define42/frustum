@@ -125,8 +125,6 @@ function connectMultiplayer() {
         if (refresh) regionPack = data.contentPack === null ? pack : parseBytes(data.contentPack);
         loadRegion(data.changes.seed,data.changes,regionPack);
         lastRegion = region;
-        document.querySelector('.brand span').textContent = current.buildings?.some(b=>b.id==='harbor-house')
-          ? 'Harbor Row' : 'World explorer';
       }
     }
     if (refresh) {
