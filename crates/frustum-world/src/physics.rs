@@ -173,7 +173,7 @@ impl World {
                             top + dy,
                             z + f64::from(oz + dz),
                         );
-                        // Only the five enclosed tread courses are replaced.
+                        // Only the enclosed tread courses are replaced.
                         // Leave the deck, newels and any ceilings as exact boxes.
                         if flights.iter().flatten().any(|(f, _)| {
                             c.max[1] < f.max[1]

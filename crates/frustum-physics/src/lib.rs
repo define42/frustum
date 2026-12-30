@@ -223,33 +223,7 @@ impl Player {
         position: [f64; 3],
     ) -> Result<Self, String> {
         Self::spawn(scene, start)?;
-        let mut player = Self::spawn(scene, position).or_else(|err| {
-            // Older checkpoints can be on a physical tread. Adjust only Y
-            // and only if both that tread and the new surface are safe.
-            let [x, y, z] = position;
-            if !position.into_iter().all(f64::is_finite) {
-                return Err(err);
-            }
-            let mut height = None;
-            scene.visit_player([x, z], [x, z], &mut |bounds, uphill| {
-                if uphill.is_some()
-                    && (bounds.min[1]..bounds.max[1]).contains(&y)
-                    && bounds.gap(position, 0) <= EPS
-                    && bounds.gap(position, 2) <= EPS
-                {
-                    height = Some(Contact { bounds, uphill }.at(position).max[1]);
-                }
-            });
-            let Some(h) = height else { return Err(err) };
-            let mut boxes = Vec::new();
-            scene.visit(
-                [x - RADIUS, z - RADIUS],
-                [x + RADIUS, z + RADIUS],
-                &mut |c| boxes.push(c),
-            );
-            Self::spawn(&boxes[..], position)?;
-            Self::spawn(scene, [x, h, z])
-        })?;
+        let mut player = Self::spawn(scene, position)?;
         player.start = start;
         Ok(player)
     }

@@ -32,8 +32,7 @@ fn boxes(building: &Building) -> Vec<Collider> {
         let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
         let [x, y, z] = p.at;
         let [w, d] = Piece::new([0; 3], brick).footprint();
-        assert_eq!(brick.height, frustum_brick::Height::Full);
-        assert_eq!(y % 4, 0);
+        let layers = if brick.height == Height::Full { 4 } else { 1 };
         assert!(keys.insert(&p.key));
         assert!(
             x >= 0 && y >= 0 && z >= 0 && x + w <= building.size[0] && z + d <= building.size[1]
@@ -42,7 +41,9 @@ fn boxes(building: &Building) -> Vec<Collider> {
         let mut supported = y == 0;
         for i in x..x + w {
             for j in z..z + d {
-                assert!(occupied.insert([i, y, j]), "overlap {p:?}");
+                for layer in y..y + layers {
+                    assert!(occupied.insert([i, layer, j]), "overlap {p:?}");
+                }
                 supported |= studs.contains(&[i, y, j]);
                 let stud = match brick.shape {
                     Shape::Brick => true,
@@ -52,14 +53,14 @@ fn boxes(building: &Building) -> Vec<Collider> {
                     _ => panic!("unsupported shape"),
                 };
                 if stud {
-                    studs.insert([i, y + 4, j]);
+                    studs.insert([i, y + layers, j]);
                 }
             }
         }
         assert!(supported, "unseated {p:?}");
         colliders.push(Collider::solid(
             [x as f64, y as f64 / 3., z as f64],
-            [(x + w) as f64, (y + 4) as f64 / 3., (z + d) as f64],
+            [(x + w) as f64, (y + layers) as f64 / 3., (z + d) as f64],
         ));
     }
     colliders
@@ -98,7 +99,10 @@ fn cells(parts: &[Placement]) -> HashMap<[i32; 3], Parameters> {
         }
         for i in x..x + w {
             for j in z..z + d {
-                assert!(cells.insert([i, y, j], design).is_none());
+                let layers = if design.height == Height::Full { 4 } else { 1 };
+                for layer in y..y + layers {
+                    assert!(cells.insert([i, layer, j], design).is_none());
+                }
             }
         }
     }
@@ -225,6 +229,51 @@ fn rotated_corner_posts_are_single_two_stud_bricks() {
 }
 
 #[test]
+fn glazing_fits_between_posts_above_sills_and_window_boxes() {
+    for kind in [Kind::House, Kind::Shop, Kind::Tower] {
+        let building = generate(&Plan {
+            kind,
+            ..Plan::default()
+        })
+        .unwrap();
+        let [w, d] = building.size;
+        let grid = cells(&building.parts);
+        let storeys = if kind == Kind::Shop { 1 } else { 2 };
+        for floor in 0..storeys {
+            let y = 4 + 24 * floor;
+            if kind != Kind::Tower {
+                for x in 2..w - 2 {
+                    let post = matches!(x, 8 | 9 | 14 | 15);
+                    for layer in y + 8..y + 20 {
+                        assert_eq!(grid[&[x, layer, 1]].transmission, if post { 0 } else { 7 });
+                    }
+                }
+            }
+            let front = if kind == Kind::Tower && floor == 0 {
+                2
+            } else {
+                4
+            };
+            for [x, z] in [[4, 1], [1, 4], [w - 2, 4], [front, d - 2]] {
+                let sill = if y == 4 && z == d - 2 && kind != Kind::Tower {
+                    12
+                } else {
+                    8
+                };
+                assert_eq!(grid[&[x, y + sill - 1, z]].transmission, 0);
+                for layer in y + sill..y + 20 {
+                    let pane = grid[&[x, layer, z]];
+                    assert_eq!((pane.transmission, pane.roughness), (7, 5));
+                }
+            }
+        }
+        for layer in 4..24 {
+            assert!(!grid.contains_key(&[w / 2, layer, d - 2]));
+        }
+    }
+}
+
+#[test]
 fn walking_from_the_door_to_the_landing() {
     for kind in [Kind::House, Kind::Shop, Kind::Tower] {
         for open in [true, false] {
@@ -249,13 +298,27 @@ fn walking_from_the_door_to_the_landing() {
             }
             let [x, y, z] = player.state().position;
             if open && kind == Kind::House {
-                // The visitor's sightline must leave the building through the north window.
+                // The north window is physically solid but optically clear.
                 let eye = y + 4.65;
-                assert!(!scene.iter().any(|c| c.min[0] <= x
-                    && c.max[0] >= x
-                    && c.min[1] <= eye
-                    && c.max[1] >= eye
-                    && c.min[2] < z));
+                let panes: Vec<_> = scene
+                    .iter()
+                    .zip(&b.parts)
+                    .filter(|(c, _)| {
+                        c.min[0] <= x
+                            && c.max[0] >= x
+                            && c.min[1] <= eye
+                            && c.max[1] >= eye
+                            && c.min[2] < z
+                    })
+                    .collect();
+                assert_eq!(panes.len(), 1);
+                assert_eq!(
+                    BrickId::try_from(panes[0].1.brick_id)
+                        .unwrap()
+                        .decode()
+                        .transmission,
+                    7
+                );
             }
             let (height, stop) = if open {
                 (28. / 3., 2. + RADIUS)
@@ -291,4 +354,29 @@ fn tower_return_flight_reaches_the_battlements() {
         }
     }
     assert_eq!(player.state().position[1], 52. / 3.);
+}
+
+#[test]
+fn house_rises_two_quad_layers_per_stud_through_the_landing() {
+    let plan = Plan::default();
+    let stairs = plan.flights().next().unwrap();
+    assert_eq!((stairs.min, stairs.max), ([8, 4, 8], [16, 28, 19]));
+    let building = generate(&plan).unwrap();
+    let grid = cells(&building.parts);
+    // The final six-stud tread runs between the newel posts. Check each
+    // lane all the way from the threshold to the upper floor.
+    for x in 9..15 {
+        for step in 0..=12 {
+            let z = 19 - step;
+            let top = 4 + 2 * step;
+            let height = if step % 2 == 0 {
+                Height::Full
+            } else {
+                Height::Quad
+            };
+            assert_eq!(grid[&[x, top - 1, z]].height, height);
+            assert_eq!(grid[&[x, top - 2, z]].height, height);
+            assert!(!grid.contains_key(&[x, top, z]));
+        }
+    }
 }

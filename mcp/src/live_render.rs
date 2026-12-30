@@ -29,6 +29,7 @@ const REACH: i32 = 12;
 pub const COLUMN: u32 = 1;
 pub const BOX: u32 = 2;
 pub const PLATE: u32 = 3;
+pub const GLASS: u32 = 4;
 /// A terrain wall encodes its uncut thickness in Quads as `STACK + layers`.
 pub const STACK: u32 = 8;
 
@@ -36,6 +37,7 @@ pub const STACK: u32 = 8;
 /// A backend returns packed RGB8, or None to use the CPU renderer.
 pub struct Frame<'a> {
     pub origin: [f64; 2],
+    /// Opaque geometry first, followed by all GLASS triangles.
     pub scene: &'a [Triangle],
     pub width: u32,
     pub height: u32,
@@ -162,11 +164,11 @@ impl Snapshot {
                 avatars += 1;
             }
         }
-        drop(scene.meshes);
-        let count = scene.faces.len();
+        let faces = scene.into_faces();
+        let count = faces.len();
         let mut backend = "cpu";
         let (png, eye, target) = live::draw(
-            &scene.faces,
+            &faces,
             [cx, cz],
             width,
             height,
@@ -218,6 +220,7 @@ struct Scene {
     deadline: Instant,
     submerged: bool,
     faces: Vec<Triangle>,
+    glass: Vec<Triangle>,
     meshes: HashMap<u64, Vec<Triangle>>,
     shores: BTreeMap<[i32; 2], ShoreView>,
 }
@@ -228,13 +231,19 @@ impl Scene {
             deadline,
             submerged,
             faces: Vec::new(),
+            glass: Vec::new(),
             meshes: HashMap::new(),
             shores: BTreeMap::new(),
         }
     }
 
+    fn into_faces(mut self) -> Vec<Triangle> {
+        self.faces.append(&mut self.glass);
+        self.faces
+    }
+
     fn check(&self, n: usize) -> Result<(), String> {
-        if self.faces.len() + n > MAX_TRIANGLES {
+        if self.faces.len() + self.glass.len() + n > MAX_TRIANGLES {
             return Err(LIMIT.into());
         }
         if Instant::now() >= self.deadline {
@@ -247,7 +256,7 @@ impl Scene {
         self.check(0)?;
         let tile = world.visible_plot(plot)?;
         let side = PLOT_STUDS as f32;
-        // These static renderers draw opaque triangles. Above water, show
+        // These static renderers draw opaque water. Above water, show
         // just the surface and falls. Below it, place the reef on its bed.
         let water_color = |rgb, kind| {
             let tint = match kind {
@@ -279,12 +288,7 @@ impl Scene {
                 if let Some(spring) = basin.spring {
                     self.waterfall(at, spring, water)?;
                 }
-                return self.cuboid(
-                    [at[0], -1. / 3., at[2]],
-                    [side, 1. / 3., side],
-                    water,
-                    Some(Shape::Tile),
-                );
+                return self.cuboid([at[0], -1. / 3., at[2]], [side, 1. / 3., side], water, BOX);
             }
             // A diver sees the underside of the surface at sea level.
             self.check(2)?;
@@ -311,7 +315,7 @@ impl Scene {
                     [x as f32, bottom as f32 / 3., z as f32],
                     [side, (seal - bottom) as f32 / 3., side],
                     color,
-                    None,
+                    COLUMN,
                 )?;
             }
             if seal < base {
@@ -365,7 +369,8 @@ impl Scene {
                 (z + oz + dz) as f32,
             ];
             let id = BrickId::try_from(p.brick_id).map_err(|e| e.to_string())?;
-            let color = id.decode().color;
+            let finish = id.decode();
+            let color = finish.color;
             let brick = id.brick().map_err(|e| e.to_string())?;
             let [w, d] = Piece::new([0; 3], brick).footprint().map(|n| n as f32);
             if matches!(brick.shape, Shape::Brick | Shape::Tile) {
@@ -374,7 +379,14 @@ impl Scene {
                 } else {
                     1. / 3.
                 };
-                self.cuboid(at, [w, h, d], color, Some(brick.shape))?;
+                let kind = if finish.transmission == 7 {
+                    GLASS
+                } else if brick.shape == Shape::Brick {
+                    PLATE
+                } else {
+                    BOX
+                };
+                self.cuboid(at, [w, h, d], color, kind)?;
             } else {
                 if let std::collections::hash_map::Entry::Vacant(slot) =
                     self.meshes.entry(p.brick_id)
@@ -508,40 +520,28 @@ impl Scene {
         let z = z + 4. + dz * 3.86;
         let h = height / 3. + 0.21;
         let (w, d) = if dx == 0. { (3., 0.2) } else { (0.2, 3.) };
-        self.cuboid(
-            [x - w / 2., 0., z - d / 2.],
-            [w, h, d],
-            color,
-            Some(Shape::Tile),
-        )?;
+        self.cuboid([x - w / 2., 0., z - d / 2.], [w, h, d], color, BOX)?;
         self.cuboid(
             [x + (dx - 1.) * 1.5, h - 0.2, z + (dz - 1.) * 1.5],
             [3., 0.2, 3.],
             color,
-            Some(Shape::Tile),
+            BOX,
         )
     }
 
     // Same reduced display geometry as the browser's medium-detail bricks.
     // Mark studded tops for per-pixel shading rather than tessellating studs.
-    fn cuboid(
-        &mut self,
-        at: [f32; 3],
-        size: [f32; 3],
-        rgb: u32,
-        top: Option<Shape>,
-    ) -> Result<(), String> {
-        self.check(if top.is_some() { 12 } else { 10 })?;
+    fn cuboid(&mut self, at: [f32; 3], size: [f32; 3], rgb: u32, kind: u32) -> Result<(), String> {
+        self.check(if kind == COLUMN { 10 } else { 12 })?;
         for axis in 0..3 {
             for high in [false, true] {
-                if axis != 1 || !high || top.is_some() {
-                    let kind = match top {
-                        None => COLUMN,
-                        Some(Shape::Brick) if axis == 1 && high => PLATE,
-                        _ => BOX,
-                    };
-                    self.face(at, size, axis, high, rgb, kind);
-                }
+                let top = axis == 1 && high;
+                let surface = match kind {
+                    COLUMN if top => continue,
+                    PLATE if !top => BOX,
+                    _ => kind,
+                };
+                self.face(at, size, axis, high, rgb, surface);
             }
         }
         Ok(())
@@ -562,8 +562,13 @@ impl Scene {
         d[v] += size[v];
         let mut normal = [0.; 3];
         normal[axis] = if high { 1. } else { -1. };
+        let faces = if part == GLASS {
+            &mut self.glass
+        } else {
+            &mut self.faces
+        };
         for points in [[a, b, c], [c, b, d]] {
-            self.faces.push(Triangle {
+            faces.push(Triangle {
                 part,
                 points,
                 normal,
@@ -641,7 +646,58 @@ fn srgb(linear: [f32; 3]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frustum_content::{Pack, Registry};
     use std::time::Duration;
+
+    fn world() -> World {
+        let library =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/world/content");
+        let bytes = Registry::load(library).unwrap().compile().unwrap();
+        World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap()
+    }
+
+    #[test]
+    fn windows_follow_opaque_geometry_in_the_accelerated_frame() {
+        use frustum_world::{live::RenderRegion, Structure};
+        let mut world = world();
+        world
+            .place_building(Structure {
+                id: "house".into(),
+                plot: [0, 0],
+                elevation: 12,
+                plan: Default::default(),
+            })
+            .unwrap();
+        let panes = world
+            .chunk([0, 0])
+            .unwrap()
+            .parts
+            .iter()
+            .filter(|p| BrickId::try_from(p.brick_id).unwrap().decode().transmission == 7)
+            .count();
+        assert!(panes > 0);
+        let snapshot = Snapshot {
+            request: Render::Region(RenderRegion {
+                chunk: [0, 0],
+                radius: 0,
+                width: 128,
+                height: 128,
+            }),
+            world: Arc::new(world),
+            revision: 1,
+            tick: 0,
+            players: vec![],
+        };
+        let result = snapshot
+            .render(Instant::now() + Duration::from_secs(3), |frame| {
+                let (solid, glass) = frame.scene.split_at(frame.scene.len() - 12 * panes);
+                assert!(solid.iter().all(|t| t.part != GLASS));
+                assert!(glass.iter().all(|t| t.part == GLASS));
+                Some(vec![0; 128 * 128 * 3])
+            })
+            .unwrap();
+        assert_eq!(result["renderer"], "wgpu");
+    }
 
     #[test]
     fn culling_preserves_nearby_and_steep_views() {
@@ -656,12 +712,8 @@ mod tests {
 
     #[test]
     fn diving_reveals_the_reef_at_bed_height_and_seals_the_bank() {
-        use frustum_content::{Pack, Registry};
-        let library =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/world/content");
-        let bytes = Registry::load(library).unwrap().compile().unwrap();
         // Use the original seed 42 reef, bank and waterfall coordinates.
-        let world = World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap();
+        let world = world();
         let coral = [-1, -2];
         let bed = -(world.visible_plot(coral).unwrap().basin.unwrap().depth as f32) / 3.;
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -779,13 +831,12 @@ mod tests {
     #[test]
     fn geometry_limit_accounts_for_each_visible_face() {
         let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
-        scene.cuboid([0.; 3], [1.; 3], 0, None).unwrap();
+        scene.cuboid([0.; 3], [1.; 3], 0, COLUMN).unwrap();
         assert_eq!(scene.faces.len(), 10);
-        scene
-            .cuboid([0.; 3], [1.; 3], 0, Some(Shape::Brick))
-            .unwrap();
+        scene.cuboid([0.; 3], [1.; 3], 0, PLATE).unwrap();
         assert_eq!(scene.faces.len(), 22);
-        assert!(scene.check(MAX_TRIANGLES - 22).is_ok());
-        assert_eq!(scene.check(MAX_TRIANGLES - 21).unwrap_err(), LIMIT);
+        scene.cuboid([0.; 3], [1.; 3], 0, GLASS).unwrap();
+        assert!(scene.check(MAX_TRIANGLES - 34).is_ok());
+        assert_eq!(scene.check(MAX_TRIANGLES - 33).unwrap_err(), LIMIT);
     }
 }

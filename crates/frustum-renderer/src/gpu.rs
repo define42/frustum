@@ -34,6 +34,7 @@ enum WorldPass {
     Shadow,
     Solid,
     Water,
+    Glass,
 }
 
 struct Poses {
@@ -1065,6 +1066,7 @@ impl Renderer {
                 WorldPass::Shadow => chunk.scene.casters(),
                 WorldPass::Solid => &chunk.scene.batches,
                 WorldPass::Water => &chunk.scene.water,
+                WorldPass::Glass => &chunk.scene.glass,
             };
             for batch in batches {
                 if !batch.bounds.translated(offset).visible(&planes) {
@@ -1261,6 +1263,12 @@ impl Renderer {
                     triangles += 1;
                 }
                 triangles += self.world_pass(&mut pass, &water.surface, WorldPass::Water);
+            }
+            if self
+                .local_chunks()
+                .any(|(chunk, _)| !chunk.scene.glass.is_empty())
+            {
+                triangles += self.world_pass(&mut pass, &self.pipelines.glass, WorldPass::Glass);
             }
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&self.pipelines.label);

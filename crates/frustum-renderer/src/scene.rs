@@ -45,7 +45,8 @@ pub struct Instance {
     /// 3 for a box plate with shader studs at medium distance. 4–6 select
     /// ocean, lake and river surfaces. 7 is a vertical sheet of falling water.
     /// Input material 8 marks a bounds-only shoreline sample. It is removed
-    /// before draw batching. Opaque supports use [crate::stack_material].
+    /// before draw batching. 9 marks clear glass boxes. Opaque supports
+    /// use [crate::stack_material].
     pub material: f32,
 }
 
@@ -205,13 +206,22 @@ pub struct Scene {
     pub batches: Vec<Batch>,
     casters: Option<Vec<Batch>>,
     pub water: Vec<Batch>,
+    pub glass: Vec<Batch>,
     pub instances: Vec<Instance>,
     pub columns: Vec<Bounds>,
     static_count: usize,
     variants: Vec<Variants>,
 }
 
-type Groups = BTreeMap<(bool, usize, i32, i32), Vec<(u32, Instance)>>;
+// Water sorts last so has_water can inspect just the final group.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Surface {
+    Solid,
+    Glass,
+    Water,
+}
+
+type Groups = BTreeMap<(Surface, usize, i32, i32), Vec<(u32, Instance)>>;
 
 /// The original water sheets survive changes to neighbouring banks. Foam
 /// and packed corner depths are calculated only after the window is known.
@@ -248,13 +258,20 @@ impl Prepared {
             let mut instance = *bytemuck::from_bytes::<Instance>(bytemuck::cast_slice(&row[1..]));
             let [x, _, z] = instance.offset;
             let water = mesh == 0 && (4.0..=7.0).contains(&instance.material);
+            let surface = if water {
+                Surface::Water
+            } else if row[0] == 0. && instance.material == 9. {
+                Surface::Glass
+            } else {
+                Surface::Solid
+            };
             let cell = if walking && (mesh != 0 || water) {
                 16.
             } else {
                 64.
             };
             let key = (
-                water,
+                surface,
                 mesh,
                 (x / cell).floor() as i32,
                 (z / cell).floor() as i32,
@@ -310,8 +327,9 @@ impl Prepared {
     }
 
     pub fn has_water(&self) -> bool {
-        // Water is the first sort key and follows all opaque batches.
-        self.groups.last_key_value().is_some_and(|(key, _)| key.0)
+        self.groups
+            .last_key_value()
+            .is_some_and(|(key, _)| key.0 == Surface::Water)
     }
 
     /// The halo contains neighbouring columns in local coordinates, including
@@ -328,7 +346,8 @@ impl Prepared {
             instances: Vec::with_capacity(self.groups.values().map(Vec::len).sum()),
             ..Scene::default()
         };
-        for (&(water, mesh, _, _), instances) in &self.groups {
+        for (&(surface, mesh, _, _), instances) in &self.groups {
+            let water = surface == Surface::Water;
             let mut bounds = Bounds::EMPTY;
             let start = scene.instances.len() as u32;
             for &(_, instance) in instances {
@@ -348,6 +367,8 @@ impl Prepared {
             let range = start..scene.instances.len() as u32;
             if water {
                 scene.water.push(Batch::new(mesh, bounds, range));
+            } else if surface == Surface::Glass {
+                scene.glass.push(Batch::new(mesh, bounds, range));
             } else if instances.last().is_some_and(|&(selector, _)| selector != 0) {
                 let mut end = start;
                 let runs = instances
@@ -471,6 +492,25 @@ mod tests {
         assert_eq!(scene.pick(vp, 0., 0.), Some([-1, 0]));
         assert_eq!(scene.pick(vp, 0.5, 0.), Some([0, 0]));
         assert_eq!(scene.pick(vp, -0.5, 0.), None);
+    }
+
+    #[test]
+    fn glass_is_separate_from_opaque_geometry_water_and_shadow_casters() {
+        let mesh = Bounds::from_vertices(&cube());
+        let records =
+            [9., 0., 9.].map(|material| [0., 0., 1., 0., 5., 1., 1., 1., 1., 1., material]);
+        for walking in [false, true] {
+            let prepared = Prepared::new(records.as_flattened(), &[mesh], walking);
+            assert!(!prepared.has_water());
+            let mut scene = prepared.finish(&[mesh], &[]);
+            scene.select(&[u8::MAX; 64]);
+            assert!(scene.water.is_empty());
+            assert_eq!(scene.batches.len(), 1);
+            assert_eq!(scene.casters()[0].count, 1);
+            assert_eq!(scene.glass.len(), 1);
+            assert_eq!(scene.glass[0].count, 2);
+            assert_eq!(scene.glass[0].start, size_of::<Instance>() as u64);
+        }
     }
 
     #[test]

@@ -194,6 +194,30 @@ test('only full coverage at the top face hides studs at close range', () => {
   assert.deepEqual(lowerMesh(stack.parts,-100),[0]); // distant cube
 });
 
+test('glass keeps sill studs visible and uses one transparent box at every detail level', () => {
+  const v = viewer();
+  for (const shapeType of [RECTANGULAR,TILE]) {
+    const pane = encodeBrickId(4,2,'full',0xb9e8ff,{shapeType,direction:1,transmission:7,roughness:5});
+    const parts = [stack.parts[1],[pane,2,4,1],[pane,2,8,1],[pane,2,12,1]];
+    const chunk = v.expandChunk(0,0,[{...stack,parts}]);
+    for (const eye of [4,200]) {
+      v.updateDetail(chunk,0,0,2,3,[eye,10,4]);
+      for (const selectors of [undefined,[]]) {
+        const rows = v.chunkRecords(chunk,selectors);
+        const glass = Array.from(rows).filter((value,i)=>i%11 === 10 && value === 9);
+        assert.equal(glass.length,1);
+        const box = rows.slice(-11);
+        assert.equal(box[0],0);
+        assert.deepEqual([box[1],box[3],box[4],box[6]],[2,1,2,4]);
+        assert.equal(box[5],4);
+        assert.equal(box[10],9);
+        if (selectors) assert.equal(selectors.at(-1),0);
+      }
+    }
+    assert.deepEqual(Array.from(v.studCoverage.get(parts)),[0,0,0,0]);
+  }
+});
+
 test('stud coverage follows shared templates and is recalculated for edited parts', () => {
   const v = viewer();
   const parts = stack.parts.slice();

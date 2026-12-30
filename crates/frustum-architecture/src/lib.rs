@@ -3,7 +3,7 @@
 
 use frustum_brick::{
     id::{BrickId, Parameters},
-    Shape,
+    Height, Shape,
 };
 use frustum_content::{merge_bricks, Placement};
 use schemars::JsonSchema;
@@ -67,8 +67,8 @@ pub struct Building {
     pub parts: Vec<Placement>,
 }
 
-/// Local bounds of the five treads below a landing. The upper Y coordinate
-/// includes the sixth rise onto the deck. Units match `Building::parts`.
+/// Local bounds of the stair run. The upper Y coordinate includes the final
+/// rise onto the landing. Units match `Building::parts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Flight {
     pub min: [i32; 3],
@@ -89,7 +89,7 @@ impl Kind {
     fn flights(self) -> (Flight, Option<Flight>) {
         let [width, depth] = self.dimensions();
         let side = if width == 16 { 6 } else { 8 };
-        let (low, high) = if depth == 24 { (8, 18) } else { (5, 10) };
+        let (low, high) = if depth == 24 { (8, 19) } else { (5, 10) };
         let first = Flight {
             min: [side, 4, low],
             max: [width - side, 28, high],
@@ -110,6 +110,13 @@ const CREAM: u32 = 0xfff0cc;
 const STONE: u32 = 0x818397;
 const FLOOR: u32 = 0xc98d5d;
 
+fn standard(color: u32) -> Parameters {
+    Parameters {
+        roughness: 11,
+        ..Parameters::new(1, 1, color)
+    }
+}
+
 struct Builder {
     width: i32,
     depth: i32,
@@ -124,25 +131,16 @@ struct Builder {
 impl Builder {
     // Split horizontal courses at plot boundaries. Slopes run across a
     // single plot in the direction of their incline, even after turning.
-    fn piece(
-        &mut self,
-        [x, y, z]: [i32; 3],
-        [w, d]: [i32; 2],
-        color: u32,
-        shape: Shape,
-        direction: u8,
-    ) {
+    fn course(&mut self, [x, y, z]: [i32; 3], [w, d]: [i32; 2], mut p: Parameters) {
         let mut u = x;
         while u < x + w {
             let a = (x + w - u).min(8 - u % 8);
             let mut v = z;
             while v < z + d {
                 let b = (z + d - v).min(8 - v % 8);
-                let [sx, sz] = if direction % 2 == 0 { [a, b] } else { [b, a] };
-                let mut p = Parameters::new(sx as u8, sz as u8, color);
-                p.shape_type = shape as u8;
-                p.direction = direction;
-                p.roughness = 11;
+                let [sx, sz] = if p.direction % 2 == 0 { [a, b] } else { [b, a] };
+                p.studs_x = sx as u8;
+                p.studs_z = sz as u8;
                 self.parts.push(Placement {
                     key: format!("b{u}-{y}-{v}"),
                     brick_id: BrickId::encode(p).expect("valid building design").raw(),
@@ -154,21 +152,36 @@ impl Builder {
         }
     }
 
-    fn block(&mut self, x: i32, y: i32, z: i32, w: i32, d: i32, color: u32) {
-        self.piece([x, y, z], [w, d], color, Shape::Brick, 0);
+    fn piece(&mut self, at: [i32; 3], size: [i32; 2], color: u32, shape: Shape, direction: u8) {
+        let mut p = standard(color);
+        p.shape_type = shape as u8;
+        p.direction = direction;
+        self.course(at, size, p);
     }
 
-    // Open bays between the timber posts or the tower's stone piers.
+    fn block(&mut self, x: i32, y: i32, z: i32, w: i32, d: i32, color: u32) {
+        self.course([x, y, z], [w, d], standard(color));
+    }
+
+    // The sill, paired uprights and deck above frame each plot's glazing.
     fn bays(&mut self, y: i32, edge: i32, side: bool, start: i32, end: i32) {
-        let wall = self.wall;
-        let post = self.post;
-        let trim = self.trim;
+        let wall = standard(self.wall);
+        let post = standard(self.post);
+        let trim = standard(self.trim);
+        let glass = Parameters {
+            transmission: 7,
+            roughness: 5,
+            ..Parameters::new(1, 1, 0xb9e8ff)
+        };
         let tower = self.width == 16;
-        let mut bay = |a: i32, b: i32, layer: i32, color: u32| {
+        // The ground-floor flower boxes and shop counters occupy the
+        // lowest course between the front posts.
+        let boxes = !tower && !side && edge == self.depth - 2 && y == 4;
+        let mut bay = |a: i32, b: i32, layer: i32, design: Parameters| {
             if side {
-                self.block(edge, layer, a, 1, b - a, color)
+                self.course([edge, layer, a], [1, b - a], design)
             } else {
-                self.block(a, layer, edge, b - a, 1, color)
+                self.course([a, layer, edge], [b - a, 1], design)
             }
         };
         bay(start, end, y, wall);
@@ -179,20 +192,31 @@ impl Builder {
                 bay(start, start + 1, y + j, post);
                 bay(end - 1, end, y + j, post);
             }
-            // One square post per interior plot boundary. Centering it on
-            // the joint would split it again in piece(). Shift it one stud
-            // toward the middle bay and grow outward, clear of the room.
-            let outer = if edge == 1 { 0 } else { edge };
+            // Keep each square post on one side of the plot boundary.
+            // Glaze up to its actual edge, including the stud at the joint.
             let first_joint = (start / 8 + 1) * 8;
-            for joint in (first_joint..end).step_by(8) {
-                let along = if 2 * joint <= start + end {
+            let posts = (first_joint..end).step_by(8).map(|joint| {
+                if 2 * joint <= start + end {
                     joint
                 } else {
                     joint - 2
-                };
+                }
+            });
+            let mut left = start + 1;
+            for right in posts.clone().chain(std::iter::once(end - 1)) {
+                for j in [8, 12, 16] {
+                    if !(boxes && j == 8) {
+                        bay(left, right, y + j, glass);
+                    }
+                }
+                left = right + 2;
+            }
+            // Extend the posts outward to keep the room clear.
+            let outer = if edge == 1 { 0 } else { edge };
+            for along in posts {
                 let (x, z) = if side { (outer, along) } else { (along, outer) };
                 for j in [8, 12, 16] {
-                    self.block(x, y + j, z, 2, 2, post);
+                    self.course([x, y + j, z], [2, 2], post);
                 }
             }
             return;
@@ -206,6 +230,9 @@ impl Builder {
                 bay(a, a + pier, y + j, post);
                 if b - a > 1 {
                     bay(b - pier, b, y + j, post);
+                }
+                if b - a > 2 * pier {
+                    bay(a + pier, b - pier, y + j, glass);
                 }
             }
             a = b;
@@ -255,24 +282,35 @@ impl Builder {
         }
     }
 
-    // Leave the stairwell open through the deck. A single flight gains
-    // six Full courses; the landing itself is the sixth tread.
+    // Two Quads make a half-height step without filling the whole
+    // staircase with thin plates.
+    fn half_step(&mut self, x: i32, y: i32, z: i32, width: i32) {
+        let mut plate = standard(FLOOR);
+        plate.height = Height::Quad;
+        for layer in [y, y + 1] {
+            self.course([x, layer, z], [width, 1], plate);
+        }
+    }
+
+    // Five Full courses support the stairs. The landing adds the sixth.
     fn flight(&mut self, flight: Flight) {
         let (w, d) = (self.width, self.depth);
         let [left, y, low] = flight.min;
         let [right, _, high] = flight.max;
-        let run = (high - low) / 5;
         let south = flight.direction == 2;
+        let house = high - low == 11;
         for i in 0..5 {
-            let z = if south { low + i * run } else { low };
-            self.block(
-                left,
-                y + i * 4,
-                z,
-                right - left,
-                (5 - i) * run,
-                if i % 2 == 0 { OAK } else { FLOOR },
-            );
+            let h = y + i * 4;
+            if house {
+                let depth = 2 * (5 - i);
+                self.block(left, h, low, right - left, depth, OAK);
+                self.half_step(left, h, low + depth, right - left);
+            } else {
+                // Compact shops and towers have one stud per Full rise.
+                let z = if south { low + i } else { low };
+                let color = if i % 2 == 0 { OAK } else { FLOOR };
+                self.block(left, h, z, right - left, 5 - i, color);
+            }
         }
         let h = y + 20;
         if south {
@@ -310,7 +348,8 @@ impl Builder {
     fn house(&mut self) {
         self.window_boxes([0xea4758, CREAM, 0xea4758]);
         self.storey(28, None);
-        // Newels rise from the uppermost independent tread to the tie beam.
+        // The last half step fits between the newels just below the landing.
+        self.half_step(9, 24, 8, 6);
         for x in [8, 15] {
             for h in (24..48).step_by(4) {
                 self.block(x, h, 8, 1, 1, self.post);

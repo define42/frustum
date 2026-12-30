@@ -158,6 +158,11 @@ impl Page {
     fn part(&mut self, at: [i32; 3], id: u64, merge: bool) -> Result<(), String> {
         let p = design(id);
         if p.shape_type == Shape::Brick as u8 || p.shape_type == Shape::Tile as u8 {
+            // Far scenery only has opaque faces. Keep the view through a
+            // window instead of baking glass into the solid wall.
+            if p.transmission == 7 {
+                return Ok(());
+            }
             return self.block(
                 Block {
                     at,
@@ -390,8 +395,11 @@ mod tests {
             let ground = plot.next().unwrap();
             assert_eq!(ground[5], (col.surface.elevation + 1) as f32 / 3.);
             let n = col.feature.unwrap().parts.len();
-            assert_eq!(plot.clone().count(), n);
-            for (record, part) in plot.zip(&parts[parts.len() - n..]) {
+            let opaque = parts[parts.len() - n..]
+                .iter()
+                .filter(|p| design(p.brick_id).transmission != 7);
+            assert_eq!(plot.clone().count(), opaque.clone().count());
+            for (record, part) in plot.zip(opaque) {
                 let [x, y, z] = part.at.map(|a| a as f32);
                 assert_eq!(record[1..4], [u + x, y / 3., v + z]);
                 let d = design(part.brick_id);

@@ -66,7 +66,9 @@ pub fn merge_bricks(
         }
 
         let cells = rectangle(u, v, w, d);
-        *bottoms.entry((px, y, pz)).or_insert(0u64) |= cells;
+        if !(plain && p.transmission == 7) {
+            *bottoms.entry((px, y, pz)).or_insert(0u64) |= cells;
+        }
         if !plain || protected(part) {
             continue;
         }

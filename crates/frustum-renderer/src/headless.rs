@@ -185,6 +185,9 @@ impl Renderer {
         let frame = Frame::new(&view)?;
         let data = geometry::vertices(scene, deadline)?;
         let count = data.len() as u32;
+        // Live scenes end with the glass boxes. They neither write depth
+        // nor cast opaque shadows over the interior.
+        let opaque = data.partition_point(|v| v.material != 9.) as u32;
         let vertices = device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Live triangles"),
             contents: cast_slice(&data),
@@ -219,12 +222,12 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
-        let draw = |pass: &mut w::RenderPass<'_>, stage: &Pass| {
+        let draw = |pass: &mut w::RenderPass<'_>, stage: &Pass, range| {
             pass.set_pipeline(&stage.pipeline);
             pass.set_bind_group(0, &stage.group, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_vertex_buffer(1, self.identity.slice(..));
-            pass.draw(0..count, 0..1);
+            pass.draw(range, 0..1);
         };
         let pipes = &self.pipelines;
         {
@@ -236,7 +239,7 @@ impl Renderer {
                 )),
                 ..Default::default()
             });
-            draw(&mut pass, &pipes.shadow);
+            draw(&mut pass, &pipes.shadow, 0..opaque);
         }
         {
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
@@ -258,11 +261,14 @@ impl Renderer {
                 depth_stencil_attachment: Some(depth_attachment(&depth, w::StoreOp::Discard)),
                 ..Default::default()
             });
-            draw(&mut pass, &pipes.solid);
+            draw(&mut pass, &pipes.solid, 0..opaque);
             if view.vertical_fov.is_some() {
                 pass.set_pipeline(&pipes.sky.pipeline);
                 pass.set_bind_group(0, &pipes.sky.group, &[]);
                 pass.draw(0..3, 0..1);
+            }
+            if opaque < count {
+                draw(&mut pass, &pipes.glass, opaque..count);
             }
         }
         encoder.copy_texture_to_buffer(

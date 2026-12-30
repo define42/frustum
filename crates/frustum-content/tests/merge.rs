@@ -135,6 +135,26 @@ fn plot_boundaries_and_partial_stud_coverage_limit_joins() {
 }
 
 #[test]
+fn clear_glass_does_not_hide_part_of_a_merged_sill() {
+    let mut glass = part(
+        0,
+        0,
+        Parameters {
+            transmission: 7,
+            ..brick(1, 1)
+        },
+    );
+    glass.at[1] = 4;
+    let mut parts = vec![
+        part(0, 0, brick(1, 1)),
+        part(1, 0, brick(1, 1)),
+        glass.clone(),
+    ];
+    merge_bricks(&mut parts, [0, 0], |_| false);
+    assert_eq!(parts, [part(0, 0, brick(2, 1)), glass]);
+}
+
+#[test]
 fn quad_bricks_keep_their_coverage_under_solid_caps_only() {
     let base = Parameters {
         height: Height::Quad,

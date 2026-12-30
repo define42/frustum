@@ -1,7 +1,7 @@
 //! Single-sample live screenshots. Use the editor's CPU depth, shadow and
 //! lighting code, but bound the working set independently of editor settings.
 use super::{ambient, dot, raster, rgb_png, Paint, Pixel, Shadow, Triangle, View, V};
-use crate::live_render::{Frame, PLATE, STACK};
+use crate::live_render::{Frame, GLASS, PLATE, STACK};
 use std::time::Instant;
 
 const NEAR: f32 = 0.1;
@@ -230,7 +230,8 @@ pub(crate) fn draw(
     // Keep the sun in world space so turning around does not move shadows.
     let size = w.max(h).clamp(384, 1024);
     let sun = View::fit(scene, size, size, -51.9, 54.1, 0.02);
-    let shadow = Shadow::build(scene, size, sun, expired).ok_or(TIMEOUT)?;
+    let opaque = scene.partition_point(|t| t.part != GLASS);
+    let shadow = Shadow::build(&scene[..opaque], size, sun, expired).ok_or(TIMEOUT)?;
     let light = shadow.view.axes[2];
     let mut depth = vec![
         Pixel {
@@ -239,22 +240,26 @@ pub(crate) fn draw(
         };
         w * h
     ];
-    for (index, t) in scene.iter().enumerate() {
-        if expired() {
-            return Err(TIMEOUT.into());
-        }
-        camera.project(t, |points| {
-            raster(points, 0..w, 0..h, |x, y, z| {
-                let pixel = &mut depth[y * w + x];
-                if z > pixel.depth {
-                    *pixel = Pixel {
-                        depth: z,
-                        paint: index as u32,
-                    };
-                }
+    let project = |depth: &mut [Pixel], indices: std::ops::Range<usize>| {
+        for index in indices {
+            if expired() {
+                return Err(TIMEOUT);
+            }
+            camera.project(&scene[index], |points| {
+                raster(points, 0..w, 0..h, |x, y, z| {
+                    let pixel = &mut depth[y * w + x];
+                    if z > pixel.depth {
+                        *pixel = Pixel {
+                            depth: z,
+                            paint: index as u32,
+                        };
+                    }
+                });
             });
-        });
-    }
+        }
+        Ok(())
+    };
+    project(&mut depth, 0..opaque)?;
 
     // Retain one paint per scan span rather than a second scene-sized array.
     let mut last = 0;
@@ -336,6 +341,20 @@ pub(crate) fn draw(
             pixels.extend(rgb.map(|v| (v.powf(1. / 2.2) * 255. + 0.5) as u8));
         }
     }
+    if opaque < scene.len() {
+        // Reuse the depth buffer after opaque lighting. Tint once through the
+        // nearest visible pane, even at shared edges or through two windows.
+        project(&mut depth, opaque..scene.len())?;
+        for (sample, pixel) in depth.iter().zip(pixels.as_chunks_mut::<3>().0) {
+            let id = sample.paint as usize;
+            if id >= opaque && sample.depth.is_finite() {
+                let [_, r, g, b] = scene[id].rgb.to_be_bytes();
+                for (channel, tint) in pixel.iter_mut().zip([r, g, b]) {
+                    *channel = ((4 * u16::from(*channel) + u16::from(tint) + 2) / 5) as u8;
+                }
+            }
+        }
+    }
     let png = rgb_png(width, height, &pixels)?;
     if expired() {
         return Err(TIMEOUT.into());
@@ -414,6 +433,47 @@ mod tests {
             assert!(data[center + 1] < 100);
             assert!(data[center + 2 - dominant] < 100);
         }
+    }
+
+    #[test]
+    fn glass_tints_once_without_hiding_the_wall_or_casting_an_opaque_shadow() {
+        let center = |scene: &[Triangle]| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let (png, _, _) =
+                draw(scene, [0.; 2], 96, 72, Some(FORWARD), deadline, |_| None).unwrap();
+            let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+            let mut data = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut data).unwrap();
+            let i = (36 * 96 + 48) * 3;
+            [data[i], data[i + 1], data[i + 2]]
+        };
+        let red = wall(-2., 0xff0000);
+        let pane = Triangle {
+            part: GLASS,
+            ..wall(-1., 0x99ccff)
+        };
+        let clear = center(&[red]);
+        let tinted = center(&[red, pane]);
+        assert!(tinted[0] > tinted[2] && tinted[2] > clear[2]);
+        let behind = Triangle {
+            part: GLASS,
+            ..wall(-3., 0xffffff)
+        };
+        assert_eq!(center(&[red, behind]), clear);
+        let second = Triangle {
+            part: GLASS,
+            ..wall(-1.5, 0x00ff00)
+        };
+        assert_eq!(center(&[red, second, pane]), tinted);
+        // A large back face is hidden from the camera but between the wall
+        // and the sun. Opaque geometry in this position would cast a shadow.
+        let back = Triangle {
+            points: [[-20., -20., -1.], [20., -20., -1.], [0., 20., -1.]],
+            normal: [0., 0., -1.],
+            ..pane
+        };
+        assert_eq!(center(&[red, back]), clear);
+        assert!(center(&[red, Triangle { part: 0, ..back }])[0] < clear[0]);
     }
 
     #[test]

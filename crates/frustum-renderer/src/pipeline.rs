@@ -159,6 +159,7 @@ pub struct Pass {
 
 pub struct Pipelines {
     pub solid: Pass,
+    pub glass: Pass,
     #[cfg(target_arch = "wasm32")]
     pub water: w::RenderPipeline,
     #[cfg(target_arch = "wasm32")]
@@ -260,7 +261,7 @@ impl Pipelines {
             step_mode: w::VertexStepMode::Instance,
             attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x2],
         }];
-        let create = |vs, fs: Option<&str>, buffers: &[w::VertexBufferLayout], opaque, blend| {
+        let create = |vs, fs: Option<&str>, buffers: &[w::VertexBufferLayout], cull_back, blend| {
             let targets = [Some(w::ColorTargetState {
                 format,
                 blend,
@@ -276,12 +277,12 @@ impl Pipelines {
                     compilation_options: Default::default(),
                 },
                 primitive: w::PrimitiveState {
-                    cull_mode: if opaque { Some(w::Face::Back) } else { None },
+                    cull_mode: if cull_back { Some(w::Face::Back) } else { None },
                     ..Default::default()
                 },
                 depth_stencil: Some(w::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: opaque,
+                    depth_write_enabled: cull_back && blend.is_none(),
                     depth_compare: w::CompareFunction::LessEqual,
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -376,6 +377,15 @@ impl Pipelines {
         };
         Self {
             solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
+            // Blend just the facing side of each pane over the finished
+            // scene, preserving its depth for other panes and player labels.
+            glass: simple(create(
+                "brick",
+                Some("glass_surface"),
+                &bricks,
+                true,
+                Some(w::BlendState::ALPHA_BLENDING),
+            )),
             #[cfg(target_arch = "wasm32")]
             copy: create("copy_vertex", Some("copy_surface"), &[], false, None),
             #[cfg(target_arch = "wasm32")]

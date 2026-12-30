@@ -250,11 +250,26 @@ fn from_street_through_the_doors_and_up_to_a_view_of_the_harbor() {
     let view = camera::first_person(state.position, 0., 0.);
     assert!(!view.show_avatar);
     assert!(view.target[2] < view.eye[2]);
-    // Trace an unobstructed line through the window, out past the north wall.
-    use frustum_physics::Scene;
-    w.visit([4., -10.], [4., state.position[2]], &mut |c| {
-        assert!(c.max[1] < view.eye[1] || c.min[1] > view.eye[1], "{c:?}");
-    });
+    // At eye height the solid north wall must be clear glass.
+    let plot = w.visible_plot([0, -1]).unwrap();
+    let layer = (view.eye[1] * 3.).floor() as i32 - plot.surface.elevation;
+    let mut panes = 0;
+    for part in plot.feature.unwrap().parts {
+        let id = BrickId::try_from(part.brick_id).unwrap();
+        let brick = id.brick().unwrap();
+        let [x, y, z] = part.at;
+        let [width, _] = Piece::new([0; 3], brick).footprint();
+        let height = if brick.height == frustum_brick::Height::Full {
+            4
+        } else {
+            1
+        };
+        if (x..x + width).contains(&4) && (y..y + height).contains(&layer) && z < 3 {
+            assert_eq!(id.decode().transmission, 7);
+            panes += 1;
+        }
+    }
+    assert_eq!(panes, 1);
 }
 
 #[test]
@@ -323,22 +338,43 @@ fn stairs_follow_each_rotated_flight_continuously_in_both_directions() {
 }
 
 #[test]
-fn old_stair_checkpoint_keeps_horizontal_position_and_dry_spawn() {
+fn current_stair_checkpoint_restores_position_and_dry_spawn() {
     use frustum_physics::Player;
-    let mut w = World::new(201, pack()).unwrap();
-    w.place_building(house("home", [0, 0])).unwrap();
-    let start = [12., 13. / 3., 20.];
-    // Center of the soles just past the nose of the first physical tread.
-    let old = [12., 17. / 3., 17.75];
-    assert!(Player::spawn(&w, old).is_err());
-    let mut p = Player::resume(&w, start, old).unwrap();
-    let [x, y, z] = p.state().position;
-    assert_eq!([x, z], [old[0], old[2]]);
-    assert!(y > start[1] && y < old[1]);
-    let restored = Player::resume(&w, start, [x, y, z]).unwrap();
-    assert_eq!(restored.state(), p.state());
-    // An unsupported position cannot use migration to bypass validation.
-    assert!(Player::resume(&w, start, [x, old[1] + 0.1, z]).is_err());
-    p.respawn();
-    assert_eq!(p.state().position, start);
+    let mut world = World::new(201, pack()).unwrap();
+    world.place_building(house("home", [0, 0])).unwrap();
+    let start = [12., 13. / 3., 21.];
+    let mut player = Player::spawn(&world, start).unwrap();
+    for _ in 0..36 {
+        player.step(
+            &world,
+            Input {
+                movement: [0., -1.],
+                ..Input::default()
+            },
+        );
+    }
+    let position = player.state().position;
+    let [x, y, z] = position;
+    assert!(y > start[1] && y < start[1] + 8.);
+    let mut restored = Player::resume(&world, start, position).unwrap();
+    assert_eq!(restored.state().position, position);
+    assert!(Player::resume(&world, start, [x, y + 0.1, z]).is_err());
+    restored.respawn();
+    assert_eq!(restored.state().position, start);
+}
+
+#[test]
+fn smooth_house_stairs_keep_the_last_half_step_for_the_chase_camera() {
+    use frustum_physics::Player;
+    let mut world = World::new(201, pack()).unwrap();
+    world.place_building(house("home", [0, 0])).unwrap();
+    // The front of the player's footprint is halfway up the eleven-stud run.
+    let feet = [12., 13. / 3. + 4., 14.5];
+    let player = Player::spawn(&world, feet).unwrap();
+    assert!(player.has_clearance(&world));
+    // Looking downhill, the horizontal chase arm clears the Full tread at Z=9
+    // but stops just before the two Quad plates at Z=8.
+    let frame = camera::chase(&world, feet, std::f64::consts::PI, 0., 14.);
+    assert!(frame.show_avatar);
+    assert!((9.0..10.0).contains(&frame.eye[2]), "{frame:?}");
 }

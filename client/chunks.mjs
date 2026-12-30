@@ -21,10 +21,11 @@ function design(hex) {
   // A rotated 1×2 brick and a 2×1 brick have identical world geometry.
   // Reuse the mesh for their actual footprint, keeping the authored ID intact.
   const shape = field(34, 63);
+  const glass = (shape === 0 || shape === 3) && field(40, 7) === 7;
   const meshId = shape === 0 || shape === 3
     ? (id & ~((3n << 45n) | 1023n)) | BigInt((size[0]-1) | ((size[2]-1) << 5))
     : id;
-  const info = { id, meshId, color, size, material, shape, css: 'rgb('+rgb.join(',')+')' };
+  const info = { id, meshId, color, size, material, shape, glass, css: 'rgb('+rgb.join(',')+')' };
   designs.set(hex, info);
   return info;
 }
@@ -68,7 +69,8 @@ function coveredStuds(parts) {
   // one byte per row, so several pieces can cap a brick in any order.
   const bottoms = new Map();
   for (const [hex,x,y,z] of parts) {
-    const {shape,size:[w,h,d]} = design(hex);
+    const {shape,glass,size:[w,h,d]} = design(hex);
+    if (glass) continue;
     // Full slopes, corners and ridges have a solid base above stud height.
     // A Quad slope's thin end can expose the stud underneath.
     const solidRoof = h === 4/3 && [1,2,4,8].includes(shape);
@@ -254,10 +256,25 @@ function chunkRecords({tiles, levels}, selectors) {
     // the silhouettes of roofs, arches and figures at any range.
     const tree = t.distant ? farTree : 0;
     const hidden = t.parts.length > 1 && (selectors || (level & full)) ? coveredStuds(t.parts) : null;
+    let panes;
     for (let i=0; i<t.parts.length; i++) {
       const [hex, px, py, pz] = t.parts[i];
       const info = design(hex);
       const x = u+px, y = (floor+py)/3, z = v+pz;
+      // A pane is a stack of matching glass bricks. Draw just its outer
+      // box so internal horizontal faces cannot tint the same view twice.
+      if (info.glass) {
+        panes ??= [];
+        const key = px + 8*pz, last = panes[key], height = info.size[1]*3;
+        if (last?.info === info && last.top === py) {
+          last.top += height;
+          records[last.row+5] = (last.top-last.base)/3;
+        } else {
+          panes[key] = {info, row:used, base:py, top:py+height};
+          instance(0,0,0,info.color,x,y,z,...info.size,9);
+        }
+        continue;
+      }
       const flat = covered && info.shape === 3;
       // The bare body (detail 1) preserves the close-up gaps between bricks.
       if (!flat) instance(full,tree,info,info.color,x,y,z,1,1,1,info.material,hidden?.[i]);

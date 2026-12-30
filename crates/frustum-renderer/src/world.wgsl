@@ -373,6 +373,23 @@ fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
     return vec4f(encode(haze(color,to_eye,depth)),alpha);
 }
 
+// A clear brick transmits the existing scene. Reflect more of the sky at
+// grazing angles and just catch the light along the four moulded edges.
+@fragment fn glass_surface(v: Surface) -> @location(0) vec4f {
+    let to_eye = frame.eye.xyz - v.point;
+    let ortho = vec3f(frame.view_proj[0].z,frame.view_proj[1].z,frame.view_proj[2].z);
+    let view = normalize(select(-ortho,to_eye,frame.eye.w > 0.5));
+    let n = normalize(v.normal);
+    let reflected = environment(reflect(-view,n));
+    let fresnel = schlick(clamp(dot(n,view),0.0,1.0),0.04,0.8);
+    let edge = min(min(v.rims.x,v.rims.y),min(v.rims.z,v.rims.w));
+    let rim = 1.0 - smoothstep(0.0,0.055,edge);
+    let tint = v.albedo * ambient_tint();
+    let color = mix(tint,reflected,0.38 + 0.55*fresnel) + 0.25*rim*tint;
+    let alpha = min(0.88,0.18 + 0.8*fresnel + 0.26*rim);
+    return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),alpha);
+}
+
 @fragment fn shade(v: Surface) -> @location(0) vec4f {
     let face = normalize(v.normal);
     let sunlight = frame.sun.xyz;

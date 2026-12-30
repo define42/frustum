@@ -81,9 +81,15 @@ The [fragment shader](src/world.wgsl) rounds the lighting normal within 0.045 st
 
 The shader uses a GGX distribution with height-correlated Smith visibility for sunlight. A smoother finish concentrates the highlight. Schlick Fresnel controls how much light reflects from the sun and the sky and ground gradient. While walking, bevels and direct highlights fade between 36 and 84 studs. The broader sky reflection continues into the distance.
 
-The [world build](../../client/build.mjs) makes a lookup table using the brick ID's [roughness](../../docs/brick-id.md#roughness) and [refractive index](../../docs/brick-id.md#refractive-index) (IOR). At normal incidence the reflected fraction is `F0 = ((IOR - 1) / (IOR + 1))²`. Standard plastic has IOR 1.50 and reflects 4%. IOR 1.00 disables reflections. The world renderer treats these surfaces as opaque.
+The [world build](../../client/build.mjs) makes a lookup table using the brick ID's [roughness](../../docs/brick-id.md#roughness) and [refractive index](../../docs/brick-id.md#refractive-index) (IOR). At normal incidence the reflected fraction is `F0 = ((IOR - 1) / (IOR + 1))²`. Standard plastic has IOR 1.50 and reflects 4%. IOR 1.00 disables reflections. The world renderer uses this finish for opaque surfaces.
 
 For standard IOR, the instance material is `-1 - roughness`. Other IORs use `-3 - round(100 × roughness) - F0`. All roughness entries are exact multiples of 0.01, so the vertex shader can recover the roughness from the whole number and F0 from the fraction after removing the sign and offset. Different finishes share one mesh.
+
+### Clear glass
+
+Rectangular feature bricks and tiles with transmission code 7 use material 9 on the unit cube. The browser combines consecutive matching glass bricks in a vertical stack into one box. This keeps the physical bricks intact and avoids blending internal faces. The glass pass blends a light tint and an angle-dependent sky reflection over the scene after water. Glass tests depth without writing it, leaves studs underneath visible and stays out of the shadow map. Distant opaque scenery omits the glass to keep the view through the frame.
+
+Live screenshots send glass faces last, using triangle kind 4. The native renderer shares the browser glass shader. The CPU fallback tints the nearest visible pane once.
 
 ## Checks
 
