@@ -1,0 +1,347 @@
+//! Low-detail brick instances for walking beyond the close-up chunk window.
+//! Keep all positions page-local, even at the ends of the signed plot grid.
+use crate::{origin, World, PAGE_CHUNKS, PLOTS, PLOT_STUDS};
+use frustum_brick::{
+    id::{BrickId, Parameters},
+    Height, Shape,
+};
+use frustum_content::Placement;
+use std::{collections::BTreeMap, sync::LazyLock};
+
+// Bound worker memory even for a custom pack that fills every plot with
+// a multi-storey template. The renderer can keep that page as terrain.
+const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
+fn linear(rgb: u32) -> [f32; 3] {
+    static TABLE: LazyLock<[f32; 256]> = LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let c = i as f64 / 255.;
+            (if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }) as f32
+        })
+    });
+    let [_, r, g, b] = rgb.to_be_bytes();
+    [r, g, b].map(|c| TABLE[c as usize])
+}
+
+fn design(id: u64) -> Parameters {
+    BrickId::try_from(id)
+        .expect("validated world part")
+        .decode()
+}
+
+fn size(p: &Parameters) -> [i32; 3] {
+    let (x, z) = (i32::from(p.studs_x), i32::from(p.studs_z));
+    let y = if p.height == Height::Quad { 1 } else { 4 };
+    if p.direction % 2 == 0 {
+        [x, y, z]
+    } else {
+        [z, y, x]
+    }
+}
+
+struct Tier {
+    min: [i32; 3],
+    max: [i32; 3],
+    area: i32,
+    color: u32,
+}
+
+// Same trunk and foliage bounds as distantTree in the explorer. Compute
+// them only once per seeded tree template in a page.
+fn tiers(parts: &[Placement]) -> Vec<Tier> {
+    let mut groups = BTreeMap::new();
+    for part in parts {
+        let level = (1 + (part.at[1] - 20).div_euclid(12)).max(0);
+        let t = groups.entry(level).or_insert(Tier {
+            min: part.at,
+            max: part.at,
+            area: 0,
+            color: 0,
+        });
+        let p = design(part.brick_id);
+        let extent = size(&p);
+        for (i, length) in extent.into_iter().enumerate() {
+            t.min[i] = t.min[i].min(part.at[i]);
+            t.max[i] = t.max[i].max(part.at[i] + length);
+        }
+        let area = extent[0] * extent[2];
+        if area > t.area {
+            t.area = area;
+            t.color = p.color;
+        }
+    }
+    groups.into_values().collect()
+}
+
+#[derive(Default)]
+struct Page {
+    meshes: BTreeMap<(u8, u8, u64), u32>,
+    ids: Vec<u64>,
+    bricks: u32,
+    records: Vec<u8>,
+}
+
+impl Page {
+    // All incoming Y values are integer Quad layers until this last step.
+    fn push(
+        &mut self,
+        mesh: u32,
+        [x, y, z]: [i32; 3],
+        [w, h, d]: [i32; 3],
+        [r, g, b]: [f32; 3],
+        ground: bool,
+    ) -> Result<(), String> {
+        if 8 + self.ids.len() * 8 + self.records.len() + 11 * 4 > MAX_PAGE_BYTES {
+            return Err("Brick page exceeds 4 MiB".into());
+        }
+        for value in [
+            mesh as f32,
+            x as f32,
+            y as f32 / 3.,
+            z as f32,
+            w as f32,
+            h as f32 / 3.,
+            d as f32,
+            r,
+            g,
+            b,
+            f32::from(ground),
+        ] {
+            self.records.extend(value.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    fn part(&mut self, at: [i32; 3], id: u64) -> Result<(), String> {
+        let p = design(id);
+        let (mesh, scale) =
+            if p.shape_type == Shape::Brick as u8 || p.shape_type == Shape::Tile as u8 {
+                (0, size(&p))
+            } else {
+                // Bits 0–10 encode dimensions or the figure pose and hair.
+                // Paint and finish can vary between instances sharing a mesh.
+                let key = (p.shape_type, p.direction, id & 0x7ff);
+                let mesh = self.meshes.entry(key).or_insert_with(|| {
+                    self.ids.push(id);
+                    self.ids.len() as u32
+                });
+                (*mesh, [1, 3, 1])
+            };
+        self.push(mesh, at, scale, linear(p.color), false)
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        let mut header = Vec::with_capacity(8 + self.ids.len() * 8);
+        header.extend((self.ids.len() as u32).to_le_bytes());
+        header.extend(self.bricks.to_le_bytes());
+        for id in self.ids {
+            header.extend(id.to_le_bytes());
+        }
+        self.records.splice(..0, header);
+        self.records
+    }
+}
+
+impl World {
+    /// Build a square of PAGE_CHUNKS × PAGE_CHUNKS chunks from its northwest
+    /// chunk. The little-endian header holds the u32 design count, u32 physical
+    /// brick count and u64 design IDs. Each following record contains 11 f32s:
+    /// mesh (0 = unit cube, otherwise 1-based design), XYZ and scale in studs,
+    /// linear RGB and material (1 = terrain column, 0 = feature).
+    /// Returns an error for an invalid origin or output above 4 MiB.
+    pub fn brick_page(&self, chunk: [i32; 2]) -> Result<Vec<u8>, String> {
+        let [ox, oz] = origin(chunk)?;
+        let mut page = Page {
+            records: Vec::with_capacity(64 * 1024),
+            ..Page::default()
+        };
+        let mut trees = BTreeMap::new();
+        let last = PAGE_CHUNKS * PLOTS - 1;
+        for z in oz..=oz.saturating_add(last) {
+            for x in ox..=ox.saturating_add(last) {
+                let plot = [x, z];
+                let col = self.column(plot)?;
+                page.bricks += col.count() as u32;
+                let [u, v] = [x - ox, z - oz].map(|a| a * PLOT_STUDS);
+                let y = col.surface.elevation;
+                let rgb = linear(design(col.ground_tone(self.seed(), plot)?).color);
+                let tint = match col.surface.water {
+                    Some("ocean") => 0.86,
+                    Some("lake") => 1.16,
+                    Some("river") => 1.35,
+                    _ => 1.,
+                };
+                page.push(
+                    0,
+                    [u, -1, v],
+                    [PLOT_STUDS, y + 1, PLOT_STUDS],
+                    rgb.map(|c| c * tint),
+                    true,
+                )?;
+                let Some(f) = col.feature else { continue };
+                let [a, b] = f.offset;
+                let at = |[px, py, pz]: [i32; 3]| [u + a + px, y + py, v + b + pz];
+                if f.id.starts_with("tall-") && self.edit(plot).is_none() {
+                    let tree = trees.entry(f.id).or_insert_with(|| tiers(f.parts));
+                    for t in tree {
+                        let extent = std::array::from_fn(|i| t.max[i] - t.min[i]);
+                        page.push(0, at(t.min), extent, linear(t.color), false)?;
+                    }
+                } else {
+                    for part in f.parts {
+                        page.part(at(part.at), part.brick_id)?;
+                    }
+                }
+            }
+        }
+        Ok(page.finish())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::{Paving, Plan, Structure};
+    use frustum_content::{Pack, Registry};
+    use std::{path::Path, sync::OnceLock};
+
+    fn sample_world(seed: u32) -> World {
+        static PACK: OnceLock<Vec<u8>> = OnceLock::new();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let bytes = PACK.get_or_init(|| Registry::load(path).unwrap().compile().unwrap());
+        World::new(seed, Pack::from_bytes(bytes).unwrap()).unwrap()
+    }
+
+    fn decode(world: &World, chunk: [i32; 2]) -> (u32, Vec<u64>, Vec<[f32; 11]>) {
+        let bytes = world.brick_page(chunk).unwrap();
+        let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let count = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        let (table, data) = bytes[8..].split_at(n * 8);
+        let ids = table
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&id| u64::from_le_bytes(id))
+            .collect();
+        let (records, tail) = data.as_chunks::<44>();
+        assert!(tail.is_empty());
+        let rows = records
+            .iter()
+            .map(|row| {
+                let values = std::array::from_fn(|i| {
+                    f32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap())
+                });
+                assert!((0.0..=n as f32).contains(&values[0]));
+                values
+            })
+            .collect();
+        (count, ids, rows)
+    }
+
+    #[test]
+    fn page_preserves_placed_parts_and_ground_across_negative_chunks() {
+        let mut world = sample_world(42);
+        world.edit_terrain([-1, -1], 37).unwrap();
+        world.place_structure([-1, -1], "cottage").unwrap();
+        world.pave([-2, -1], [-2, -1], 27, Paving::Road).unwrap();
+        world
+            .place_building(Structure {
+                id: "house".into(),
+                plot: [-9, -9],
+                elevation: 22,
+                plan: Plan::default(),
+            })
+            .unwrap();
+        let (count, ids, rows) = decode(&world, [-4, -4]);
+        let total: usize = (-4..0)
+            .flat_map(|x| (-4..0).map(move |z| [x, z]))
+            .map(|c| world.chunk(c).unwrap().parts.len())
+            .sum();
+        assert_eq!(count as usize, total);
+        assert_eq!(rows.iter().filter(|r| r[10] == 1.).count(), 1024);
+        for p in [[-1, -1], [-2, -1], [-9, -9], [-8, -8], [-7, -7]] {
+            let [u, v] = p.map(|a| ((32 + a) * 8) as f32);
+            let col = world.column(p).unwrap();
+            let parts = world.plot(p).unwrap().parts;
+            let mut plot = rows
+                .iter()
+                .filter(|r| (u..u + 8.).contains(&r[1]) && (v..v + 8.).contains(&r[3]));
+            let ground = plot.next().unwrap();
+            assert_eq!(ground[5], (col.surface.elevation + 1) as f32 / 3.);
+            let n = col.feature.unwrap().parts.len();
+            assert_eq!(plot.clone().count(), n);
+            for (record, part) in plot.zip(&parts[parts.len() - n..]) {
+                let [x, y, z] = part.at.map(|a| a as f32);
+                assert_eq!(record[1..4], [u + x, y / 3., v + z]);
+                let d = design(part.brick_id);
+                assert_eq!(record[7..10], linear(d.color));
+                if matches!(
+                    Shape::try_from(d.shape_type).unwrap(),
+                    Shape::Brick | Shape::Tile
+                ) {
+                    assert_eq!(record[0], 0.);
+                    let [w, h, l] = size(&d).map(|a| a as f32);
+                    assert_eq!(record[4..7], [w, h / 3., l]);
+                } else {
+                    assert!(record[0] > 0.);
+                    let id = ids[record[0] as usize - 1];
+                    assert_eq!(design(id).shape_type, d.shape_type);
+                    assert_eq!(id & 0x7ff, part.brick_id & 0x7ff);
+                    assert_eq!(design(id).direction, d.direction);
+                    assert_eq!(record[4..7], [1.; 3]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn merges_seeded_trees_and_keeps_water_at_zero() {
+        let mut world = sample_world(26_289);
+        let trees = |world: &World| {
+            decode(world, [-1, 0])
+                .2
+                .into_iter()
+                .filter(|r| {
+                    (56.0..64.0).contains(&r[1]) && (16.0..24.0).contains(&r[3]) && r[10] == 0.
+                })
+                .count()
+        };
+        let tree = world.column([-1, 2]).unwrap().feature.unwrap();
+        assert_eq!(tree.id, "tall-oak");
+        let n = tree.parts.len();
+        assert_eq!(trees(&world), 5);
+        world.place_structure([-1, 2], "tall-oak").unwrap();
+        assert_eq!(trees(&world), n);
+        let sea = sample_world(42);
+        let (_, _, rows) = decode(&sea, [0, 0]);
+        assert_eq!(rows[0][1..7], [0., -1. / 3., 0., 8., 1. / 3., 8.]);
+        let water = design(sea.column([0, 0]).unwrap().ground);
+        assert_eq!(rows[0][7..10], linear(water.color).map(|c| c * 0.86));
+    }
+
+    #[test]
+    fn limit_includes_the_design_table() {
+        let mut page = Page {
+            ids: vec![0; 8],
+            records: vec![0; (MAX_PAGE_BYTES - 72) / 44 * 44],
+            ..Page::default()
+        };
+        assert!(page.push(0, [0; 3], [1; 3], [0.; 3], false).is_err());
+        page.ids.clear();
+        page.push(0, [0; 3], [1; 3], [0.; 3], false).unwrap();
+    }
+
+    #[test]
+    fn clips_pages_at_the_signed_grid_limit() {
+        let world = sample_world(42);
+        for (c, n) in [(i32::MIN / PLOTS, 1024), (i32::MAX / PLOTS, 64)] {
+            let (_, _, rows) = decode(&world, [c, c]);
+            assert_eq!(rows.iter().filter(|r| r[10] == 1.).count(), n);
+        }
+        assert!(world.brick_page([i32::MAX / PLOTS + 1, 0]).is_err());
+    }
+}

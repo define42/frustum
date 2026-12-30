@@ -1,10 +1,11 @@
 use crate::{
     avatar::{self, Player},
+    page,
     pipeline::{self, Pipelines, Targets},
-    scene::{self, Bounds, Scene, Vertex},
+    scene::{self, Bounds, Instance, Scene, Vertex},
 };
 use bytemuck::{bytes_of, cast_slice, Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{IVec2, Mat4, Vec3};
 use std::{
     collections::HashMap,
     sync::{
@@ -25,6 +26,7 @@ struct Frame {
     foot: [f32; 4],
     viewport: [f32; 4],
     landscape: [f32; 4],
+    brick_origin: [f32; 4],
 }
 
 struct Mesh {
@@ -95,6 +97,8 @@ pub struct Renderer {
     scene: Scene,
     instances: w::Buffer,
     landscape: Option<(w::Buffer, scene::Landscape)>,
+    brick_center: IVec2,
+    pages: HashMap<IVec2, (w::Buffer, page::Page)>,
     shadow_dirty: bool,
     poses: Option<Poses>,
     people: Vec<Player>,
@@ -191,6 +195,8 @@ impl Renderer {
             scene: Scene::default(),
             instances,
             landscape: None,
+            brick_center: IVec2::ZERO,
+            pages: HashMap::new(),
             lost,
             shadow_dirty: true,
             poses: None,
@@ -204,6 +210,7 @@ impl Renderer {
             queue,
         };
         renderer.add_mesh(&scene::cube());
+        renderer.brick_center(0, 0);
         Ok(renderer)
     }
 
@@ -284,6 +291,37 @@ impl Renderer {
     pub fn landscape_offset(&mut self, x: i32, z: i32) {
         self.frame.landscape[0] = x as f32;
         self.frame.landscape[2] = z as f32;
+    }
+
+    /// Upload or evict one cached 4 × 4 page, independently of the local scene.
+    #[wasm_bindgen(js_name = brickPage)]
+    pub fn brick_page(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        records: &[f32],
+        designs: &[u32],
+    ) -> Result<(), JsValue> {
+        let chunk = IVec2::new(cx, cz);
+        if records.is_empty() {
+            self.pages.remove(&chunk);
+            return Ok(());
+        }
+        if size_of_val(records) as u64 > self.device.limits().max_buffer_size {
+            return Err(error("Brick page too large"));
+        }
+        let (page, instances) =
+            page::Page::build(chunk, records, designs, &self.bounds).map_err(error)?;
+        let buffer = vertex_buffer(&self.device, "Brick page", cast_slice(&instances));
+        self.pages.insert(chunk, (buffer, page));
+        Ok(())
+    }
+
+    /// Rebase all pages using just the camera uniform. No GPU buffers move.
+    #[wasm_bindgen(js_name = brickCenter)]
+    pub fn brick_center(&mut self, cx: i32, cz: i32) {
+        self.brick_center = IVec2::new(cx, cz);
+        self.frame.brick_origin = page::origin(self.brick_center).extend(page::REACH).into();
     }
 
     pub fn scene(&mut self, records: &[f32], lod: u32) {
@@ -529,6 +567,42 @@ impl Renderer {
         triangles
     }
 
+    fn distant_pass(&self, pass: &mut w::RenderPass) -> u64 {
+        let mut view = page::View::new(
+            Mat4::from_cols_array_2d(&self.frame.view_proj),
+            Vec3::from_slice(&self.frame.eye),
+        );
+        let mut triangles = 0;
+        let mut last = None;
+        pass.set_pipeline(&self.pipelines.pages.pipeline);
+        pass.set_bind_group(0, &self.pipelines.pages.group, &[]);
+        for (&origin, (buffer, page)) in &self.pages {
+            for (id, range) in page.visible(origin - self.brick_center, &mut view) {
+                let mesh = &self.meshes[id];
+                if last != Some(id) {
+                    pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+                    last = Some(id);
+                }
+                let start = u64::from(range.start) * size_of::<Instance>() as u64;
+                let count = range.end - range.start;
+                pass.set_vertex_buffer(1, buffer.slice(start..));
+                pass.draw(0..mesh.vertices, 0..count);
+                triangles += u64::from(mesh.vertices / 3) * u64::from(count);
+            }
+        }
+        if let Some((buffer, landscape)) = &self.landscape {
+            pass.set_pipeline(&self.pipelines.landscape.pipeline);
+            pass.set_bind_group(0, &self.pipelines.landscape.group, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            let [x, _, z, _] = self.frame.landscape;
+            for range in landscape.visible(&view, IVec2::new(x as i32, z as i32)) {
+                triangles += (range.len() / 3) as u64;
+                pass.draw(range, 0..1);
+            }
+        }
+        triangles
+    }
+
     fn draw(&mut self) -> Result<bool, JsValue> {
         let output = match self.surface.get_current_texture() {
             Ok(frame) => frame,
@@ -595,17 +669,7 @@ impl Renderer {
                 triangles += u64::from(poses.mesh.vertices / 3) * self.people.len() as u64;
             }
             if self.frame.eye[3] > 0. {
-                if let Some((buffer, landscape)) = &self.landscape {
-                    pass.set_pipeline(&pipelines.landscape.pipeline);
-                    pass.set_bind_group(0, &pipelines.landscape.group, &[]);
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    let view = Mat4::from_cols_array_2d(&self.frame.view_proj);
-                    let offset = Vec3::from_slice(&self.frame.landscape);
-                    for range in landscape.visible(view, offset) {
-                        triangles += (range.len() / 3) as u64;
-                        pass.draw(range, 0..1);
-                    }
-                }
+                triangles += self.distant_pass(&mut pass);
                 pass.set_pipeline(&pipelines.sky.pipeline);
                 pass.set_bind_group(0, &pipelines.sky.group, &[]);
                 pass.draw(0..3, 0..1);

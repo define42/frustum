@@ -7,8 +7,10 @@ use crate::{origin, Surface, World, PLOTS, PLOT_STUDS, STUDS};
 use frustum_brick::id::BrickId;
 use std::collections::BTreeMap;
 
-/// Walking horizon in studs, excluding the one-chunk overlap.
-pub const LANDSCAPE_REACH: i32 = 1024;
+/// Walking horizon in studs. Keep the last mesh usable as the camera moves
+/// up to four chunks from its center while a replacement is prepared.
+pub const LANDSCAPE_REACH: i32 = 4096;
+pub const LANDSCAPE_DRIFT: i32 = 4;
 const REACH: i32 = LANDSCAPE_REACH / STUDS;
 const SIDE: usize = PLOTS as usize;
 
@@ -29,36 +31,45 @@ impl World {
     }
 }
 
-// One extra ring on each edge keeps the previous mesh usable while a worker
-// prepares a new one. The renderer masks the current 5 × 5 local window.
-fn step([dx, dz]: [i32; 2]) -> Option<i32> {
-    let x = dx.abs();
-    let z = dz.abs();
-    if (x - 2).max(0).pow(2) + (z - 2).max(0).pow(2) > REACH * REACH {
+// Keep a complete fallback under the streamed bricks. The outermost cells
+// cover 2 × 2 chunks. Test their aligned pair as a unit so the transition
+// always covers the grid, even when the center is negative or odd.
+fn step(center: [i32; 2], chunk: [i32; 2]) -> Option<i32> {
+    let pair = chunk.map(|n| n.div_euclid(2) * 2);
+    let [x, z] = std::array::from_fn(|i| {
+        let start = pair[i] - center[i];
+        start.max(-start - 1)
+    });
+    let nearest = |d: i32| (d - LANDSCAPE_DRIFT - 1).max(0);
+    if nearest(x).pow(2) + nearest(z).pow(2) > REACH.pow(2) {
         return None;
     }
     match x.max(z) {
-        0..=1 => None,
-        2..=5 => Some(1),
-        6..=10 => Some(2),
-        _ => Some(4),
+        0..=3 => Some(1),
+        4..=7 => Some(2),
+        8..=17 => Some(4),
+        18..=31 => Some(8),
+        _ if pair == chunk => Some(16),
+        _ => None,
     }
 }
 
 impl Landscape {
     /// A little-endian triangle list, relative to the center chunk's origin.
     /// Each 16-byte vertex has i16 X, Y, Z, two i8 chunk offsets, a signed
-    /// normalized byte normal (plus padding), then sRGB and a water code.
+    /// normalized byte normal and a double-width flag, then sRGB and a water code.
     /// X and Z are studs and Y is Quad layers, just like local placements.
     pub fn mesh(&mut self, center: [i32; 2]) -> Result<Vec<u8>, String> {
         origin(center)?;
-        let radius = REACH + 1;
+        let radius = REACH + LANDSCAPE_DRIFT + 2;
         let mut next = BTreeMap::new();
         let mut count = 0;
         for dz in -radius..=radius {
             for dx in -radius..=radius {
-                let Some(size) = step([dx, dz]) else { continue };
                 let chunk = [center[0] + dx, center[1] + dz];
+                let Some(size) = step(center, chunk) else {
+                    continue;
+                };
                 if origin(chunk).is_err() {
                     continue;
                 }
@@ -165,9 +176,40 @@ fn representative(world: &World, [x, z]: [i32; 2], size: i32) -> ([i32; 2], Surf
     }
 }
 
+fn water_code(surface: Surface) -> u8 {
+    match surface.water {
+        Some("ocean") => 0,
+        Some("lake") => 1,
+        Some("river") => 2,
+        _ => 255,
+    }
+}
+
 fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
     let [ox, oz] = origin(chunk)?;
     let mut mesh = Mesh::default();
+    if size > PLOTS {
+        // At two thousand studs and beyond, represent a whole group of
+        // four chunks by one terrain sample and its dominant tree crown.
+        let (p, surface) = representative(world, [ox, oz], size);
+        let col = world.ground(p, surface)?;
+        let y = surface.elevation;
+        let edge = PLOT_STUDS * size;
+        let rgb = BrickId::try_from(col.ground)
+            .map_err(|e| e.to_string())?
+            .decode()
+            .color;
+        let corners = [[0, y, 0], [0, y, edge], [edge, y, edge], [edge, y, 0]];
+        mesh.face(&corners, rgb, water_code(surface));
+        mesh.walls(corners, [0; 4], rgb);
+        if let Some(tree) = col.feature {
+            features::tree(&mut mesh, tree, [edge / 2, y, edge / 2], size);
+        }
+        for vertex in &mut mesh.0 {
+            vertex.attributes[3] = 2;
+        }
+        return Ok(mesh);
+    }
     let mut heights = [[0; SIDE]; SIDE];
     let mut paint = [[(0, 0); SIDE]; SIDE];
     let stride = size as usize;
@@ -189,13 +231,7 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
                 .map_err(|e| e.to_string())?
                 .decode()
                 .color;
-            let water = match surface.water {
-                Some("ocean") => 0,
-                Some("lake") => 1,
-                Some("river") => 2,
-                _ => 255,
-            };
-            paint[z][x] = (rgb, water);
+            paint[z][x] = (rgb, water_code(surface));
             for row in &mut heights[z..z + stride] {
                 row[x..x + stride].fill(y);
             }

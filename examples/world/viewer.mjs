@@ -557,6 +557,7 @@ function frame(time) {
   try {
     if (renderer.lost) return stopRendering();
     const start = performance.now();
+    landscape.upload();
     const rendered = advance(time);
     if (!document.hidden && (!$('telemetry').hidden || online?.reports)) {
       const now = rendered ? performance.now() : start;

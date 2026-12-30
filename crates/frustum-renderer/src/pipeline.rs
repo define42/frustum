@@ -66,6 +66,7 @@ pub struct Pass {
 
 pub struct Pipelines {
     pub solid: Pass,
+    pub pages: Pass,
     pub landscape: Pass,
     pub people: Pass,
     pub sky: Pass,
@@ -210,6 +211,13 @@ impl Pipelines {
         };
         Self {
             solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
+            pages: simple(create(
+                "page_brick",
+                Some("page_surface"),
+                &bricks,
+                true,
+                None,
+            )),
             landscape: simple(create("terrain", Some("landscape"), &terrain, true, None)),
             people: shaded(create("figure", Some("shade"), &figures, true, None)),
             sky: simple(create("sky", Some("atmosphere"), &[], false, None)),

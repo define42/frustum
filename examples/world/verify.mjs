@@ -98,7 +98,7 @@ try {
   const chunk = [-1, 0];
   for (const coord of [[0, 0], [3, -4], [-9, -3], chunk]) await compare(coord, original);
 
-  // The landscape is grouped by owner, including a one-chunk overlap.
+  // The landscape is grouped by owner, including the worker overlap.
   // Positions stay relative even at opposite extremes of the signed grid.
   function landscape(cx, cz) {
     const ptr = wasm.read_landscape(cx, cz);
@@ -109,22 +109,45 @@ try {
       const dx = bytes.readInt8(i+6), dz = bytes.readInt8(i+7);
       if (i%48) assert.equal(bytes.readUInt16LE(i+6), bytes.readUInt16LE(i-10));
       else chunks.add([dx,dz].join(','));
-      assert.ok(Math.max(Math.abs(dx),Math.abs(dz)) >= 2);
+      const side = bytes[i+11] === 2 ? 128 : 64;
       assert.ok(Math.abs(cx+dx+.5) < 2**28 && Math.abs(cz+dz+.5) < 2**28);
       const x = bytes.readInt16LE(i) - dx*64, z = bytes.readInt16LE(i+4) - dz*64;
-      assert.ok(x >= 0 && x <= 64 && z >= 0 && z <= 64);
+      assert.ok(x >= 0 && x <= side && z >= 0 && z <= side);
     }
     return {bytes,chunks};
   }
-  assert.equal(wasm.landscape_reach(),1024);
+  assert.equal(wasm.landscape_reach(),4096);
+  assert.equal(wasm.local_reach(),1016);
+  assert.equal(wasm.page_chunks(),4);
   const initialLandscape = landscape(0,0);
-  for (const key of ['2,0','0,-3','16,0','0,16','-16,0','0,-16']) {
+  for (const key of ['2,0','0,-3','16,0','0,16','-16,0','0,-16','64,0','0,64','-64,0','0,-64']) {
     assert.ok(initialLandscape.chunks.has(key));
   }
   landscape(-1,1);
   assert.ok(initialLandscape.bytes.equals(landscape(0,0).bytes));
   landscape(-(2**28),2**28-1);
   assert.throws(() => output(wasm.read_landscape(2**28,0)), /outside/);
+  // Check that the packed pages carry all 1,024 separate plot columns,
+  // and every non-box design resolves through the ordinary Low mesh API.
+  function brickPage(x, z) {
+    const ptr = wasm.read_brick_page(x, z);
+    const page = Buffer.from(new Uint8Array(wasm.memory.buffer, ptr, wasm.output_len()));
+    const count = page.readUInt32LE(0);
+    const records = page.subarray(8 + 8*count);
+    assert.ok(records.length > 0 && records.length % 44 === 0);
+    let columns = 0;
+    for (let i=0; i<records.length; i+=44) {
+      if (records.readFloatLE(i+40) === 1) columns++;
+      assert.ok(records.readFloatLE(i) <= count);
+    }
+    assert.equal(columns,1024);
+    for (let i=0; i<count; i++) mesh(wasm.read_mesh_lod(page.readBigUInt64LE(8+i*8),2));
+    return page;
+  }
+  const west = brickPage(-4,0);
+  brickPage(12,-4);
+  assert.ok(west.equals(brickPage(-4,0)));
+  assert.throws(() => output(wasm.read_brick_page(2**28,0)), /outside/);
   console.log('Distant landscape covers the horizon and rebases across signed chunks.');
 
   // The plot immediately west of zero is the final column in chunk -1.
@@ -135,6 +158,7 @@ try {
   assert.deepEqual(changes.edits, [edit]);
   assert.deepEqual(init(changes), changes);
   await call('create_world', { changes });
+  assert.ok(!west.equals(brickPage(-4,0)));
   const cottage = (await compare(chunk, changes))[7];
   assert.equal(cottage.feature, edit.template);
   assert.equal(cottage.elevation, edit.elevation);

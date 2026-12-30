@@ -2,7 +2,7 @@
 // compiled world module, but give the landscape its own Wasm memory/cache.
 function landscapeWorker() {
   let world;
-  self.onmessage = ({data: {init, cx, cz, request}}) => {
+  self.onmessage = ({data: {init, generation, sky, pages}}) => {
     if (init) {
       const {module, seed, content, save} = init;
       world = new WebAssembly.Instance(module).exports;
@@ -16,23 +16,90 @@ function landscapeWorker() {
       const {error} = JSON.parse(new TextDecoder().decode(json));
       if (error) throw Error(error);
     }
-    const ptr = world.read_landscape(cx, cz);
-    const bytes = new Uint8Array(world.memory.buffer, ptr, world.output_len()).slice();
-    self.postMessage({cx, cz, request, bytes}, [bytes.buffer]);
+    const copy = ptr => new Uint8Array(world.memory.buffer, ptr, world.output_len()).slice();
+    if (sky) {
+      const bytes = copy(world.read_landscape(sky.cx, sky.cz));
+      self.postMessage({generation, sky, bytes}, [bytes.buffer]);
+    } else {
+      const buffers = [];
+      for (const page of pages) {
+        const bytes = copy(world.read_brick_page(page.cx, page.cz));
+        const count = bytes.length >= 8 ? new DataView(bytes.buffer).getUint32(0, true) : 0;
+        const records = bytes.length - 8 - count*8;
+        if (records <= 0 || records % 44) {
+          page.error = new TextDecoder().decode(bytes);
+          continue;
+        }
+        page.bytes = bytes;
+        buffers.push(bytes.buffer);
+      }
+      self.postMessage({generation, pages}, buffers);
+    }
   };
 }
 
-function createLandscape(module) {
-  let worker, init, shown, failed = false, request = 0;
+// A page remains resident until its bounding rectangle leaves the camera's
+// range. Include every eye position in the player chunk plus the chase arm.
+function walkingPages(cx, cz, width, reach) {
+  const radius = Math.ceil((reach + 32)/64);
+  const start = c => Math.floor((c-radius)/width)*width;
+  const gap = (p,c) => Math.max(p-c-1,c-p-width,0);
+  const pages = [];
+  for (let z=start(cz); z<=cz+radius; z+=width) {
+    for (let x=start(cx); x<=cx+radius; x+=width) {
+      if (x < -(2**28) || z < -(2**28) || x >= 2**28 || z >= 2**28) continue;
+      const distance = Math.hypot(gap(x,cx),gap(z,cz))*64;
+      if (distance <= reach+32) pages.push({key:x+','+z, cx:x, cz:z, distance});
+    }
+  }
+  return pages.sort((a,b) => a.distance - b.distance);
+}
 
-  function clear() {
+// Identify pages affected by sparse changes. A building spans at most
+// three plots on either axis and can cross up to four page boundaries.
+function pageEdits(changes, width) {
+  const edits = new Map();
+  for (const item of [...changes.edits, ...(changes.buildings ?? [])]) {
+    const [x,z] = item.plot, extent = item.plan ? 2 : 0;
+    const floor = p => Math.floor(p/(8*width))*width;
+    for (let v=floor(z); v<=floor(z+extent); v+=width) {
+      for (let u=floor(x); u<=floor(x+extent); u+=width) {
+        const key = u+','+v;
+        if (!edits.has(key)) edits.set(key,[]);
+        edits.get(key).push(item);
+      }
+    }
+  }
+  for (const [key,items] of edits) edits.set(key,JSON.stringify(items));
+  return edits;
+}
+
+function createLandscape(module) {
+  const width = api.page_chunks(), reach = api.local_reach(), drift = api.landscape_drift();
+  const resident = new Map(), missing = new Map();
+  let worker, init, shown, center, edits, identity, reply;
+  let generation = 0, busy = false, failed = false;
+
+  function clearSky() {
     if (shown) renderer.landscape(new Uint8Array());
     shown = null;
     delete canvas.dataset.landscape;
   }
 
+  function evict(page) {
+    if (!page.error) renderer.brickPage(page.cx, page.cz, new Float32Array(), new Uint32Array());
+    resident.delete(page.key);
+  }
+
+  function clear() {
+    clearSky();
+    for (const page of resident.values()) evict(page);
+    missing.clear();
+    delete canvas.dataset.brickReach;
+  }
+
   function fallback(error) {
-    // A browser that disallows blob workers can still play the local scene.
+    // A browser that disallows blob workers can still play the close scene.
     console.warn('Distant landscape unavailable', error);
     failed = true;
     worker?.terminate();
@@ -49,41 +116,100 @@ function createLandscape(module) {
       URL.revokeObjectURL(url);
     }
     worker.onerror = fallback;
-    worker.onmessage = ({data}) => {
-      if (failed || stopped || data.request !== request || !player) return;
-      try {
-        renderer.landscape(data.bytes);
-        shown = {cx:data.cx, cz:data.cz, seed:current.seed, checksum:current.contentChecksum};
-        canvas.dataset.landscape = api.landscape_reach();
-        dirty = true;
-      } catch (e) { fallback(e); }
-    };
+    worker.onmessage = ({data}) => { reply = data; };
+  }
+
+  const offset = sky => Math.max(Math.abs(sky.cx-center.cx), Math.abs(sky.cz-center.cz));
+
+  // One bounded request at a time. Recompute priorities after a move so a
+  // jump never queues an entire abandoned window ahead of the current view.
+  function request() {
+    if (!center || busy || failed) return;
+    // Keep the previous mesh visible while rebuilding edited silhouettes,
+    // even if the player is standing still outside the edited brick range.
+    const sky = !shown || shown.generation !== generation || offset(shown) > drift/2 ? center : null;
+    if (!sky && !missing.size) {
+      if (![...resident.values()].some(p => p.error)) canvas.dataset.brickReach = reach;
+      dirty = true;
+      return;
+    }
+    try {
+      if (!worker) start();
+      const pages = sky ? null : [...missing.values()].slice(0,6);
+      worker.postMessage({init, generation, sky, pages});
+      init = null;
+      busy = true;
+    } catch (e) { fallback(e); }
+  }
+
+  function install({key, cx, cz, bytes, error}) {
+    if (!missing.delete(key)) return;
+    if (error) {
+      // A dense custom template may exceed the page budget. Keep its
+      // lower-detail background and continue loading surrounding pages.
+      console.warn('Cannot load brick page', key, error);
+    } else {
+      const count = new DataView(bytes.buffer).getUint32(0,true);
+      const ids = new BigUint64Array(bytes.buffer, 8, count);
+      const designs = Uint32Array.from(ids, id => geometry({id},2));
+      renderer.brickPage(cx, cz, new Float32Array(bytes.buffer, 8+8*count), designs);
+    }
+    resident.set(key, {key, cx, cz, error});
   }
 
   return {
     reset(seed, content, save) {
-      ++request;
-      init = {module, seed, content, save};
-      // A multiplayer snapshot can change edits without changing the
-      // landscape seed. Keep the old horizon up while the worker refreshes it.
-      if (shown && shown.seed === seed && shown.checksum === current.contentChecksum) shown.stale = true;
-      else clear();
-    },
-    move(cx, cz, walking) {
-      ++request;
-      if (!walking || failed) return clear();
-      if (shown) {
-        const dx = shown.cx - cx, dz = shown.cz - cz;
-        if (Math.max(Math.abs(dx), Math.abs(dz)) > 1) clear();
-        else {
-          renderer.landscapeOffset(dx, dz);
-          if (!dx && !dz && !shown.stale) return;
+      ++generation;
+      const next = seed+','+current.contentChecksum;
+      const updated = pageEdits(current, width);
+      if (identity !== next) clear();
+      else {
+        for (const page of resident.values()) {
+          if (edits.get(page.key) !== updated.get(page.key)) evict(page);
         }
       }
+      identity = next;
+      edits = updated;
+      init = {module, seed, content, save};
+    },
+    move(cx, cz, walking) {
+      center = walking ? {cx, cz} : null;
+      if (!walking || failed) return clear();
+      renderer.brickCenter(cx, cz);
+      if (shown && offset(shown) > drift) clearSky();
+      if (shown) renderer.landscapeOffset(shown.cx-cx, shown.cz-cz);
+      const pages = walkingPages(cx, cz, width, reach);
+      const keep = new Set(pages.map(page => page.key));
+      for (const page of resident.values()) if (!keep.has(page.key)) evict(page);
+      missing.clear();
+      for (const page of pages) if (!resident.has(page.key)) missing.set(page.key, page);
+      if (missing.size) delete canvas.dataset.brickReach;
+      request();
+    },
+    upload() {
+      if (!reply || failed) return;
       try {
-        if (!worker) start();
-        worker.postMessage({init, cx, cz, request});
-        init = null;
+        if (center && reply.generation === generation) {
+          if (reply.sky) {
+            if (offset(reply.sky) <= drift) {
+              renderer.landscape(reply.bytes);
+              shown = {...reply.sky, generation};
+              renderer.landscapeOffset(shown.cx-center.cx, shown.cz-center.cz);
+              canvas.dataset.landscape = api.landscape_reach();
+              dirty = true;
+            }
+          } else {
+            // Spend at most a small slice of this frame installing pages.
+            // Idle cameras redraw on completion. Moving cameras see each batch.
+            const end = performance.now() + 3;
+            do { install(reply.pages.shift()); }
+            while (reply.pages.length && performance.now() < end);
+            if (reply.pages.length) return;
+          }
+        }
+        reply = null;
+        busy = false;
+        request();
       } catch (e) { fallback(e); }
     }
   };

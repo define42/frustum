@@ -7,6 +7,8 @@ mod avatar;
 mod bevel;
 #[cfg(target_arch = "wasm32")]
 mod gpu;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod page;
 #[cfg(target_arch = "wasm32")]
 mod pipeline;
 #[cfg(any(test, target_arch = "wasm32"))]

@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const source = readFileSync(new URL('../examples/world/landscape.mjs', import.meta.url), 'utf8');
+
+// The offline viewer bundles these functions inline. Supply a controlled
+// worker to exercise stale responses and moves between individual uploads.
+function viewer() {
+  let worker, pending;
+  const live = new Set(), uploads = [], evictions = [], offsets = [], sky = [], warnings = [];
+  const canvas = {dataset:{}};
+  const current = {seed:42, contentChecksum:9, edits:[]};
+  const scope = {
+    canvas, current, dirty:false, URL, Blob, performance:{now:()=>0},
+    console:{warn:(...args)=>warnings.push(args)},
+    api:{page_chunks:()=>4,local_reach:()=>1016,landscape_reach:()=>4096,landscape_drift:()=>4},
+    renderer:{
+      brickCenter() {},
+      brickPage(x,z,rows) {
+        const key = x+','+z;
+        if (rows.length) {
+          assert.ok(!live.has(key));
+          uploads.push(key);
+          live.add(key);
+        } else {
+          assert.ok(live.delete(key));
+          evictions.push(key);
+        }
+      },
+      landscape(bytes) { sky.push(bytes.length); },
+      landscapeOffset(x,z) { offsets.push([x,z]); },
+    },
+    Worker: class {
+      constructor() { worker=this; }
+      postMessage(data) {
+        assert.ok(!pending);
+        pending=structuredClone(data);
+      }
+    },
+  };
+  const stream = runInNewContext(source+'\ncreateLandscape({})',scope);
+  function reset() { stream.reset(current.seed,new Uint8Array(),new Uint8Array()); }
+  function respond(failedPage) {
+    const {generation,sky,pages} = pending;
+    pending=null;
+    if (pages) {
+      assert.ok(pages.length <= 6);
+      for (const page of pages) {
+        if (page.key === failedPage) page.error = 'Brick page exceeds 4 MiB';
+        else page.bytes = new Uint8Array(8+44);
+      }
+    }
+    worker.onmessage({data:{generation,sky,pages,bytes:new Uint8Array(48)}});
+    stream.upload();
+  }
+  function settle() {
+    for (let i=0; pending && i<100; i++) respond();
+    assert.ok(!pending);
+  }
+  reset();
+  return {stream, reset, respond, settle, current, live, uploads, evictions, offsets, sky, canvas, warnings};
+}
+
+test('walking reuses GPU pages, shifts the skyline and evicts old pages', () => {
+  const {stream,settle,live,uploads,evictions,offsets,sky,canvas} = viewer();
+  stream.move(0,0,true);
+  settle();
+  assert.equal(canvas.dataset.landscape,4096);
+  assert.equal(canvas.dataset.brickReach,1016);
+  for (const key of ['-16,0','0,-16','16,0','0,16']) assert.ok(live.has(key));
+  const size=live.size;
+  stream.move(1,0,true);
+  settle();
+  assert.ok(evictions.length < size/4 && uploads.length < size*1.25);
+  assert.deepEqual(offsets.at(-1),[-1,0]);
+  assert.deepEqual(sky,[48]);
+  stream.move(3,0,true);
+  settle();
+  assert.deepEqual(sky,[48,48]);
+  stream.move(3,0,false);
+  assert.equal(live.size,0);
+  assert.deepEqual(canvas.dataset,{});
+});
+
+test('out-of-order responses never populate the wrong world or center', () => {
+  const {stream,respond,settle,live,sky,current,reset} = viewer();
+  stream.move(0,0,true);
+  respond();
+  stream.move(-9000,9000,true);
+  respond();
+  assert.equal(live.size,0);
+  current.seed++;
+  reset();
+  stream.move(-(2**28),2**28-1,true);
+  respond();
+  assert.deepEqual(sky,[48,0]);
+  settle();
+  assert.ok(live.size > 0);
+  for (const key of live) {
+    for (const n of key.split(',').map(Number)) assert.ok(n >= -(2**28) && n < 2**28);
+  }
+});
+
+test('a structure at a four-page intersection refreshes only the affected pages', () => {
+  const {stream,settle,evictions,uploads,current,reset} = viewer();
+  stream.move(0,0,true);
+  settle();
+  uploads.length=0;
+  current.buildings=[{plot:[-1,-1],plan:{kind:'house'}}];
+  reset();
+  stream.move(0,0,true);
+  settle();
+  const crossed=['-4,-4','-4,0','0,-4','0,0'];
+  assert.deepEqual(evictions.sort(),crossed);
+  assert.deepEqual(uploads.sort(),crossed);
+});
+
+test('a distant edit refreshes the skyline without a camera move or a gap', () => {
+  const {stream,settle,sky,current,reset} = viewer();
+  stream.move(0,0,true);
+  settle();
+  current.buildings=[{plot:[17*8,0],plan:{kind:'house'}}];
+  reset();
+  stream.move(0,0,true);
+  assert.deepEqual(sky,[48]);
+  settle();
+  assert.deepEqual(sky,[48,48]);
+  current.buildings=[];
+  reset();
+  stream.move(0,0,true);
+  settle();
+  assert.deepEqual(sky,[48,48,48]);
+});
+
+test('one oversized page keeps its terrain while neighboring pages load', () => {
+  const {stream,respond,settle,live,warnings,canvas} = viewer();
+  stream.move(0,0,true);
+  respond(); // terrain
+  respond('-4,0');
+  settle();
+  assert.equal(warnings.length,1);
+  assert.ok(!live.has('-4,0') && live.has('-8,0'));
+  assert.equal(canvas.dataset.landscape,4096);
+  assert.equal(canvas.dataset.brickReach,undefined);
+  stream.move(100,0,true);
+  settle();
+  assert.equal(canvas.dataset.brickReach,1016);
+});

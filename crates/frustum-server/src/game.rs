@@ -7,7 +7,9 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_content::Pack;
 use frustum_world::live::{ControllerId, Edit, Inspect, Operation, Walk};
-use frustum_world::{chunk_of, origin, Changes, Input, Player, State, World, WorldAction, STUDS};
+use frustum_world::{
+    chunk_of, origin, Changes, Input, Player, State, World, WorldAction, LOCAL_REACH, STUDS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path, time::Instant};
@@ -15,6 +17,9 @@ use tokio::sync::oneshot;
 
 const CAPACITY: usize = 32;
 const MCP_IDLE_TICKS: u64 = 5 * 60 * 60;
+// Cover the walking brick scene plus room for the chase camera and the
+// previous worker window during a chunk crossing.
+const WALK_EDIT_RADIUS: i32 = (LOCAL_REACH + STUDS - 1) / STUDS + 2;
 
 pub enum AdminReply {
     Ready(Value),
@@ -781,7 +786,13 @@ impl Game {
             center: g.chunk(),
             radius: 2,
         });
-        let key = (self.revision, region);
+        // Key sparse changes by their own extent. Switching to an explorer
+        // centered on the player can leave the player region unchanged.
+        let edits = g.view.unwrap_or(Region {
+            radius: WALK_EDIT_RADIUS,
+            ..region
+        });
+        let key = (self.revision, edits);
         let players: Vec<_> = self
             .guests
             .iter()
@@ -791,7 +802,7 @@ impl Game {
         let mut result = json!({"type":"snapshot","tick":self.tick,"online":self.guests.len(),
             "revision":self.revision,"center":region.center,"radius":region.radius,"players":players});
         if previous != Some(key) {
-            result["changes"] = json!(region.changes(&self.world));
+            result["changes"] = json!(edits.changes(&self.world));
             // A slow socket can skip the switch frame and see a later edit.
             if previous.is_none_or(|(revision, _)| revision < self.last_switch) {
                 result["contentPack"] = json!(self.content_pack);
@@ -964,6 +975,62 @@ mod tests {
         assert_eq!(game.guests[&first].owner.checkpoint().unwrap().token, a);
         assert_eq!(game.guests[&last].owner.checkpoint().unwrap().token, b);
         assert_eq!(game.controlled_guest(controller).unwrap().0, guest);
+    }
+
+    #[test]
+    fn walking_streams_distant_edits_but_only_nearby_players() {
+        use frustum_world::{Structure, PLOTS, PLOT_STUDS};
+
+        let mut game = game();
+        let (id, _) = game.join(None, false).unwrap();
+        let nearby = json!(game.world.changes());
+        assert_eq!(WALK_EDIT_RADIUS, 18);
+        let end = (WALK_EDIT_RADIUS + 1) * PLOTS;
+        game.world.edit_terrain([end - 1, 0], 40).unwrap();
+        game.world.edit_terrain([end, 0], 41).unwrap();
+        // The western house starts outside the window but crosses into it.
+        // Its eastern counterpart lies completely outside.
+        for (name, x) in [("west", -WALK_EDIT_RADIUS * PLOTS - 1), ("east", end)] {
+            game.world
+                .place_building(Structure {
+                    id: name.into(),
+                    plot: [x, 2],
+                    elevation: 22,
+                    plan: Default::default(),
+                })
+                .unwrap();
+        }
+        game.spawn = [f64::from((end - 1) * PLOT_STUDS) + 4., 4.];
+        let (other, _) = game.join(None, false).unwrap();
+        assert_eq!(game.guests[&other].chunk(), [WALK_EDIT_RADIUS, 0]);
+
+        let (message, key) = game.snapshot(id, None);
+        let start: Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(start["radius"], 2);
+        assert_eq!(start["online"], 2);
+        assert_eq!(start["players"].as_array().unwrap().len(), 1);
+        let changes: Changes = serde_json::from_value(start["changes"].clone()).unwrap();
+        assert!(changes.edits.iter().any(|e| e.plot == [end - 1, 0]));
+        assert!(!changes.edits.iter().any(|e| e.plot == [end, 0]));
+        assert_eq!(changes.buildings.len(), 1);
+        assert_eq!(changes.buildings[0].id, "west");
+
+        // The wire center and player radius stay the same in both modes.
+        let mut previous = key;
+        for chunk in [Some([0, 0]), None] {
+            game.play(id, Command::View { chunk, radius: 2 }).unwrap();
+            let (message, next) = game.snapshot(id, Some(previous));
+            let view: Value = serde_json::from_str(&message).unwrap();
+            assert_eq!(view["center"], start["center"]);
+            assert_eq!(view["radius"], start["radius"]);
+            assert_eq!(view["players"], start["players"]);
+            if chunk.is_some() {
+                assert_eq!(view["changes"], nearby);
+            } else {
+                assert_eq!(view["changes"], start["changes"]);
+            }
+            previous = next;
+        }
     }
 
     #[test]

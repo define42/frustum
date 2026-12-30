@@ -48,11 +48,21 @@ Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its 
 
 ## Distant landscape
 
-Call `let mut horizon = world.landscape();` once for a world snapshot, then `horizon.mesh([cx, cz])?` as the walking camera enters each new chunk. The snapshot shares its content pack and holds a bounded cache of chunk meshes. Create a fresh snapshot after changing the world. The mesh contains only scenery. Collision, picking and individual brick exports continue to use local data.
+The walking viewer uses two visual layers outside its detailed 5 × 5 chunk window. Collision, picking and brick exports still use the local data.
 
-The [generator](src/landscape.rs) samples every 8-stud plot around the local scene. Beyond five chunks it groups plots into 16-stud cells, then 32-stud cells beyond ten chunks. It favors high alpine samples to preserve peaks and lower terrain elsewhere to retain water channels. It merges adjacent matching tops, omits buried walls and closes chunk edges down to sea level. The same seed, pack and available edits determine terrain, tree paints and building sites at every range.
+### Brick pages
 
-The returned bytes are a triangle list grouped by owning chunk. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in absolute Quad layers), two signed bytes identifying the owning chunk relative to the center (X and Z), three signed normalized normal bytes plus one pad byte, and three sRGB bytes plus a water code (0 ocean, 1 lake, 2 river, 255 dry). The renderer uses the chunk offsets to hide the local window and cull off-screen chunks.
+Call `world.brick_page([cx, cz])?` with the northwest chunk of a 4 × 4 group. The [page generator](src/brick_page.rs) merges stacks into one column per plot and groups the foliage of seeded tall trees into tiers. Buildings and authored features keep their brick placements. The viewer caches pages and draws the chunks that intersect a 1,016-stud radius around the eye. A page larger than 4 MiB returns an error so the viewer can keep the landscape there.
+
+The little-endian header contains a u32 design count, a u32 physical brick count and a u64 brick ID per design. Each instance has eleven f32 values. These are a mesh index (0 for a box, otherwise a one-based design index), XYZ in studs relative to the page origin at Y = 0, XYZ scale, linear RGB and a material flag (1 for a ground column, 0 for a feature).
+
+### Terrain mesh
+
+Call `let mut horizon = world.landscape();` once for a world snapshot, then `horizon.mesh([cx, cz])?` to cover 4,096 studs around a chunk. The snapshot shares its content pack and caches the current tiles. Create a fresh snapshot after changing the world. The viewer requests a new mesh after moving more than two chunks on either axis. Four extra chunks of coverage keep the previous one usable during generation.
+
+The [generator](src/landscape.rs) starts with 8-stud plots, then groups them into 16, 32, 64 and 128-stud cells with distance. It favors high alpine samples to preserve peaks and lower terrain elsewhere to retain water channels. It merges adjacent matching tops, omits buried walls and closes tile edges down to sea level. The same seed, pack and available edits determine terrain, tree paints and building sites.
+
+The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in absolute Quad layers), two signed bytes for the tile's chunk offsets from the center, three signed normalized normal bytes, one flag byte (2 for a tile spanning 2 × 2 chunks), three sRGB bytes and a water code (0 ocean, 1 lake, 2 river, 255 dry).
 
 ## Generated houses
 

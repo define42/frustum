@@ -144,7 +144,45 @@ def check_landscape(renderer, wall):
       r.walk([32,18,0], [32,18,-1], 1, 1.5, 0, [32,12,0]);
       if (!r.render() || r.triangles !== 1) throw Error('Landscape failed to clear');
     }""")
-    print("Distant visibility, overlap and landscape isolation verified", flush=True)
+    # At eye Z=56 the near edge of chunk -16 is exactly 1,016 studs
+    # away. It should replace the red skyline with a green brick until
+    # stepping one stud farther away. Exercise negative wrapped offsets.
+    renderer.evaluate("""r => {
+      const ridge = new Uint8Array(48);
+      for (const [i, x, y] of [[0,0,0],[1,64,0],[2,32,144]]) {
+        new Int16Array(ridge.buffer, i*16, 3).set([x,y,-1000]);
+        ridge[i*16+7] = -16;
+        ridge.set([0,0,127,0,255,0,0,255], i*16+8);
+      }
+      r.landscape(ridge);
+      r.brickCenter(0,0);
+      r.brickPage(0,-16, new Float32Array([0,0,0,24,64,48,8,0,1,0,0]), new Uint32Array());
+    }""")
+
+    def boundary(z):
+        renderer.evaluate("""(r,z) => {
+          r.walk([32,18,z], [32,18,z-1], 1, 1.5, 0, [32,12,z]);
+          if (!r.render() || r.triangles !== (z === 56 ? 13 : 2) ||
+              r.shadowTriangles || r.pick(0,0).length) throw Error('Brick/skyline transition failed');
+        }""", z)
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB").getpixel((192, 128))
+
+    brick, ridge = boundary(56), boundary(57)
+    assert brick[1] > brick[0] + 20 and ridge[0] > ridge[1] + 10, (brick, ridge)
+    renderer.evaluate("""r => {
+      r.brickPage(0,-16, new Float32Array(), new Uint32Array());
+      r.walk([32,18,0], [32,18,-1], 1, 1.5, 0, [32,12,0]);
+      if (!r.render() || r.triangles !== 2) throw Error('Page eviction left a hole');
+      const ridge = new Uint8Array(48);
+      for (const [i, x, y] of [[0,0,0],[1,64,0],[2,32,144]]) {
+        new Int16Array(ridge.buffer, i*16, 3).set([x,y,-4096]);
+        ridge[i*16+7] = -64;
+        ridge.set([0,0,127,0,255,0,0,255], i*16+8);
+      }
+      r.landscape(ridge);
+      if (!r.render() || r.triangles !== 2) throw Error('Horizon culled before 4,096 studs');
+    }""")
+    print("Verified 1,016-stud bricks, 4,096-stud skyline, overlap and isolation", flush=True)
 
 
 def check_plastic(renderer, wall):
@@ -279,8 +317,8 @@ def exercise(page, args, backend):
     hud.wait_for()
     canvas.focus()
     camera("Chase")
-    landscape = page.locator('#scene[data-landscape="1024"]')
-    landscape.wait_for()
+    landscape = page.locator('#scene[data-landscape="4096"][data-brick-reach="1016"]')
+    landscape.wait_for(timeout=150000)
     if not args.url:
         position = page.locator("#position")
         assert position.inner_text() == "4, 3, 36"
@@ -345,7 +383,7 @@ def exercise(page, args, backend):
         page.locator("#help").click()
         page.locator("#harbor").click()
         camera("Chase")
-        landscape.wait_for()
+        landscape.wait_for(timeout=150000)
         page.wait_for_function("p => document.querySelector('#coords').textContent === p", arg=start)
         shot("return")
         # Stop the chase camera's idle animation while rendering the test wall.

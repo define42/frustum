@@ -5,6 +5,7 @@
 mod action;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
+mod brick_page;
 mod homestead;
 mod landscape;
 pub mod live;
@@ -19,7 +20,7 @@ pub use action::WorldAction;
 pub use frustum_architecture::{Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
-pub use landscape::{Landscape, LANDSCAPE_REACH};
+pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use settlement::{Paving, Structure, MAX_BUILDINGS};
 pub use terrain::Surface;
 
@@ -35,6 +36,10 @@ pub const PLOTS: i32 = 8;
 /// Studs along an edge of a plot and a chunk respectively.
 pub const PLOT_STUDS: i32 = 8;
 pub const STUDS: i32 = PLOTS * PLOT_STUDS;
+/// Radius in studs of the walking brick scene, including streamed LODs.
+pub const LOCAL_REACH: i32 = 1016;
+/// Width in chunks of one independently streamed brick page.
+pub const PAGE_CHUNKS: i32 = 4;
 pub const MAX_PARTS: usize = frustum_content::MAX_PARTS;
 pub const MAX_EDITS: usize = 4096;
 // Reserve 35 Full bricks, three Quad fillers and a top plate per plot.

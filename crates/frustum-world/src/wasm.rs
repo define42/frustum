@@ -84,6 +84,32 @@ pub extern "C" fn landscape_reach() -> i32 {
     crate::LANDSCAPE_REACH
 }
 
+#[no_mangle]
+pub extern "C" fn landscape_drift() -> i32 {
+    crate::LANDSCAPE_DRIFT
+}
+
+#[no_mangle]
+pub extern "C" fn local_reach() -> i32 {
+    crate::LOCAL_REACH
+}
+
+#[no_mangle]
+pub extern "C" fn page_chunks() -> i32 {
+    crate::PAGE_CHUNKS
+}
+
+/// One independently replaceable page of walking LOD instances.
+#[no_mangle]
+pub extern "C" fn read_brick_page(cx: i32, cz: i32) -> *const u8 {
+    output(|s| {
+        s.world
+            .as_ref()
+            .ok_or("Missing world")?
+            .brick_page([cx, cz])
+    })
+}
+
 #[derive(Serialize)]
 struct Tile {
     #[serde(flatten)]

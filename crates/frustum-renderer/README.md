@@ -15,9 +15,11 @@ Run `npm run world` at the repository root after installing the `wasm32-unknown-
 
 ## Walking horizon
 
-`landscape(bytes)` uploads a [packed triangle list](../frustum-world/README.md#distant-landscape) in one buffer. The walking pass culls the local 5 × 5 window and off-screen chunks, then merges consecutive visible ranges. `landscapeOffset(dx, dz)` moves the previous mesh by whole chunks between uploads. The offset is the landscape center minus the current local center. A new upload resets it to zero.
+`landscape(bytes)` uploads a [packed triangle list](../frustum-world/README.md#distant-landscape) in one buffer. `landscapeOffset(dx, dz)` moves the previous mesh by whole chunks between uploads. The offset is the landscape center minus the current local center. A new upload resets it to zero.
 
-Local geometry and landscape share lighting and fade into the sky at 1,024 studs. The distant pass skips shadow maps, picking and stud shading. Uploading an empty array clears the buffer and restores the short fog range. Orthographic views skip this pass.
+`brickPage(cx, cz, records, designs)` caches a 4 × 4 group of chunks on the GPU. Use a chunk origin divisible by four on each axis and an empty array of records to evict a page. `brickCenter(cx, cz)` updates the local origin without uploading the pages again. The renderer draws a chunk when its nearest horizontal point is within 1,016 studs of the camera and its bounds intersect the view. It merges adjacent draws that share a mesh and buffer.
+
+The detailed 5 × 5 window takes precedence over streamed bricks. Both hide corresponding landscape tiles so the terrain can fill in for missing pages. The two distant passes skip shadow maps, picking and stud shading. All three layers share height-dependent haze that fades into the sky near the 4,096-stud horizon. Uploading an empty landscape clears it and restores short fog. Orthographic views skip both distant passes.
 
 ## Brick edges and finishes
 

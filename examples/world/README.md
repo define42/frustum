@@ -83,9 +83,17 @@ Reports include the client version, touch capability, display and renderer setti
 
 ## Renderer
 
-In chase and first person, the local 5 × 5 chunks contain playable bricks. A separate [distant landscape](../../crates/frustum-world/README.md#distant-landscape) extends the view to **1,024 studs** with stepped hills, snowy peaks, water, tree crowns and building silhouettes. Smaller features and individual bricks appear as you approach. Multiplayer uses the seed and the edits available in the current server snapshot. The landscape adds no collisions, selectable objects or shadow casters. Explorer and map views keep their existing ranges.
+Chase and first person use three levels of detail.
 
-A [background worker](landscape.mjs) generates the landscape on entry and at chunk crossings. The previous mesh covers one extra ring while the next one loads. Fog stays close until a mesh is ready or if the browser blocks workers. To inspect the horizon, load seed **17427**, jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
+| Range | What you see |
+| --- | --- |
+| Local 5 × 5 chunks | Playable bricks, collisions, doors and nearby players. The brick and chunk counts describe this window. |
+| Chunks within 1,016 studs of the camera | Simplified brick meshes for buildings and features, one ground column per plot and grouped tree tiers. Multiplayer includes edits and building plans in this range. |
+| [Landscape out to 4,096 studs](../../crates/frustum-world/README.md#distant-landscape) | Stepped hills, snowy peaks, water, tree crowns and building silhouettes. Haze fades the distant terrain into the sky. Multiplayer uses the seed outside the received edits. |
+
+A [background worker](landscape.mjs) builds the landscape first, then streams groups of 4 × 4 chunks starting with the closest. The landscape fills in while these groups load. Distant scenery adds no collisions, selectable objects or shadow casters. Fog stays close until the landscape is ready or if the browser blocks workers. Explorer and map views keep their existing ranges.
+
+To inspect the horizon, load seed **17427**, jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
 
 The browser selects a [brick mesh level](../../rust/README.md#levels-of-detail) for each plot based on its distance from the centre of the current chunk. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain plates and groups of distant trees use the separate optimizations described above.
 

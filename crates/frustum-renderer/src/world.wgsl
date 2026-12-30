@@ -7,6 +7,7 @@ struct Frame {
     foot: vec4f,    // w selects explicit sRGB encoding
     viewport: vec4f,
     landscape: vec4f, // xyz are chunk offsets, w is fog reach (zero until ready)
+    brick_origin: vec4f, // xyz are wrapped studs, w is the brick radius
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow: texture_depth_2d;
@@ -169,9 +170,17 @@ fn haze(color: vec3f, to_eye: vec3f, depth: f32) -> vec3f {
     if frame.landscape.w == 0.0 {
         return mix(color,HORIZON,smoothstep(56.0,128.0,depth));
     }
-    // Radial haze meets the sky at a fixed distance in every direction.
+    // Sample the height-dependent air density along the horizontal path.
+    // At 6 studs density is 1. Its excess above 0.18 halves every 80 studs.
+    let path = length(to_eye.xz) - 32.0;
+    if path <= 0.0 { return color; }
+    let y = frame.eye.y - vec3f(0.0,0.5,1.0)*to_eye.y;
+    let excess = exp2(min(vec3f(0.0),(6.0-y)/80.0));
+    let density = 0.18 + (0.82/6.0)*dot(excess,vec3f(1.0,4.0,1.0));
     let distance = length(to_eye);
-    return mix(color,sky_color(-to_eye.y/distance),smoothstep(56.0,frame.landscape.w,distance));
+    let fade = smoothstep(0.70*frame.brick_origin.w,0.98*frame.landscape.w,distance);
+    let visibility = (1.0-fade) * exp(-0.00085*path*density);
+    return mix(sky_color(-to_eye.y/distance),color,visibility);
 }
 
 // GGX microfacets with height-correlated Smith visibility. The caller
@@ -280,19 +289,41 @@ struct Distant {
     return Distant(frame.view_proj * vec4f(point,1.0),point,normal.xyz,paint);
 }
 
-// Match the local columns' diffuse light, broad sky reflection and water
-// tones without sampling the shadow map or evaluating individual studs.
-@fragment fn landscape(v: Distant) -> @location(0) vec4f {
-    let rgb = v.paint.rgb;
-    let linear = select(rgb/12.92,pow((rgb+0.055)/1.055,vec3f(2.4)),rgb > vec3f(0.04045));
-    let water = array<f32,4>(0.86,1.16,1.35,1.0)[min(3u,u32(round(v.paint.a*255.0)))];
+@vertex fn page_brick(v: Brick) -> Distant {
+    // Only horizontal coordinates wrap. Rebase before applying vertex offsets
+    // so seams are independent of the page's absolute world position.
+    let delta = v.offset.xz - frame.brick_origin.xz;
+    let offset = delta - 16384.0 * round(delta / 16384.0);
+    let point = v.position * v.scale + vec3f(offset.x,v.offset.y,offset.y);
+    return Distant(frame.view_proj * vec4f(point,1.0),point,v.normal / v.scale,vec4f(v.paint,v.material));
+}
+
+// Both distant layers share diffuse light and broad sky reflections without
+// sampling the local shadow map or resolving highlights on individual studs.
+fn distant_color(v: Distant, albedo: vec3f) -> vec4f {
     let n = normalize(v.normal);
     let sun = max(dot(n,normalize(SUN)),0.0);
     let to_eye = frame.eye.xyz - v.point;
     let view = normalize(to_eye);
     let gloss = schlick(clamp(dot(n,view),0.0,1.0),0.04,0.56);
-    let color = mix(linear * water * daylight(n,sun),environment(reflect(-view,n).y),gloss);
+    let color = mix(albedo * daylight(n,sun),environment(reflect(-view,n).y),gloss);
     return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),1.0);
+}
+
+@fragment fn page_surface(v: Distant) -> @location(0) vec4f {
+    let px = fwidth(v.point.xz);
+    var paint = v.paint.rgb;
+    if v.paint.a == COLUMN {
+        paint *= courses(v.point,normalize(v.normal),max(0.001,max(px.x,px.y)));
+    }
+    return distant_color(v,paint);
+}
+
+@fragment fn landscape(v: Distant) -> @location(0) vec4f {
+    let rgb = v.paint.rgb;
+    let linear = select(rgb/12.92,pow((rgb+0.055)/1.055,vec3f(2.4)),rgb > vec3f(0.04045));
+    let water = array<f32,4>(0.86,1.16,1.35,1.0)[min(3u,u32(round(v.paint.a*255.0)))];
+    return distant_color(v,linear * water);
 }
 
 struct Sky {

@@ -98,6 +98,7 @@ function useDoor() {
   try {
     const building = read(api.toggle_door());
     current.buildings = read(api.saved_buildings());
+    landscape.reset(current.seed, pack, new TextEncoder().encode(JSON.stringify(current)));
     // Refresh all visible chunks the building occupies, including any
     // adjoining chunk on the other side of a door.
     for (const [key,chunk] of cache) {

@@ -86,19 +86,48 @@ fn trees_and_seeded_houses_have_distinct_silhouettes() {
 }
 
 #[test]
-fn rings_cover_the_horizon_during_a_one_chunk_move() {
-    for dx in -REACH..=REACH {
-        for dz in -REACH..=REACH {
-            let nearest = |x: i32| (x.abs() - 1).max(0);
-            if dx.abs().max(dz.abs()) <= 2 || nearest(dx).pow(2) + nearest(dz).pow(2) > REACH.pow(2)
-            {
-                continue;
-            }
-            for x in -1..=1 {
-                for z in -1..=1 {
-                    assert!(step([dx + x, dz + z]).is_some());
+fn rings_cover_every_visible_chunk_with_no_overlap_after_a_rebase() {
+    for center in [[0, 0], [-13, 3]] {
+        let mut covered = std::collections::BTreeSet::new();
+        let limit = REACH + LANDSCAPE_DRIFT + 2;
+        for dx in -limit..=limit {
+            for dz in -limit..=limit {
+                let chunk = [center[0] + dx, center[1] + dz];
+                let Some(size) = step(center, chunk) else {
+                    continue;
+                };
+                let span = (size / PLOTS).max(1);
+                for i in 0..span {
+                    for j in 0..span {
+                        assert!(covered.insert([dx + i, dz + j]));
+                    }
                 }
             }
         }
+        for dx in -REACH..=REACH {
+            for dz in -REACH..=REACH {
+                let nearest = |x: i32| (x.abs() - 1).max(0);
+                if nearest(dx).pow(2) + nearest(dz).pow(2) > REACH.pow(2) {
+                    continue;
+                }
+                for x in [-LANDSCAPE_DRIFT, 0, LANDSCAPE_DRIFT] {
+                    for z in [-LANDSCAPE_DRIFT, 0, LANDSCAPE_DRIFT] {
+                        assert!(covered.contains(&[dx + x, dz + z]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn double_width_cells_cover_their_owners_even_at_the_grid_limit() {
+    for chunk in [[-2, -2], [i32::MIN / PLOTS, i32::MAX / PLOTS - 1]] {
+        let mesh = tile(&world(42), chunk, 16).unwrap();
+        assert!(mesh.0.iter().all(|v| v.attributes[3] == 2));
+        assert!(mesh
+            .0
+            .iter()
+            .any(|v| v.point[0] == 128 && v.point[2] == 128));
     }
 }
