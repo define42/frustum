@@ -10,6 +10,13 @@ mod stl;
 pub use figure::{Figure, FigurePart, Pose, HAIR_STYLES, POSES};
 use std::fmt;
 
+/// Names indexed by the five low bits of a shape 11 ID.
+pub const DOOR_DESIGNS: [&str; 5] = ["Classic", "Panelled", "French", "Porthole", "Cottage"];
+/// Height of the door opening in Quad layers, including room for an optional tile.
+pub const DOOR_HEIGHT: i32 = 20;
+/// Pivot offset from the hinge-side edge in studs, on the midplane of the part.
+pub const DOOR_INSET: f64 = 0.15;
+
 /// Shape codes match version 1 of the Frustum brick ID.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -37,6 +44,8 @@ pub enum Shape {
     RoundBrick = 9,
     /// Full stud grid above a tunnel running along Z.
     ArchBrick = 10,
+    /// A four-stud side-mounted door, facing +Z with its hinge on the −X side.
+    Door = 11,
     /// A posed toy figure with two boot pockets, facing local +Z.
     Minifigure = 42,
 }
@@ -57,6 +66,7 @@ impl TryFrom<u8> for Shape {
             8 => Ok(Self::RidgeTile),
             9 => Ok(Self::RoundBrick),
             10 => Ok(Self::ArchBrick),
+            11 => Ok(Self::Door),
             42 => Ok(Self::Minifigure),
             _ => Err(Error::UnsupportedShape(code)),
         }
@@ -134,6 +144,10 @@ pub struct Brick {
     pub direction: u8,
     /// Grid, clearance, stud and pocket settings.
     pub dimensions: Dimensions,
+    /// Index into [DOOR_DESIGNS] for shape 11.
+    pub door_design: u8,
+    /// Index into [id::HANDLE_COLORS] for shape 11. Zero selects brass.
+    pub handle_color: u8,
     /// Articulation and secondary colors for shape 42.
     pub figure: Figure,
 }
@@ -154,7 +168,19 @@ impl Brick {
             height: Height::Full,
             direction: 0,
             dimensions: Dimensions::default(),
+            door_design: 0,
+            handle_color: 0,
             figure: Figure::default(),
+        }
+    }
+
+    /// Nominal mounting height in Quad layers. A door spans its full opening,
+    /// even when the separate threshold tile is absent.
+    pub fn height_layers(&self) -> i32 {
+        match (self.shape, self.height) {
+            (Shape::Door, _) => DOOR_HEIGHT,
+            (_, Height::Full) => 4,
+            (_, Height::Quad) => 1,
         }
     }
 
@@ -229,7 +255,7 @@ pub struct Mesh {
     pub normals: Vec<[f32; 3]>,
     /// Texture coordinates at each vertex.
     pub uvs: Vec<[f32; 2]>,
-    /// Figure sRGB overrides per triangle. None uses the primary color.
+    /// Figure and door sRGB overrides per triangle. None uses the primary color.
     /// Uniform parts leave this vector empty.
     pub colors: Vec<Option<u32>>,
     /// Number of raised studs.
@@ -266,11 +292,14 @@ pub enum Error {
     PocketFit,
     /// A figure requires a 2×1 Full body and valid colors and joint angles.
     InvalidFigure,
+    /// A door requires a 4×1 Full mounting grid, a supported design and a handle colour.
+    InvalidDoor,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::InvalidDoor => "use a 4×1 Full door with a supported design and handle color",
             Self::InvalidFigure => "use a 2×1 Full minifigure with valid colors and joint angles",
             Self::InvalidSize => "each side must be between 1 and 32 studs",
             Self::InvalidDirection => "direction must be between 0 and 3",

@@ -1,17 +1,19 @@
 import * as THREE from 'three';
 import { createFigureGeometry } from './minifigure.mjs';
+import { createDoorGeometry } from './door.mjs';
 import { addRoundBrick } from './round-brick.mjs';
 import {
   RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
-  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, MINIFIGURE,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, DOOR, MINIFIGURE,
 } from './brick-id.mjs';
 
 export const SUPPORTED_SHAPES = Object.freeze([
   RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
-  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, MINIFIGURE,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, DOOR, MINIFIGURE,
 ]);
 
 export function hasPocketRow(shapeType, studsZ, studsX) {
+  if (shapeType === DOOR) return false;
   if (shapeType === ARCH_BRICK) return studsX >= 3;
   if (shapeType === INVERTED_INNER_CORNER) return studsX > 1 || studsZ > 1;
   if (shapeType === CONVEX_INVERTED_SLOPE) return studsX > 1 && studsZ > 1;
@@ -52,6 +54,9 @@ export class PocketFitError extends RangeError {}
  * the underside clear any additional studs beneath the curved wall.
  * The Arch Brick (shapeType 10) has a full stud grid above a tunnel along Z.
  * At widths of three cells or more, both feet accept a column of pockets.
+ * The Door (shapeType 11) uses a fixed local 4 × 1 Full footprint.
+ * doorDesign selects a leaf with clearance for a separate Quad threshold.
+ * handleColor is an independent index into HANDLE_COLORS, defaulting to brass.
  * Minifigure (shapeType 42) requires local 2 × 1, Full height. The figure
  * option sets secondary colors and pose. Color sets the primary torso color.
  * Level faces allow T-junctions by default. For a print mesh
@@ -90,7 +95,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   // The level cells on the inclined side carry studs or, when inverted, pockets.
   const levelCount = convex ? (studsX - slopedColumns) * (studsZ - slopedRows)
     : studsX * studsZ - slopedColumns * slopedRows;
-  const studCount = tile || shapeType === MINIFIGURE ? 0 : inverted ? studsX * studsZ : levelCount;
+  const studCount = tile || shapeType === MINIFIGURE || shapeType === DOOR ? 0 : inverted ? studsX * studsZ : levelCount;
   if (![pitch, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isFinite(clearance) || clearance < 0 || clearance >= pitch ||
       !Number.isFinite(angleDegrees) || angleDegrees < 0 || angleDegrees >= 90) {
@@ -105,6 +110,13 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     height = quadHeight;
   } else {
     throw new RangeError("Use height 'full' (4 × pitch / 3) or 'quad' (pitch / 3).");
+  }
+
+  if (shapeType === DOOR) {
+    if (studsX !== 4 || studsZ !== 1 || height !== fullHeight) {
+      throw new RangeError('Use local 4 × 1 Full dimensions for a door.');
+    }
+    return createDoorGeometry(options.doorDesign, options.color, pitch, options.handleColor);
   }
 
   const inset = studHeight * Math.tan(THREE.MathUtils.degToRad(angleDegrees));

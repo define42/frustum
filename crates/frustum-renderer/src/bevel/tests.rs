@@ -9,7 +9,7 @@ fn static_figure_paint_is_linear_and_separate_from_rim_distances() {
     triangle[18] = 0xff8000 as f32;
     let mut shirt = triangle;
     shirt[18] = -1.;
-    let mesh = super::figure_vertices(&[triangle, shirt].concat());
+    let mesh = super::painted_vertices(&[triangle, shirt].concat());
     assert_eq!(mesh.len(), 6);
     assert_eq!(mesh[0].position, [1.5, 0., 0.]);
     assert_eq!(mesh[0].normal, [0., 1., 0.]);
@@ -177,4 +177,16 @@ fn tile_arch_and_roof_edges_survive_rotation() {
         }
         assert!(walls >= 2, "{shape:?}");
     }
+}
+
+#[test]
+fn hardware_keeps_its_paint_without_changing_the_instance_colour() {
+    let mut data = [0.; 38];
+    data[18] = -1.;
+    data[19] = 3.34;
+    data[37] = 0xff0000 as f32;
+    let v = super::painted_vertices(&data);
+    assert_eq!(v[0].edges, [i16::MAX; 4]);
+    assert_eq!(v[3].position[0], 3.34);
+    assert_eq!(v[5].edges, [i16::MAX, 0, 0, -256]);
 }

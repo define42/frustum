@@ -1,7 +1,7 @@
 //! A save holds one plan per building. The spatial index holds only the pieces
 //! in each reserved plot, so rendering and contact queries stay chunk-local.
 use crate::{chunk_of, Edit, World, MAX_EDITS, MAX_FEATURE_PARTS, PLOT_STUDS};
-use frustum_architecture::{generate, Plan};
+use frustum_architecture::{generate, DoorLayout, Plan};
 use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
@@ -24,6 +24,56 @@ pub struct Structure {
     #[schemars(range(min = 1, max = 144))]
     pub elevation: i32,
     pub plan: Plan,
+}
+
+/// Select a leaf as seen from outside the building.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DoorLeaf {
+    #[default]
+    Both,
+    Left,
+    Right,
+}
+
+impl Structure {
+    /// A partially open pair offers to open the remaining leaf.
+    pub fn door_open(&self, leaf: DoorLeaf) -> bool {
+        let left = self.plan.open;
+        let right = self.plan.right_door.map_or(left, |r| r.open);
+        match leaf {
+            DoorLeaf::Both => left && right,
+            DoorLeaf::Left => left,
+            DoorLeaf::Right => right,
+        }
+    }
+
+    fn set_leaf(
+        &mut self,
+        leaf: DoorLeaf,
+        open: bool,
+        outward: Option<bool>,
+    ) -> Result<(), String> {
+        let p = &mut self.plan;
+        if leaf != DoorLeaf::Both && p.door_layout != DoorLayout::Double {
+            return Err("Use the whole entrance for a single door".into());
+        }
+        let mut right = p.right_door.unwrap_or_else(|| p.primary_door());
+        if leaf != DoorLeaf::Right {
+            p.open = open;
+            if let Some(side) = outward {
+                p.outward = side;
+            }
+        }
+        if leaf != DoorLeaf::Left {
+            right.open = open;
+            if let Some(side) = outward {
+                right.outward = side;
+            }
+        }
+        p.right_door = (right != p.primary_door()).then_some(right);
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -185,30 +235,81 @@ impl World {
     }
 
     pub fn set_door(&mut self, id: &str, open: bool) -> Result<(), String> {
+        self.set_door_leaf(id, DoorLeaf::Both, open, None)
+            .map(|_| ())
+    }
+
+    /// Keep door direction, finish, tile and design independent of the swing.
+    pub fn set_door_leaf(
+        &mut self,
+        id: &str,
+        leaf: DoorLeaf,
+        open: bool,
+        outward: Option<bool>,
+    ) -> Result<Structure, String> {
         let mut building = self
             .structure(id)
             .cloned()
             .or_else(|| self.home_by_id(id))
             .ok_or_else(|| format!("Unknown building {id}"))?;
-        building.plan.open = open;
-        // Returning a natural door to its initial position releases its
-        // save slot. Walking through the world never fills the plan table.
+        building.set_leaf(leaf, open, outward)?;
         if self.initial_home(id).as_ref() == Some(&building) {
             self.drop_plan(id);
-            return Ok(());
+        } else {
+            self.place_building(building.clone())?;
         }
-        self.place_building(building)
+        Ok(building)
     }
 
-    /// In-game interaction. Reject the operation if the moving panels would
-    /// occupy the player's body or the place they will return to after a fall.
-    pub fn use_door(&mut self, player: &crate::Player) -> Result<Structure, String> {
-        let mut building = self
-            .nearby_door(player.state().position)
+    /// Use the same proximity, side and hinge rules offline and on the server.
+    /// Push away from the player, or pull towards them when reverse is set.
+    pub fn door_action(
+        &self,
+        position: [f64; 3],
+        leaf: DoorLeaf,
+        reverse: bool,
+    ) -> Result<crate::DoorAction, String> {
+        let (b, [dx, dz]) = self
+            .nearest_entrance(position)
             .ok_or("Move closer to a door")?;
-        building.plan.open = !building.plan.open;
+        let open = !b.door_open(leaf);
+        // When the pair is half open, only operate the closed leaf. Its
+        // neighbour may already be open in the opposite direction.
+        let leaf = match (
+            leaf,
+            b.door_open(DoorLeaf::Left),
+            b.door_open(DoorLeaf::Right),
+        ) {
+            (DoorLeaf::Both, true, false) => DoorLeaf::Right,
+            (DoorLeaf::Both, false, true) => DoorLeaf::Left,
+            _ => leaf,
+        };
+        let [x, _, z] = position;
+        let [u, v] = b.plot.map(|p| f64::from(p) * f64::from(PLOT_STUDS));
+        let [nx, nz] = [[0., 1.], [-1., 0.], [0., -1.], [1., 0.]][usize::from(b.plan.direction)];
+        // Building.door denotes the exterior edge. The panel is half a stud back.
+        let inside = (x - u - f64::from(dx)) * nx + (z - v - f64::from(dz)) * nz < -0.5;
+        Ok(crate::DoorAction {
+            id: b.id,
+            open,
+            leaf,
+            outward: Some(open && (inside != reverse)),
+        })
+    }
+
+    pub fn use_door(&mut self, player: &crate::Player) -> Result<Structure, String> {
+        self.use_door_leaf(player, DoorLeaf::Both, false)
+    }
+
+    pub fn use_door_leaf(
+        &mut self,
+        player: &crate::Player,
+        leaf: DoorLeaf,
+        reverse: bool,
+    ) -> Result<Structure, String> {
+        let action = self.door_action(player.state().position, leaf, reverse)?;
         let mut next = self.clone();
-        next.set_door(&building.id, building.plan.open)?;
+        let building = action.apply(&mut next)?;
         if !player.has_clearance(&next) {
             return Err("Step clear of the doorway".into());
         }
@@ -217,7 +318,12 @@ impl World {
     }
 
     /// Nearest entrance within reach of a player on the lower floor.
-    pub fn nearby_door(&self, [x, y, z]: [f64; 3]) -> Option<Structure> {
+    pub fn nearby_door(&self, position: [f64; 3]) -> Option<Structure> {
+        self.nearest_entrance(position)
+            .map(|(building, _)| building)
+    }
+
+    fn nearest_entrance(&self, [x, y, z]: [f64; 3]) -> Option<(Structure, [i32; 2])> {
         // Inside a building, don't operate a neighbour's door through a wall.
         let side = f64::from(PLOT_STUDS);
         let plot = [x, z].map(|n| (n / side).floor() as i32);
@@ -248,10 +354,10 @@ impl World {
                 + (z - f64::from(b.plot[1]) * side - f64::from(dz)).powi(2);
             if distance < closest {
                 closest = distance;
-                found = Some(b);
+                found = Some((b, [dx, dz]));
             }
         }
-        found.cloned()
+        found.map(|(b, at)| (b.clone(), at))
     }
 
     pub(crate) fn clear_sites(&mut self, chunk: [i32; 2]) {
@@ -337,6 +443,7 @@ impl Paving {
                     p.shape_type = Shape::Tile as u8;
                     p.height = Height::Quad;
                     pieces.push(Placement {
+                        swing: 0,
                         key: format!("paver-{}-{x}", row),
                         at: [x, 0, row as i32 * 2],
                         brick_id: BrickId::encode(p).unwrap().raw(),

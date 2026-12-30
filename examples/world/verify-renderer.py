@@ -852,7 +852,7 @@ def exercise(page, args, backend):
         page.keyboard.up("w")
     if not args.url:
         # The Harbor Row house starts open. Exercise both door states offline.
-        for label, name in [("Open door", "closed"), ("Close door", "entrance")]:
+        for label, name in [("Open both", "closed"), ("Close both", "entrance")]:
             page.keyboard.press("e")
             page.wait_for_function(
                 "s => document.querySelector('#door span').textContent === s", arg=label

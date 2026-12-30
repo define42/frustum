@@ -150,14 +150,14 @@
     {"plot": [9, 6], "elevation": 7, "template": "oak"}
   ],
   "buildings": [
-    {"id": "bakers-shop", "plot": [-1, 7], "elevation": 9, "plan": {"kind": "shop", "direction": 2, "open": true, "palette": "orchard"}},
-    {"id": "blue-market", "plot": [-5, 0], "elevation": 9, "plan": {"kind": "shop", "direction": 0, "open": true, "palette": "coastal"}},
-    {"id": "east-watch", "plot": [3, 0], "elevation": 9, "plan": {"kind": "tower", "direction": 0, "open": false, "palette": "orchard"}},
-    {"id": "ferry-house", "plot": [1, -11], "elevation": 9, "plan": {"kind": "house", "direction": 0, "open": true, "palette": "coastal"}},
+    {"id": "bakers-shop", "plot": [-1, 7], "elevation": 9, "plan": {"kind": "shop", "direction": 2, "open": true, "palette": "orchard", "doorDesign": 2}},
+    {"id": "blue-market", "plot": [-5, 0], "elevation": 9, "plan": {"kind": "shop", "direction": 0, "open": true, "palette": "coastal", "doorDesign": 2, "handleColor": 1}},
+    {"id": "east-watch", "plot": [3, 0], "elevation": 9, "plan": {"kind": "tower", "direction": 0, "open": false, "palette": "orchard", "doorDesign": 3, "handleColor": 6}},
+    {"id": "ferry-house", "plot": [1, -11], "elevation": 9, "plan": {"kind": "house", "direction": 0, "open": true, "palette": "coastal", "doorDesign": 3, "doorLayout": "right"}},
     {"id": "harbor-house", "plot": [-1, -1], "elevation": 9, "plan": {"kind": "house", "direction": 0, "open": true, "palette": "classic"}},
-    {"id": "lookout", "plot": [-3, -10], "elevation": 9, "plan": {"kind": "tower", "direction": 0, "open": true, "palette": "classic"}},
-    {"id": "orchard-house", "plot": [6, -1], "elevation": 9, "plan": {"kind": "house", "direction": 0, "open": true, "palette": "orchard"}},
-    {"id": "south-market", "plot": [3, 6], "elevation": 9, "plan": {"kind": "shop", "direction": 2, "open": true, "palette": "classic"}},
-    {"id": "tide-house", "plot": [-5, 6], "elevation": 9, "plan": {"kind": "house", "direction": 2, "open": true, "palette": "coastal"}}
+    {"id": "lookout", "plot": [-3, -10], "elevation": 9, "plan": {"kind": "tower", "direction": 0, "open": true, "palette": "classic", "doorDesign": 1}},
+    {"id": "orchard-house", "plot": [6, -1], "elevation": 9, "plan": {"kind": "house", "direction": 0, "open": true, "palette": "orchard", "doorDesign": 4, "doorLayout": "left", "handleColor": 5}},
+    {"id": "south-market", "plot": [3, 6], "elevation": 9, "plan": {"kind": "shop", "direction": 2, "open": true, "palette": "classic", "doorDesign": 1}},
+    {"id": "tide-house", "plot": [-5, 6], "elevation": 9, "plan": {"kind": "house", "direction": 2, "open": true, "palette": "coastal", "doorDesign": 4}}
   ]
 }

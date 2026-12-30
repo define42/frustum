@@ -53,7 +53,9 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 | V or camera name | Cycle chase → first person → explorer |
 | M or Walk / Explore | Switch directly between walking and the aerial view |
 | H or **? → Stats** | Show or hide position and performance |
-| E or door button | Open or close a nearby entrance |
+| E or door button | Open or close the entire entrance |
+| [ or ] | Operate the left or right leaf as seen from the street |
+| Shift + E, [ or ] | Pull the door toward you when opening. Otherwise it swings away from you. |
 | WASD or arrows | Walk relative to the camera or pan in explore mode |
 | Shift, Space, R | Sprint, jump and return to spawn while walking |
 | Touch joystick and jump button | Walk, sprint at the rim or jump |

@@ -1,5 +1,5 @@
 import { Mesh, MeshPhysicalMaterial } from 'three';
-import { decodeBrickId, IOR_VALUES, ROUGHNESS_VALUES, MINIFIGURE } from './brick-id.mjs';
+import { decodeBrickId, IOR_VALUES, ROUGHNESS_VALUES, DOOR, MINIFIGURE } from './brick-id.mjs';
 import { createFrustumBrickGeometry } from './frustum-brick.mjs';
 
 // These values drive both the renderer and the Studio controls.
@@ -16,9 +16,10 @@ export const MATERIAL_VALUES = Object.freeze({
 function materialFor(part) {
   const { color, roughness, metalness, transmission, opacity, iorCode, emission } = part;
   const alpha = MATERIAL_VALUES.opacity[opacity];
+  const vertexColors = part.shapeType === MINIFIGURE || part.shapeType === DOOR;
   return new MeshPhysicalMaterial({
-    color: part.shapeType === MINIFIGURE ? 0xffffff : color,
-    vertexColors: part.shapeType === MINIFIGURE,
+    color: vertexColors ? 0xffffff : color,
+    vertexColors,
     roughness: ROUGHNESS_VALUES[roughness],
     metalness: MATERIAL_VALUES.metalness[metalness],
     transmission: MATERIAL_VALUES.transmission[transmission],
@@ -47,6 +48,7 @@ export function createBrickMesh(id, figure) {
   const part = decodeBrickId(id);
   const geometry = createFrustumBrickGeometry(part.studsX, part.studsZ, {
     height: part.height, shapeType: part.shapeType, color: part.color,
+    doorDesign: part.doorDesign, handleColor: part.handleColor,
     figure: part.figure ? { ...part.figure, ...figure } : figure,
   });
   const mesh = new Mesh(geometry, materialFor(part));

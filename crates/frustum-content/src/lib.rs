@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod biome;
+mod door;
 mod merge;
 mod pack;
 mod resolve;
@@ -193,6 +194,10 @@ impl Asset {
 /// and Postcard. Use BrickId::to_string for JavaScript/JSON interchange.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Placement {
+    /// Runtime clockwise quarter-turn about a door hinge. Saved in the building
+    /// plan, never in the catalogue, mounting ID or Postcard pack.
+    #[serde(skip)]
+    pub swing: i8,
     pub key: String,
     pub brick_id: u64,
     pub at: [i32; 3],

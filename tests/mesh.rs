@@ -30,6 +30,10 @@ fn volume(mesh: &Mesh) -> f64 {
 }
 
 fn check_closed(mesh: &Mesh) {
+    check_closed_with_openings(mesh, 0)
+}
+
+fn check_closed_with_openings(mesh: &Mesh, openings: usize) {
     // Weld identical coordinates, treating signed zeros as the same point.
     let mut vertices = HashSet::new();
     let mut edges = HashMap::new();
@@ -43,7 +47,10 @@ fn check_closed(mesh: &Mesh) {
         }
     }
     assert!(edges.values().all(|counts| *counts == [1, 1]));
-    assert_eq!(vertices.len() + mesh.triangle_count(), edges.len() + 2);
+    assert_eq!(
+        vertices.len() + mesh.triangle_count() + 2 * openings,
+        edges.len() + 2
+    );
 }
 
 fn check_modes(brick: &Brick, studs: usize, pockets: usize, compact: usize, print: usize) {
@@ -409,5 +416,152 @@ fn custom_quad_preserves_pitch_clearance_and_stud_height_without_pockets() {
     let mesh = part.mesh().unwrap();
     for corner in [[-17.8, 0.0, -11.8], [17.8, 4.0, 11.8], [16.0, 7.0, 10.0]] {
         assert!(mesh.positions.contains(&corner));
+    }
+}
+
+#[test]
+fn handle_palette_colors_all_door_hardware_on_both_faces() {
+    use frustum_brick::{id::HANDLE_COLORS, Error, Lod, DOOR_DESIGNS};
+    assert_eq!(HANDLE_COLORS[0], 0xffb32e);
+    for design in 0..DOOR_DESIGNS.len() {
+        let mut door = Brick {
+            shape: Shape::Door,
+            door_design: design as u8,
+            ..Brick::new(4, 1)
+        };
+        for lod in [Lod::Full, Lod::Medium, Lod::Low] {
+            door.handle_color = 0;
+            let brass = door.mesh_lod(lod).unwrap();
+            // Locate the hardware on the brass reference mesh before comparing
+            // colours. A palette colour can also occur on unrelated features.
+            let mut rim = [0; 2];
+            let mut face = [0; 2];
+            let mut badge = [0; 2];
+            let mut frames = [0; 2];
+            let mut brace = [0; 2];
+            let mut porthole = [0; 2];
+            for (i, &color) in brass.colors.iter().enumerate() {
+                let [x, y, z] = brass.positions[i * 3];
+                let side = usize::from(z < 0.);
+                match color {
+                    Some(0xffc653) => face[side] += 1,
+                    Some(0xffb32e) if design == 1 && !(30.0..38.0).contains(&y) => {
+                        frames[side] += 1
+                    }
+                    Some(0xffb32e) if design == 1 && x.abs() < 6. => badge[side] += 1, // Mail slot
+                    Some(0xffb32e) if design == 2 && x < 13. => frames[side] += 1,
+                    Some(0xffb32e) if design == 3 && y < 8. => badge[side] += 1, // Bottom stripe
+                    Some(0xffb32e) if design == 3 && y > 37.5 => porthole[side] += 1,
+                    Some(0xffb32e) if design == 4 && y > 38. => frames[side] += 1,
+                    Some(0xffb32e) if design == 4 && y < 30. => brace[side] += 1,
+                    Some(0xffb32e) => {
+                        assert!(x > 10. && (30.0..38.0).contains(&y));
+                        rim[side] += 1;
+                    }
+                    _ => {}
+                }
+            }
+            let has_badge = lod == Lod::Full && matches!(design, 1 | 3);
+            assert_eq!(badge, if has_badge { [10; 2] } else { [0; 2] });
+            // Each raised rectangle has three bands, reduced to one at distance.
+            let rectangle = if lod == Lod::Full { 24 } else { 8 };
+            let frame_triangles = match design {
+                1 if lod == Lod::Full => 4 * rectangle,
+                2 => 6 * rectangle,
+                4 => {
+                    let arch = match lod {
+                        Lod::Full => 2 * 18 * 2,
+                        Lod::Medium => 6 * 2,
+                        Lod::Low => 4 * 2,
+                    };
+                    2 * (rectangle + arch)
+                }
+                _ => 0,
+            };
+            assert_eq!(frames, [frame_triangles; 2]);
+            let has_brace = design == 4 && lod == Lod::Full;
+            assert_eq!(brace, if has_brace { [32; 2] } else { [0; 2] });
+            assert_eq!(porthole[0] > 0, design == 3);
+            assert_eq!(porthole[0], porthole[1]);
+            assert_eq!(rim, if lod == Lod::Low { [0; 2] } else { [8; 2] });
+            assert_eq!(face, if lod == Lod::Low { [0; 2] } else { [2; 2] });
+
+            for (index, &rgb) in HANDLE_COLORS.iter().enumerate().skip(1) {
+                door.handle_color = index as u8;
+                let mesh = door.mesh_lod(lod).unwrap();
+                assert_eq!(mesh.positions, brass.positions);
+                assert_eq!(mesh.colors.len(), brass.colors.len());
+                for (&old, &new) in brass.colors.iter().zip(&mesh.colors) {
+                    let expected = match old {
+                        Some(0xffb32e | 0xffc653) => Some(rgb),
+                        other => other,
+                    };
+                    assert_eq!(new, expected);
+                }
+            }
+        }
+        door.handle_color = 32;
+        assert!(matches!(door.mesh(), Err(Error::InvalidDoor)));
+    }
+}
+
+#[test]
+fn door_meshes_are_closed_and_keep_every_opening_at_distance() {
+    use frustum_brick::{architecture::Piece, Lod, DOOR_DESIGNS, DOOR_HEIGHT, DOOR_INSET};
+    let openings = [1, 0, 6, 1, 4];
+    assert_eq!(DOOR_DESIGNS.len(), openings.len());
+    for (design, holes) in openings.into_iter().enumerate() {
+        let mut door = Brick {
+            shape: Shape::Door,
+            door_design: design as u8,
+            ..Brick::new(4, 1)
+        };
+        let printed = door.print_mesh().unwrap();
+        assert_eq!(door.height_layers(), DOOR_HEIGHT);
+        assert!(printed.colors.contains(&None));
+        assert!(printed.colors.contains(&Some(0xffb32e)));
+        assert_eq!(door.mesh().unwrap().positions, printed.positions);
+        let mut stl = Vec::new();
+        door.write_stl(&mut stl).unwrap();
+        assert_eq!(stl.len(), 84 + 50 * printed.triangle_count());
+        let mut count = usize::MAX;
+        for lod in [Lod::Full, Lod::Medium, Lod::Low] {
+            door.direction = 0;
+            let mesh = door.mesh_lod(lod).unwrap();
+            assert!(mesh.triangle_count() < count);
+            count = mesh.triangle_count();
+            assert_eq!(mesh.colors.len(), count);
+            assert_eq!((mesh.stud_count, mesh.pocket_count), (0, 0));
+            assert!(volume(&mesh) > 0.);
+            check_closed_with_openings(&mesh, holes);
+            for &[x, y, z] in &mesh.positions {
+                let [x, y, z] = [x, y, z].map(|t| f64::from(t) / door.dimensions.pitch);
+                assert!(y > 1. / 3. && y < DOOR_HEIGHT as f64 / 3.);
+                assert!(z.abs() <= 0.131);
+                // Sweep the leaf around its vertical axis. Neither hinge-side
+                // corners nor the far edge can project into the next part.
+                let dx = x + 2. - DOOR_INSET;
+                let radius = dx.hypot(z);
+                assert!(if dx < 0. {
+                    radius < DOOR_INSET
+                } else {
+                    radius < 4. - DOOR_INSET
+                });
+            }
+            for direction in 1..=3 {
+                door.direction = direction;
+                let turned = door.mesh_lod(lod).unwrap();
+                let footprint = Piece::new([0; 3], door).footprint();
+                assert_eq!(footprint, if direction % 2 == 0 { [4, 1] } else { [1, 4] });
+                for (p, q) in mesh.positions.iter().zip(&turned.positions) {
+                    let mut expected = *p;
+                    for _ in 0..direction {
+                        let [x, y, z] = expected;
+                        expected = [-z, y, x];
+                    }
+                    assert_eq!(*q, expected);
+                }
+            }
+        }
     }
 }

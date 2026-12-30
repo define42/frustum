@@ -59,7 +59,13 @@ fn visible(p: &Parameters) -> bool {
 
 fn size(p: &Parameters) -> [i32; 3] {
     let (x, z) = (i32::from(p.studs_x), i32::from(p.studs_z));
-    let y = if p.height == Height::Quad { 1 } else { 4 };
+    let y = if p.shape_type == Shape::Door as u8 {
+        frustum_brick::DOOR_HEIGHT
+    } else if p.height == Height::Quad {
+        1
+    } else {
+        4
+    };
     if p.direction % 2 == 0 {
         [x, y, z]
     } else {
@@ -166,17 +172,29 @@ impl Page {
     fn push(
         &mut self,
         mesh: u32,
+        at: [i32; 3],
+        size: [i32; 3],
+        color: [f32; 3],
+        material: f32,
+    ) -> Result<(), String> {
+        self.push_offset(mesh, at, size, color, material, [0.; 2])
+    }
+
+    fn push_offset(
+        &mut self,
+        mesh: u32,
         [x, y, z]: [i32; 3],
         [w, h, d]: [i32; 3],
         [r, g, b]: [f32; 3],
         material: f32,
+        [dx, dz]: [f64; 2],
     ) -> Result<(), String> {
         self.budget()?;
         for value in [
             mesh as f32,
-            x as f32,
+            (f64::from(x) + dx) as f32,
             y as f32 / 3.,
-            z as f32,
+            (f64::from(z) + dz) as f32,
             w as f32,
             h as f32 / 3.,
             d as f32,
@@ -190,7 +208,8 @@ impl Page {
         Ok(())
     }
 
-    fn part(&mut self, at: [i32; 3], id: u64, merge: bool) -> Result<(), String> {
+    fn part(&mut self, at: [i32; 3], part: &Placement, merge: bool) -> Result<(), String> {
+        let (id, delta) = part.posed();
         let p = design(id);
         if !visible(&p) {
             return Ok(());
@@ -207,7 +226,7 @@ impl Page {
                 finish(&p),
             );
         }
-        // Bits 0–10 encode dimensions or the figure pose and hair.
+        // Bits 0–10 include the door design and its handle paint.
         // Paint and finish can vary between instances sharing a mesh.
         let key = (p.shape_type, p.direction, id & 0x7ff);
         let mesh = self.meshes.entry(key).or_insert_with(|| {
@@ -215,7 +234,17 @@ impl Page {
             self.ids.len() as u32
         });
         let mesh = *mesh;
-        self.push(mesh, at, [1, 3, 1], linear(p.color), finish(&p))
+        // A swung mesh can start outside the page. Keep it with the
+        // chunk containing its mount through every change in view distance.
+        let mut material = finish(&p);
+        if part.swing != 0 {
+            let cell = at[0] / STUDS + PAGE_CHUNKS * (at[2] / STUDS);
+            // Ordinary doors use -1..-16. Keep the low 18 bits for a
+            // packed finish when the door also has a special material.
+            let stride = if material == 0. { 1. } else { 262144. };
+            material -= (cell + 1) as f32 * stride;
+        }
+        self.push_offset(mesh, at, [1, 3, 1], linear(p.color), material, delta)
     }
 
     fn finish(mut self, compact: bool) -> Result<Vec<u8>, String> {
@@ -272,8 +301,9 @@ impl World {
     /// chunk. The little-endian header holds the u32 design count, u32 physical
     /// brick count and u64 design IDs. Each following record contains 11 f32s:
     /// mesh (0 = unit cube, otherwise 1-based design), XYZ and scale in studs,
-    /// linear RGB and material (1 = terrain column, 0 = feature, negative
-    /// values below -127 encode individual brick finishes).
+    /// linear RGB and material (1 = terrain column, 0 = feature, values
+    /// below -127 encode individual finishes). Swung doors additionally
+    /// carry the cell of their mount, even when crossing a page boundary.
     /// Returns an error for an invalid origin or output above 4 MiB.
     pub fn brick_page(&self, chunk: [i32; 2]) -> Result<Vec<u8>, String> {
         self.build_page(chunk, false)
@@ -360,7 +390,7 @@ impl World {
                     let merge =
                         compact && (f.id.starts_with("building.") || self.edit(plot).is_some());
                     for part in f.parts {
-                        page.part(at(part.at), part.brick_id, merge)?;
+                        page.part(at(part.at), part, merge)?;
                     }
                 }
             }
@@ -435,8 +465,13 @@ mod tests {
                 emission,
                 ..Parameters::new(1, 1, 0x3399ff)
             };
-            let id = BrickId::encode(p).unwrap().raw();
-            page.part([x as i32, 0, 0], id, true).unwrap();
+            let part = Placement {
+                key: format!("part-{x}"),
+                brick_id: BrickId::encode(p).unwrap().raw(),
+                at: [x as i32, 0, 0],
+                swing: 0,
+            };
+            page.part(part.at, &part, true).unwrap();
             if draw {
                 expected.push((x as f32, -(128. + p.material_bits() as f32)));
             }
@@ -493,8 +528,9 @@ mod tests {
             assert_eq!(plot.clone().count(), opaque.clone().count());
             for (record, part) in plot.zip(opaque) {
                 let [x, y, z] = part.at.map(|a| a as f32);
-                assert_eq!(record[1..4], [u + x, y / 3., v + z]);
-                let d = design(part.brick_id);
+                let (posed, [dx, dz]) = part.posed();
+                assert_eq!(record[1..4], [u + x + dx as f32, y / 3., v + z + dz as f32]);
+                let d = design(posed);
                 assert_eq!(record[7..10], linear(d.color));
                 if matches!(
                     Shape::try_from(d.shape_type).unwrap(),
@@ -513,6 +549,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn parallel_open_leaves_keep_their_own_handle_paint() {
+        let building = frustum_architecture::generate(&Plan {
+            handle_color: 1,
+            right_door: Some(crate::DoorOverride {
+                handle_color: 6,
+                ..Default::default()
+            }),
+            ..Plan::default()
+        })
+        .unwrap();
+        let mut page = Page::default();
+        for leaf in building.parts.iter().filter(|p| p.swing != 0) {
+            page.part(leaf.at, leaf, true).unwrap();
+        }
+        // Both point inward. Only the handle bits distinguish their mesh IDs.
+        assert_eq!(page.ids.len(), 2);
+        let mut ids = page.ids;
+        ids.sort_unstable();
+        assert_eq!(ids[0] ^ ids[1], (1 ^ 6) << 5);
+        assert_eq!(design(ids[0]).handle_color, 1);
+        assert_eq!(design(ids[1]).handle_color, 6);
     }
 
     #[test]

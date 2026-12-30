@@ -61,7 +61,11 @@
 <div id="reticle" aria-hidden="true"></div>
 <div class="panel hints" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><svg viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="6.5"/><path d="M6 10h12M12 2v8"/></svg>Drag to orbit</span><span><svg viewBox="0 0 24 24"><path d="M12 3v18m-4-4 4 4 4-4M8 7l4-4 4 4"/></svg>Scroll to zoom</span></div>
 <div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> <span id="sprintHint">Sprint</span></span><span><kbd>Space</kbd> <span id="jumpHint">Jump</span></span><span><kbd>V</kbd> Camera</span><span id="mouseHint"></span></div>
-<button id="door" class="panel" hidden><kbd>E</kbd><span>Open door</span></button>
+<div id="entrance" role="group" aria-label="Entrance">
+  <button id="doorLeft" class="panel" hidden><kbd>[</kbd><span>Open left</span></button>
+  <button id="door" class="panel" hidden><kbd>E</kbd><span>Open door</span></button>
+  <button id="doorRight" class="panel" hidden><kbd>]</kbd><span>Open right</span></button>
+</div>
 <div class="onFoot touchControls">
   <div id="stick" role="group" aria-label="Drag to move or strafe. Push to the edge to sprint."><div></div></div>
   <button id="dive" hidden aria-label="Dive"><svg viewBox="0 0 24 24"><path d="M12 3v14m-6-6 6 6 6-6M5 21h14"/></svg></button>
@@ -83,7 +87,7 @@
   <button id="grassland" hidden>Walk the grassland</button>
   <button id="harbor" hidden>Play Harbor Row</button>
   <dl><dt>Camera</dt><dd>Press V to cycle between chase, first person and explorer. Drag to look around.</dd>
-  <dt>Doors</dt><dd>Press E or tap the action near an entrance.</dd>
+  <dt>Doors</dt><dd>E operates the whole entrance. Use [ or ] for one side, as seen from outside. Doors open away from you. Hold Shift to pull. You can also tap the door buttons.</dd>
   <dt>Walk</dt><dd id="walkHelp">Press M or choose Walk to start on dry land. Press M again to return to the explorer.</dd>
   <dt>On foot</dt><dd>Use the joystick, WASD or arrows to move. Move sideways to strafe. Hold Shift or push the joystick to the edge to sprint. Tap Jump or press Space to jump. Press R to respawn.</dd>
   <dt>Mouse look</dt><dd>In chase or first person, double-click the scene to look around without dragging. Press Esc to release the mouse.</dd>

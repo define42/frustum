@@ -1,6 +1,6 @@
 # Frustum for Rust
 
-Generate a triangle mesh for any of the twelve Frustum shapes in pure Rust.
+Generate a triangle mesh for any of the thirteen Frustum shapes in pure Rust.
 No renderer, JavaScript runtime or external crates are required.
 
 ```rust
@@ -46,6 +46,7 @@ assert_eq!(triangles, [228, 48, 32]);
 | Slopes, corners and ridge tile | Standard display mesh | Original planes and edges | Same as Medium |
 | Round brick | Detailed rim | 16 sides | 8 sides |
 | Arch brick | 32 tunnel segments | 8 segments | 4 segments |
+| Door | Trim, panels, handles and openings | Handles and openings | Openings only |
 | Minifigure | Detailed figure | Eight-sided body sections | Four-sided body sections |
 
 `Lod::Full` is identical to `mesh()`. The two reduced levels omit studs,
@@ -85,6 +86,41 @@ clockwise by `n` quarter turns about that axis, including its footprint.
 placements. The MCP editor handles palettes, groups, collision checks and
 connections to other parts.
 
+## Doors
+
+Each shape 11 ID describes a side-mounted, two-sided door leaf on a fixed
+4 × 1 Full grid. The opening spans 20 Quad layers. The first layer can hold
+a separate 4 × 1 Quad tile. At direction 0, the leaf faces +Z and the hinge
+axis sits `DOOR_INSET` studs from the −X edge, halfway through the depth.
+Turn the part twice to put the hinge on the opposite side. Store the swing
+angle on the placement.
+
+```rust
+use frustum_brick::{id::{BrickId, Parameters, HANDLE_COLORS}, Shape, DOOR_DESIGNS};
+
+let mut params = Parameters::new(4, 1, 0x287da1);
+params.shape_type = Shape::Door as u8;
+params.door_design = 2;
+params.handle_color = 1; // Silver
+let id = BrickId::encode(params).unwrap();
+assert_eq!(id.to_string(), "0x1730002CA7E88022");
+let door = id.brick().unwrap();
+assert_eq!(DOOR_DESIGNS[door.door_design as usize], "French");
+assert_eq!(HANDLE_COLORS[door.handle_color as usize], 0xc4cbd3);
+assert_eq!(door.height_layers(), 20);
+```
+
+For doors, bits 0–4 hold the design index, bits 5–9 select the handle
+colour in `id::HANDLE_COLORS` and bit 10 is zero. Handle index 0 keeps the
+original brass finish. Design indices 0–4 select Classic, Panelled, French,
+Porthole and Cottage. The handle colour also applies to the
+[decorative trim](../docs/brick-id.md#door-handle-colors) on both faces.
+French, Porthole and Cottage window frames keep their colour at every
+detail level.
+Unassigned indices round-trip through `BrickId` until a caller asks for
+geometry. Use the door colour for `None` entries in `Mesh::colors`.
+The printable mesh contains one closed leaf with open window cutouts.
+
 ## Minifigures
 
 ```rust
@@ -116,7 +152,7 @@ The ID stores the shirt colour, indices into `HAIR_STYLES` and
 `id::HAIR_COLORS`, and whether both legs are at 90°. Pass the figure in
 `id::Parameters::figure` when encoding. Save `Brick::figure` separately for
 the exact joint angles and remaining colours. For figures, `Mesh::colors` contains one optional
-24-bit sRGB colour per triangle. Use the torso colour for `None`. Other shapes
+24-bit sRGB colour per triangle. Use the torso colour for `None`. Uniform parts
 leave this vector empty. STL captures the pose as overlapping closed shells
 without colours or working hinges.
 

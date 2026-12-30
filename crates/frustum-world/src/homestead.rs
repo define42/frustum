@@ -2,6 +2,7 @@
 //! player-built structures need storage in a save or a streamed region.
 use crate::{chunk_of, origin, terrain, Structure, World, PLOT_STUDS};
 use frustum_architecture::{generate, Palette, Plan};
+use frustum_brick::DOOR_DESIGNS;
 use frustum_content::{Feature, Placement};
 use std::sync::{Mutex, OnceLock};
 
@@ -31,6 +32,7 @@ pub(super) struct Home {
     pub elevation: i32,
     direction: u8,
     palette: usize,
+    door_design: u8,
 }
 
 struct Design {
@@ -48,6 +50,7 @@ impl Home {
         Plan {
             direction: self.direction,
             palette: PALETTES[self.palette],
+            door_design: self.door_design,
             ..Plan::default()
         }
     }
@@ -62,10 +65,12 @@ impl Home {
     }
 
     // Render and collide with the very same architectural bricks. Share the
-    // twelve immutable designs across worlds instead of allocating per query.
+    // immutable designs across worlds instead of allocating per query.
     fn design(self) -> &'static Design {
-        static DESIGNS: [OnceLock<Design>; 12] = [const { OnceLock::new() }; 12];
-        DESIGNS[self.palette * 4 + usize::from(self.direction)].get_or_init(|| {
+        const COUNT: usize = PALETTES.len() * 4 * DOOR_DESIGNS.len();
+        static DESIGNS: [OnceLock<Design>; COUNT] = [const { OnceLock::new() }; COUNT];
+        let variant = usize::from(self.door_design) * PALETTES.len() + self.palette;
+        DESIGNS[variant * 4 + usize::from(self.direction)].get_or_init(|| {
             let model = generate(&self.plan()).expect("valid house plan");
             let mut lots = [const { Vec::new() }; 9];
             for mut part in model.parts {
@@ -204,6 +209,12 @@ impl World {
                     elevation: y,
                     direction,
                     palette: ((bits >> 4) % 3) as usize,
+                    // Preserve historical tours and the default plan of v1 saves.
+                    door_design: if self.changes.generator_version == 1 {
+                        0
+                    } else {
+                        ((bits >> 32) % DOOR_DESIGNS.len() as u64) as u8
+                    },
                 });
             }
         }

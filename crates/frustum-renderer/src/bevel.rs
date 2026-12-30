@@ -124,10 +124,11 @@ fn sharp_rims(vertices: &[Vertex]) -> Vec<Option<Rim>> {
     rims
 }
 
-/// Static figures have their own surface normals. Reuse the four rim slots
+/// Doors and static figures have their own surface normals. Reuse the rim slots
 /// for a fixed linear RGB tint, marked by a distance of -0.5 studs in the
-/// unused gap between convex and concave rims. Shirts keep instance paint.
-pub fn figure_vertices(data: &[f32]) -> Vec<Vertex> {
+/// unused gap between convex and concave rims. A negative paint code keeps
+/// the instance paint on door panels, shirts and sleeves.
+pub fn painted_vertices(data: &[f32]) -> Vec<Vertex> {
     let mut vertices = Vec::with_capacity(data.len() / 19 * 3);
     for triangle in data.as_chunks::<19>().0 {
         let color = triangle[18];

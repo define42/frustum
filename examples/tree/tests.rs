@@ -13,7 +13,7 @@ const FIGURES: &str = include_str!("minifigures.json");
 #[test]
 fn resolved_ids_keep_all_finish_codes_without_sidecars() {
     let mut parts = Vec::new();
-    for shape_type in (0..=10).chain([42]) {
+    for shape_type in (0..=11).chain([42]) {
         for i in 0..32 {
             let mut p = Parameters::new(2, 1, 0x3399ff);
             p.shape_type = shape_type;
@@ -24,7 +24,11 @@ fn resolved_ids_keep_all_finish_codes_without_sidecars() {
             p.transmission = (i + 2) % 8;
             p.emission = (i + 3) % 8;
             p.direction = i % 4;
-            if shape_type == 42 {
+            if shape_type == Shape::Door as u8 {
+                p.studs_x = 4;
+                p.door_design = i % 5;
+                p.handle_color = i;
+            } else if shape_type == 42 {
                 p.figure.hair_style = i % 5;
                 p.figure.hair_color = i;
                 if i % 2 == 1 {
@@ -171,6 +175,59 @@ fn figure_updates_merge_angles_and_preserve_secondary_colours() {
     assert_eq!(reset.arm_color, None);
     assert_eq!(reset.pose, Pose::default());
     assert_eq!(reset.hand_color, 0);
+}
+
+#[test]
+fn doors_infer_their_footprint_and_export_distinct_designs() {
+    let mut source: Value = serde_json::from_str(SAPLING).unwrap();
+    source["groups"][0]["parts"] = json!([
+        {"shape":"door","at":[0,0,0],"direction":1,"color":"Bark"},
+        {"shape":"door","at":[4,0,0],"direction":1,"doorDesign":4,"color":"Bark"},
+        {"shape":"door","at":[8,0,0],"direction":1,"doorDesign":4,"handleColor":31,"color":"Bark"},
+        {"shape":"door","at":[12,0,0],"direction":1,"doorDesign":4,"handleColor":31,
+         "color":"Bark","material":{"emission":7,"iorCode":6,"metalness":1}}
+    ]);
+    let read = |v: &Value| Model::from_json(&v.to_string(), None, None);
+    let doors = read(&source).unwrap();
+    assert_eq!(doors.parts[1].brick.handle_color, 0);
+    assert_eq!(doors.parts[2].brick.handle_color, 31);
+    assert_eq!(doors.parts[3].finish.emission, 7);
+    let restored = Model::from_json(&doors.resolved_json().unwrap(), None, None).unwrap();
+    assert_eq!(doors, restored);
+    let (glb, _) = glb::encode(&doors.parts, &doors.palette).unwrap();
+    let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let scene: Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
+    let meshes = scene["meshes"].as_array().unwrap();
+    assert_eq!(meshes.len(), 4);
+    for mesh in &meshes[..3] {
+        assert!(mesh["primitives"][0]["attributes"]["COLOR_0"].is_number());
+    }
+    let emissive = meshes[3]["primitives"].as_array().unwrap();
+    assert!(emissive.len() > 1);
+    for primitive in emissive {
+        assert_eq!(
+            primitive["attributes"]["POSITION"],
+            meshes[2]["primitives"][0]["attributes"]["POSITION"]
+        );
+        let material = &scene["materials"][primitive["material"].as_u64().unwrap() as usize];
+        assert!(material["emissiveFactor"].is_array());
+        assert_eq!(material["pbrMetallicRoughness"]["metallicFactor"], 1);
+    }
+    for (field, invalid) in [
+        ("doorDesign", json!(5)),
+        ("handleColor", json!(32)),
+        ("handleColor", Value::Null),
+        ("size", json!([4, 1])),
+        ("height", json!("quad")),
+        ("doorDesign", Value::Null),
+    ] {
+        let mut bad = source.clone();
+        bad["groups"][0]["parts"][0][field] = invalid;
+        assert!(read(&bad).is_err());
+    }
+    let mut plain: Value = serde_json::from_str(SAPLING).unwrap();
+    plain["groups"][0]["parts"][0]["handleColor"] = json!(0);
+    assert!(read(&plain).is_err());
 }
 
 #[test]
@@ -571,6 +628,7 @@ fn trees_form_one_connected_assembly_without_collisions() {
                             (fits, fits)
                         }
                         Shape::Tile | Shape::RidgeTile => (false, true),
+                        Shape::Door => panic!("unexpected door in the maple"),
                         Shape::Minifigure => panic!("unexpected minifigure in the maple"),
                         Shape::Slope => (rear, true),
                         Shape::InnerCorner => (rear || side, true),

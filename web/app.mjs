@@ -1,12 +1,12 @@
 import {
   BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
   CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK,
-  MINIFIGURE, HAIR_STYLES, HAIR_COLORS, packRGB666,
+  DOOR, DOOR_DESIGNS, HANDLE_COLORS, MINIFIGURE, HAIR_STYLES, HAIR_COLORS, packRGB666,
 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { StudFitError, PocketFitError, hasPocketRow } from '../src/frustum-brick.mjs';
 import { POSES } from '../src/minifigure.mjs';
-import { defaults, standard, minifigure, shapeNames, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, hexColor, build } from './parameters.mjs';
+import { defaults, standard, door, minifigure, shapeNames, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, hexColor, build } from './parameters.mjs';
 import { viewport } from './viewport.mjs';
 import { downloadBrick } from './export.mjs';
 import { mountIcons } from './icons.mjs';
@@ -57,20 +57,54 @@ const metalButtons = all('[data-metalness]');
 const directionButtons = all('[data-direction]');
 const shapeButtons = all('[data-shape]');
 // Keep the last editable brick dimensions when leaving the fixed footprint.
-let brickDraft = part, figureDraft = minifigure();
-function revealPoseControls() {
+let brickDraft = part, figureDraft = minifigure(), doorDraft = door();
+for (const [code,name] of DOOR_DESIGNS.entries()) $('doorDesign').add(new Option(name,code));
+listen('doorDesign','change',()=>apply({...part,doorDesign:Number($('doorDesign').value)}));
+const handleNames = [
+  'Brass', 'Silver', 'Black', 'White', 'Steel', 'Graphite', 'Copper', 'Bronze',
+  'Champagne', 'Rose gold', 'Pale gold', 'Ivory', 'Oak', 'Walnut', 'Mahogany', 'Burgundy',
+  'Red', 'Orange', 'Yellow', 'Lime', 'Green', 'Forest', 'Teal', 'Turquoise',
+  'Sky', 'Blue', 'Navy', 'Indigo', 'Purple', 'Magenta', 'Pink', 'Lavender',
+];
+const selectHandle = event => apply({...part,handleColor:Number(event.target.value)});
+listen('handleColor','change',selectHandle);
+listen('handleSwatches','change',selectHandle);
+for (const [code,color] of HANDLE_COLORS.entries()) {
+  const name = handleNames[code];
+  $('handleColor').add(new Option(name,code));
+  const swatch = document.createElement('input');
+  Object.assign(swatch,{type:'radio', name:'handleSwatch', value:code, title:name+' · '+hexColor(color)});
+  swatch.setAttribute('aria-label',name);
+  swatch.style.backgroundColor = hexColor(color);
+  $('handleSwatches').append(swatch);
+}
+function previewSwing(degrees) {
+  const slider = $('swing');
+  slider.value = degrees;
+  track(slider);
+  $('swingValue').value = degrees+'°';
+  slider.setAttribute('aria-valuetext', degrees+'°');
+  $('closeDoor').disabled = degrees === 0;
+  viewer?.swing(degrees);
+}
+listen('swing','input',()=>previewSwing($('swing').valueAsNumber));
+listen('closeDoor','click',()=>previewSwing(0));
+listen('previewTile','change',()=>viewer?.threshold($('previewTile').checked));
+function revealDesignControls() {
   if (matchMedia('(max-width:780px) and (min-height:501px)').matches) {
-    $('figurePanel').scrollIntoView({block:'start'});
+    if (current.figure) $('figurePanel').scrollIntoView({block:'start'});
+    if (current.door) $('doorPanel').scrollIntoView({block:'start'});
   }
 }
 function chooseShape(shapeType, source) {
-  const next = shapeType === MINIFIGURE ? figureDraft : brickDraft;
-  const switching = (shapeType === MINIFIGURE) !== (part.shapeType === MINIFIGURE);
+  const fixed = type => type === MINIFIGURE || type === DOOR;
+  const switching = shapeType !== part.shapeType && (fixed(shapeType) || fixed(part.shapeType));
+  const next = shapeType === MINIFIGURE ? figureDraft : shapeType === DOOR ? doorDraft : brickDraft;
   return apply({ ...(switching ? next : part), shapeType, direction: part.direction }, source);
 }
 for (const button of shapeButtons) {
   button.onclick = () => {
-    if (chooseShape(Number(button.dataset.shape)) && current.figure) revealPoseControls();
+    if (chooseShape(Number(button.dataset.shape))) revealDesignControls();
   };
 }
 const examples = {
@@ -85,12 +119,13 @@ const examples = {
   ridgeTileExample: { ...standard(), ...preset('Plastic'), color: studioColor('#C45A2A'), shapeType: RIDGE_TILE, studsX: 3, studsZ: 3 },
   roundBrickExample: { ...standard(), ...preset('Plastic'), color: studioColor('#2576C2'), shapeType: ROUND_BRICK, studsX: 3, studsZ: 3 },
   archBrickExample: { ...standard(), ...preset('Plastic'), color: studioColor('#E5AD52'), shapeType: ARCH_BRICK, studsX: 4, studsZ: 1 },
+  doorExample: door(),
   figureExample: minifigure('waving', { hairStyle: 'swept', hairColor: '#663D2A' }),
 };
 for (const [id, example] of Object.entries(examples)) listen(id,'click',()=>{
   apply(example);
   chooseView('Perspective');
-  if (example.figure) revealPoseControls();
+  revealDesignControls();
 });
 const headings = ['−Z', '+X', '+Z', '−X'];
 const corners = ['−X −Z', '+X −Z', '+X +Z', '−X +Z'];
@@ -259,15 +294,17 @@ function apply(next, source, error = 'geoError') {
     return false;
   }
   const figure = !!model.figure;
-  const changedShape = current ? part.shapeType !== next.shapeType : !!(model.slope || model.arch || figure);
+  const isDoor = next.shapeType === DOOR;
+  const changedShape = current ? part.shapeType !== next.shapeType : !!(model.slope || model.arch || figure || isDoor);
   if (current && changedShape) {
     if (current.figure) figureDraft=part;
+    else if (part.shapeType === DOOR) doorDraft=part;
     else brickDraft=part;
   }
   part = figure ? { ...next, figure:model.figure } : next;
   current = model;
   viewer?.update(model, part);
-  if (changedShape && figure) chooseView('Perspective');
+  if (changedShape && (figure || isDoor)) chooseView('Perspective');
   else if (changedShape && $('camera').querySelector('span').textContent === 'Perspective') viewer?.fit('Perspective');
   const write = (id, value) => {
     const field = $(id);
@@ -283,8 +320,21 @@ function apply(next, source, error = 'geoError') {
   const tile = part.shapeType === TILE || ridgeTile;
   const shapeName = shapeNames[part.shapeType];
   $('figurePanel').hidden=!figure;
-  $('footprint').hidden=$('heightControls').hidden=document.querySelector('.examples').hidden=figure;
-  $('x').disabled=$('z').disabled=figure;
+  $('doorPanel').hidden=!isDoor;
+  if (isDoor) {
+    const design = $('doorDesign');
+    if (design.length > DOOR_DESIGNS.length) design.remove(DOOR_DESIGNS.length);
+    if (model.placeholder) design.add(new Option('Unassigned design '+part.doorDesign,part.doorDesign));
+    design.value = part.doorDesign;
+    $('handleColor').value = part.handleColor;
+    $('handleSwatches').children[part.handleColor].checked = true;
+    $('swing').disabled = !model.door || !viewer;
+    $('previewTile').disabled = !model.door || !viewer;
+    if (changedShape || model.placeholder) previewSwing(0);
+  }
+  $('dimensionsPanel').hidden=isDoor;
+  $('footprint').hidden=$('heightControls').hidden=document.querySelector('.examples').hidden=figure || isDoor;
+  $('x').disabled=$('z').disabled=figure || isDoor;
   $('colorLabel').textContent=figure?'Torso color':'Color';
   if (figure) showFigure(model.figure);
   $('shapeName').textContent=model.placeholder ? 'Unassigned' : shapeName ?? 'Rectangular';
@@ -304,10 +354,10 @@ function apply(next, source, error = 'geoError') {
     el.disabled=field.disabled || (+el.dataset.step===1 ? field.valueAsNumber>=+field.max : field.valueAsNumber<=+field.min);
   }
   for (const el of all('[data-height]')) {
-    el.disabled=figure;
+    el.disabled=figure || isDoor;
     pressed(el,part.height===el.dataset.height);
   }
-  const heading = direction => figure ? headings[(direction+2)%4] : (corner ? corners : headings)[direction];
+  const heading = direction => figure || isDoor ? headings[(direction+2)%4] : (corner ? corners : headings)[direction];
   for (const button of directionButtons) {
     const direction = Number(button.dataset.direction);
     pressed(button, part.direction === direction);
@@ -398,6 +448,7 @@ function apply(next, source, error = 'geoError') {
     else detail += ' · '+(!raisedBase && (!pockets || !count) ? 'Flat bottom' : count+' pocket'+(count===1?'':'s'));
   }
   if (figure) detail=$('poseName').textContent+' pose · '+(pockets ? '2 foot pockets' : 'Flat soles');
+  if (model.door) detail=DOOR_DESIGNS[part.doorDesign]+' · Left pivot';
   setText('shapeInfo',detail);
   $('name').parentElement.classList.toggle('long-name',corner || raisedBase || ridgeTile || !!model.round || figure);
   $('degrees').textContent=part.direction*90+'°';
@@ -405,7 +456,8 @@ function apply(next, source, error = 'geoError') {
     heading(part.direction);
   $('facing').textContent=' · '+facing;
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
-  $('dimensions').title=figure ? 'Posed width × depth × height.' : 'Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
+  $('dimensions').title=model.door ? 'Closed leaf width × depth × height.' :
+    figure ? 'Posed width × depth × height.' : 'Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
   $('triangles').hidden=model.placeholder;
   actionButton('triangles').disabled=model.placeholder || !viewer;
   $('triangles').disabled=!viewer;
@@ -582,6 +634,9 @@ listen('reset','click',()=>{
   apply(standard());
   brickDraft=part;
   figureDraft=minifigure();
+  doorDraft=door();
+  $('previewTile').checked=true;
+  viewer?.threshold(true);
   $('ev').value=1;$('turn').value=0;$('backdrop').value='Slate';lighting();
   action('grid',true);action('triangles',false);chooseView('Perspective');
   $('controls').scrollTop=0;
@@ -632,9 +687,12 @@ if (initialID) {
   try { part = readID(initialID); }
   catch { notify('Invalid brick ID. Showing the default brick.'); }
 } else if (location.hash === '#minifigure') part = examples.figureExample;
+else if (location.hash === '#door') part = examples.doorExample;
 window.addEventListener('hashchange',()=>{
   if (location.hash === '#minifigure') $('figureExample').click();
+  if (location.hash === '#door') $('doorExample').click();
 });
 apply(part);
+if (current?.door) revealDesignControls();
 labelView('Perspective');
 lighting();

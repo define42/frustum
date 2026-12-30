@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { ARCH_BRICK, MINIFIGURE, ROUND_BRICK, encodeBrickId } from '../../src/brick-id.mjs';
+import { ARCH_BRICK, DOOR, DOOR_DESIGNS, HANDLE_COLORS, MINIFIGURE, ROUND_BRICK, encodeBrickId } from '../../src/brick-id.mjs';
 import { verifyTerrain } from './verify-terrain.mjs';
 
 const pack = await readFile('target/world/world.frcp');
@@ -87,7 +87,8 @@ function verifyChase(position) {
   const reach = ({frame}) => Math.hypot(...frame.eye.map((v,i) => v-frame.target[i]));
   const open = output(wasm.camera_at(...position,false,0,0,19));
   const near = follow(blocked,0);
-  assert.ok(near.frame.showAvatar && reach(near) < 6);
+  // The doorway now sits one stud inside the edge of the foundation.
+  assert.ok(near.frame.showAvatar && Math.abs(reach(near)-6.51) < .02);
   const extending = follow(0,16);
   assert.ok(extending.settling && reach(near) < reach(extending) && reach(extending) < reach(open));
   let final = extending;
@@ -125,6 +126,34 @@ for (const level of [0,1,2]) {
     paints.add(data[i*19+18]);
   }
   for (const color of [-1, 0xffbd45, 0x234875, figure.hairColor]) assert.ok(paints.has(color));
+}
+
+// The handle and decorative trim share one colour. French, Porthole and
+// Cottage window frames retain that colour even on the distant mesh.
+for (const doorDesign of DOOR_DESIGNS.keys()) {
+  const door = handleColor => encodeBrickId(4,1,'full',0x287da1,{shapeType:DOOR, doorDesign, handleColor});
+  for (const level of [0,1,2]) {
+    const raw = mesh(wasm.read_mesh_lod(door(0),level));
+    const paint = handleColor => {
+      const ptr = wasm.read_painted_mesh(door(handleColor),level);
+      const painted = new Float32Array(wasm.memory.buffer,ptr,wasm.output_len()/4);
+      assert.equal(painted.length,raw.length/18*19);
+      const colors = new Float32Array(painted.length/19);
+      for (let i=0; i<colors.length; i++) {
+        assert.deepEqual(painted.subarray(i*19,i*19+18),raw.subarray(i*18,i*18+18));
+        colors[i] = painted[i*19+18];
+      }
+      assert.ok(colors.includes(-1));
+      return colors;
+    };
+    const brass = paint(0);
+    const hardware = c => c === HANDLE_COLORS[0] || c === 0xffc653;
+    assert.equal(brass.some(hardware),level !== 2 || [2,3,4].includes(doorDesign));
+    for (let i=1; i<HANDLE_COLORS.length; i++) {
+      const expected = brass.map(c => hardware(c) ? HANDLE_COLORS[i] : c);
+      assert.deepEqual(paint(i),expected);
+    }
+  }
 }
 
 const brick = encodeBrickId(2,4,'full',0xff0000);
@@ -271,7 +300,8 @@ try {
       owner = flags>>3;
       assert.ok(page.readUInt16LE(i+8) && page.readUInt16LE(i+10) && page[i+15] <= 4);
     }
-    return page.subarray(offset);
+    // A door changes the residual instances. The walls stay merged.
+    return {instances:page.subarray(0,offset), faces:page.subarray(offset)};
   }
   const west = brickPage(-4,0);
   brickPage(12,-4);
@@ -413,20 +443,21 @@ try {
   assert.ok(validation.valid, JSON.stringify(validation.failures));
   const near = [-12,28];
   samePlayer(output(wasm.spawn_player(...near)), await call('spawn_player',{near}));
-  const openFaces = meshedPage(-4,0);
+  const openPage = meshedPage(-4,0);
   const closed = output(wasm.toggle_door());
   assert.equal(closed.plan.open,false);
-  const closedFaces = meshedPage(-4,0);
-  assert.ok(!openFaces.equals(closedFaces));
+  const closedPage = meshedPage(-4,0);
+  assert.ok(!openPage.instances.equals(closedPage.instances));
+  assert.ok(openPage.faces.equals(closedPage.faces));
   assert.deepEqual(output(wasm.saved_buildings()), [closed]);
   await call('set_door',{id:closed.id,open:false});
   const saved = {...meadow, buildings:[closed]};
   assert.deepEqual(init(saved), saved);
   await compare([-1,0], saved);
-  assert.ok(closedFaces.equals(meshedPage(-4,0)));
+  assert.deepEqual(closedPage,meshedPage(-4,0));
   output(wasm.spawn_player(...near));
   assert.ok(output(wasm.toggle_door()).plan.open);
-  assert.ok(openFaces.equals(meshedPage(-4,0)));
+  assert.deepEqual(openPage,meshedPage(-4,0));
   assert.deepEqual(output(wasm.saved_buildings()), []);
   console.log('Generated grassland house, terrain plates and door save match across MCP and Wasm.');
 
@@ -457,10 +488,19 @@ try {
   assert.equal(camera(false).door,true);
   assert.equal(output(wasm.toggle_door()).plan.open,false);
   assert.equal(camera(false).door,false);
+  assert.deepEqual(camera(false).leaves,[false,false]);
+  const half = output(wasm.toggle_door_leaf(2,true));
+  assert.equal(half.plan.rightDoor.outward,true);
+  assert.deepEqual(camera(false).leaves,[false,true]);
   await call('set_door',{id:'harbor-house',open:false});
+  await call('set_door',{id:'harbor-house',leaf:'right',open:true,outward:true});
+  await compare([0,0],{...harbor,buildings:harbor.buildings.map(b=>b.id===half.id ? half : b)});
+  output(wasm.toggle_door_leaf(2,false));
+  assert.deepEqual(camera(false).leaves,[false,false]);
+  await call('set_door',{id:'harbor-house',open:false,outward:false});
   assert.equal((await call('check_route',route)).reached,false);
   samePlayer(output(wasm.spawn_player(4,36)),await call('spawn_player',{near:route.near}));
-  assert.ok((await run(210)).position[2] >= 16);
+  assert.ok(Math.abs((await run(210)).position[2]-15.64)<1e-6);
   assert.equal(output(wasm.toggle_door()).plan.open,true);
   assert.deepEqual(output(wasm.step_player(0,-1,false,true,180)).position,landing.position);
   console.log('Harbor Row validates and the upstairs view, four-chunk house and working door match the native route.');

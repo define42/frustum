@@ -411,6 +411,14 @@ y       = rise × sin(θ)
 
 Connect successive points with straight segments and extrude them along Z. The 32 curved wall panels use 64 triangles. Each end wall uses 35 triangles. Together with the two outer sides, the top and the feet, the 4 × 1 has 228 triangles in the preview and GLB, and 240 in the STL. The JavaScript generator stores `radiusX`, `rise`, `segments` and `pocketCount` in `geometry.userData.arch`.
 
+## Door
+
+The **Door** (shape type 11) fits an opening **4 studs wide, 1 stud deep and 20 Quad layers high**. It pivots against ordinary wall bricks. At direction 0, the axis is 0.15 studs from the left edge and centred in the depth. The leaf can turn 90° in either direction. Turn a second leaf 180° and place it beside the first to span an 8-stud opening with both pivots on the outer edges.
+
+Leave the bottom Quad free or place a separate smooth 4 × 1 Quad Tile there at the mounting origin. The bottom of the moving leaf clears the tile by 0.046 studs. The top clears the lintel by 0.06 studs. Neither the tile nor a hinge post is part of the leaf mesh. The panel and hardware are modelled on both sides, with open windows on the designs that have them.
+
+The [Door ID](docs/brick-id.md#door-ids) stores the design, handle colour and closed direction. The handle colour also applies to each design’s [decorative trim](docs/brick-id.md#door-handle-colors) on both faces. Store the swing separately in the [building plan](crates/frustum-architecture/README.md#doors).
+
 ## Minifigure
 
 The **Minifigure** (shape type 42) without hair stands `16 × pitch / 3` tall, measured from the soles to the crown. At 10 mm pitch this is **53⅓ mm**, equal to 16 Quad layers. The generator uses a fixed local **2 × 1 Full** foot grid for every hairstyle and pose. The grid determines the placement origin. The body and limbs can extend past its edges. At direction 0 the figure faces +Z, with the figure’s left at +X.
@@ -431,7 +439,7 @@ The ID colour applies to the torso. The optional `figure` object accepts 24-bit 
 
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. The eleven resizable shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5), Convex Inverted Slope (6), Inverted Inner Corner (7), Ridge Tile (8), Round Brick (9) and Arch Brick (10). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per resizable shape. The Minifigure (42) uses only 2 × 1 Full. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. The eleven resizable shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5), Convex Inverted Slope (6), Inverted Inner Corner (7), Ridge Tile (8), Round Brick (9) and Arch Brick (10). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per resizable shape. The Door (11) uses only 4 × 1 Full. The Minifigure (42) uses only 2 × 1 Full. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -461,7 +469,9 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
-For **shape 42 only**, bit 10 selects standing (0) or sitting (1), bits 9–5 index the hair colour and bits 4–0 index the hairstyle. The physical foot grid is constant.
+For **shape 11**, bits 4–0 select the design and bits 9–5 index the [32 handle colours](docs/brick-id.md#door-handle-colors). Both settings default to 0 for a Classic door with brass pulls. Bit 10 must be zero.
+
+For **shape 42**, bit 10 selects standing (0) or sitting (1), bits 9–5 index the hair colour and bits 4–0 index the hairstyle. The physical foot grid is constant.
 
 Writers must clear all six reserved bits (59, 55, 51, 47, 43 and 11). Reject any ID with a reserved bit set or a format tag other than `0x1`. Historical layouts that used `0x1` are unsupported. The tag alone cannot distinguish them from this layout.
 
@@ -473,7 +483,7 @@ A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measu
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–10 and 42. Codes 11–41 and 43–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–11 and 42. Codes 12–41 and 43–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 

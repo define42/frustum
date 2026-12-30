@@ -9,10 +9,16 @@ fn plans_are_strict_and_default_to_open() {
         serde_json::from_str::<Plan>(r#"{"kind":"house"}"#).unwrap(),
         Plan::default()
     );
+    assert_eq!(
+        serde_json::to_value(Plan::default()).unwrap(),
+        serde_json::json!({"kind":"house","direction":0,"open":true,"palette":"classic"})
+    );
     for bad in [
         r#"{}"#,
         r#"{"kind":"gate"}"#,
         r#"{"kind":"tower","opne":false}"#,
+        r#"{"kind":"house","doorLayout":"both"}"#,
+        r#"{"kind":"house","rightDoor":{"opne":false}}"#,
     ] {
         assert!(serde_json::from_str::<Plan>(bad).is_err());
     }
@@ -21,6 +27,17 @@ fn plans_are_strict_and_default_to_open() {
         ..Plan::default()
     })
     .is_err());
+    for bad in [
+        r#"{"kind":"house","doorDesign":5}"#,
+        r#"{"kind":"shop","handleColor":32}"#,
+        r#"{"kind":"tower","rightDoor":{"handleColor":32}}"#,
+        r#"{"kind":"house","rightDoor":{"design":32}}"#,
+        r#"{"kind":"shop","doorLayout":"right","rightDoor":{"open":false}}"#,
+        r#"{"kind":"tower","doorLayout":"left"}"#,
+        r#"{"kind":"tower","doorLayout":"right"}"#,
+    ] {
+        assert!(generate(&serde_json::from_str(bad).unwrap()).is_err());
+    }
 }
 
 fn boxes(building: &Building) -> Vec<Collider> {
@@ -28,40 +45,100 @@ fn boxes(building: &Building) -> Vec<Collider> {
     let mut studs = HashSet::new();
     let mut keys = HashSet::new();
     let mut colliders = Vec::new();
+    let mut attachments = Vec::new();
+    let mut leaves = Vec::new();
     for p in &building.parts {
         let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
         let [x, y, z] = p.at;
         let [w, d] = Piece::new([0; 3], brick).footprint();
-        let layers = if brick.height == Height::Full { 4 } else { 1 };
+        let top = y + brick.height_layers();
+        if brick.shape == Shape::Tile {
+            assert_eq!(brick.height, Height::Quad);
+        }
         assert!(keys.insert(&p.key));
         assert!(
             x >= 0 && y >= 0 && z >= 0 && x + w <= building.size[0] && z + d <= building.size[1]
         );
         assert_eq!([x / 8, z / 8], [(x + w - 1) / 8, (z + d - 1) / 8]);
-        let mut supported = y == 0;
+        if brick.shape == Shape::Door {
+            // The hinge must meet a solid side wall for all five courses.
+            let [u, v] = [[x - 1, z], [x, z - 1], [x + w, z], [x, z + d]][brick.direction as usize];
+            for h in (y + 4..=top).step_by(4) {
+                attachments.push([u, h, v]);
+            }
+        } else {
+            assert_eq!(p.swing, 0);
+        }
+        let mut supported = y == 0 || brick.shape == Shape::Door;
         for i in x..x + w {
             for j in z..z + d {
-                for layer in y..y + layers {
-                    assert!(occupied.insert([i, layer, j]), "overlap {p:?}");
+                let bottom = y + i32::from(brick.shape == Shape::Door);
+                for h in bottom..top {
+                    assert!(occupied.insert([i, h, j]), "overlap {p:?}");
                 }
                 supported |= studs.contains(&[i, y, j]);
                 let stud = match brick.shape {
                     Shape::Brick => true,
                     Shape::Slope => [j == z + d - 1, i == x, j == z, i == x + w - 1]
                         [usize::from(brick.direction)],
-                    Shape::RidgeTile => false,
+                    Shape::RidgeTile | Shape::Door | Shape::Tile => false,
                     _ => panic!("unsupported shape"),
                 };
                 if stud {
-                    studs.insert([i, y + layers, j]);
+                    studs.insert([i, top, j]);
                 }
             }
         }
-        assert!(supported, "unseated {p:?}");
-        colliders.push(Collider::solid(
-            [x as f64, y as f64 / 3., z as f64],
-            [(x + w) as f64, (y + layers) as f64 / 3., (z + d) as f64],
-        ));
+        if !supported {
+            // An 8×2 lintel over a double door has no jambs below it.
+            // Verify the full end faces meet fixed beams on both sides.
+            assert_eq!(brick.shape, Shape::Brick);
+            assert_eq!(y, 24);
+            assert_eq!(building.door, [x + w / 2, z + d / 2]);
+            match [w, d] {
+                [8, 2] => {
+                    for u in [x - 1, x + w] {
+                        for v in z..z + d {
+                            attachments.push([u, top, v]);
+                        }
+                    }
+                }
+                [2, 8] => {
+                    for v in [z - 1, z + d] {
+                        for u in x..x + w {
+                            attachments.push([u, top, v]);
+                        }
+                    }
+                }
+                _ => panic!("unseated {p:?}"),
+            }
+        }
+        let origin = [x as f64, y as f64 / 3., z as f64];
+        if let Some((lo, hi)) = p.door_bounds() {
+            let absolute = |delta: [f64; 3]| std::array::from_fn(|i| origin[i] + delta[i]);
+            leaves.push(colliders.len());
+            colliders.push(Collider::solid(absolute(lo), absolute(hi)));
+        } else {
+            colliders.push(Collider::solid(
+                origin,
+                [(x + w) as f64, top as f64 / 3., (z + d) as f64],
+            ));
+        }
+    }
+    for at in attachments {
+        assert!(studs.contains(&at), "missing side support at {at:?}");
+    }
+    for i in leaves {
+        let a = &colliders[i];
+        for (j, b) in colliders.iter().enumerate() {
+            assert!(
+                i == j
+                    || (0..3).any(|axis| a.max[axis] <= b.min[axis] + 1e-8
+                        || b.max[axis] <= a.min[axis] + 1e-8),
+                "door intersects {:?}",
+                building.parts[j]
+            );
+        }
     }
     colliders
 }
@@ -70,15 +147,128 @@ fn boxes(building: &Building) -> Vec<Collider> {
 fn plots_fit_and_every_brick_is_seated() {
     for kind in [Kind::House, Kind::Shop, Kind::Tower] {
         for direction in 0..4 {
-            for open in [true, false] {
+            for (open, outward) in [(true, false), (true, true), (false, false)] {
                 let b = generate(&Plan {
                     kind,
                     direction,
                     open,
+                    outward,
+                    handle_color: 6,
                     ..Plan::default()
                 })
                 .unwrap();
                 boxes(&b);
+                for (side, turn, swing) in [("left", 0, -1), ("right", 2, 1)] {
+                    let part = |key: String| b.parts.iter().find(|p| p.key == key).unwrap();
+                    let leaf = part(format!("door-{side}"));
+                    let tile = part(format!("threshold-{side}"));
+                    let brick = BrickId::try_from(leaf.brick_id).unwrap().brick().unwrap();
+                    assert_eq!(brick.shape, Shape::Door);
+                    assert_eq!(brick.handle_color, 6);
+                    assert_eq!(brick.direction, (direction + turn) % 4);
+                    assert_eq!(brick.height_layers(), 20);
+                    assert_eq!(leaf.at[1], 4);
+                    assert_eq!(leaf.at, tile.at);
+                    let tile = BrickId::try_from(tile.brick_id).unwrap().brick().unwrap();
+                    assert_eq!(tile.shape, Shape::Tile);
+                    assert_eq!([tile.studs_x, tile.studs_z], [4, 1]);
+                    assert_eq!(
+                        leaf.swing,
+                        if !open {
+                            0
+                        } else if outward {
+                            -swing
+                        } else {
+                            swing
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn right_leaf_can_have_its_own_design_position_and_threshold() {
+    let plan: Plan = serde_json::from_value(serde_json::json!({
+        "kind":"house", "doorDesign":2, "handleColor":1, "doorTiles":false, "outward":true,
+        "rightDoor":{"open":false, "outward":false, "design":4, "handleColor":31, "tile":true}
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::from_value::<Plan>(serde_json::to_value(&plan).unwrap()).unwrap(),
+        plan
+    );
+    let mut b = generate(&plan).unwrap();
+    boxes(&b);
+    let mut leaves = 0;
+    for p in &mut b.parts {
+        let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
+        if brick.shape == Shape::Tile {
+            assert_eq!(p.at, [12, 4, 22]);
+        }
+        if brick.shape == Shape::Door {
+            leaves += 1;
+            match p.at {
+                [8, 4, 22] => {
+                    assert_eq!((brick.door_design, brick.handle_color, p.swing), (2, 1, 1))
+                }
+                [12, 4, 22] => {
+                    assert_eq!((brick.door_design, brick.handle_color, p.swing), (4, 31, 0))
+                }
+                _ => panic!("unexpected mounting location {p:?}"),
+            }
+            p.swing = 0;
+        }
+    }
+    assert_eq!(leaves, 2);
+    assert_eq!(
+        b.parts
+            .iter()
+            .filter(|p| p.key.starts_with("threshold-"))
+            .count(),
+        1
+    );
+    // Swing alone changes, retaining the keys, mounting corners and IDs.
+    assert_eq!(
+        b,
+        generate(&Plan {
+            open: false,
+            ..plan
+        })
+        .unwrap()
+    );
+}
+
+#[test]
+fn single_leaf_is_centred_on_the_stairs_for_either_hinge() {
+    for kind in [Kind::House, Kind::Shop] {
+        for (door_layout, turn) in [(DoorLayout::Left, 0), (DoorLayout::Right, 2)] {
+            for direction in 0..4 {
+                let b = generate(&Plan {
+                    kind,
+                    door_layout,
+                    direction,
+                    door_tiles: false,
+                    ..Plan::default()
+                })
+                .unwrap();
+                boxes(&b);
+                let leaves: Vec<_> = b
+                    .parts
+                    .iter()
+                    .filter(|p| p.door_bounds().is_some())
+                    .collect();
+                assert_eq!(leaves.len(), 1);
+                let leaf = leaves[0];
+                let brick = BrickId::try_from(leaf.brick_id).unwrap().brick().unwrap();
+                assert_eq!(brick.direction, (direction + turn) % 4);
+                let d = kind.dimensions()[1];
+                assert_eq!(
+                    leaf.at,
+                    [[10, 4, d - 2], [1, 4, 10], [10, 4, 1], [d - 2, 4, 10]][direction as usize]
+                );
+                assert!(!b.parts.iter().any(|p| p.key.starts_with("threshold-")));
             }
         }
     }
@@ -91,15 +281,17 @@ fn cells(parts: &[Placement]) -> HashMap<[i32; 3], Parameters> {
     for p in parts {
         let id = BrickId::try_from(p.brick_id).unwrap();
         let [w, d] = Piece::new([0; 3], id.brick().unwrap()).footprint();
-        let [x, y, z] = p.at;
+        let [x, mut y, z] = p.at;
         let mut design = id.decode();
+        y += i32::from(design.shape_type == Shape::Door as u8);
         if design.shape_type == Shape::Brick as u8 {
             design.studs_x = 1;
             design.studs_z = 1;
         }
         for i in x..x + w {
             for j in z..z + d {
-                let layers = if design.height == Height::Full { 4 } else { 1 };
+                let layers = id.brick().unwrap().height_layers()
+                    - i32::from(design.shape_type == Shape::Door as u8);
                 for layer in y..y + layers {
                     assert!(cells.insert([i, layer, j], design).is_none());
                 }
@@ -118,7 +310,7 @@ fn merging_preserves_materials_and_both_moving_leaves() {
                     kind,
                     palette,
                     open,
-                    direction: 0,
+                    ..Plan::default()
                 };
                 let before = unrotated(&plan);
                 let after = generate(&plan).unwrap();
@@ -129,11 +321,16 @@ fn merging_preserves_materials_and_both_moving_leaves() {
                 for (at, design) in expected {
                     assert_eq!(actual[&at], design, "{plan:?} at {at:?}");
                 }
-                assert_eq!(before.door_leaves.len(), 10);
-                for at in before.door_leaves {
-                    let leaf = before.parts.iter().find(|p| p.at == at).unwrap();
+                let mut count = 0;
+                for leaf in before
+                    .parts
+                    .iter()
+                    .filter(|p| p.key.starts_with("door-") || p.key.starts_with("threshold-"))
+                {
+                    count += 1;
                     assert!(after.parts.contains(leaf), "{plan:?}: {leaf:?}");
                 }
+                assert_eq!(count, 4);
             }
         }
     }
@@ -150,6 +347,7 @@ fn no_adjacent_matching_single_studs_in_fixed_brickwork() {
                     direction,
                     open,
                     palette: Palette::Coastal,
+                    ..Plan::default()
                 };
                 let mut singles = HashSet::new();
                 for part in generate(&plan).unwrap().parts {
@@ -267,8 +465,10 @@ fn glazing_fits_between_posts_above_sills_and_window_boxes() {
                 }
             }
         }
+        // The entrance contains only the threshold and the moving door.
         for layer in 4..24 {
-            assert!(!grid.contains_key(&[w / 2, layer, d - 2]));
+            let shape = if layer == 4 { Shape::Tile } else { Shape::Door };
+            assert_eq!(grid[&[w / 2, layer, d - 2]].shape_type, shape as u8);
         }
     }
 }
@@ -276,59 +476,72 @@ fn glazing_fits_between_posts_above_sills_and_window_boxes() {
 #[test]
 fn walking_from_the_door_to_the_landing() {
     for kind in [Kind::House, Kind::Shop, Kind::Tower] {
-        for open in [true, false] {
-            let b = generate(&Plan {
-                kind,
-                open,
-                ..Plan::default()
-            })
-            .unwrap();
-            let [w, d] = b.size.map(f64::from);
-            let mut scene = boxes(&b);
-            scene.push(Collider::solid([0., -1., 0.], [w, 0., d + 6.]));
-            let mut player = Player::spawn(scene.as_slice(), [w / 2., 0., d + 3.]).unwrap();
-            for _ in 0..240 {
-                player.step(
-                    scene.as_slice(),
-                    Input {
-                        movement: [0., -1.],
-                        ..Input::default()
-                    },
+        for door_layout in [DoorLayout::Double, DoorLayout::Left, DoorLayout::Right] {
+            if kind == Kind::Tower && door_layout != DoorLayout::Double {
+                continue;
+            }
+            let door_tiles = door_layout != DoorLayout::Left;
+            for open in [true, false] {
+                let b = generate(&Plan {
+                    kind,
+                    open,
+                    door_layout,
+                    door_tiles,
+                    outward: door_layout == DoorLayout::Right,
+                    ..Plan::default()
+                })
+                .unwrap();
+                let [w, d] = b.size.map(f64::from);
+                let mut scene = boxes(&b);
+                scene.push(Collider::solid([0., -1., 0.], [w, 0., d + 6.]));
+                let mut player = Player::spawn(scene.as_slice(), [w / 2., 0., d + 3.]).unwrap();
+                for _ in 0..240 {
+                    player.step(
+                        scene.as_slice(),
+                        Input {
+                            movement: [0., -1.],
+                            ..Input::default()
+                        },
+                    );
+                }
+                let [x, y, z] = player.state().position;
+                if open && kind == Kind::House {
+                    // The north window is physically solid but optically clear.
+                    let eye = y + 4.65;
+                    let panes: Vec<_> = scene
+                        .iter()
+                        .zip(&b.parts)
+                        .filter(|(c, _)| {
+                            c.min[0] <= x
+                                && c.max[0] >= x
+                                && c.min[1] <= eye
+                                && c.max[1] >= eye
+                                && c.min[2] < z
+                        })
+                        .collect();
+                    assert_eq!(panes.len(), 1);
+                    assert_eq!(
+                        BrickId::try_from(panes[0].1.brick_id)
+                            .unwrap()
+                            .decode()
+                            .transmission,
+                        7
+                    );
+                }
+                let (height, stop) = if open {
+                    (28. / 3., 2. + RADIUS)
+                } else {
+                    let front = b.parts.iter().find_map(|p| p.door_bounds()).unwrap().1[2];
+                    (
+                        if door_tiles { 5. / 3. } else { 4. / 3. },
+                        d - 2. + front + RADIUS,
+                    )
+                };
+                assert!(
+                    (y - height).abs() < 0.001 && (z - stop).abs() < 0.001,
+                    "{kind:?}, {door_layout:?}, open={open}: {y} {z}"
                 );
             }
-            let [x, y, z] = player.state().position;
-            if open && kind == Kind::House {
-                // The north window is physically solid but optically clear.
-                let eye = y + 4.65;
-                let panes: Vec<_> = scene
-                    .iter()
-                    .zip(&b.parts)
-                    .filter(|(c, _)| {
-                        c.min[0] <= x
-                            && c.max[0] >= x
-                            && c.min[1] <= eye
-                            && c.max[1] >= eye
-                            && c.min[2] < z
-                    })
-                    .collect();
-                assert_eq!(panes.len(), 1);
-                assert_eq!(
-                    BrickId::try_from(panes[0].1.brick_id)
-                        .unwrap()
-                        .decode()
-                        .transmission,
-                    7
-                );
-            }
-            let (height, stop) = if open {
-                (28. / 3., 2. + RADIUS)
-            } else {
-                (4. / 3., d - 1. + RADIUS)
-            };
-            assert!(
-                (y - height).abs() < 0.001 && (z - stop).abs() < 0.001,
-                "{kind:?}, open={open}: {y} {z}"
-            );
         }
     }
 }
@@ -360,14 +573,14 @@ fn tower_return_flight_reaches_the_battlements() {
 fn house_rises_two_quad_layers_per_stud_through_the_landing() {
     let plan = Plan::default();
     let stairs = plan.flights().next().unwrap();
-    assert_eq!((stairs.min, stairs.max), ([8, 4, 8], [16, 28, 19]));
+    assert_eq!((stairs.min, stairs.max), ([8, 4, 7], [16, 28, 18]));
     let building = generate(&plan).unwrap();
     let grid = cells(&building.parts);
-    // The final six-stud tread runs between the newel posts. Check each
+    // The last tread lies just beyond the newels. Check each central
     // lane all the way from the threshold to the upper floor.
     for x in 9..15 {
         for step in 0..=12 {
-            let z = 19 - step;
+            let z = stairs.max[2] - step;
             let top = 4 + 2 * step;
             let height = if step % 2 == 0 {
                 Height::Full

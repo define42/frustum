@@ -423,7 +423,15 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = staticFigureMesh)]
     pub fn static_figure_mesh(&mut self, data: &[f32]) -> u32 {
-        self.add_mesh(&crate::bevel::figure_vertices(data))
+        self.add_mesh(&crate::bevel::painted_vertices(data))
+    }
+
+    /// Each triangle has three XYZ/normal pairs followed by its accent paint or -1.
+    pub fn painted_mesh(&mut self, data: &[f32]) -> Result<u32, JsValue> {
+        if data.is_empty() || !data.len().is_multiple_of(19) {
+            return Err(error("Invalid painted mesh"));
+        }
+        Ok(self.add_mesh(&crate::bevel::painted_vertices(data)))
     }
 
     /// Replace the visual background independently of local picking and shadows.

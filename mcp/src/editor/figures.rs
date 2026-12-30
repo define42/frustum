@@ -52,6 +52,11 @@ impl JsonSchema for FigureSpec {
 }
 
 pub(crate) fn configure(brick: &mut Brick, figure: Option<FigureSpec>) -> Result<(), String> {
+    if brick.shape == Shape::Door
+        && (brick.studs_x, brick.studs_z, brick.height) != (4, 1, Height::Full)
+    {
+        return Err("A door needs Full height and a local 4×1 footprint. Omit size to infer it after rotation".into());
+    }
     if brick.shape == Shape::Minifigure {
         if (brick.studs_x, brick.studs_z, brick.height) != (2, 1, Height::Full) {
             return Err("A minifigure needs Full height and a local 2×1 footprint. Omit size to infer it after rotation".into());
@@ -82,8 +87,10 @@ pub(crate) fn make_brick(
     };
     if let Some(size) = size {
         resize(&mut brick, size);
+    } else if brick.shape == Shape::Door {
+        brick.studs_x = 4;
     } else if brick.shape != Shape::Minifigure {
-        return Err("Provide size for a non-figure brick".into());
+        return Err("Provide size except for a minifigure or door".into());
     }
     configure(&mut brick, figure)?;
     Ok(brick)

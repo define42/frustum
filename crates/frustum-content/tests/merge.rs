@@ -6,6 +6,7 @@ use frustum_content::{merge_bricks, Placement};
 
 fn part(x: i32, z: i32, p: Parameters) -> Placement {
     Placement {
+        swing: 0,
         key: format!("{x}_{z}"),
         at: [x, 0, z],
         brick_id: BrickId::encode(p).unwrap().raw(),

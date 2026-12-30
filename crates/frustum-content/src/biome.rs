@@ -306,6 +306,7 @@ pub(crate) fn generate(
                 return Err(format!("region exceeds {MAX_PARTS} parts"));
             }
             out.push(Placement {
+                swing: 0,
                 key: format!("{tile}/ground"),
                 brick_id: zone.ground,
                 at: [u, 0, v],
@@ -318,6 +319,7 @@ pub(crate) fn generate(
                 }
                 let [sx, sz] = choice.offset;
                 out.extend(parts.iter().map(|p| Placement {
+                    swing: 0,
                     key: format!("{tile}/{name}/{}", p.key),
                     at: [u + sx + p.at[0], 1 + p.at[1], v + sz + p.at[2]],
                     brick_id: p.brick_id,

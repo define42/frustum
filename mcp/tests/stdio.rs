@@ -681,7 +681,8 @@ fn invalid_designs_and_materials_leave_the_batch_unchanged() {
         json!({"brickId":"0x1234"}),
         json!({"brickId":"0x27600703FFFF2061"}),
         json!({"brickId":"0x17600703FFFF2861"}),
-        json!({"brickId":"0x1760072FFFFF2061"}),
+        json!({"brickId":"0x17600733FFFF2061"}), // Unassigned shape 12.
+        json!({"brickId":"0x1760072FFFFF2065"}), // Unassigned door design 5.
         json!({"brickId":"0x173000AB6249801F"}),
         json!({"brickId":"0x173000AB62498001","figure":{"pose":"sitting"}}),
         json!({"brickId":glass,"color":"#FFFF00"}),

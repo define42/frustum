@@ -99,6 +99,7 @@
             <button data-shape="8" aria-pressed="false" title="Shape 8 · Ridge Tile">Ridge Tile</button>
             <button data-shape="9" aria-pressed="false" title="Shape 9 · Round Brick">Round Brick</button>
             <button data-shape="10" aria-pressed="false" title="Shape 10 · Arch Brick">Arch Brick</button>
+            <button data-shape="11" aria-pressed="false" title="Shape 11 · Hinged door leaf">Door</button>
             <button data-shape="42" aria-pressed="false" title="Shape 42 · Pose a Minifigure"><i data-icon="standing"></i>Minifigure</button>
           </div>
           <small id="shapeName" hidden>Rectangular</small>
@@ -115,7 +116,25 @@
             <button id="ridgeTileExample" title="Load the terracotta 3 × 3 Full Ridge Tile example">3 × 3 Ridge Tile</button>
             <button id="roundBrickExample" title="Load the blue 3 × 3 Full Round Brick example">3 × 3 Round Brick</button>
             <button id="archBrickExample" title="Load the amber 4 × 1 Full Arch Brick example">4 × 1 Arch Brick</button>
+            <button id="doorExample" title="Load the blue 4 × 1 Classic door">Classic door</button>
             <button id="figureExample" title="Load the red 2 × 1 Full Minifigure example">Waving figure</button>
+          </div>
+          <div id="doorPanel" hidden>
+            <div class="pair">
+              <label for="doorDesign">Door design<select id="doorDesign"></select></label>
+              <label for="handleColor">Handle color<select id="handleColor"></select></label>
+            </div>
+            <div id="handleSwatches" role="radiogroup" aria-label="Handle color swatches"></div>
+            <label class="check"><input id="previewTile" type="checkbox" checked>4 × 1 Quad tile <small>Preview only</small></label>
+            <div class="level">
+              <label for="swing">Preview swing</label>
+              <input id="swing" type="range" min="-90" max="90" value="0" step="1" aria-describedby="swingNote">
+              <output id="swingValue" for="swing">0°</output>
+            </div>
+            <div class="heightRow">
+              <small id="swingNote">Models export closed.</small>
+              <button id="closeDoor" class="restore">Close door</button>
+            </div>
           </div>
           <div class="pair" id="footprint">
             <label for="x">Width <small>(X)</small>

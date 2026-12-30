@@ -32,7 +32,7 @@ pub struct Find {
     /// Complete v1 design in place of size, shape, height and direction.
     #[schemars(regex(pattern = r"^0[xX][0-9A-Fa-f]{16}$"))]
     brick_id: Option<String>,
-    /// World footprint [width, depth] after rotation. Required except for a minifigure or brickId.
+    /// World footprint [width, depth] after rotation. Omit for a door, minifigure or brickId.
     #[schemars(inner(range(min = 1, max = 32)))]
     size: Option<[u8; 2]>,
     /// Optional pose and colour settings for a minifigure.

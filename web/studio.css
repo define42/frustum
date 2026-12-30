@@ -101,6 +101,15 @@ input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{appearance:non
 #ridgeTileExample::before{background:#c25928}
 #roundBrickExample::before{background:#2475c2}
 #archBrickExample::before{background:#e7ae51}
+#doorExample::before{background:#287da1}
+#figureExample,.shape-row [data-shape="42"]{grid-column:1/-1}
+#doorPanel .level{margin:12px 0 6px}
+#doorPanel .restore{margin:0}
+#handleSwatches{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:7px;margin:12px 2px}
+#handleSwatches input{appearance:none;cursor:pointer;height:26px;border:1px solid #ffffff26;border-radius:6px}
+#handleSwatches input:hover{border-color:white}
+#handleSwatches input:checked{box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--text)}
+#handleSwatches input:focus-visible{outline-offset:3px}
 #figureExample::before{background:linear-gradient(#ffbd45 33%,#db2424 33% 66%,#4682c7 66%)}
 .segment.shape-row{width:100%;height:auto}
 .segment.shape-row button{min-height:calc(var(--height) - 8px);text-wrap:balance}
@@ -239,6 +248,8 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   main{display:block;--stage-height:clamp(275px,45dvh,520px)}
   .stage{position:sticky;top:0;z-index:3;height:var(--stage-height);border-bottom:1px solid var(--line)}
   #figurePanel{scroll-margin-top:var(--stage-height);gap:12px;padding-block:16px}
+  #doorPanel{scroll-margin-top:calc(var(--stage-height) + 16px)}
+  #handleSwatches input{height:32px}
   .focus .stage{height:100dvh}
   h1{font-size:1.125rem;margin-right:74px}
   #heading{font-size:.75rem;padding-left:9px;margin-left:9px}

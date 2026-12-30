@@ -140,13 +140,15 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
   .walking #telemetry:not([hidden]){grid-template-columns:minmax(0,1fr);row-gap:0;padding-bottom:0}
   .walking #frameStats{justify-self:center;margin:0;padding:0}
 }
-#cameraMode,#door{display:flex;align-items:center;gap:9px;font-weight:600;padding:0 14px}
+#cameraMode,#entrance button{display:flex;align-items:center;gap:9px;font-weight:600;padding:0 14px}
 #cameraMode svg{color:var(--green)}
-#door{position:fixed;bottom:15%;left:50%;transform:translateX(-50%);border-radius:24px;padding:0 18px;font-size:15px}
-#door kbd{font-size:13px;background:var(--green);color:#15281c}
+#entrance{position:fixed;bottom:max(15%,84px);left:50%;transform:translateX(-50%);display:flex;gap:6px;white-space:nowrap}
+#entrance button{border-radius:24px;font-size:15px}
+#entrance kbd{font-size:13px;background:var(--green);color:#15281c}
 #harbor{width:100%;margin-bottom:20px;background:var(--green);color:#15281c;font-weight:650}
 #harbor:hover{background:#d9ffae}
-#door[hidden]{display:none}
+#entrance button[hidden]{display:none}
+@media(min-width:741px) and (max-width:1100px){#entrance{bottom:165px}}
 @media(max-width:1020px){#cameraMode kbd{display:none}.hints{display:none}}
 @media(max-width:940px){
   :root{--pad:12px}
@@ -161,8 +163,18 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
 @media(any-pointer:coarse),(max-width:740px){
   /* iPadOS zooms the page when focusing smaller form fields. */
   #seed,#jump input{font-size:16px}
-  #door{bottom:165px;min-height:44px;font-size:13px}
-  #door kbd{display:none}
+  #entrance{bottom:calc(120px + max(24px,env(safe-area-inset-bottom)))}
+  #entrance button{min-height:44px;font-size:13px;padding:0 10px}
+  #entrance kbd{display:none}
+}
+
+/* Keep the camera controls clear of the right leaf on narrow screens. */
+@media(max-width:400px) and (min-height:521px){
+  .walking #entrance:has(button:not([hidden]))~nav{bottom:220px}
+}
+@media(max-width:740px) and (max-height:440px) and (any-pointer:fine){
+  .walking #entrance:has(button:not([hidden]))~nav{bottom:210px}
+  .walking #entrance:has(button:not([hidden]))~nav .zoom{display:none}
 }
 
 #online,#session,[data-multiplayer] :is(#seedForm,.offline,.load){display:none}

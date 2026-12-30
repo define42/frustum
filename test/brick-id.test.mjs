@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   ARCH_BRICK, BRICK_ID_VERSION, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER,
   INVERTED_SLOPE, RIDGE_TILE, ROUND_BRICK, TILE,
-  MINIFIGURE, HAIR_COLORS, HAIR_STYLES, hairColorIndex,
+  DOOR, DOOR_DESIGNS, HANDLE_COLORS, MINIFIGURE, HAIR_COLORS, HAIR_STYLES, hairColorIndex,
   decodeBrickId, encodeBrickId, formatBrickId, packRGB666, parseBrickId, unpackRGB666,
 } from '../src/brick-id.mjs';
 
@@ -66,14 +66,50 @@ test('all 64 shape types occupy bits 39–34 independently of RGB666', () => {
     for (const [color, bits] of [[0, 0n], [0x0082ff, 0x083f0000n], [0xffffff, 0x3ffff0000n]]) {
       const shape = shapeType === MINIFIGURE
         ? { studsX: 2, studsZ: 1, height: 'full', figure: { hairStyle: 'none', hairColor: HAIR_COLORS[0], pose: 'standing' } }
+        : shapeType === DOOR ? { studsX: 4, studsZ: 1, height: 'full', doorDesign: 0, handleColor: 0 }
         : { studsX: 2, studsZ: 4, height: 'quad' };
       const id = encodeBrickId(shape.studsX, shape.studsZ, shape.height, color, { shapeType });
-      const base = shapeType === MINIFIGURE ? 0x1730000000008001n : 0x1730000000008461n;
+      const base = shapeType === MINIFIGURE ? 0x1730000000008001n : shapeType === DOOR ? 0x1730000000008000n : 0x1730000000008461n;
       assert.equal(id, base | (BigInt(shapeType) << 34n) | bits);
       const part = decodeBrickId(parseBrickId(formatBrickId(id)));
       assert.deepEqual(part, { ...shape, shapeType, direction: 0, color, ...defaults });
     }
   }
+});
+
+test('shape 11 stores independent door and handle codes, including unassigned designs', () => {
+  assert.equal(DOOR, 11);
+  assert.deepEqual(DOOR_DESIGNS, ['Classic', 'Panelled', 'French', 'Porthole', 'Cottage']);
+  assert.ok(Object.isFrozen(HANDLE_COLORS));
+  assert.deepEqual(HANDLE_COLORS, [
+    0xffb32e, 0xc4cbd3, 0x272d35, 0xfafaf6, 0x7e8c99, 0x515b66, 0xb56a3d, 0x815337,
+    0xe5c49b, 0xda9183, 0xf6d875, 0xfff1cf, 0xa57c55, 0x633d2d, 0x412723, 0x812b3a,
+    0xcc3032, 0xed7025, 0xfadc28, 0xa2c948, 0x3d9457, 0x215f49, 0x207e7d, 0x4dc7c4,
+    0x62c3ec, 0x2475c8, 0x24455d, 0x51418f, 0x9658ad, 0xcb4f88, 0xf9a4ba, 0xc4a5e6,
+  ]);
+  const design = { shapeType: DOOR, direction: 3, roughness: 6, metalness: 1 };
+  for (let bits = 0; bits < 1024; bits++) {
+    const doorDesign = bits & 31, handleColor = bits >> 5;
+    const id = encodeBrickId(4, 1, 'full', '#0080FF', { ...design, doorDesign, handleColor });
+    assert.equal(id, 0x1730702C083F6000n | BigInt(bits));
+    const part = decodeBrickId(parseBrickId(formatBrickId(id)));
+    assert.deepEqual(part, { studsX: 4, studsZ: 1, height: 'full', color: 0x0082ff, ...defaults, ...design, doorDesign, handleColor });
+    const { studsX, studsZ, height, color, ...options } = part;
+    assert.equal(encodeBrickId(studsX, studsZ, height, color, options), id);
+  }
+  const invalid = 0x1730002C00008400n;
+  assert.throws(() => decodeBrickId(invalid), /Door bit 10/);
+  assert.throws(() => parseBrickId('0x'+invalid.toString(16)), /Door bit 10/);
+  assert.throws(() => formatBrickId(invalid), /Door bit 10/);
+  for (const value of [null, '1', 1.5, -1, 32, false, NaN]) {
+    assert.throws(() => encodeBrickId(4, 1, 'full', 0, { ...design, doorDesign: value }), RangeError);
+    assert.throws(() => encodeBrickId(4, 1, 'full', 0, { ...design, handleColor: value }), RangeError);
+  }
+  for (const [x,z,height] of [[1,1,'full'],[4,2,'full'],[4,1,'quad']]) {
+    assert.throws(() => encodeBrickId(x,z,height,0,design), /4 × 1 Full/);
+  }
+  assert.throws(() => encodeBrickId(4,1,'full',0,{ doorDesign: 0 }), TypeError);
+  assert.throws(() => encodeBrickId(4,1,'full',0,{ handleColor: 0 }), TypeError);
 });
 
 test('the 2×2 blue Full Inner Corner encodes shape 2 and its RGB666 color', () => {

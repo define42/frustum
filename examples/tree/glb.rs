@@ -39,16 +39,16 @@ impl Buffers {
         index
     }
 
-    fn push_colors(&mut self, colors: &[Option<u32>], torso: u32) -> usize {
+    fn push_colors(&mut self, colors: &[Option<u32>], primary: u32) -> usize {
         let vertices: Vec<_> = colors
             .iter()
-            .flat_map(|c| [linear(c.unwrap_or(torso)).map(|v| v as f32); 3])
+            .flat_map(|c| [linear(c.unwrap_or(primary)).map(|v| v as f32); 3])
             .collect();
         self.push(&vertices, 1.)
     }
 
-    // COLOR_0 only modulates base colour in glTF. For luminous figures,
-    // assign each paint its own emissive material. All finishes and shirts
+    // COLOR_0 only modulates base colour in glTF. For luminous multi-colour parts,
+    // assign each paint its own emissive material. All finishes and base colours
     // share the same face indices, positions and normals.
     fn paint_groups(&mut self, colors: &[Option<u32>]) -> Vec<(Option<u32>, usize)> {
         let mut groups = BTreeMap::<_, Vec<u32>>::new();
@@ -166,7 +166,7 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
 
     for part in parts {
         // Direction, articulation and secondary colours are baked into the mesh.
-        // Different torso colours can still share positions and normals.
+        // Different primary colours can still share positions and normals.
         let b = part.brick;
         let key = (
             b.shape as u8,
@@ -174,6 +174,8 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
             b.studs_z,
             b.height as u8,
             b.direction,
+            b.door_design,
+            b.handle_color,
             b.figure,
         );
         let (position, normal, count, colors) = match geometry.entry(key) {
@@ -191,6 +193,11 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
             .entry((*position, part.color, finish.material_bits()))
             .or_insert_with(|| {
                 let (name, rgb) = &palette[part.color];
+                let detail = if b.shape == Shape::Door {
+                    "Door"
+                } else {
+                    "Minifigure"
+                };
                 let mut attributes = json!({"POSITION": *position, "NORMAL": *normal});
                 let mut primitives = Vec::new();
                 if !colors.is_empty() && finish.emission != 0 {
@@ -199,7 +206,7 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
                         .or_insert_with(|| buffers.paint_groups(colors));
                     for &(color, indices) in faces.iter() {
                         let material = match color {
-                            Some(value) => materials.get("Minifigure", value, finish),
+                            Some(value) => materials.get(detail, value, finish),
                             None => materials.get(name, *rgb, finish),
                         };
                         primitives.push(json!({
@@ -214,7 +221,7 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
                             .entry((*position, part.color))
                             .or_insert_with(|| buffers.push_colors(colors, *rgb));
                         attributes["COLOR_0"] = json!(*index);
-                        materials.get("Minifigure", 0xffffff, finish)
+                        materials.get(detail, 0xffffff, finish)
                     };
                     primitives.push(json!({"attributes": attributes, "material": material}));
                 }

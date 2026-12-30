@@ -152,7 +152,7 @@ Send 1–64 ordered actions in `edits`. **Live changes affect connected players.
 
 | Kind | Fields |
 | --- | --- |
-| `door` | `id`, `open` |
+| `door` | `id`, `open`, optional `leaf` and `outward` |
 | `building` | `building` containing the complete [placement and plan](#build-a-street-and-check-access) |
 | `removeBuilding` | `id` |
 | `terrain` | `plot`, `elevation` |
@@ -308,7 +308,9 @@ In a fresh world, build a house with a path outside the front door. Check the sa
 | `validate_world` | `{"chunk":[0,-1]}` |
 | `remove_building` | `{"id":"home"}` |
 
-`place_building` flattens the site to `elevation` in Quad layers. The northwest corner after rotation is `plot`. Use a `house` (3 × 3 plots), `shop` (3 × 2) or `tower` (2 × 2). Optional `plan.direction` counts clockwise quarter turns from a south-facing entrance (0–3). Doors default to open. Choose a `plan.palette` of `classic` (default), `coastal` or `orchard`. Use 1–64 lowercase letters, digits, hyphens or underscores for the ID. Reuse an ID with a complete plan to move or replace a building. `inspect_chunk` lists the buildings touching that chunk.
+`place_building` flattens the site to `elevation` in Quad layers. The northwest corner after rotation is `plot`. Use a `house` (3 × 3 plots), `shop` (3 × 2) or `tower` (2 × 2). Optional `plan.direction` counts clockwise quarter turns from a south-facing entrance (0–3). Doors default to an open pair. Use [door options](../crates/frustum-architecture/README.md#doors) such as `"doorDesign":2` for French doors or `"doorTiles":false` for a bare opening. The `set_door` tool and live `door` action accept `leaf` (`both`, `left` or `right` as seen from outside) and `outward` (true toward the street, false toward the room). Omit both to set the whole entrance and preserve swing directions. Choose a `plan.palette` of `classic` (default), `coastal` or `orchard`. Use 1–64 lowercase letters, digits, hyphens or underscores for the ID. Reuse an ID with a complete plan to move or replace a building. `inspect_chunk` lists the buildings touching that chunk.
+
+Set `plan.handleColor` to a [door handle colour](../docs/brick-id.md#door-handle-colors) from 0 to 31. Both leaves use it unless you provide independent settings for the right leaf in `plan.rightDoor`. For example, `{"kind":"house","handleColor":1,"rightDoor":{"handleColor":6}}` gives the left leaf a silver handle and the right leaf a copper one.
 
 Buildings reserve their plots and require a site free of other buildings and plot edits. `pave_street` lays a straight inclusive strip along X or Z using `road`, `path` or `square`. Paving adds one Quad layer above the given ground elevation. It replaces existing plot edits and stops with an error if any plot is reserved.
 
@@ -393,7 +395,7 @@ To make a two-piece stack, first call `create_model` with `{"name":"Stack"}`, th
 
 - `at` is the minimum corner `[x,y,z]`. Each coordinate ranges from −32800 to 32800. X and Z count 10 mm cells. Y counts Quad layers of 10/3 mm. A `full` body adds four layers and a `quad` adds one.
 - `size` is the world footprint after rotation, 1–32 cells on each axis. `direction` counts clockwise quarter-turns from above, 0–3. A turn alone keeps the local dimensions and the minimum corner.
-- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope`, `invertedInnerCorner`, `ridgeTile`, `roundBrick`, `archBrick` and `minifigure`. New parts default to `brick`, `full` and direction 0.
+- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope`, `invertedInnerCorner`, `ridgeTile`, `roundBrick`, `archBrick`, `door` and `minifigure`. New parts default to `brick`, `full` and direction 0.
 - `color` accepts a palette name or a six-digit sRGB value such as `#2461DB`. In MCP edits, a valid hex colour takes precedence over a palette name with the same spelling. The ID stores the nearest RGB666 colour. Bricks sharing one palette entry can have different finishes.
 - A batch either succeeds completely or leaves the model and undo history unchanged. Each success advances the revision. The last 32 edits are undoable.
 - The editor accepts up to **1,000,000 bricks** and **500,000,000 display triangles** per model. Each placement counts toward both limits, even when bricks share a mesh. Large previews, validation and exports can exhaust available memory before reaching these limits.
@@ -403,6 +405,10 @@ To build a corner overhang, place a 2 × 2 `invertedInnerCorner` on a 2 × 2 `in
 To cap a roof, use `ridgeTile`. It has a pocket under every cell and a smooth top with no studs. The central ridge runs along X for directions 0 and 2, or along Z for directions 1 and 3.
 
 To centre a column on a fully studded 9 × 9 Quad brick at `[0,0,0]`, place a 3 × 3 `roundBrick` at `[3,1,3]`. Five studs seat in a cross. Open cutouts along the rim clear the four corner studs without connecting to them. Unequal dimensions give an elliptical footprint. Sizes 1 × 2, 2 × 1 and 2 × 2 can rest on a plate but have no connectors, so `validate_model` reports them as disconnected and `find_placements` returns no matches.
+
+For a hinged leaf in the model editor, use `{"at":[0,0,0],"shape":"door","doorDesign":2,"color":"#287DA1","handleColor":1}`. The [design code](../docs/brick-id.md#door-ids) defaults to Classic. The [handle palette](../docs/brick-id.md#door-handle-colors) has 32 colours, starting with brass (0, default), silver (1) and black (2). Change the handle independently with `update_bricks` using `{"changes":[{"instanceId":1,"handleColor":2}]}`. With `"details":true`, `get_model` reports both `handleColor` and its sRGB value in `handleColorHex`.
+
+Leave 4 × 1 studs and 20 Quad layers clear, with wall support at the hinge side. A separate 4 × 1 Quad Tile can share the mounting origin. The editor validates the closed mounting position. Building plans control movement in the world.
 
 For a semicircular opening, place a Full 4 × 1 `archBrick` on a 4 × 1 brick. The outer two studs seat in the feet. The middle two clear the opening without connecting. The Quad arch is lower and would hit those middle studs. Use separate supports under its feet. Arches spanning one or two cells have no pockets. Every size has a fully studded top.
 

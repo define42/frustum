@@ -16,8 +16,9 @@ function design(hex) {
   const rgb = [28,22,16].map(channel);
   const color = rgb.map(linear);
   const shape = field(34, 63);
-  // Figures use the size bits for hair and sitting. Their feet always occupy 2×1 Full.
-  const size = shape === 42 ? [2, 4/3, 1] : [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
+  // Figures and doors repurpose the size bits for appearance.
+  const size = shape === 42 ? [2, 4/3, 1] : shape === 11 ? [4, 20/3, 1]
+    : [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
   if (field(45, 1)) [size[0], size[2]] = [size[2], size[0]];
   const ior = field(52, 7), roughness = field(12, 15);
   const metal = field(44, 1), emission = field(48, 7);

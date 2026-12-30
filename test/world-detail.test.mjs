@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {encodeBrickId, MINIFIGURE, RECTANGULAR, TILE, SLOPE} from '../src/brick-id.mjs';
+import {encodeBrickId, DOOR, MINIFIGURE, RECTANGULAR, TILE, SLOPE} from '../src/brick-id.mjs';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
 const source = [script('landscape'), script('chunks'), script('viewer').split('function location(')[0]].join('\n');
@@ -40,6 +40,31 @@ test('viewer and walking worker share equivalent rectangular meshes only', () =>
       assert.notEqual(geometry(view.design(piece(1,2,0))),straight);
       assert.notEqual(geometry(turned,1),geometry(turned,0));
     }
+  }
+});
+
+test('door meshes share body paints and finishes but keep the selected design and trim', () => {
+  const document = {getElementById:()=>({addEventListener(){}})};
+  const view = runInNewContext(source + `
+    finishes = Array.from({length:8},()=>Array(16).fill(-1));
+    api = {memory:new Uint8Array(76),output_len:()=>76,read_painted_mesh:()=>0};
+    let next = 0;
+    renderer = {painted_mesh:data=>data.length === 19 ? ++next : 0};
+    ({design,geometry})
+  `, {document,TextDecoder,online:null});
+  const door = (options = {}, paint = 0x287da1) =>
+    view.design(encodeBrickId(4,1,'full',paint,{shapeType:DOOR, doorDesign:4, handleColor:31, ...options}));
+  const leaf = door();
+  assert.deepEqual([...leaf.size],[4,20/3,1]);
+  const turned = door({direction:1});
+  assert.deepEqual([...turned.size],[1,20/3,4]);
+  for (const level of [0,1,2]) {
+    const mesh = view.geometry(leaf,level);
+    assert.ok(mesh);
+    assert.equal(view.geometry({id:door({metalness:1},0xff0000).id},level),mesh);
+    assert.notEqual(view.geometry(door({handleColor:0}),level),mesh);
+    assert.notEqual(view.geometry(door({doorDesign:1}),level),mesh);
+    assert.notEqual(view.geometry(turned,level),mesh);
   }
 });
 

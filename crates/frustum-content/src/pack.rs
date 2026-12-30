@@ -143,6 +143,7 @@ impl Pack {
             index.insert(id.clone(), Metadata { kind, version });
             let parts = match entry {
                 Entry::Brick(brick_id) => vec![Placement {
+                    swing: 0,
                     key: id.clone(),
                     brick_id,
                     at: [0; 3],

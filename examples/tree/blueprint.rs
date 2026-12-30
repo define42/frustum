@@ -2,7 +2,7 @@
 //! Both paths produce the same layer-ordered parts for GLB and the viewer.
 
 use super::builder::Builder;
-use frustum_brick::id::{hair_color_index, BrickId, Parameters, HAIR_COLORS};
+use frustum_brick::id::{hair_color_index, BrickId, Parameters, HAIR_COLORS, HANDLE_COLORS};
 use frustum_brick::{Brick, Figure, Height, Pose, Shape, HAIR_STYLES, POSES};
 use serde::{
     de::{value::MapAccessDeserializer, MapAccess, Visitor},
@@ -85,6 +85,8 @@ impl Part {
             shape_type: b.shape as u8,
             height: b.height,
             direction: b.direction,
+            door_design: b.door_design,
+            handle_color: b.handle_color,
             figure: b.figure,
             ..self.finish.parameters()
         })
@@ -410,6 +412,7 @@ enum Instruction {
     RidgeTile(Piece),
     RoundBrick(Piece),
     ArchBrick(Piece),
+    Door(Piece),
     Minifigure(Piece),
     Crown {
         at: [i16; 3],
@@ -428,6 +431,10 @@ struct Piece {
     size: Option<[u8; 2]>,
     #[serde(default, deserialize_with = "optional_figure")]
     figure: Option<FigureSpec>,
+    #[serde(default, rename = "doorDesign", deserialize_with = "present")]
+    door_design: Option<u8>,
+    #[serde(default, rename = "handleColor", deserialize_with = "present")]
+    handle_color: Option<u8>,
     #[serde(default, with = "BodyHeight")]
     height: Height,
     #[serde(default)]
@@ -471,6 +478,7 @@ impl Instruction {
             Self::RidgeTile(p) => (Shape::RidgeTile, p),
             Self::RoundBrick(p) => (Shape::RoundBrick, p),
             Self::ArchBrick(p) => (Shape::ArchBrick, p),
+            Self::Door(p) => (Shape::Door, p),
             Self::Minifigure(p) => (Shape::Minifigure, p),
             Self::Crown {
                 at,
@@ -493,11 +501,30 @@ impl Instruction {
         if p.direction > 3 {
             return Err("direction must be 0–3 quarter-turns".into());
         }
-        let size = if shape == Shape::Minifigure {
-            let footprint = if p.direction % 2 == 0 { [2, 1] } else { [1, 2] };
+        if let Some(design) = p.door_design {
+            if shape != Shape::Door || design as usize >= frustum_brick::DOOR_DESIGNS.len() {
+                return Err("doorDesign must select an available design on a door".into());
+            }
+        }
+        if let Some(color) = p.handle_color {
+            if shape != Shape::Door || color as usize >= HANDLE_COLORS.len() {
+                return Err("handleColor must select a door handle colour from 0 to 31".into());
+            }
+        }
+        let size = if matches!(shape, Shape::Minifigure | Shape::Door) {
+            let (kind, width) = if shape == Shape::Door {
+                ("door", 4)
+            } else {
+                ("minifigure", 2)
+            };
+            let footprint = if p.direction % 2 == 0 {
+                [width, 1]
+            } else {
+                [1, width]
+            };
             if p.height != Height::Full || p.size.is_some_and(|s| s != footprint) {
                 return Err(format!(
-                    "a minifigure needs Full height and size {footprint:?} for this direction"
+                    "a {kind} needs Full height and size {footprint:?} for this direction"
                 ));
             }
             footprint
@@ -530,6 +557,8 @@ impl Instruction {
             color,
         );
         part.finish = p.material;
+        part.brick.door_design = p.door_design.unwrap_or_default();
+        part.brick.handle_color = p.handle_color.unwrap_or_default();
         set_figure(&mut part.brick, p.figure)
     }
 }

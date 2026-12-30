@@ -90,6 +90,10 @@ pub enum Command {
     },
     Door {
         revision: u64,
+        #[serde(default)]
+        leaf: frustum_world::DoorLeaf,
+        #[serde(default)]
+        reverse: bool,
     },
     Performance {
         seq: u32,
@@ -529,20 +533,19 @@ impl Game {
                 checkpoint.position = checkpoint.spawn;
                 guest.dirty = true;
             }
-            Command::Door { revision } => {
-                let b = self
-                    .world
-                    .nearby_door(guest.player.state().position)
-                    .ok_or("Move closer to a door")?;
+            Command::Door {
+                revision,
+                leaf,
+                reverse,
+            } => {
+                let action =
+                    self.world
+                        .door_action(guest.player.state().position, leaf, reverse)?;
                 if self.tick < guest.door_ready {
                     return Err("Please wait before using the door again".into());
                 }
                 guest.door_ready = self.tick + 12;
-                let action = WorldAction::Door {
-                    id: b.id.clone(),
-                    open: !b.plan.open,
-                };
-                self.edit(revision, vec![action])?;
+                self.edit(revision, vec![WorldAction::Door(action)])?;
             }
         }
         Ok(None)

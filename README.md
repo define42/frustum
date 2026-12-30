@@ -1,10 +1,10 @@
 # Frustum
 
-Frustum has eleven resizable shapes and an articulated **[Minifigure](#minifigures)** on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)**, **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)**, **[Inverted Inner Corner](SPEC.md#inverted-inner-corner)**, **[Ridge Tile](SPEC.md#ridge-tile)**, **[Round Brick](SPEC.md#round-brick)** and **[Arch Brick](SPEC.md#arch-brick)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
+Frustum has eleven resizable shapes, a hinged **[Door](SPEC.md#door)** and an articulated **[Minifigure](#minifigures)** on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)**, **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)**, **[Inverted Inner Corner](SPEC.md#inverted-inner-corner)**, **[Ridge Tile](SPEC.md#ridge-tile)**, **[Round Brick](SPEC.md#round-brick)** and **[Arch Brick](SPEC.md#arch-brick)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
 
 ## Rust library
 
-The [`frustum-brick` crate](rust/README.md) generates all twelve shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
+The [`frustum-brick` crate](rust/README.md) generates all thirteen shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
 
 From a Rust project alongside this checkout, run `cargo add frustum-brick --path ../frustum`. The library returns positions, normals and UVs in triangle order.
 
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-For distant objects, [`brick.mesh_lod(Lod::Medium)` and `brick.mesh_lod(Lod::Low)`](rust/README.md#levels-of-detail) generate simpler versions of all twelve shapes from the same brick ID. A 2 × 4 brick drops to 12 triangles. Slopes keep their inclines and arches keep their openings. [Compare all twelve shapes and triangle counts.](docs/brick-lod.png)
+For distant objects, [`brick.mesh_lod(Lod::Medium)` and `brick.mesh_lod(Lod::Low)`](rust/README.md#levels-of-detail) generate simpler versions of all thirteen shapes from the same brick ID. A 2 × 4 brick drops to 12 triangles. Slopes keep their inclines and arches keep their openings. [Compare triangle counts for twelve shapes.](docs/brick-lod.png)
 
 In this repository, run `cargo test` to check the library or `cargo run --example export -- target/slope.stl` to write a printable 4 × 3 Slope. After `npm ci`, run `cargo test --test studio -- --ignored` to compare Rust vertex buffers with the JavaScript generator.
 
@@ -154,7 +154,7 @@ Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fin
 
 The triangle count beside the dimensions updates as you edit the mesh and matches the GLB export. STL exports can have more triangles because they use fully matched edges for printing. Click the count, use the triangle button beside the grid, or press **T** to toggle triangle edges on the shaded brick. Choose **Top** to inspect the studs or **Underside** to see the pockets. PNG snapshots include the overlay when it’s on. Toggling the overlay leaves GLB, STL and settings files unchanged. Placeholder shapes have no count or overlay.
 
-Choose a shape, set the width and length in grid cells, then choose Full or Quad. Studio remembers separate settings for resizable shapes and the fixed-size Minifigure. Use an example button to load the complete design.
+Choose a shape, set the width and length in grid cells, then choose Full or Quad. Studio remembers separate settings for resizable shapes and the fixed-size Door and Minifigure. Use an example button to load the complete design.
 
 | Type | Shape | Example button | Height | Finish | ID |
 | ---: | --- | --- | --- | --- | --- |
@@ -169,11 +169,13 @@ Choose a shape, set the width and length in grid cells, then choose Full or Quad
 | 8 | Ridge Tile | **3 × 3 Ridge Tile** | Full | Terracotta plastic | `0x17300023058A8042` |
 | 9 | Round Brick | **3 × 3 Round Brick** | Full | Blue plastic | `0x1730002497708042` |
 | 10 | Arch Brick | **4 × 1 Arch Brick** | Full | Amber plastic | `0x1730002B9AD48003` |
+| 11 | Door | **Classic door** | 20-Quad opening | Blue plastic | `0x1730002CA7E88000` |
 | 42 | Minifigure | **Waving figure** | Standing | Red plastic, swept hair | `0x173000AB62498062` |
 
 - Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper or pocket opening. Stud height sets pocket depth. Clear the pocket checkbox to remove pockets. On a Tile or Ridge Tile, expand **Tile & pocket geometry** to adjust pocket depth directly. The last valid model stays visible during an invalid edit.
 - Choose **Direction** to turn the brick clockwise in 90° steps. The ID and settings file record this angle. Orbiting the camera leaves it unchanged. At 90° or 270°, a local 2 × 4 spans 4 × 2 cells in the preview grid.
-- Shape codes 11–41 and 43–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
+- Select **Door** or open `/studio#door` to try Classic, Panelled, French, Porthole and Cottage. Choose one of 32 swatches under **Handle color** to recolor both pulls. The same swatch colors the [matching trim](docs/brick-id.md#door-handle-colors) on both sides of the leaf. Drag **Preview swing** through ±90° with or without the separate 4 × 1 Quad Tile. The model exports contain only the closed leaf. The PNG captures the preview. [Building plans](crates/frustum-architecture/README.md#doors) can combine two leaves for an 8-stud entrance.
+- Shape codes 12–41 and 43–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
 - Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. Metalness has two choices, **Non-metal** (0) and **Metal** (1). For a crystal glass 2 × 4 Full brick, paste `0x17600703FFFF2061`. Try increasing roughness to frost the glass.
 - Enter a six-digit sRGB color, such as `#000000` for black. Studio displays the nearest [RGB666 color](docs/brick-id.md#color) stored by the ID.
 - Use **IOR preset** beside Color to select one of eight refractive indices stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
@@ -366,7 +368,7 @@ The default preview allows [T-junctions](SPEC.md#brick-and-tile-triangulation). 
 
 **[Complete ID format reference](docs/brick-id.md)** · [Bit diagram](docs/brick-id-layout.svg) · [Test vectors](docs/brick-id.md#test-vectors)
 
-Format `0x1` stores a six-bit [shape type](docs/brick-id.md#shape), the local X and Z grid counts (1–32 each), height, two-bit [direction](docs/brick-id.md#direction), 18-bit sRGB color and six material properties. Minifigures reuse the size and height bits for hair and sitting posture. Opacity, transmission, emission and refractive index each use three bits, with codes from 0 to 7. Roughness uses four bits and metalness uses one. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
+Format `0x1` stores a six-bit [shape type](docs/brick-id.md#shape), the local X and Z grid counts (1–32 each), height, two-bit [direction](docs/brick-id.md#direction), 18-bit sRGB color and six material properties. Doors use the X bits for the [design code](docs/brick-id.md#door-ids) and the Z bits for the [handle color](docs/brick-id.md#door-handle-colors). Minifigures reuse the size and height bits for hair and sitting posture. Opacity, transmission, emission and refractive index each use three bits, with codes from 0 to 7. Roughness uses four bits and metalness uses one. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
 
 | 2 × 4 Full | Decoded sRGB | Roughness | Metalness | Transmission | IOR | ID |
 | --- | --- | ---: | ---: | ---: | ---: | --- |

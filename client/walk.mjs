@@ -25,7 +25,7 @@ function walkingUI(active) {
   $('reset').title = $('reset').ariaLabel = active ? 'Respawn (R)' : 'Return to origin';
   $('mapView').disabled = active;
   avatar.visible = active && !firstPerson;
-  $('door').hidden = true;
+  doorControls(null);
   const label = active ? (firstPerson ? 'First person' : 'Chase') : 'Explorer';
   $('cameraMode').querySelector('span').textContent = label;
   $('cameraMode').ariaLabel = label + ' view. Switch camera (V)';
@@ -141,15 +141,31 @@ function respawn() {
   online.send({type:'respawn'});
 }
 
-function useDoor() {
-  if (!player || $('door').hidden) return;
+const doorButtons = ['door','doorLeft','doorRight'];
+const doorSides = ['both','left','right'];
+
+function doorControls(door, leaves) {
+  for (const [which, id] of doorButtons.entries()) {
+    const button = $(id);
+    const open = which ? leaves?.[which-1] : door;
+    button.hidden = open == null;
+    if (!button.hidden) {
+      const label = (open ? 'Close ' : 'Open ') + (leaves ? doorSides[which] : 'door');
+      const span = button.querySelector('span');
+      if (span.textContent !== label) span.textContent = label;
+    }
+  }
+}
+
+function useDoor(which = 0, reverse = false) {
+  if (!player || $(doorButtons[which]).hidden) return;
   if (online) {
-    online.send({ type:'door', revision:online.revision });
+    online.send({ type:'door', revision:online.revision, leaf:doorSides[which], reverse });
     canvas.focus();
     return;
   }
   try {
-    read(api.toggle_door());
+    read(which || reverse ? api.toggle_door_leaf(which, reverse) : api.toggle_door());
     const next = {...current, buildings:read(api.saved_buildings())};
     refreshRegion(next, pack, new TextEncoder().encode(JSON.stringify(next)));
   } catch (e) { notify(e.message); }
@@ -164,7 +180,9 @@ function walkKeys(e, key) {
     if (mouseLook && (key === 'escape' || key === 'tab')) releaseControls();
     else if (key === 'escape' && !e.repeat) leaveWalk();
     if (key === 'r' && !e.repeat) respawn();
-    if (key === 'e' && !e.repeat) useDoor();
+    if (key === 'e' && !e.repeat) useDoor(0, e.shiftKey);
+    if (e.code === 'BracketLeft' && !e.repeat) useDoor(1, e.shiftKey);
+    if (e.code === 'BracketRight' && !e.repeat) useDoor(2, e.shiftKey);
     if (key === 'shift') keys.add(key);
     if (key === ' ' && e.target.tagName !== 'BUTTON') {
       e.preventDefault();
@@ -187,7 +205,7 @@ function clearStickUI() {
 function setupWalking(trail,harbor) {
   setupMouseLook();
   $('cameraMode').onclick = cycleCamera;
-  $('door').onclick = useDoor;
+  for (const [which,id] of doorButtons.entries()) $(id).onclick = e => useDoor(which, e.shiftKey);
   if (harbor) {
     $('harbor').hidden = false;
     $('harbor').onclick = () => {
@@ -276,12 +294,11 @@ function advancePlayer(elapsed, time, right, down) {
 
 function followPlayer(cx,cz,aspect) {
   const yaw = view.yaw*rad, pitch = view.pitch*rad;
-  const {frame,door,settling} = read(firstPerson
+  const {frame,door,leaves,settling} = read(firstPerson
     ? api.camera_at(...player.position,true,yaw,pitch,armLength)
     : api.follow_camera(...player.position,yaw,pitch,armLength,lastFrame,reducedMotion.matches));
   online?.look(frame.eye,frame.target);
-  $('door').hidden = door === null;
-  if (door !== null) $('door').querySelector('span').textContent = door ? 'Close door' : 'Open door';
+  doorControls(door, leaves);
   const local = ([x,y,z]) => [x - cx*64, y, z - cz*64];
   const foot = local(player.position);
   foot[1] += .14;

@@ -138,6 +138,7 @@ impl Index {
                 neighbors[j].push(i);
             }
         }
+        super::connect_doors(model, &mut neighbors);
         Ok(report(ids, &neighbors, Vec::new(), false))
     }
 }

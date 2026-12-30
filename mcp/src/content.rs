@@ -349,6 +349,7 @@ impl Frustum {
 #[test]
 fn preview_budget_counts_instances_even_when_the_mesh_is_shared() {
     let brick = Placement {
+        swing: 0,
         key: "large".into(),
         brick_id: 0x1730_0003_FFFF_B3FF, // 32 × 32 Full brick
         at: [0; 3],

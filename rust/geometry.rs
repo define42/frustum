@@ -3,6 +3,7 @@
 
 mod arch;
 mod deck;
+mod door;
 mod round;
 
 use crate::{Brick, Dimensions, Error, Height, Incline, Lod, Mesh, Shape, Slope};
@@ -177,6 +178,7 @@ pub(super) fn generate(
         // Validate the requested square profiles before clipping them to a round rim.
         Brick | RoundBrick => (grid, grid),
         Tile | RidgeTile | Minifigure => (0, grid),
+        Door => (0, 0),
         Slope => (row, grid),
         InnerCorner => (arms, grid),
         ConvexCorner => (corner, grid),
@@ -206,7 +208,19 @@ pub(super) fn generate(
         return crate::figure::generate(brick, inset, lod, parts);
     }
 
-    let slope = if matches!(brick.shape, Brick | Tile | RoundBrick | ArchBrick) {
+    if brick.shape == Door {
+        if (brick.studs_x, brick.studs_z, brick.height) != (4, 1, Height::Full)
+            || brick.door_design as usize >= crate::DOOR_DESIGNS.len()
+            || brick.handle_color as usize >= crate::id::HANDLE_COLORS.len()
+        {
+            return Err(Error::InvalidDoor);
+        }
+        if !((crate::DOOR_HEIGHT as f64 * quad) as f32).is_finite() {
+            return Err(Error::InvalidDimensions);
+        }
+    }
+
+    let slope = if matches!(brick.shape, Brick | Tile | RoundBrick | ArchBrick | Door) {
         None
     } else {
         let inverted = matches!(
@@ -277,7 +291,9 @@ pub(super) fn generate(
         compact,
         mesh,
     };
-    if let Some(profile) = round {
+    if brick.shape == Door {
+        builder.door(brick.door_design, brick.handle_color, lod);
+    } else if let Some(profile) = round {
         builder.round_body(&profile);
     } else if brick.shape == RoundBrick {
         builder.simple_round_body(sides);

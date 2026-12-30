@@ -209,6 +209,7 @@ impl Shore {
         out: &mut Vec<Placement>,
     ) {
         out.push(Placement {
+            swing: 0,
             key: format!("{prefix}/ground"),
             at: [u, self.base() - 1, v],
             brick_id: self.support(),
@@ -217,6 +218,7 @@ impl Shore {
             let [dx, y, dz] = brick.at;
             let cell = 4 * (dz / 2) + dx / 2;
             out.push(Placement {
+                swing: 0,
                 key: format!("{prefix}/shore/{cell}/{y}"),
                 at: [u + dx, y, v + dz],
                 brick_id: brick.brick_id,
@@ -236,6 +238,7 @@ fn brick(w: u8, d: u8, color: u32, height: Height) -> u64 {
 fn part(at: [i32; 3], size: [u8; 2], color: u32, height: Height) -> Placement {
     let [x, y, z] = at;
     Placement {
+        swing: 0,
         key: format!("piece-{x}-{y}-{z}"),
         at,
         brick_id: brick(size[0], size[1], color, height),

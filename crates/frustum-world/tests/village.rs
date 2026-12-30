@@ -3,7 +3,8 @@
 use frustum_brick::{architecture::Piece, id::BrickId};
 use frustum_content::{Pack, Registry};
 use frustum_world::{
-    camera, chunk_of, origin, Changes, Input, Kind, Paving, Plan, Structure, World, PLOT_STUDS,
+    camera, chunk_of, origin, Changes, DoorLayout, DoorLeaf, DoorOverride, Input, Kind, Paving,
+    Plan, Player, Structure, World, PLOT_STUDS,
 };
 use std::path::Path;
 use std::sync::OnceLock;
@@ -77,7 +78,7 @@ fn check_home_entrance(mut world: World) {
     }
     assert_eq!(
         outside.state().position[1],
-        f64::from(home.elevation + 4) / 3.
+        f64::from(home.elevation + 5) / 3.
     );
     assert!(restored.use_door(&outside).unwrap().plan.open);
     assert!(restored.changes().buildings.is_empty());
@@ -86,6 +87,35 @@ fn check_home_entrance(mut world: World) {
     assert!(cleared.building_at(home.plot).is_none());
     cleared.regenerate_chunk(chunk_of(home.plot)).unwrap();
     assert_eq!(cleared.building_at(home.plot).unwrap(), home);
+}
+
+#[test]
+fn generated_designs_match_their_plans_and_survive_regeneration() {
+    use frustum_brick::{Shape, DOOR_DESIGNS};
+    let world = World::new(201, pack()).unwrap();
+    let mut seen = [false; DOOR_DESIGNS.len()];
+    for chunk in (-16..=16).flat_map(|z| (-16..=16).map(move |x| [x, z])) {
+        let Some(home) = world.building_at(origin(chunk).unwrap().map(|n| n + 3)) else {
+            continue;
+        };
+        let index = home.plan.door_design;
+        let leaves: Vec<_> = world
+            .chunk(chunk)
+            .unwrap()
+            .parts
+            .into_iter()
+            .filter_map(|part| {
+                let p = BrickId::try_from(part.brick_id).unwrap().decode();
+                (p.shape_type == Shape::Door as u8).then_some(p.door_design)
+            })
+            .collect();
+        assert_eq!(leaves, [index; 2]);
+        seen[usize::from(index)] = true;
+        if seen.iter().all(|v| *v) {
+            break;
+        }
+    }
+    assert!(seen.iter().all(|v| *v));
 }
 
 #[test]
@@ -108,6 +138,170 @@ fn opening_a_saved_v1_door_restores_the_original_generated_house() {
     assert_eq!(world.changes().generator_version, 1);
     home.plan.open = true;
     assert_eq!(world.building_at(home.plot).unwrap(), home);
+}
+
+// Rotate a position around the centre of a 24×24 house at the origin.
+// The north and west approaches are in neighbouring chunks.
+fn entrance_point(direction: u8, across: f64, toward_street: f64) -> [f64; 2] {
+    let (mut x, mut z) = (across, toward_street);
+    for _ in 0..direction {
+        (x, z) = (-z, x);
+    }
+    [12. + x, 12. + z]
+}
+
+fn closed_house(plan: Plan) -> (World, Player, Player) {
+    let mut world = World::new(201, pack()).unwrap();
+    let at = |distance| entrance_point(plan.direction, 0., distance);
+    let [x, z] = at(16.);
+    let [u, v] = at(8.);
+    let approach = [x, z].map(|n| (n / f64::from(PLOT_STUDS)).floor() as i32);
+    world.edit_terrain(approach, 9).unwrap();
+    world
+        .place_building(Structure {
+            plan: Plan {
+                open: false,
+                ..plan
+            },
+            ..house("test", [0, 0])
+        })
+        .unwrap();
+    let outside = Player::spawn(&world, [x, 3., z]).unwrap();
+    let inside = Player::spawn(&world, [u, 13. / 3., v]).unwrap();
+    (world, outside, inside)
+}
+
+#[test]
+fn doors_swing_away_from_either_side_unless_reversed_in_every_rotation() {
+    use frustum_physics::Scene;
+    for direction in 0..4 {
+        let (mut world, outside, inside) = closed_house(Plan {
+            direction,
+            ..Plan::default()
+        });
+        for (player, indoors) in [(&outside, false), (&inside, true)] {
+            for reverse in [false, true] {
+                let outward = indoors != reverse;
+                let opened = world
+                    .use_door_leaf(player, DoorLeaf::Both, reverse)
+                    .unwrap();
+                assert!(opened.door_open(DoorLeaf::Both));
+                assert_eq!(opened.plan.outward, outward);
+                assert!(opened.plan.right_door.is_none());
+                // At chest height, probe each tip. An outward leaf reaches
+                // more than two studs beyond the plot that owns its hinge.
+                for across in [-3.85, 3.85] {
+                    for (distance, expected) in [(7., !outward), (14.2, outward)] {
+                        let point = entrance_point(direction, across, distance);
+                        let mut hit = false;
+                        world.visit(point, point, &mut |c| {
+                            hit |= c.min[1] < 6. && c.max[1] > 6.;
+                        });
+                        assert_eq!(hit, expected, "direction {direction} at {point:?}");
+                    }
+                }
+                assert!(!world.use_door(player).unwrap().door_open(DoorLeaf::Both));
+            }
+        }
+    }
+}
+
+#[test]
+fn separate_leaf_changes_and_opposite_swings_survive_a_save() {
+    let right = DoorOverride {
+        open: false,
+        design: 4,
+        handle_color: 25,
+        tile: false,
+        ..DoorOverride::default()
+    };
+    let (mut world, outside, inside) = closed_house(Plan {
+        door_design: 2,
+        handle_color: 3,
+        right_door: Some(right),
+        ..Plan::default()
+    });
+    let first = world
+        .use_door_leaf(&outside, DoorLeaf::Left, false)
+        .unwrap();
+    assert!(first.door_open(DoorLeaf::Left));
+    assert!(!first.door_open(DoorLeaf::Both));
+    assert_eq!(first.plan.handle_color, 3);
+    assert_eq!(first.plan.right_door, Some(right));
+
+    let both = world
+        .use_door_leaf(&inside, DoorLeaf::Right, false)
+        .unwrap();
+    assert!(both.door_open(DoorLeaf::Both));
+    assert_eq!(both.plan.primary_door(), first.plan.primary_door());
+    assert_eq!(
+        both.plan.right_door,
+        Some(DoorOverride {
+            open: true,
+            outward: true,
+            ..right
+        })
+    );
+    let saved = serde_json::to_vec(world.changes()).unwrap();
+    let mut restored = World::restore(serde_json::from_slice(&saved).unwrap(), pack()).unwrap();
+    assert_eq!(restored.building_at([0, 0]), Some(both.clone()));
+    assert_eq!(
+        restored.chunk([0, 0]).unwrap(),
+        world.chunk([0, 0]).unwrap()
+    );
+    let last = restored
+        .use_door_leaf(&outside, DoorLeaf::Left, false)
+        .unwrap();
+    assert!(!last.door_open(DoorLeaf::Left));
+    assert!(last.door_open(DoorLeaf::Right));
+    assert_eq!(last.plan.right_door, both.plan.right_door);
+    // A whole-door action opens only the remaining leaf, without turning
+    // the already-open right one back towards the interior.
+    assert_eq!(restored.use_door(&outside).unwrap(), both);
+}
+
+#[test]
+fn pulling_a_leaf_into_the_player_does_not_change_the_door() {
+    let (mut world, _, inside) = closed_house(Plan::default());
+    // At this point the open left panel would clip the player's shoulder.
+    let outside = Player::spawn(&world, [9.05, 3., 25.5]).unwrap();
+    let before = world.changes().clone();
+    assert!(world.use_door_leaf(&outside, DoorLeaf::Left, true).is_err());
+    assert_eq!(world.changes(), &before);
+    let first = world
+        .use_door_leaf(&outside, DoorLeaf::Left, false)
+        .unwrap();
+    assert!(first.door_open(DoorLeaf::Left));
+    assert!(!first.door_open(DoorLeaf::Right));
+    // Opening the remaining leaf from inside must leave the first one clear
+    // of the other player standing in the approach.
+    let both = world.use_door(&inside).unwrap();
+    assert_eq!(both.plan.primary_door(), first.plan.primary_door());
+    assert!(both.door_open(DoorLeaf::Both));
+    assert!(both.plan.right_door.unwrap().outward);
+    assert!(outside.has_clearance(&world));
+}
+
+#[test]
+fn single_doors_only_accept_whole_entrance_actions() {
+    for door_layout in [DoorLayout::Left, DoorLayout::Right] {
+        let (mut world, outside, inside) = closed_house(Plan {
+            door_layout,
+            ..Plan::default()
+        });
+        let before = world.changes().clone();
+        for leaf in [DoorLeaf::Left, DoorLeaf::Right] {
+            assert!(world.use_door_leaf(&outside, leaf, false).is_err());
+            assert_eq!(world.changes(), &before);
+        }
+        let open = world.use_door(&inside).unwrap();
+        assert!(open.plan.open && open.plan.outward);
+        assert!(open.plan.right_door.is_none());
+        assert_eq!(open.plan.door_layout, door_layout);
+        assert!(!world.use_door(&outside).unwrap().plan.open);
+        let reverse = world.use_door_leaf(&outside, DoorLeaf::Both, true).unwrap();
+        assert_eq!(reverse, open);
+    }
 }
 
 #[test]
@@ -230,7 +424,8 @@ fn from_street_through_the_doors_and_up_to_a_view_of_the_harbor() {
         p.step(&w, north);
     }
     let [_, _, z] = p.state().position;
-    assert!((16.0..18.0).contains(&z), "{:?}", p.state());
+    // Closed leaf at z = 14.5 plus its half-thickness and player radius.
+    assert!((z - 15.64).abs() < 1e-6, "{:?}", p.state());
     assert!(w.use_door(&p).unwrap().plan.open);
     let mut tested = false;
     for _ in 0..180 {
@@ -369,12 +564,12 @@ fn smooth_house_stairs_keep_the_last_half_step_for_the_chase_camera() {
     let mut world = World::new(201, pack()).unwrap();
     world.place_building(house("home", [0, 0])).unwrap();
     // The front of the player's footprint is halfway up the eleven-stud run.
-    let feet = [12., 13. / 3. + 4., 14.5];
+    let feet = [12., 13. / 3. + 4., 13.5];
     let player = Player::spawn(&world, feet).unwrap();
     assert!(player.has_clearance(&world));
-    // Looking downhill, the horizontal chase arm clears the Full tread at Z=9
-    // but stops just before the two Quad plates at Z=8.
+    // Looking downhill, the horizontal chase arm clears the Full tread at Z=8
+    // but stops just before the two Quad plates at Z=7.
     let frame = camera::chase(&world, feet, std::f64::consts::PI, 0., 14.);
     assert!(frame.show_avatar);
-    assert!((9.0..10.0).contains(&frame.eye[2]), "{frame:?}");
+    assert!((8.0..9.0).contains(&frame.eye[2]), "{frame:?}");
 }

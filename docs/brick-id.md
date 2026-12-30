@@ -1,10 +1,10 @@
 # Frustum 64-bit brick ID
 
-A Frustum ID is an **unsigned 64-bit integer** describing a brick. It stores the shape type, footprint, body height, direction, 18-bit sRGB color and six independent material properties. The [Minifigure](#minifigure-ids) uses the footprint and height bits for hair and posture. Readers accept only format **`0x1`**.
+A Frustum ID is an **unsigned 64-bit integer** describing a brick. It stores the shape type, footprint, body height, direction, 18-bit sRGB color and six independent material properties. The [Door](#door-ids) uses the X field for its design and the Z field for its handle color. The [Minifigure](#minifigure-ids) uses the footprint and height bits for hair and posture. Readers accept only format **`0x1`**.
 
 **`0x17600703FFFF2061`** describes a **2 × 4 Full** brick in **crystal glass**. Its roughness is 0.02 and its refractive index is 1.65. Both transmission and opacity are 1. The surface keeps its reflections while letting light through.
 
-[Bit layout](#bit-layout) · [Shape](#shape) · [Minifigure IDs](#minifigure-ids) · [Direction](#direction) · [Color](#color) · [Material properties](#material-properties) · [Encoding](#encoding) · [Decoding](#decoding-and-validation) · [Storage](#storage-and-interchange) · [Test vectors](#test-vectors)
+[Bit layout](#bit-layout) · [Shape](#shape) · [Door IDs](#door-ids) · [Minifigure IDs](#minifigure-ids) · [Direction](#direction) · [Color](#color) · [Material properties](#material-properties) · [Encoding](#encoding) · [Decoding](#decoding-and-validation) · [Storage](#storage-and-interchange) · [Test vectors](#test-vectors)
 
 ![Four 16-bit rows showing the fields of the 2 × 4 Full crystal glass brick](brick-id-layout.svg)
 
@@ -63,8 +63,8 @@ Bit 63 is the most significant bit. Bit 0 is the least significant bit. Both end
 | 15–12 | 4 | Roughness | `0x000000000000F000` | 12 | 0–15 |
 | 11 | 1 | Reserved for future use | `0x0000000000000800` | 11 | 0 |
 | 10 | 1 | Body height or [posture](#minifigure-ids) | `0x0000000000000400` | 10 | 0 = Full, 1 = Quad |
-| 9–5 | 5 | Grid cells along Z minus one or hair shade | `0x00000000000003E0` | 5 | 0–31 |
-| 4–0 | 5 | Grid cells along X minus one or hairstyle | `0x000000000000001F` | 0 | 0–31 |
+| 9–5 | 5 | Grid cells along Z minus one, door handle color or hair shade | `0x00000000000003E0` | 5 | 0–31 |
+| 4–0 | 5 | Grid cells along X minus one, door design or hairstyle | `0x000000000000001F` | 0 | 0–31 |
 
 Six bits are reserved for future use (59, 55, 51, 47, 43 and 11). Writers must clear them all. Readers must reject any ID where `(id & 0x0888880000000800) != 0`.
 
@@ -85,10 +85,11 @@ Read the six-bit `shapeType` field before interpreting bits 10–0. The encoder 
 | 8 (`RIDGE_TILE`) | [Ridge Tile](../SPEC.md#ridge-tile), two studless faces meeting at a centred crest | `createBrickMesh` builds the ridge tile. |
 | 9 (`ROUND_BRICK`) | [Round Brick](../SPEC.md#round-brick), circular or elliptical with square connectors | `createBrickMesh` builds the round brick. |
 | 10 (`ARCH_BRICK`) | [Arch Brick](../SPEC.md#arch-brick), studded top above an opening along local Z | `createBrickMesh` builds the arch brick. |
+| 11 (`DOOR`) | [Door](../SPEC.md#door), local 4 × 1 Full mounting grid | `createBrickMesh` builds one closed leaf for [designs 0–4](#door-ids). |
 | 42 (`MINIFIGURE`) | [Minifigure](../SPEC.md#minifigure), local 2 × 1 Full foot grid | `createBrickMesh(id, figure)` accepts optional pose and colour settings. |
-| 11–41, 43–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
+| 12–41, 43–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
 
-Brick Studio renders and exports all twelve shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
+Brick Studio renders and exports all thirteen shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
 
 The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells without studs. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. Shapes 0–10 support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
 
@@ -120,6 +121,55 @@ The blue **3 × 3 Full Round Brick** (`0x1730002497708042`) has five studs and f
 The amber **4 × 1 Full Arch Brick** (`0x1730002B9AD48003`) has four studs and two pockets. Its Quad ID is `0x1730002B9AD48403`. Both versions of the [Arch Brick](../SPEC.md#arch-brick) have a 20 mm wide opening. The feet have pockets only when `studsX ≥ 3`.
 
 Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID. X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Store quantity, position, additional scene transforms and individual copy identity separately.
+
+## Door IDs
+
+[Shape 11](../SPEC.md#door) has a fixed 4 × 1 mounting grid and a 20-Quad opening. Pass `4, 1, 'full'` to the encoder. Bits 4–0 (X) store `doorDesign`. Bits 9–5 (Z, the second size field) store `handleColor`. Both are raw indices with no size offset. Bit 10 must be zero. The decoder returns both indices and the fixed dimensions. Direction, leaf color and material use the standard fields. The IDs below use the original brass handles.
+
+| Design code | Name | Blue plastic ID at direction 0 |
+| ---: | --- | --- |
+| 0 | Classic | `0x1730002CA7E88000` |
+| 1 | Panelled | `0x1730002CA7E88001` |
+| 2 | French | `0x1730002CA7E88002` |
+| 3 | Porthole | `0x1730002CA7E88003` |
+| 4 | Cottage | `0x1730002CA7E88004` |
+
+The codec preserves unassigned design codes 5–31. They have no mesh. A double entrance uses two placements with directions two quarter-turns apart. The [building plan](../crates/frustum-architecture/README.md#doors) records the swing of each leaf and any separate threshold tiles.
+
+### Door handle colors
+
+The 32 entries in `HANDLE_COLORS` are 24-bit sRGB values. The selected color applies to both pulls and the following details on both faces of the leaf. Code 0 gives the hardware a brass finish with a lighter gold pull face.
+
+| Design | Additional details that match the handle |
+| --- | --- |
+| Classic (0) | None |
+| Panelled (1) | All four raised panel borders and the mail slot |
+| French (2) | All six window frames |
+| Porthole (3) | The porthole ring and bottom stripe (kick plate) |
+| Cottage (4) | Both arches, both lower window frames and the raised X-brace |
+
+Window frames keep their color at every detail level. Panel centers, recessed shading, handle backplates and separate threshold tiles keep their own colors.
+
+| Code | Color | sRGB | Code | Color | sRGB |
+| ---: | --- | --- | ---: | --- | --- |
+| 0 | Brass | `#FFB32E` | 16 | Red | `#CC3032` |
+| 1 | Silver | `#C4CBD3` | 17 | Orange | `#ED7025` |
+| 2 | Black | `#272D35` | 18 | Yellow | `#FADC28` |
+| 3 | White | `#FAFAF6` | 19 | Lime | `#A2C948` |
+| 4 | Steel | `#7E8C99` | 20 | Green | `#3D9457` |
+| 5 | Graphite | `#515B66` | 21 | Forest | `#215F49` |
+| 6 | Copper | `#B56A3D` | 22 | Teal | `#207E7D` |
+| 7 | Bronze | `#815337` | 23 | Turquoise | `#4DC7C4` |
+| 8 | Champagne | `#E5C49B` | 24 | Sky | `#62C3EC` |
+| 9 | Rose gold | `#DA9183` | 25 | Blue | `#2475C8` |
+| 10 | Pale gold | `#F6D875` | 26 | Navy | `#24455D` |
+| 11 | Ivory | `#FFF1CF` | 27 | Indigo | `#51418F` |
+| 12 | Oak | `#A57C55` | 28 | Purple | `#9658AD` |
+| 13 | Walnut | `#633D2D` | 29 | Magenta | `#CB4F88` |
+| 14 | Mahogany | `#412723` | 30 | Pink | `#F9A4BA` |
+| 15 | Burgundy | `#812B3A` | 31 | Lavender | `#C4A5E6` |
+
+For a blue French door, switching from brass to silver changes `0x1730002CA7E88002` to `0x1730002CA7E88022`. The two doors share the same dimensions, design, direction and body color.
 
 ## Minifigure IDs
 
@@ -253,7 +303,11 @@ Use unsigned 64-bit operands before shifting. Validate the original values befor
 4. Combine the fields with bitwise OR, leaving all six reserved bits clear.
 
 ```text
-if shapeType == 42
+if shapeType == 11
+    require (studsX, studsZ, isQuad) == (4, 1, 0) and 0 <= doorDesign <= 31
+    require 0 <= handleColor <= 31
+    size = (handleColor << 5) | doorDesign
+else if shapeType == 42
     size = (sitting << 10) | (hairColorIndex << 5) | hairStyleCode
 else
     size = (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
@@ -284,7 +338,12 @@ rgb666       = (id >> 16) & 0x3FFFF
 roughness    = (id >> 12) & 0xF
 color        = unpackRGB666(rgb666)
 
-if shapeType == 42
+if shapeType == 11
+    require (id & 0x400) == 0
+    studsX, studsZ, height = 4, 1, "full"
+    handleColor = (id >> 5) & 31
+    doorDesign = id & 31
+else if shapeType == 42
     studsX, studsZ, height = 2, 1, "full"
     sitting        = (id >> 10) & 1
     hairColorIndex = (id >> 5) & 31
@@ -317,7 +376,7 @@ Run this ES module from the repository root. The [ID module](../src/brick-id.mjs
 import {
   IOR_VALUES, ROUGHNESS_VALUES, SLOPE, INNER_CORNER, TILE,
   CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
-  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, MINIFIGURE,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, DOOR, MINIFIGURE,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId, packRGB666, unpackRGB666,
 } from './src/brick-id.mjs';
 
@@ -369,6 +428,11 @@ formatBrickId(blueRound); // '0x1730002497708042'
 const amberArch = encodeBrickId(4, 1, 'full', '#E5AD52', { shapeType: ARCH_BRICK });
 formatBrickId(amberArch); // '0x1730002B9AD48003'
 
+const frenchDoor = encodeBrickId(4, 1, 'full', '#287DA1', {
+  shapeType: DOOR, doorDesign: 2, handleColor: 1,
+});
+formatBrickId(frenchDoor); // '0x1730002CA7E88022'
+
 const seated = encodeBrickId(2, 1, 'full', '#D92323', {
   shapeType: MINIFIGURE, figure: { hairStyle: 'swept', hairColor: '#663D2A', pose: 'sitting' },
 });
@@ -378,7 +442,7 @@ const packed = packRGB666('#C0C0C0'); // 0x2FBEF
 const expanded = unpackRGB666(packed); // 0xBEBEBE
 ```
 
-The fourth argument is required. Pass an integer from `0` through `0xFFFFFF` or a six-digit `'#RRGGBB'` string. The encoder rejects missing, `undefined` and `null` colors. The fifth argument accepts `shapeType`, `direction` and the six material keys shown above. Shape 42 also accepts `figure`.
+The fourth argument is required. Pass an integer from `0` through `0xFFFFFF` or a six-digit `'#RRGGBB'` string. The encoder rejects missing, `undefined` and `null` colors. The fifth argument accepts `shapeType`, `direction` and the six material keys shown above. Shape 11 also accepts `doorDesign` and `handleColor`, and shape 42 accepts `figure`.
 
 ## Test vectors
 

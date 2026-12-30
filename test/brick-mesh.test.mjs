@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, Vector3 } from 'three';
+import { Box3, Color, Raycaster, Vector3 } from 'three';
 import {
-  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, encodeBrickId, INVERTED_INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, TILE,
+  CONVEX_CORNER, CONVEX_INVERTED_SLOPE, DOOR, DOOR_DESIGNS, HANDLE_COLORS, encodeBrickId, INVERTED_INNER_CORNER, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, TILE,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
@@ -149,6 +149,144 @@ test('the 2×2 inverted shape IDs select the local mesh and plastic finish', () 
     assert.equal(mesh.material.color.getHex(), color);
     assert.equal(mesh.material.metalness, 0);
     assert.equal(mesh.material.roughness, 0.25);
+  }
+});
+
+test('door leaves have open windows, trim on both sides and independent threshold clearance', () => {
+  const check = (v, expected) => assert.ok(Math.abs(v-expected) < 1e-5, String(v));
+  const design = (doorDesign, direction=0) => encodeBrickId(4, 1, 'full', '#0080FF', { shapeType: DOOR, doorDesign, direction, roughness: 4 });
+  for (const doorDesign of DOOR_DESIGNS.keys()) {
+    const mesh = createBrickMesh(design(doorDesign));
+    const { geometry, material } = mesh;
+    const { min, max } = geometry.boundingBox;
+    assert.equal(geometry.userData.doorDesign, doorDesign);
+    assert.equal(geometry.userData.pivotX, -18.5);
+    assert.equal(geometry.userData.studCount, 0);
+    assert.equal(geometry.userData.pocketCount, 0);
+    check(min.x, -19.6); check(max.x, 19.6);
+    check(min.y, 10*(1/3+.046)); check(max.y, 10*(20/3-.06));
+    check(min.z, -1.3); check(max.z, 1.3);
+    assert.equal(material.vertexColors, true);
+    assert.equal(material.roughness, .08);
+    const { position, color } = geometry.attributes;
+    const colors = new Set();
+    for (let i=0; i<color.count; i++) colors.add(new Color().fromBufferAttribute(color,i).getHex());
+    assert.ok(colors.has(0x0082ff) && colors.has(0xffb32e));
+    const x = doorDesign === 2 || doorDesign === 4 ? -6.7 : 0;
+    const ray = new Raycaster(new Vector3(x,52,10), new Vector3(0,0,-1));
+    assert.equal(ray.intersectObject(mesh).length > 0, doorDesign === 1);
+    const turned = createBrickMesh(design(doorDesign, 1));
+    check(turned.rotation.y, -Math.PI/2);
+    assert.deepEqual(turned.geometry.attributes.position.array, position.array);
+  }
+  for (const code of [5,31]) assert.throws(() => createBrickMesh(design(code)), /Unassigned door design/);
+  assert.throws(() => createFrustumBrickGeometry(3,1,{shapeType:DOOR}), /4 × 1 Full/);
+  assert.throws(() => createFrustumBrickGeometry(4,1,{shapeType:DOOR,height:'quad'}), /4 × 1 Full/);
+  assert.throws(() => createFrustumBrickGeometry(4,1,{shapeType:DOOR, handleColor:32}), /Handle color/);
+});
+
+function checkDoorHardware(doorDesign) {
+  const model = handleColor => createBrickMesh(encodeBrickId(4,1,'full',0x287da1,
+    {shapeType:DOOR, doorDesign, handleColor})).geometry;
+  const { position, color } = model().attributes;
+  const current = new Color();
+  const reference = Array.from({length:color.count},(_,i)=>current.fromBufferAttribute(color,i).getHex());
+  // Identify the hardware on the brass design before comparing the paint of
+  // every vertex. Some palette entries also match the fixed backplate color.
+  const faces = [0,1].map(()=>({
+    rim:0, pull:0, backplate:0, slot:0, porthole:0, kickPlate:0,
+    panelRims:[0,0,0,0], panelCenters:[0,0,0,0],
+    windowRims:Array(doorDesign === 2 ? 6 : 2).fill(0), arches:[0,0], brace:0, recesses:0,
+  }));
+  for (const [i,before] of reference.entries()) {
+    const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+    const side = faces[z > 0 ? 1 : 0];
+    if (before === 0x24455d) side.backplate++;
+    if (before === 0xffc653) side.pull++;
+    // The Cottage brace surrounds four shaded triangular recesses.
+    if (doorDesign === 4 && y < 30) {
+      if (before === 0xffb32e) side.brace++;
+      if (before === 0x134862) side.recesses++;
+      continue;
+    }
+    // The four panels lie above and below the handle and mail slot.
+    if (doorDesign === 1 && (y < 30 || y > 38)) {
+      const panel = (x > 0 ? 1 : 0) + (y > 38 ? 2 : 0);
+      if (before === 0xffb32e) side.panelRims[panel]++;
+      if (Math.abs(Math.abs(z) - .85) < 1e-5) {
+        assert.equal(before,0x287da2); // Leaf paint after RGB666 expansion.
+        side.panelCenters[panel]++;
+      }
+      continue;
+    }
+    if (before !== 0xffb32e) continue;
+    if (doorDesign === 4 && y > 38) {
+      const windows = y > 49 ? side.arches : side.windowRims;
+      windows[x > 0 ? 1 : 0]++;
+    } else if (doorDesign === 2 && x < 13) {
+      // The French handle sits to the right of the two columns of windows.
+      const row = y < 27 ? 0 : y < 43 ? 1 : 2;
+      side.windowRims[row * 2 + (x > 0 ? 1 : 0)]++;
+    } else if (y < 8) side.kickPlate++;
+    else if (y > 37.5) side.porthole++;
+    else if (Math.abs(x) < 6) side.slot++;
+    else side.rim++;
+  }
+  for (const side of faces) {
+    assert.equal(side.rim,24);
+    assert.equal(side.pull,6);
+    assert.equal(side.backplate,24);
+    const bandVertices = 3 * 4 * 6; // Two bevels and a flat band around each rectangle.
+    if (doorDesign === 1) {
+      assert.equal(side.slot,30);
+      assert.deepEqual(side.panelRims,Array(4).fill(bandVertices));
+      assert.deepEqual(side.panelCenters,Array(4).fill(18)); // Flat face and shared bevel vertices.
+    } else if (doorDesign === 2) {
+      assert.deepEqual(side.windowRims,Array(6).fill(bandVertices));
+    } else if (doorDesign === 4) {
+      assert.deepEqual(side.arches,Array(2).fill(2 * 18 * 6)); // Two bands per arch.
+      assert.deepEqual(side.windowRims,Array(2).fill(bandVertices));
+      assert.equal(side.brace,(4 + 4 * 3) * 6); // Outer edge and four triangular borders.
+      assert.equal(side.recesses,4 * 3);
+    } else {
+      assert.equal(side.kickPlate,30);
+      assert.equal(side.porthole,3 * 64 * 6); // Both bevels and the flat ring.
+    }
+  }
+  for (const [code,rgb] of HANDLE_COLORS.entries()) {
+    const { attributes, userData } = model(code);
+    assert.equal(userData.handleColor,code);
+    assert.deepEqual(attributes.position.array,position.array);
+    for (const [i,before] of reference.entries()) {
+      const expected = before === 0xffb32e || (code !== 0 && before === 0xffc653) ? rgb : before;
+      assert.equal(current.fromBufferAttribute(attributes.color,i).getHex(),expected);
+    }
+  }
+}
+
+test('all four Panelled rims and the mail slot follow the handle on both faces, preserving centers and backplates', () => checkDoorHardware(1));
+test('all six French window frames follow the handle on both faces', () => checkDoorHardware(2));
+test('the handle, porthole ring and bottom stripe share a color on both faces', () => checkDoorHardware(3));
+test('both Cottage arches, lower windows and raised X follow the handle on both faces, preserving shaded recesses', () => checkDoorHardware(4));
+
+test('every printable door closes all edges and preserves the intended number of window openings', () => {
+  for (const [doorDesign, openings] of [1,0,6,1,4].entries()) {
+    const leaf = createFrustumBrickGeometry(4,1,{shapeType:DOOR, doorDesign, allowTJunctions:false});
+    const { position } = leaf.attributes;
+    const vertices = new Set(), edges = new Set();
+    for (let i=0; i<position.count; i+=3) {
+      const points = [0,1,2].map(j=>new Vector3().fromBufferAttribute(position,i+j));
+      const [a,b,c] = points.map(p=>p.toArray().join());
+      for (const [from,to] of [[a,b],[b,c],[c,a]]) {
+        vertices.add(from);
+        const key = from+'|'+to;
+        assert.ok(!edges.has(key), 'duplicate oriented edge '+key);
+        edges.add(key);
+      }
+      assert.ok(points[1].sub(points[0]).cross(points[2].sub(points[0])).lengthSq() > 0);
+    }
+    for (const key of edges) assert.ok(edges.has(key.split('|').reverse().join('|')), 'open edge '+key);
+    assert.equal(vertices.size - edges.size/2 + position.count/3, 2 - 2*openings, DOOR_DESIGNS[doorDesign]);
   }
 });
 

@@ -125,6 +125,11 @@ struct BuildingId {
 struct Door {
     id: String,
     open: bool,
+    /// Both by default. Choose left or right as seen from outside a double entrance.
+    #[serde(default)]
+    leaf: frustum_world::DoorLeaf,
+    /// True swings out to the street, false swings in. Omit to keep the direction.
+    outward: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -705,7 +710,10 @@ impl Frustum {
     )]
     async fn set_door(&self, Parameters(args): Parameters<Door>) -> CallToolResult {
         self.json(move |e| {
-            active(e)?.edit(|w| w.set_door(&args.id, args.open))?;
+            active(e)?.edit(|w| {
+                w.set_door_leaf(&args.id, args.leaf, args.open, args.outward)
+                    .map(|_| ())
+            })?;
             Ok(json!({"id":args.id,"open":args.open}))
         })
         .await

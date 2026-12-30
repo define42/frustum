@@ -80,6 +80,7 @@ mod tests {
     fn dense_custom_features_fit_at_the_maximum_stack_size() {
         let parts = vec![
             Placement {
+                swing: 0,
                 key: String::new(),
                 brick_id: 0,
                 at: [0; 3]

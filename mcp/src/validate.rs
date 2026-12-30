@@ -1,7 +1,7 @@
 //! Grid occupancy and stud connections for standard Frustum placements.
 
 use crate::blueprint::Model;
-use frustum_brick::{Brick, Height, Shape, Slope};
+use frustum_brick::{Brick, Height, Shape, Slope, DOOR_HEIGHT};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -24,6 +24,7 @@ fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
     let side = b.studs_x > 1 && x == i32::from(b.studs_x) - 1;
     let (stud, seat) = match b.shape {
         Shape::Brick => (true, true),
+        Shape::Door => (false, false),
         Shape::ArchBrick => (true, b.studs_x >= 3 && (x == 0 || side)),
         Shape::RoundBrick => {
             let fits = b.round_connector(x as u8, z as u8);
@@ -80,14 +81,6 @@ pub(crate) struct Cell {
     pub stud: bool,
     pub pocket: bool,
     pub blocks_stud: bool,
-}
-
-fn layers(b: Brick) -> i32 {
-    if b.height == Height::Full {
-        4
-    } else {
-        1
-    }
 }
 
 /// A posed figure's arms and feet can reach outside its mounting grid.
@@ -206,8 +199,10 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
                     _ => !clears_stud(b, underside, x, z),
                 };
             result.push(Cell {
-                bottom: 0,
-                top: layers(b),
+                // The separate threshold tile fits in the first Quad.
+                // A stud extending above that tile would hit the door.
+                bottom: i32::from(b.shape == Shape::Door),
+                top: b.height_layers(),
                 dx,
                 dz,
                 stud,
@@ -217,6 +212,85 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
         }
     }
     Ok(result)
+}
+
+// Side clips require solid wall faces at the bottom and top of the hinge.
+// Query just these cells and the underside of any lintel. Rebuild the links
+// from the current model even when the editor reused its vertical contacts.
+fn connect_doors(model: &Model, neighbors: &mut [Vec<usize>]) {
+    let mut probes = HashMap::new();
+    let mut doors = Vec::new();
+    for (i, p) in model.parts.iter().enumerate() {
+        if p.brick.shape != Shape::Door {
+            continue;
+        }
+        let [x, y, z] = p.pos.map(i64::from);
+        let at = |u, h| {
+            let (dx, dz) = rotate_cell(p.brick, u, 0);
+            [x + i64::from(dx), y + i64::from(h), z + i64::from(dz)]
+        };
+        let keys = [at(-1, 1), at(-1, DOOR_HEIGHT - 1), at(0, DOOR_HEIGHT)];
+        for key in keys {
+            probes.insert(key, None);
+        }
+        doors.push((i, keys));
+    }
+    if doors.is_empty() {
+        return;
+    }
+    for (i, p) in model.parts.iter().enumerate() {
+        if !matches!(p.brick.shape, Shape::Brick | Shape::Tile) {
+            continue;
+        }
+        let [x, y, z] = p.pos.map(i64::from);
+        let [w, d] = crate::editor::footprint(p.brick).map(i64::from);
+        for u in x..x + w {
+            for v in z..z + d {
+                for h in y..y + i64::from(p.brick.height_layers()) {
+                    if let Some(slot) = probes.get_mut(&[u, h, v]) {
+                        *slot = Some(i);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut lintels = HashMap::new();
+    let mut link = |a: usize, b: usize| {
+        neighbors[a].push(b);
+        neighbors[b].push(a);
+    };
+    for (i, keys) in doors {
+        let [Some(lower), Some(upper), beam] = keys.map(|key| probes[&key]) else {
+            continue;
+        };
+        link(i, lower);
+        link(i, upper);
+        // A double entrance can span an entire eight-stud plot. The beam
+        // above it bears on the ends of the walls rather than the leaves.
+        let Some(j) = beam else { continue };
+        let beam = &model.parts[j];
+        let dir = model.parts[i].brick.direction;
+        let axis = usize::from(dir % 2);
+        let [w, d] = crate::editor::footprint(beam.brick);
+        let end = usize::from(dir / 2);
+        if beam.brick.shape != Shape::Brick
+            || beam.brick.height != Height::Full
+            || [w, d] != if axis == 0 { [8, 2] } else { [2, 8] }
+            || keys[2][1] != i64::from(beam.pos[1])
+            || keys[2][2 * axis] - i64::from(beam.pos[2 * axis]) != 7 * end as i64
+        {
+            continue;
+        }
+        let row = keys[2][2 - 2 * axis];
+        lintels.entry((j, row)).or_insert([None; 2])[end] = Some(upper);
+    }
+    for ((beam, _), walls) in lintels {
+        if let [Some(left), Some(right)] = walls {
+            link(beam, left);
+            link(beam, right);
+        }
+    }
 }
 
 // Report components relative to the largest one, breaking ties in model order.
@@ -316,6 +390,7 @@ pub(crate) fn validate_with_foundation(
         }
     }
 
+    connect_doors(model, &mut neighbors);
     let truncated = collisions.len() > MAX_COLLISIONS;
     let reports: Vec<_> = collisions
         .into_iter()
@@ -336,7 +411,7 @@ fn report(ids: &[u64], neighbors: &[Vec<usize>], reports: Vec<Value>, truncated:
         "separated": &separated[..separated.len().min(MAX_SEPARATED)],
         "separatedCount": separated.len(),
         "separatedTruncated": separated.len() > MAX_SEPARATED,
-        "limitations": "Uses full cells for inclined bodies, arch openings and partially covered round edges, plus conservative column bounds for posed figures. Only seated studs connect parts. Does not assess load, balance or print tolerances."
+        "limitations": "Uses full cells for inclined bodies, arch openings and partially covered round edges, plus conservative column bounds for posed figures. Checks stud connections, door hinge contacts and paired-door lintels. Does not assess load, balance or print tolerances."
     })
 }
 
@@ -362,6 +437,68 @@ mod tests {
             season: None,
             palette: vec![("red".into(), 0xff0000)],
             parts,
+        }
+    }
+
+    #[test]
+    fn door_clips_and_lintel_follow_the_hinge_in_every_direction() {
+        use frustum_brick::architecture::Piece;
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let tile = Brick {
+            shape: Shape::Tile,
+            height: Height::Quad,
+            ..Brick::new(4, 1)
+        };
+        let mut parts = vec![
+            part([0, 4, 0], door),
+            part(
+                [4, 4, 0],
+                Brick {
+                    direction: 2,
+                    ..door
+                },
+            ),
+            part([0, 4, 0], tile),
+            part([-1, 0, 0], Brick::new(10, 1)),
+            part([0, 24, 0], Brick::new(8, 2)),
+        ];
+        for layer in (4..24).step_by(4) {
+            for x in [-1, 8] {
+                parts.push(part([x, layer, 0], Brick::new(1, 1)));
+            }
+        }
+        let mut index = Index::default();
+        for turns in 0..4 {
+            let mut scene = model(
+                parts
+                    .iter()
+                    .map(|p| {
+                        let turned = Piece::new(p.pos, p.brick).turned(turns);
+                        part(turned.at, turned.brick)
+                    })
+                    .collect(),
+            );
+            let mut check = |m: &Model| {
+                let ids: Vec<_> = (1..=m.parts.len() as u64).collect();
+                let result = validate(m, &ids).unwrap();
+                assert_eq!(index.check(m, &ids).unwrap(), result);
+                result
+            };
+            assert_eq!(check(&scene)["valid"], true);
+            scene.parts[2].brick.shape = Shape::Brick;
+            assert_eq!(check(&scene)["collisions"][0]["kind"], "studInterference");
+            scene.parts[2].brick.height = Height::Full;
+            assert_eq!(check(&scene)["collisions"][0]["kind"], "bodyOverlap");
+            scene.parts[2].brick.shape = Shape::Tile;
+            scene.parts[2].brick.height = Height::Quad;
+            scene.parts[0].brick.direction = (turns + 2) % 4;
+            assert_eq!(check(&scene)["connectedComponents"], 3);
+            scene.parts[0].brick.direction = turns;
+            scene.parts.pop(); // Missing the upper clip on the right wall.
+            assert_eq!(check(&scene)["connectedComponents"], 3);
         }
     }
 

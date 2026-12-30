@@ -15,6 +15,15 @@ pub const ROUGHNESS_VALUES: [f32; 16] = [
     0., 0.01, 0.02, 0.05, 0.08, 0.12, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50, 0.65, 0.80, 1.,
 ];
 
+/// Handle palette for shape 11, in order of the five-bit code in bits 9–5.
+/// Entries are 24-bit sRGB, matching the Studio palette. Zero selects brass.
+pub const HANDLE_COLORS: [u32; 32] = [
+    0xffb32e, 0xc4cbd3, 0x272d35, 0xfafaf6, 0x7e8c99, 0x515b66, 0xb56a3d, 0x815337, 0xe5c49b,
+    0xda9183, 0xf6d875, 0xfff1cf, 0xa57c55, 0x633d2d, 0x412723, 0x812b3a, 0xcc3032, 0xed7025,
+    0xfadc28, 0xa2c948, 0x3d9457, 0x215f49, 0x207e7d, 0x4dc7c4, 0x62c3ec, 0x2475c8, 0x24455d,
+    0x51418f, 0x9658ad, 0xcb4f88, 0xf9a4ba, 0xc4a5e6,
+];
+
 /// Hair palette for shape 42, in order of the five-bit code in bits 9–5.
 /// Entries are 24-bit sRGB, matching the Studio palette.
 pub const HAIR_COLORS: [u32; 32] = [
@@ -68,6 +77,10 @@ pub struct Parameters {
     pub height: Height,
     /// Shape code, 0–63.
     pub shape_type: u8,
+    /// Raw design index for shape 11, including unassigned codes 5–31.
+    pub door_design: u8,
+    /// Door handle palette index into [HANDLE_COLORS], 0–31.
+    pub handle_color: u8,
     /// For type 42 the ID stores the hair codes and whether both legs are at 90°.
     /// Other joint angles and secondary colours are per-instance settings.
     pub figure: Figure,
@@ -109,6 +122,8 @@ impl Parameters {
             studs_z,
             height: Height::Full,
             shape_type: Shape::Brick as u8,
+            door_design: 0,
+            handle_color: 0,
             figure: Figure::default(),
             direction: 0,
             color,
@@ -136,7 +151,23 @@ impl BrickId {
         if p.color > 0xff_ffff {
             return Err(IdError("expected a 24-bit sRGB color"));
         }
-        let lower = if p.shape_type == Shape::Minifigure as u8 {
+        if p.shape_type != Shape::Door as u8 && (p.door_design != 0 || p.handle_color != 0) {
+            return Err(IdError(
+                "only a door can select a door design or handle color",
+            ));
+        }
+        let lower = if p.shape_type == Shape::Door as u8 {
+            if (p.studs_x, p.studs_z, p.height) != (4, 1, Height::Full) {
+                return Err(IdError("a door uses a 4×1 Full mounting grid"));
+            }
+            if p.door_design > 31 {
+                return Err(IdError("door design must be 0–31"));
+            }
+            if p.handle_color as usize >= HANDLE_COLORS.len() {
+                return Err(IdError("handle color must be 0–31"));
+            }
+            (u64::from(p.handle_color) << 5) | u64::from(p.door_design)
+        } else if p.shape_type == Shape::Minifigure as u8 {
             if (p.studs_x, p.studs_z, p.height) != (2, 1, Height::Full) {
                 return Err(IdError("a minifigure uses a 2×1 Full mounting grid"));
             }
@@ -178,7 +209,13 @@ impl BrickId {
         let channel = |shift| (u32::from(field(shift, 63)) * 255 + 31) / 63;
         let shape_type = field(34, 63);
         let mut figure = Figure::default();
-        let (studs_x, studs_z, height) = if shape_type == Shape::Minifigure as u8 {
+        let mut door_design = 0;
+        let mut handle_color = 0;
+        let (studs_x, studs_z, height) = if shape_type == Shape::Door as u8 {
+            door_design = field(0, 31);
+            handle_color = field(5, 31);
+            (4, 1, Height::Full)
+        } else if shape_type == Shape::Minifigure as u8 {
             figure.hair_style = field(0, 31);
             figure.hair_color = field(5, 31);
             if field(10, 1) != 0 {
@@ -198,6 +235,8 @@ impl BrickId {
             studs_z,
             height,
             shape_type,
+            door_design,
+            handle_color,
             figure,
             direction: field(45, 3),
             color: (channel(28) << 16) | (channel(22) << 8) | channel(16),
@@ -218,8 +257,13 @@ impl BrickId {
         if shape == Shape::Minifigure {
             p.figure.validate()?;
         }
+        if shape == Shape::Door && p.door_design as usize >= crate::DOOR_DESIGNS.len() {
+            return Err(Error::InvalidDoor);
+        }
         Ok(Brick {
             shape,
+            door_design: p.door_design,
+            handle_color: p.handle_color,
             figure: p.figure,
             height: p.height,
             direction: p.direction,
@@ -237,6 +281,9 @@ impl TryFrom<u64> for BrickId {
         }
         if raw & RESERVED != 0 {
             return Err(IdError("reserved bits must be zero"));
+        }
+        if (raw >> 34) & 63 == Shape::Door as u64 && raw & (1 << 10) != 0 {
+            return Err(IdError("bit 10 must be zero for a door"));
         }
         Ok(Self(raw))
     }
@@ -318,7 +365,70 @@ mod tests {
         let id = BrickId::encode(p).unwrap();
         assert_eq!(id.raw(), 0x1730_002b_9ad4_8003);
         assert_eq!(id.brick().unwrap().shape, Shape::ArchBrick);
-        assert_eq!(Shape::try_from(11), Err(Error::UnsupportedShape(11)));
+        assert_eq!(Shape::try_from(12), Err(Error::UnsupportedShape(12)));
+    }
+
+    #[test]
+    fn door_ids_keep_the_footprint_separate_from_design_and_handle_bits() {
+        for direction in 0..4 {
+            for fields in 0..1024_u64 {
+                let design = (fields & 31) as u8;
+                let handle_color = (fields >> 5) as u8;
+                let p = Parameters {
+                    shape_type: Shape::Door as u8,
+                    door_design: design,
+                    handle_color,
+                    direction,
+                    ..Parameters::new(4, 1, 0x287da1)
+                };
+                let id = BrickId::encode(p).unwrap();
+                let raw = 0x1730_002c_a7e8_8000 | (u64::from(direction) << 45) | fields;
+                assert_eq!(id.raw(), raw);
+                assert_eq!(BrickId::try_from(raw), Ok(id));
+                assert_eq!(
+                    id.decode(),
+                    Parameters {
+                        color: 0x287da2,
+                        ..p
+                    }
+                );
+                assert_eq!(BrickId::encode(id.decode()), Ok(id));
+                if (design as usize) < crate::DOOR_DESIGNS.len() {
+                    let door = id.brick().unwrap();
+                    assert_eq!(door.shape, Shape::Door);
+                    assert_eq!(door.door_design, design);
+                    assert_eq!(door.handle_color, handle_color);
+                } else {
+                    assert_eq!(id.brick(), Err(Error::InvalidDoor));
+                }
+            }
+        }
+        let base = 0x1730_002c_a7e8_8000;
+        assert!(BrickId::try_from(base | (1 << 10)).is_err());
+        let p = BrickId::try_from(base).unwrap().decode();
+        for invalid in [
+            Parameters { studs_x: 3, ..p },
+            Parameters { studs_z: 2, ..p },
+            Parameters {
+                height: Height::Quad,
+                ..p
+            },
+            Parameters {
+                door_design: 32,
+                ..p
+            },
+            Parameters {
+                handle_color: 32,
+                ..p
+            },
+            Parameters {
+                shape_type: Shape::Brick as u8,
+                handle_color: 1,
+                ..p
+            },
+        ] {
+            assert!(BrickId::encode(invalid).is_err());
+        }
     }
 
     #[test]

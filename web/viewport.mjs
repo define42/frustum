@@ -1,6 +1,8 @@
 import { ellipseDistance, lightReflective, lightPlastic, roundCell, roundMask, showTriangleEdges } from "./studio-material.mjs";
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TILE } from '../src/brick-id.mjs';
+import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
 
 function highlightEdges({ geometry, round, arch, body }, { studsX, studsZ, geometry: { pitch } }) {
   // The walls and inclines trace every rim. Including flat strips would make
@@ -180,7 +182,12 @@ export function viewport(canvas, axes, onManual) {
   const shadow = workplane(), u = shadow.material.uniforms;
   const brick = new T.Mesh();
   brick.castShadow = brick.receiveShadow = true;
-  scene.add(sun, rim, shadow, brick);
+  // The door's hinge is preview-only. Exports read the placed mesh's local
+  // rotation, leaving the swing angle out of both the ID and the model.
+  const hinge = new T.Group();
+  hinge.add(brick);
+  scene.add(sun, rim, shadow, hinge);
+  let tile, showTile = true;
   let edge, state, width, height, marginY, angle = 0, distance = 1;
   let plastic = false, triangles = false;
   let ready = false, frame, lastTime;
@@ -236,7 +243,7 @@ export function viewport(canvas, axes, onManual) {
       else preset = state.slope.gradeX !== undefined ? [-.22,1.04,-1] : [-.87,.88,-1];
     }
     const direction = view ? new T.Vector3(...preset) : camera.position.clone().sub(controls.target);
-    if (view === 'Perspective' && state.figure) {
+    if (view === 'Perspective' && (state.figure || state.door)) {
       direction.set(.35,.22,1).applyAxisAngle(camera.up, state.yaw);
     }
     direction.normalize();
@@ -250,7 +257,7 @@ export function viewport(canvas, axes, onManual) {
     const aspect = width/height;
     const ratio = Math.tan(camera.fov*Math.PI/360);
     const spanX = ratio*aspect*(width<600?.83:.70);
-    const margin = state.figure && height > 560 ? Math.max(123, height * .14) : marginY;
+    const margin = (state.figure || state.door) && height > 560 ? Math.max(123, height * .14) : marginY;
     const spanY = ratio * (1 - 2 * margin / height);
     let fitDistance = 0;
     for(const x of [-w/2,w/2]) for(const y of [-h/2,h/2]) for(const z of [-l/2,l/2]) {
@@ -258,6 +265,8 @@ export function viewport(canvas, axes, onManual) {
       fitDistance = Math.max(fitDistance, corner.dot(direction) + Math.max(Math.abs(corner.dot(right))/spanX,Math.abs(corner.dot(top))/spanY));
     }
     distance = Math.max(fitDistance, Math.hypot(w,l,h)*.79);
+    // Leave room for the free edge to swing towards the camera.
+    if (state.door) distance += 3 * u.pitch.value;
     camera.near = distance / 1000;
     camera.far = distance * 100;
     controls.minDistance = Math.min(distance*.8, Math.hypot(w,l,h)*.51);
@@ -282,7 +291,7 @@ export function viewport(canvas, axes, onManual) {
   }
   function positionKey() {
     // A lower light casts short, directional shadows across the plastic deck.
-    if (state?.figure) sun.position.set(-1.1,1.4,1.55).applyAxisAngle(camera.up, state.yaw);
+    if (state?.figure || state?.door) sun.position.set(-1.1,1.4,1.55).applyAxisAngle(camera.up, state.yaw);
     else if (plastic) sun.position.set(-1.1,1.05,-1.48);
     else sun.position.set(-1,1.9,-1.15);
     sun.position.applyAxisAngle(camera.up,angle).multiplyScalar(u.scale.value);
@@ -297,6 +306,32 @@ export function viewport(canvas, axes, onManual) {
     u.light.value=style==='Light'?1:0;
     request();
   }
+  function swing(degrees) {
+    hinge.rotation.y = T.MathUtils.degToRad(degrees);
+    request();
+  }
+  function threshold(enabled) {
+    showTile = enabled;
+    if (tile) tile.visible = enabled && state.door;
+    if (!state.door) return;
+    // A real, independent tile remains at the floor while the leaf pivots.
+    // The preview and its contact shadow are siblings of the exported mesh.
+    u.alpha.value = enabled ? 1 : 0;
+    if (enabled) {
+      if (!tile) {
+        tile = new T.Mesh(createFrustumBrickGeometry(4,1,{shapeType:TILE, height:'quad'}),
+          new T.MeshStandardMaterial({color:0xe4ddca, roughness:.35}));
+        tile.receiveShadow = true;
+        scene.add(tile);
+      }
+      tile.position.y = brick.position.y;
+      tile.rotation.y = state.yaw;
+      tile.scale.setScalar(u.pitch.value/10);
+      const wide = Math.abs(Math.cos(state.yaw)) > .5;
+      u.halfSize.value.set(wide ? 3.98 : .98, wide ? .98 : 3.98).multiplyScalar(u.pitch.value/2);
+    }
+    request();
+  }
   function update(next, part) {
     const reshape=next.geometry!==brick.geometry;
     const resized = !ready || next.size.some((length,i) => length !== state.size[i]);
@@ -307,7 +342,7 @@ export function viewport(canvas, axes, onManual) {
       if (edge) {
         brick.remove(edge);edge.geometry.dispose();edge.material.dispose();edge=null;
       }
-      if (!next.figure) {
+      if (!next.figure && !next.door) {
         edge = new T.LineSegments(highlightEdges(next,part), new T.LineBasicMaterial({
           transparent:true, depthWrite:false, color:0xffffff,
         }));
@@ -320,13 +355,21 @@ export function viewport(canvas, axes, onManual) {
     plastic = m.metalness === 0 && m.transmission === 0;
     // The articulated mesh has its own normals and vertex colours. Only the
     // triangle overlay is shared with the brick-specific shading.
-    if (next.figure) m.onBeforeCompile = shader => showTriangleEdges(shader,triangleScale);
+    if (next.figure || next.door) m.onBeforeCompile = shader => showTriangleEdges(shader,triangleScale);
     else (plastic ? lightPlastic : lightReflective)(m,next,part.geometry,rotation,triangleScale);
     const [w,l,h]=next.size;
     const extent=Math.max(w,l,h);
     brick.rotation.y=next.yaw;
     brick.position.set(0,-h*.5,0);
-    shadow.position.y=-h*.5-extent*.0002;
+    if (next.door) {
+      hinge.position.set(next.geometry.userData.pivotX,0,0).applyQuaternion(brick.quaternion);
+      brick.position.sub(hinge.position);
+      brick.position.y -= next.geometry.boundingBox.min.y;
+    } else {
+      hinge.position.set(0,0,0);
+      swing(0);
+    }
+    shadow.position.y=brick.position.y-extent*.0002;
     shadow.scale.setScalar(extent*10);
     // Centre the contact shadow on the flat base, leaving the grid in place.
     const underside = next.slope?.inverted ? next.slope : null;
@@ -356,6 +399,7 @@ export function viewport(canvas, axes, onManual) {
     u.scale.value=extent;
     u.pitch.value=part.geometry.pitch;
     u.alpha.value=m.opacity*(1-.63*m.transmission);
+    threshold(showTile);
     if (edge) {
       edge.material.opacity=m.opacity*(.128+.40*m.transmission);
       edge.visible=m.visible && !plastic;
@@ -406,5 +450,5 @@ export function viewport(canvas, axes, onManual) {
   });
   resize();
   new ResizeObserver(resize).observe(canvas);
-  return { update, action, fit, draw, lighting, brick, canvas };
+  return { update, action, fit, draw, lighting, swing, threshold, brick, canvas };
 }

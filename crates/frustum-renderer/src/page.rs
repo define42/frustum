@@ -10,6 +10,32 @@ const STUDS: f32 = 64.;
 const SIDE: usize = 4;
 const RADIUS: i32 = (REACH / STUDS).ceil() as i32;
 const WIDTH: usize = (2 * RADIUS + 1) as usize;
+const OWNER_STRIDE: f32 = (1 << 18) as f32;
+
+// Ordinary swung doors use -(cell + 1). On a finished door, the same
+// one-based owner sits above the biased 17-bit finish. Strip it before
+// classifying the instance, since the GPU reuses bit 18 for page glass.
+fn mounting_cell(material: &mut f32) -> Result<Option<usize>, &'static str> {
+    let owner = if *material <= -OWNER_STRIDE {
+        let n = (-*material / OWNER_STRIDE).floor();
+        *material += n * OWNER_STRIDE;
+        let bits = -*material - 128.;
+        if !(0. ..(1 << 17) as f32).contains(&bits) || bits.fract() != 0. {
+            return Err("Invalid brick finish");
+        }
+        n
+    } else if *material > -128. && *material < 0. {
+        let n = -*material;
+        *material = 0.;
+        n
+    } else {
+        return Ok(None);
+    };
+    if !(1. ..=(SIDE * SIDE) as f32).contains(&owner) || owner.fract() != 0. {
+        return Err("Invalid brick owner");
+    }
+    Ok(Some(owner as usize - 1))
+}
 
 // Keep offsets precise at both ends of the signed world. The shader wraps the
 // difference into ±8192 studs, well outside the visible brick radius.
@@ -151,13 +177,28 @@ impl Page {
             let mesh = if id == 0 { 0 } else { designs[id - 1] as usize };
             let mut instance = *bytemuck::from_bytes::<Instance>(bytemuck::cast_slice(&row[1..]));
             let [x, _, z] = instance.offset;
-            let extent = 0.0..SIDE as f32 * STUDS;
-            if !extent.contains(&x) || !extent.contains(&z) {
-                return Err("Brick outside page");
-            }
-            // Ownership follows the placement origin, but cull the full mesh
-            // even where a rotated roof extends into the neighbouring chunk.
-            let cell = (x / STUDS) as usize + SIDE * (z / STUDS) as usize;
+            // A door can swing across a chunk or page edge. Keep its mount
+            // as owner and use the actual posed mesh for culling.
+            let mount = if id == 0 {
+                None
+            } else {
+                mounting_cell(&mut instance.material)?
+            };
+            let cell = if let Some(cell) = mount {
+                let near = -4.0..STUDS + 4.;
+                if !near.contains(&(x - (cell % SIDE) as f32 * STUDS))
+                    || !near.contains(&(z - (cell / SIDE) as f32 * STUDS))
+                {
+                    return Err("Brick outside mounting chunk");
+                }
+                cell
+            } else {
+                let extent = 0.0..SIDE as f32 * STUDS;
+                if !extent.contains(&x) || !extent.contains(&z) {
+                    return Err("Brick outside page");
+                }
+                (x / STUDS) as usize + SIDE * (z / STUDS) as usize
+            };
             bounds[cell].extend(*meshes.get(mesh).ok_or("Unknown page mesh")?, instance);
             instance.offset[0] += base.x;
             instance.offset[2] += base.z;
@@ -165,7 +206,7 @@ impl Page {
             if glass {
                 // The glass shader also draws local bricks. Bit 18 selects
                 // wrapped page coordinates even in a camera-relative scene.
-                instance.material -= (1 << 18) as f32;
+                instance.material -= OWNER_STRIDE;
             }
             groups
                 .entry((glass, mesh, cell))
@@ -340,6 +381,67 @@ mod tests {
         let mut behind = view(Vec3::ZERO);
         page.cull(IVec2::new(0, 4), &mut behind);
         assert_eq!(page.bricks(false).count(), 0);
+    }
+
+    #[test]
+    fn swung_leaves_keep_their_mount_across_chunk_and_page_edges() {
+        let bounds = Bounds::from_vertices(&cube());
+        let build = |x, owner| {
+            Page::build(
+                IVec2::ZERO,
+                &[1., x, 1., 2., 1., 1., 1., 0., 1., 0., owner],
+                &[1],
+                &[bounds; 2],
+                &[],
+            )
+        };
+        for (x, cell) in [(-0.35, 0), (63.65, 1), (257.35, 3)] {
+            let (page, data) = build(x, -(cell as f32 + 1.)).unwrap();
+            assert_eq!(page.bounds[cell].min.x, x);
+            let instance: Instance = pod_read_unaligned(&data);
+            assert_eq!(instance.offset[0], x);
+            assert_eq!(instance.material, 0.);
+        }
+        assert!(build(-0.35, 0.).is_err());
+        assert!(build(64., -17.).is_err());
+        assert!(build(64., -1.5).is_err());
+        assert!(build(123., -1.).is_err());
+    }
+
+    #[test]
+    fn finished_designs_keep_their_paint_and_glass_pass_with_or_without_a_mount() {
+        let bounds = Bounds::from_vertices(&cube());
+        let build = |material| {
+            Page::build(
+                IVec2::ZERO,
+                &[1., 63.65, 1., 2., 1., 1., 1., 0., 1., 0., material],
+                &[1],
+                &[bounds; 2],
+                &[],
+            )
+        };
+        for bits in [
+            0,
+            (7 << 14) | (1 << 7),
+            (4 << 14) | (1 << 11),
+            (1 << 17) - 1,
+        ] {
+            let finish = crate::packed_material(bits);
+            let glass = crate::is_transparent(finish);
+            for (material, cell) in [(finish, 0), (finish - 2. * OWNER_STRIDE, 1)] {
+                let (page, data) = build(material).unwrap();
+                assert_eq!(page.bounds[cell].min.x, 63.65);
+                assert_eq!(page.has_glass(), glass);
+                let instance: Instance = pod_read_unaligned(&data);
+                assert_eq!(
+                    instance.material,
+                    finish - if glass { OWNER_STRIDE } else { 0. }
+                );
+            }
+        }
+        assert!(build(-OWNER_STRIDE).is_err());
+        assert!(build(-OWNER_STRIDE - 128.5).is_err());
+        assert!(build(-17. * OWNER_STRIDE - 128.).is_err());
     }
 
     #[test]

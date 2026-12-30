@@ -2,20 +2,30 @@
 //! never builds a chunk, expands a stack of ground bricks or generates a mesh.
 use crate::{homestead, World, PLOT_STUDS};
 use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
+use frustum_content::Placement;
 use frustum_physics::{Collider, Player, Scene, Uphill};
 
 const SIDE: f64 = PLOT_STUDS as f64;
 const EDGE: f64 = -(i32::MIN as f64) * SIDE;
 const SPAWN_MARGIN: f64 = 1.75; // Leave room for both arms at a new or restored spawn.
+
+// An outward leaf extends 4 - .15 studs from a pivot 1.5 studs
+// behind the lot boundary. Keep it collidable from the approach as well.
+const QUERY_MARGIN: f64 = 2.35;
 const OVERHANG: f64 = 1.125; // Seated feet past the front of a 2 × 1 mounting grid.
 
-fn body(id: u64, x: f64, layer: i32, z: f64) -> Collider {
-    let brick = BrickId::try_from(id)
+fn body(part: &Placement, x: f64, layer: i32, z: f64) -> Collider {
+    let brick = BrickId::try_from(part.brick_id)
         .expect("validated pack ID")
         .brick()
         .expect("validated pack shape");
     let [w, d] = Piece::new([0; 3], brick).footprint().map(f64::from);
     let y = f64::from(layer) / 3.;
+    if brick.shape == Shape::Door {
+        let (lo, hi) = part.door_bounds().expect("valid door");
+        let translate = |[u, h, v]: [f64; 3]| [x + u, y + h, z + v];
+        return Collider::solid(translate(lo), translate(hi));
+    }
     if brick.shape == Shape::Minifigure {
         // Conservative bounds for all ID hair styles, in clockwise edge order
         // starting at −X. A single rotation also handles the seated pose.
@@ -101,8 +111,15 @@ impl World {
         smooth_stairs: bool,
         emit: &mut dyn FnMut(Collider, Option<Uphill>),
     ) {
-        let [x0, z0] = min.map(|v| (((v - OVERHANG) / SIDE).ceil() - 1.) as i64);
-        let [x1, z1] = max.map(|v| ((v + OVERHANG) / SIDE).floor() as i64);
+        // Natural houses always open inward. Only saved plans can project
+        // past the usual overhang, so avoid sampling more terrain in open land.
+        let margin = if self.lots.is_empty() {
+            OVERHANG
+        } else {
+            QUERY_MARGIN
+        };
+        let [x0, z0] = min.map(|v| (((v - margin) / SIDE).ceil() - 1.) as i64);
+        let [x1, z1] = max.map(|v| ((v + margin) / SIDE).floor() as i64);
         let wall = |x, z, u, v| Collider::solid([x, -EDGE, z], [u, EDGE, v]);
         if x1.abs_diff(x0) >= 128 || z1.abs_diff(z0) >= 128 {
             emit(wall(min[0], min[1], max[0], max[1]), None);
@@ -121,6 +138,14 @@ impl World {
                     visible(wall(x, z, x + SIDE, z + SIDE), None);
                     continue;
                 };
+                if (x + SIDE + OVERHANG < min[0]
+                    || x - OVERHANG > max[0]
+                    || z + SIDE + OVERHANG < min[1]
+                    || z - OVERHANG > max[1])
+                    && !self.lots.contains_key(&[px, pz])
+                {
+                    continue;
+                }
                 let column = self
                     .column([px, pz])
                     .expect("validated world biome and feature");
@@ -167,12 +192,7 @@ impl World {
                     }
                     for p in feature.parts {
                         let [dx, dy, dz] = p.at;
-                        let c = body(
-                            p.brick_id,
-                            x + f64::from(ox + dx),
-                            top + dy,
-                            z + f64::from(oz + dz),
-                        );
+                        let c = body(p, x + f64::from(ox + dx), top + dy, z + f64::from(oz + dz));
                         // Only the enclosed tread courses are replaced.
                         // Leave the deck, newels and any ceilings as exact boxes.
                         if flights.iter().flatten().any(|(f, _)| {

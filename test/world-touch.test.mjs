@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
 const source = script('walk') + '\n' + script('viewer').split('\ntry {')[0];
 
-function controls() {
+function controls(online = null) {
   const listeners = {}, nodes = {}, captured = new Map();
   // Use distinctive replies to test the browser/Wasm handoff. The actual
   // control math runs against the Wasm binary in examples/world/verify.mjs.
@@ -32,7 +32,7 @@ function controls() {
   function addEventListener(type,fn) { (listeners[type] ??= []).push(fn); }
   function node(id) {
     return nodes[id] ??= {
-      firstElementChild:{style:{}}, clientWidth:1024, focus(){}, addEventListener(){},
+      firstElementChild:{style:{}}, querySelector(){return this.firstElementChild}, clientWidth:1024, focus(){}, addEventListener(){},
       contains(target) { return target === this || target === this.firstElementChild; },
       getBoundingClientRect:()=>({x:0,y:0,width:110,height:110}),
       setPointerCapture(key) { captured.set(key,this); },
@@ -64,11 +64,35 @@ function controls() {
     api = wasm;
     setupWalking();
     player = {position:[4,-4,4]};
-    ({stick, pointers, keys, view, checkCaptures, advancePlayer, zoom:()=>armLength})
-  `, {document,addEventListener,TextDecoder,matchMedia:()=>({matches:false}),online:null,wasm,
+    ({stick, pointers, keys, view, checkCaptures, advancePlayer, doorControls, zoom:()=>armLength})
+  `, {document,addEventListener,TextDecoder,matchMedia:()=>({matches:false}),online,wasm,
     setTimeout(){},clearTimeout(){}});
   return {emit,node,down,doubleClick,captured,document,calls,...state};
 }
+
+test('door keys and taps follow the nearest entrance and shared revision', () => {
+  const messages = [];
+  const {doorControls,emit,node} = controls({revision:17,send:msg => messages.push({...msg})});
+  const press = (key,code,shiftKey=false) => emit('keydown',{target:node('scene'),key,code,shiftKey});
+  doorControls(false,[true,false]);
+  assert.equal(node('doorLeft').firstElementChild.textContent,'Close left');
+  assert.equal(node('doorRight').firstElementChild.textContent,'Open right');
+  assert.equal(node('door').firstElementChild.textContent,'Open both');
+  press('}','BracketRight',true);
+  emit('click',{target:node('doorLeft'),shiftKey:false});
+  doorControls(true);
+  assert.equal(node('door').firstElementChild.textContent,'Close door');
+  assert.ok(node('doorLeft').hidden && node('doorRight').hidden);
+  press('[','BracketLeft');
+  press('e','KeyE');
+  doorControls(null);
+  press('e','KeyE');
+  assert.deepEqual(messages,[
+    {type:'door',revision:17,leaf:'right',reverse:true},
+    {type:'door',revision:17,leaf:'left',reverse:false},
+    {type:'door',revision:17,leaf:'both',reverse:false},
+  ]);
+});
 
 test('only the mouse locks, relative motion turns once and Escape releases without leaving Walk', () => {
   const {down,emit,node,doubleClick,document,keys,pointers,view,calls} = controls();

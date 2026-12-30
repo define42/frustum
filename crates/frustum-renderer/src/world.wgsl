@@ -106,8 +106,8 @@ fn plastic_material(code: f32) -> vec4f {
     return vec4f(finish.xy, STACK + layers, 0.0);
 }
 
-// Fixed minifigure colours occupy the unused gap between recessed
-// and raised rims. The shirt and sleeves still use the instance colour.
+// Door hardware and fixed minifigure colours occupy the unused gap between
+// recessed and raised rims. Door panels and shirts retain the instance paint.
 fn fixed_paint(v: Brick) -> bool {
     return v.edges.w < 0.0 && v.edges.w > -1.0 / 64.0;
 }

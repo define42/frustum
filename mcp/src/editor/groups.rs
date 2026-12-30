@@ -150,6 +150,9 @@ fn reflect(part: &mut Part, axis: Axis, plane: i16) {
             return
         }
         Shape::Slope | Shape::InvertedSlope => 0,
+        // A door is symmetric front to back. Preserve the reflected hinge
+        // edge by reversing its local X axis on the mirrored side.
+        Shape::Door => 2,
         Shape::Minifigure => {
             let pose = &mut part.brick.figure.pose;
             pose.head = -pose.head;
@@ -533,6 +536,7 @@ mod tests {
             Shape::RidgeTile,
             Shape::RoundBrick,
             Shape::ArchBrick,
+            Shape::Door,
             Shape::Slope,
             Shape::InvertedSlope,
             Shape::ConvexCorner,
@@ -544,7 +548,7 @@ mod tests {
                 let brick = Brick {
                     shape,
                     direction,
-                    ..Brick::new(4, 3)
+                    ..Brick::new(4, if shape == Shape::Door { 1 } else { 3 })
                 };
                 let original = Part {
                     finish: Default::default(),
@@ -558,6 +562,16 @@ mod tests {
                     let mut p = original.clone();
                     reflect(&mut p, axis, 3);
                     assert_eq!(footprint(p.brick), footprint(brick));
+                    if shape == Shape::Door {
+                        let flip = match axis {
+                            Axis::X => direction % 2 == 0,
+                            Axis::Z => direction % 2 == 1,
+                        };
+                        assert_eq!(
+                            p.brick.direction,
+                            if flip { (direction + 2) % 4 } else { direction }
+                        );
+                    }
                     if matches!(
                         shape,
                         Shape::RidgeTile | Shape::RoundBrick | Shape::ArchBrick

@@ -5,13 +5,13 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import {
   ARCH_BRICK, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER, INVERTED_SLOPE,
   IOR_VALUES, RECTANGULAR, RIDGE_TILE, ROUGHNESS_VALUES, ROUND_BRICK, SLOPE, TILE,
-  HAIR_STYLES, MINIFIGURE, encodeBrickId, formatBrickId,
+  DOOR, DOOR_DESIGNS, HAIR_STYLES, MINIFIGURE, encodeBrickId, formatBrickId,
 } from '../src/brick-id.mjs';
 import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
 import { POSES } from '../src/minifigure.mjs';
 import { encodeBrick } from '../web/export.mjs';
 import {
-  build, defaults, fromFile, minifigure, preset, properties, readID, shapeNames, standard, withCode, withPhysical,
+  build, defaults, door, fromFile, minifigure, preset, properties, readID, shapeNames, standard, withCode, withPhysical,
 } from '../web/parameters.mjs';
 
 const crystalID = '0x17600703FFFF2061';
@@ -92,12 +92,13 @@ test('all shape types survive IDs and settings with unassigned shapes marked as 
   const source = standard();
   const reference = build(source);
   for (let shapeType = 0; shapeType < 64; shapeType++) {
-    const part = shapeType === MINIFIGURE ? minifigure() : { ...source, shapeType };
+    const part = shapeType === MINIFIGURE ? minifigure() : shapeType === DOOR ? door() : { ...source, shapeType };
     const model = build(part, reference);
-    assert.equal(model.placeholder, shapeType >= 11 && shapeType !== MINIFIGURE);
+    assert.equal(model.placeholder, shapeType >= 12 && shapeType !== MINIFIGURE);
     const expected = model.placeholder ? reference.geometry : createFrustumBrickGeometry(part.studsX, part.studsZ, { shapeType });
     assert.deepEqual(model.geometry.attributes.position.array, expected.attributes.position.array);
-    assert.equal(model.id, shapeType === MINIFIGURE ? '0x173000AB62498001' : formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
+    assert.equal(model.id, shapeType === MINIFIGURE ? '0x173000AB62498001' : shapeType === DOOR ? '0x1730002CA7E88000' :
+      formatBrickId(BigInt(goldID) | (BigInt(shapeType) << 34n)));
     assert.deepEqual(readID(model.id), part);
     assert.deepEqual(fromFile(JSON.parse(JSON.stringify(part))), part);
   }
@@ -122,7 +123,7 @@ test('Studio counts mesh triangles through rotation and pocket edits and omits p
 
   const brick = build({ ...part, shapeType: 0 });
   assert.equal(brick.triangleCount, 124);
-  const placeholder = build({ ...part, shapeType: 11 }, brick);
+  const placeholder = build({ ...part, shapeType: 12 }, brick);
   assert.equal(placeholder.geometry, brick.geometry);
   assert.equal(placeholder.triangleCount, null);
 
@@ -148,19 +149,20 @@ test('every shape exports the rotated print mesh and leaves its compact preview 
     [ROUND_BRICK]: [626, 626], [ARCH_BRICK]: [248, 272],
   };
   for (const shapeType of SUPPORTED_SHAPES) {
-    const settings = shapeType === MINIFIGURE ? { ...minifigure('waving', { hairStyle: 'swept' }), direction: 1 } : { ...part, shapeType };
+    const settings = shapeType === MINIFIGURE ? { ...minifigure('waving', { hairStyle: 'swept' }), direction: 1 }
+      : shapeType === DOOR ? { ...door(4), direction: 1 } : { ...part, shapeType };
     const model = build(settings);
     const mesh = new Mesh(model.geometry, model.material);
     mesh.rotation.y = model.yaw;
     mesh.position.y = -model.size[2] / 2;
     const preview = mesh.geometry.attributes.position.array.slice();
     const print = createFrustumBrickGeometry(settings.studsX, settings.studsZ, {
-      ...settings.geometry, shapeType, height: settings.height, figure: settings.figure, allowTJunctions: false,
+      ...settings.geometry, shapeType, height: settings.height, doorDesign: settings.doorDesign, figure: settings.figure, allowTJunctions: false,
     }).attributes.position;
 
     const file = await encodeBrick('stl', mesh, settings);
     const actual = new STLLoader().parse(await file.arrayBuffer()).attributes.position;
-    if (shapeType !== MINIFIGURE) {
+    if (shapeType !== MINIFIGURE && shapeType !== DOOR) {
       assert.deepEqual([model.triangleCount, actual.count / 3], counts[shapeType], shapeNames[shapeType]);
     }
     assert.equal(actual.count, print.count);
@@ -176,11 +178,50 @@ test('every shape exports the rotated print mesh and leaves its compact preview 
 
 test('the triangle overlay receives consecutive vertex triples for every supported shape', () => {
   for (const shapeType of SUPPORTED_SHAPES) {
-    const model = build(shapeType === MINIFIGURE ? minifigure() : { ...standard(), shapeType });
+    const model = build(shapeType === MINIFIGURE ? minifigure() : shapeType === DOOR ? door() : { ...standard(), shapeType });
     // The preview shader uses gl_VertexID % 3 to identify each triangle corner.
     assert.equal(model.geometry.index, null);
     assert.equal(model.geometry.attributes.position.count, 3 * model.triangleCount);
   }
+});
+
+test('Studio door IDs, settings, dimensions and cached geometry follow the selected design', () => {
+  let prev;
+  for (const design of DOOR_DESIGNS.keys()) {
+    const part = door(design);
+    const model = build(part, prev);
+    assert.equal(model.id, '0x1730002CA7E8800'+design);
+    assert.deepEqual(readID(model.id), part);
+    assert.deepEqual(fromFile(JSON.parse(JSON.stringify(part))), part);
+    assert.equal(model.geometry.userData.doorDesign, design);
+    assert.notEqual(model.geometry, prev?.geometry);
+    assert.equal(model.hasStuds, false);
+    assert.equal(model.placeholder, false);
+    assert.equal(model.door, true);
+    assert.equal(model.material.vertexColors, true);
+    const turned = build({ ...part, direction: 3 }, model);
+    assert.equal(turned.geometry, model.geometry);
+    assert.deepEqual(turned.size.map(x=>+x.toFixed(2)), [2.6,39.2,62.27]);
+    assert.notEqual(build({ ...part, color: '#000000' }, model).geometry, model.geometry);
+    prev = model;
+  }
+  const legacy = door(1);
+  delete legacy.handleColor;
+  assert.deepEqual(fromFile(legacy),door(1,0));
+  const lavender = door(1,31);
+  assert.deepEqual(fromFile(JSON.parse(JSON.stringify(lavender))),lavender);
+  const colored = build(lavender,build(legacy));
+  assert.equal(colored.id,'0x1730002CA7E883E1');
+  assert.deepEqual(readID(colored.id),lavender);
+  assert.equal(colored.geometry.userData.handleColor,31);
+  const reserved = readID('0x1730002CA7E883FF');
+  assert.equal(reserved.doorDesign,31);
+  assert.equal(reserved.handleColor,31);
+  assert.equal(build(reserved).placeholder, true);
+  assert.equal(build(fromFile(reserved)).id, '0x1730002CA7E883FF');
+  for (const invalid of [{...door(),doorDesign:'3'}, {...door(),doorDesign:32},
+    {...door(),handleColor:32}, {...door(),handleColor:null}, {...standard(),handleColor:1},
+    {...door(),height:'quad'}, {...standard(),doorDesign:1}]) assert.throws(() => fromFile(invalid));
 });
 
 test('Minifigure settings retain individual joint angles and extra colors beyond the ID', () => {
@@ -258,7 +299,7 @@ test('Minifigure import rejects incompatible footprints and invalid joint or col
   assert.throws(() => fromFile({ ...standard(), figure: part.figure }));
 });
 
-test('Minifigure GLB carries each vertex color and the current pose', async t => {
+async function glbData(t, part, model) {
   // The Three.js binary exporter uses the browser FileReader API.
   if (!globalThis.FileReader) {
     globalThis.FileReader = class {
@@ -266,19 +307,39 @@ test('Minifigure GLB carries each vertex color and the current pose', async t =>
     };
     t.after(() => { delete globalThis.FileReader; });
   }
-  const part = minifigure('waving', { hairStyle: 'bun', hairColor: '#663D2A' });
-  part.figure.armColor = '#24BCBD';
-  const model = build(part);
   const mesh = new Mesh(model.geometry, model.material);
+  mesh.rotation.y = model.yaw;
   const glb = await encodeBrick('glb', mesh, { ...part, id: model.id });
   const bytes = await glb.arrayBuffer();
   const end = 20 + new DataView(bytes).getUint32(12, true);
   const scene = JSON.parse(new TextDecoder().decode(bytes.slice(20, end)));
-  assert.deepEqual(scene.nodes[0].extras.figure, part.figure);
   const colors = scene.accessors[scene.meshes[0].primitives[0].attributes.COLOR_0];
   const offset = scene.bufferViews[colors.bufferView].byteOffset + (colors.byteOffset ?? 0);
   const rgb = new Float32Array(bytes, end + 8 + offset, colors.count * 3);
   assert.deepEqual(rgb, model.geometry.attributes.color.array);
+  return { scene, rgb };
+}
+
+test('door GLB keeps the selected design, handle color, direction, ID and vertex paint', async t => {
+  const part = { ...door(3,16), direction: 2 };
+  const model = build(part);
+  const { scene } = await glbData(t, part, model);
+  assert.equal(scene.nodes.length, 1);
+  const { extras, matrix } = scene.nodes[0];
+  assert.equal(extras.brickId, '0x1730402CA7E88203');
+  assert.equal(extras.doorDesign, 3);
+  assert.equal(extras.handleColor, 16);
+  assert.equal(extras.direction, 2);
+  assert.equal(matrix[0], -1);
+  assert.equal(matrix[10], -1);
+});
+
+test('Minifigure GLB carries each vertex color and the current pose', async t => {
+  const part = minifigure('waving', { hairStyle: 'bun', hairColor: '#663D2A' });
+  part.figure.armColor = '#24BCBD';
+  const model = build(part);
+  const { scene, rgb } = await glbData(t, part, model);
+  assert.deepEqual(scene.nodes[0].extras.figure, part.figure);
   const swatches = new Set();
   for (let i=0; i<rgb.length; i+=3) swatches.add(new Color().fromArray(rgb, i).getHexString().toUpperCase());
   for (const key of ['headColor', 'armColor', 'handColor', 'legColor', 'hairColor']) {

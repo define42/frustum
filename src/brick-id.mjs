@@ -20,6 +20,15 @@ export const INVERTED_INNER_CORNER = 7;
 export const RIDGE_TILE = 8;
 export const ROUND_BRICK = 9;
 export const ARCH_BRICK = 10;
+export const DOOR = 11;
+export const DOOR_DESIGNS = Object.freeze(['Classic', 'Panelled', 'French', 'Porthole', 'Cottage']);
+// Door bits 5–9 index exact sRGB paints, independently of the leaf's RGB666.
+export const HANDLE_COLORS = Object.freeze([
+  0xffb32e, 0xc4cbd3, 0x272d35, 0xfafaf6, 0x7e8c99, 0x515b66, 0xb56a3d, 0x815337,
+  0xe5c49b, 0xda9183, 0xf6d875, 0xfff1cf, 0xa57c55, 0x633d2d, 0x412723, 0x812b3a,
+  0xcc3032, 0xed7025, 0xfadc28, 0xa2c948, 0x3d9457, 0x215f49, 0x207e7d, 0x4dc7c4,
+  0x62c3ec, 0x2475c8, 0x24455d, 0x51418f, 0x9658ad, 0xcb4f88, 0xf9a4ba, 0xc4a5e6,
+]);
 export const MINIFIGURE = 42;
 
 const MATERIAL_FIELDS = Object.freeze({
@@ -82,8 +91,10 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
   }
   if (!options || typeof options !== 'object' || Array.isArray(options) ||
       Object.keys(options).some(name => name !== 'shapeType' && name !== 'direction' &&
-        !(name === 'figure' && options.shapeType === MINIFIGURE) && !Object.hasOwn(MATERIAL_FIELDS, name))) {
-    throw new TypeError('Expected an options object with only shapeType, direction, figure (type 42), ' + fields.join(', ') + '.');
+        !(name === 'figure' && options.shapeType === MINIFIGURE) &&
+        !((name === 'doorDesign' || name === 'handleColor') && options.shapeType === DOOR) &&
+        !Object.hasOwn(MATERIAL_FIELDS, name))) {
+    throw new TypeError('Expected an options object with only shapeType, direction, doorDesign and handleColor (type 11), figure (type 42), ' + fields.join(', ') + '.');
   }
   const { shapeType = RECTANGULAR, direction = 0 } = options;
   if (!Number.isInteger(shapeType) || shapeType < 0 || shapeType > 63) {
@@ -95,8 +106,24 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
   if (shapeType === MINIFIGURE && (studsX !== 2 || studsZ !== 1 || height !== 'full')) {
     throw new RangeError('A minifigure requires a 2 × 1 Full footprint.');
   }
-  const lower = shapeType === MINIFIGURE ? figureBits(options.figure) :
-    (height === 'quad' ? BIT_10 : 0n) | (BigInt(studsZ - 1) << 5n) | BigInt(studsX - 1);
+  let lower;
+  if (shapeType === DOOR) {
+    const { doorDesign = 0, handleColor = 0 } = options;
+    if (studsX !== 4 || studsZ !== 1 || height !== 'full') {
+      throw new RangeError('A door requires a 4 × 1 Full footprint.');
+    }
+    if (!Number.isInteger(doorDesign) || doorDesign < 0 || doorDesign > 31) {
+      throw new RangeError('Door design must be an integer from 0 to 31.');
+    }
+    if (!Number.isInteger(handleColor) || handleColor < 0 || handleColor >= HANDLE_COLORS.length) {
+      throw new RangeError('Handle color must be an integer from 0 to 31.');
+    }
+    lower = (BigInt(handleColor) << 5n) | BigInt(doorDesign);
+  } else if (shapeType === MINIFIGURE) {
+    lower = figureBits(options.figure);
+  } else {
+    lower = (height === 'quad' ? BIT_10 : 0n) | (BigInt(studsZ - 1) << 5n) | BigInt(studsX - 1);
+  }
   const colorBits = BigInt(packRGB666(color)) << 16n;
   let id = (BRICK_ID_VERSION << 60n) | (BigInt(direction) << DIRECTION_SHIFT) |
     (BigInt(shapeType) << SHAPE_SHIFT) | colorBits | lower;
@@ -119,6 +146,9 @@ function validateId(id) {
     throw new RangeError('Only format 0x' + BRICK_ID_VERSION.toString(16) + ' is supported.');
   }
   if (id & RESERVED_BITS) throw new RangeError('Reserved bits 59, 55, 51, 47, 43 and 11 must be zero.');
+  if (((id >> SHAPE_SHIFT) & 63n) === BigInt(DOOR) && (id & BIT_10)) {
+    throw new RangeError('Door bit 10 must be zero.');
+  }
 }
 
 export function decodeBrickId(id) {
@@ -128,8 +158,8 @@ export function decodeBrickId(id) {
   const bit10 = (id & BIT_10) !== 0n;
   const figure = shapeType === MINIFIGURE;
   const part = {
-    studsX: figure ? 2 : x + 1,
-    studsZ: figure ? 1 : z + 1,
+    studsX: figure ? 2 : shapeType === DOOR ? 4 : x + 1,
+    studsZ: figure || shapeType === DOOR ? 1 : z + 1,
     height: !figure && bit10 ? 'quad' : 'full',
     shapeType,
     direction: Number((id >> DIRECTION_SHIFT) & 3n),
@@ -137,6 +167,10 @@ export function decodeBrickId(id) {
   };
   if (figure) {
     part.figure = { hairStyle: HAIR_STYLES[x] ?? x, hairColor: HAIR_COLORS[z], pose: bit10 ? 'sitting' : 'standing' };
+  }
+  if (shapeType === DOOR) {
+    part.doorDesign = x;
+    part.handleColor = z;
   }
   for (const field of fields) {
     const { shift, mask } = MATERIAL_FIELDS[field];

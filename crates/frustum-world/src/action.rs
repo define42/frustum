@@ -4,12 +4,30 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DoorAction {
+    pub id: String,
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "is_both")]
+    pub leaf: crate::DoorLeaf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outward: Option<bool>,
+}
+
+fn is_both(leaf: &crate::DoorLeaf) -> bool {
+    *leaf == crate::DoorLeaf::Both
+}
+
+impl DoorAction {
+    pub fn apply(self, world: &mut World) -> Result<Structure, String> {
+        world.set_door_leaf(&self.id, self.leaf, self.open, self.outward)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum WorldAction {
-    Door {
-        id: String,
-        open: bool,
-    },
+    Door(DoorAction),
     Building {
         building: Structure,
     },
@@ -38,7 +56,7 @@ pub enum WorldAction {
 impl WorldAction {
     pub fn apply(self, world: &mut World) -> Result<(), String> {
         match self {
-            Self::Door { id, open } => world.set_door(&id, open),
+            Self::Door(action) => action.apply(world).map(|_| ()),
             Self::Building { building } => world.place_building(building),
             Self::RemoveBuilding { id } => world.remove_building(&id),
             Self::Terrain { plot, elevation } => world.edit_terrain(plot, elevation),

@@ -40,7 +40,12 @@ fn place(part: &Reference, leaf: &Placement, nested: bool) -> Result<Placement, 
     } else {
         part.key.clone()
     };
-    Ok(Placement { key, brick_id, at })
+    Ok(Placement {
+        key,
+        brick_id,
+        at,
+        swing: leaf.swing,
+    })
 }
 
 #[derive(Default)]
@@ -49,7 +54,7 @@ struct Resolver<'a> {
     // A cached subtree still counts towards the depth of a new caller.
     depth: BTreeMap<&'a str, usize>,
     stack: Vec<&'a str>,
-    designs: HashSet<(u8, u8, u8, u8, Figure)>,
+    designs: HashSet<(u8, u8, u8, u8, u8, Figure)>,
     budget: Budget,
 }
 
@@ -99,11 +104,13 @@ impl<'a> Resolver<'a> {
                     b.height as u8,
                     b.studs_x,
                     b.studs_z,
+                    b.door_design,
                     b.figure,
                 )) {
                     b.mesh().map_err(|e| format!("{id}: {e}"))?;
                 }
                 let p = Placement {
+                    swing: 0,
                     key: id.to_owned(),
                     brick_id: code.raw(),
                     at: [0; 3],
@@ -312,6 +319,7 @@ mod tests {
     #[test]
     fn aggregate_limits_include_already_cached_siblings() {
         let p = Placement {
+            swing: 0,
             key: "a".into(),
             brick_id: GOLD.parse::<BrickId>().unwrap().raw(),
             at: [0; 3],

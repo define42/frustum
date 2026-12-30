@@ -387,16 +387,14 @@ impl Scene {
         };
         let [ox, oz] = feature.offset;
         for p in feature.parts {
+            let (posed, [sx, sz]) = p.posed();
             let [dx, dy, dz] = p.at;
             let at = [
-                (x + ox + dx) as f32,
+                (x + ox + dx) as f32 + sx as f32,
                 (y + dy) as f32 / 3.,
-                (z + oz + dz) as f32,
+                (z + oz + dz) as f32 + sz as f32,
             ];
-            self.feature_part(
-                BrickId::try_from(p.brick_id).map_err(|e| e.to_string())?,
-                at,
-            )?;
+            self.feature_part(BrickId::try_from(posed).map_err(|e| e.to_string())?, at)?;
         }
         Ok(())
     }
@@ -739,6 +737,36 @@ mod tests {
             );
         }
         assert!(faces[12..].iter().all(|t| transparent(t.part)));
+    }
+
+    #[test]
+    fn live_door_hardware_uses_the_turned_mesh_and_hinge_offset() {
+        use frustum_brick::id::HANDLE_COLORS;
+        use frustum_world::{Plan, Structure};
+        let mut world = world();
+        world
+            .place_building(Structure {
+                id: "house".into(),
+                plot: [0, 0],
+                elevation: 12,
+                plan: Plan {
+                    handle_color: 31,
+                    ..Plan::default()
+                },
+            })
+            .unwrap();
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        scene.plot(&world, [1, 2], [8, 16]).unwrap();
+        let mut seen = [false; 2];
+        for face in scene.faces.iter().filter(|t| t.rgb == HANDLE_COLORS[31]) {
+            for [x, _, z] in face.points {
+                let side = usize::from(x > 12.);
+                // Inward-open handles sit beside the stairs at the hinge X.
+                assert!((x - [8.15, 15.85][side]).abs() < 0.15 && z < 20.);
+                seen[side] = true;
+            }
+        }
+        assert_eq!(seen, [true; 2]);
     }
 
     #[test]

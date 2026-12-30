@@ -21,13 +21,13 @@ mod terrain;
 mod wasm;
 mod water;
 
-pub use action::WorldAction;
+pub use action::{DoorAction, WorldAction};
 pub use avatar::avatar_brick;
-pub use frustum_architecture::{Kind, Palette, Plan};
+pub use frustum_architecture::{DoorLayout, DoorOverride, Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
-pub use settlement::{Paving, Structure, MAX_BUILDINGS};
+pub use settlement::{DoorLeaf, Paving, Structure, MAX_BUILDINGS};
 pub use shore_layers::{ShoreBrick, ShoreLayers};
 pub use terrain::Surface;
 pub use water::{Basin, Shore};
@@ -676,6 +676,7 @@ impl Column<'_> {
             append_fill(&prefix, [u, -1, v], start, brick_id, out)?;
         }
         out.push(Placement {
+            swing: 0,
             key: format!("{prefix}/ground"),
             at: [u, start, v],
             brick_id,
@@ -690,6 +691,7 @@ impl Column<'_> {
             for part in parts {
                 let [px, py, pz] = part.at;
                 out.push(Placement {
+                    swing: part.swing,
                     key: format!("{prefix}/{id}/{}", part.key),
                     brick_id: part.brick_id,
                     at: [u + ox + px, top + py, v + oz + pz],
@@ -734,6 +736,7 @@ fn append_fill(
     while y < end {
         let full = end - y >= 4;
         out.push(Placement {
+            swing: 0,
             key: format!("{prefix}/fill/{y}"),
             at: [x, y, z],
             brick_id: if full { full_id } else { cap },

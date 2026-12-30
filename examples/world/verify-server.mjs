@@ -655,8 +655,22 @@ try {
   a.send({type:'door',revision:first.revision});
   await b.until(s => s.revision > first.revision);
   assert.equal(doorOpen(b),false);
+  // Keep the legacy whole-door command above. Check an independent pull
+  // through the browser protocol and restore the entrance through live MCP.
+  await sleep(350);
+  const closedRevision = b.snapshot.revision;
+  a.send({type:'door',revision:closedRevision,leaf:'right',reverse:true});
+  await b.until(s => s.revision > closedRevision);
+  const half = b.changes.buildings.find(b => b.id === 'harbor-house').plan;
+  assert.equal(half.open,false);
+  assert.equal(half.rightDoor.open,true);
+  assert.equal(half.rightDoor.outward,true);
+  const halfRevision = b.snapshot.revision;
+  await edit(halfRevision,[{kind:'door',id:'harbor-house',leaf:'right',open:false,outward:false}]);
+  await b.until(s => s.revision > halfRevision);
   const current = await inspect();
   assert.equal(doorOpen(current),false);
+  assert.equal(current.changes.buildings.find(b => b.id === 'harbor-house').plan.rightDoor,undefined);
   const tree = {kind:'structure',plot:[-6,1],template:'maple'};
   await edit(first.revision,[tree],/409/);
   await edit(current.revision,[tree,{kind:'door',id:'missing',open:true}],/422/);

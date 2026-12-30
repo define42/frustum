@@ -3,7 +3,7 @@
 #![allow(unsafe_code)] // Exported C symbols only. All buffers are Rust-owned.
 use crate::controls::{self, WalkControls};
 use crate::{Input, Player, World, PLOTS, PLOT_STUDS};
-use frustum_brick::{architecture::Piece, id::BrickId, Lod};
+use frustum_brick::{architecture::Piece, id::BrickId, Lod, Shape};
 use frustum_content::Pack;
 use serde::Serialize;
 use std::cell::RefCell;
@@ -139,6 +139,15 @@ pub extern "C" fn read_meshed_brick_page(cx: i32, cz: i32) -> *const u8 {
 // Design ID, local X, absolute Y, local Z, any top studs exposed.
 type Layer = (String, i32, i32, i32, bool);
 
+// Only swung doors need a fractional offset. Keep ordinary coordinates
+// compact and use the exact same tuple shape in both chunk endpoints.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ScenePart {
+    Grid(String, i32, i32, i32),
+    Swung(String, f64, i32, f64),
+}
+
 #[derive(Serialize)]
 struct Tile<'a> {
     #[serde(flatten)]
@@ -157,7 +166,7 @@ struct Tile<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     tiers: Option<&'a [crate::brick_page::Tier]>,
     count: usize,
-    parts: Vec<(String, i32, i32, i32)>,
+    parts: Vec<ScenePart>,
 }
 
 /// Send chunk-local features and terrain samples. Shore tiles also carry
@@ -198,12 +207,14 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                     [dx * PLOT_STUDS, col.floor(), dz * PLOT_STUDS]
                 };
                 for p in feature.parts {
-                    parts.push((
-                        format!("0x{:016X}", p.brick_id),
-                        u + ox + p.at[0],
-                        y + p.at[1],
-                        v + oz + p.at[2],
-                    ));
+                    let (id, [dx, dz]) = p.posed();
+                    let hex = format!("0x{id:016X}");
+                    let [x, h, z] = [u + ox + p.at[0], y + p.at[1], v + oz + p.at[2]];
+                    parts.push(if p.swing == 0 {
+                        ScenePart::Grid(hex, x, h, z)
+                    } else {
+                        ScenePart::Swung(hex, f64::from(x) + dx, h, f64::from(z) + dz)
+                    });
                 }
             }
             let owned = layout.layers.owned(plot);
@@ -259,17 +270,23 @@ pub extern "C" fn read_mesh(id: u64) -> *const u8 {
 /// corner of the rotated footprint. Cache one buffer per design and level.
 #[no_mangle]
 pub extern "C" fn read_mesh_lod(id: u64, level: u32) -> *const u8 {
-    design_mesh(id, level, false)
+    design_mesh(id, level, None)
 }
 
 /// Static minifigures append one sRGB override to each triangle. A float
 /// stores all 24 bits exactly. A value of -1 selects the instance's shirt colour.
 #[no_mangle]
 pub extern "C" fn read_figure_lod(id: u64, level: u32) -> *const u8 {
-    design_mesh(id, level, true)
+    design_mesh(id, level, Some(Shape::Minifigure))
 }
 
-fn design_mesh(id: u64, level: u32, painted: bool) -> *const u8 {
+/// Door hardware uses the same interleaved sRGB overrides as figures.
+#[no_mangle]
+pub extern "C" fn read_painted_mesh(id: u64, level: u32) -> *const u8 {
+    design_mesh(id, level, Some(Shape::Door))
+}
+
+fn design_mesh(id: u64, level: u32, painted_shape: Option<Shape>) -> *const u8 {
     output(|_| {
         let lod = match level {
             0 => Lod::Full,
@@ -279,9 +296,17 @@ fn design_mesh(id: u64, level: u32, painted: bool) -> *const u8 {
         };
         let id = BrickId::try_from(id).map_err(|e| e.to_string())?;
         let mut brick = id.brick().map_err(|e| e.to_string())?;
-        if painted && brick.shape != frustum_brick::Shape::Minifigure {
-            return Err("Expected a minifigure".into());
+        if let Some(expected) = painted_shape {
+            if brick.shape != expected {
+                return Err(if expected == Shape::Minifigure {
+                    "Expected a minifigure"
+                } else {
+                    "Expected a door"
+                }
+                .into());
+            }
         }
+        let painted = painted_shape.is_some();
         brick.dimensions.include_bottom_pockets = false;
         let [w, d] = Piece::new([0; 3], brick).footprint();
         let mesh = brick.mesh_lod(lod).map_err(|e| e.to_string())?;
@@ -541,8 +566,15 @@ fn camera_for(
         } else {
             crate::camera::chase(world, position, yaw, pitch, distance)
         };
-        let door = world.nearby_door(position).map(|b| b.plan.open);
+        let nearby = world.nearby_door(position);
+        let door = nearby.as_ref().map(|b| b.door_open(crate::DoorLeaf::Both));
         let mut reply = serde_json::json!({"frame":frame,"door":door});
+        if let Some(b) = nearby.filter(|b| b.plan.door_layout == crate::DoorLayout::Double) {
+            reply["leaves"] = serde_json::json!([
+                b.door_open(crate::DoorLeaf::Left),
+                b.door_open(crate::DoorLeaf::Right)
+            ]);
+        }
         if follow.is_some() {
             reply["settling"] = s.chase.settling().into();
         }
@@ -552,10 +584,21 @@ fn camera_for(
 
 #[no_mangle]
 pub extern "C" fn toggle_door() -> *const u8 {
+    toggle_door_leaf(0, false)
+}
+
+#[no_mangle]
+pub extern "C" fn toggle_door_leaf(which: u32, reverse: bool) -> *const u8 {
     output(|s| {
         let world = s.world.as_mut().ok_or("Missing world")?;
         let player = s.player.as_ref().ok_or("Missing player")?;
-        let building = world.use_door(player)?;
+        let leaf = match which {
+            0 => crate::DoorLeaf::Both,
+            1 => crate::DoorLeaf::Left,
+            2 => crate::DoorLeaf::Right,
+            _ => return Err("Unknown door leaf".into()),
+        };
+        let building = world.use_door_leaf(player, leaf, reverse)?;
         serde_json::to_vec(&building).map_err(|e| e.to_string())
     })
 }

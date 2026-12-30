@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 use frustum_brick::{
-    id::{BrickId, Parameters},
-    Height, Shape,
+    id::{BrickId, Parameters, HANDLE_COLORS},
+    Height, Shape, DOOR_DESIGNS,
 };
 use frustum_content::{merge_bricks, Placement};
 use schemars::JsonSchema;
@@ -27,23 +27,81 @@ pub enum Palette {
     Orchard,
 }
 
+/// Hinge edge of a single leaf, or a pair hinged at the outside edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum DoorLayout {
+    #[default]
+    Double,
+    Left,
+    Right,
+}
+
+/// Independent settings for the right leaf of a double entrance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct DoorOverride {
+    pub open: bool,
+    pub outward: bool,
+    #[schemars(range(max = 4))]
+    pub design: u8,
+    /// Handle palette index. Zero keeps the original brass finish.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(range(max = 31))]
+    pub handle_color: u8,
+    pub tile: bool,
+}
+
+impl Default for DoorOverride {
+    fn default() -> Self {
+        Plan::default().primary_door()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Plan {
     pub kind: Kind,
     /// Clockwise quarter turns from a south-facing entrance.
     #[serde(default)]
     #[schemars(range(max = 3))]
     pub direction: u8,
-    /// Open both leaves of the front door.
-    #[serde(default = "open")]
+    /// Open the entrance, subject to any right-leaf override.
+    #[serde(default = "enabled")]
     pub open: bool,
     #[serde(default)]
     pub palette: Palette,
+    /// Classic, Panelled, French, Porthole or Cottage, numbered from zero.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(range(max = 4))]
+    pub door_design: u8,
+    /// Handle palette index for the primary door. Defaults to brass (0).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(range(max = 31))]
+    pub handle_color: u8,
+    /// Place one smooth Quad threshold under each leaf.
+    #[serde(default = "enabled", skip_serializing_if = "is_true")]
+    pub door_tiles: bool,
+    /// Towers require a double entrance.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub door_layout: DoorLayout,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub outward: bool,
+    /// When absent, both leaves share the settings above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_door: Option<DoorOverride>,
 }
 
-const fn open() -> bool {
+const fn enabled() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
 }
 
 impl Default for Plan {
@@ -53,6 +111,12 @@ impl Default for Plan {
             direction: 0,
             open: true,
             palette: Palette::Classic,
+            door_design: 0,
+            handle_color: 0,
+            door_tiles: true,
+            door_layout: DoorLayout::Double,
+            outward: false,
+            right_door: None,
         }
     }
 }
@@ -89,7 +153,8 @@ impl Kind {
     fn flights(self) -> (Flight, Option<Flight>) {
         let [width, depth] = self.dimensions();
         let side = if width == 16 { 6 } else { 8 };
-        let (low, high) = if depth == 24 { (8, 19) } else { (5, 10) };
+        // Leave the full four-stud inward swing clear of the first tread.
+        let (low, high) = if depth == 24 { (7, 18) } else { (5, 10) };
         let first = Flight {
             min: [side, 4, low],
             max: [width - side, 28, high],
@@ -125,7 +190,6 @@ struct Builder {
     roof: u32,
     trim: u32,
     parts: Vec<Placement>,
-    door_leaves: Vec<[i32; 3]>,
 }
 
 impl Builder {
@@ -142,6 +206,7 @@ impl Builder {
                 p.studs_x = sx as u8;
                 p.studs_z = sz as u8;
                 self.parts.push(Placement {
+                    swing: 0,
                     key: format!("b{u}-{y}-{v}"),
                     brick_id: BrickId::encode(p).expect("valid building design").raw(),
                     at: [u, y, v],
@@ -187,7 +252,7 @@ impl Builder {
         bay(start, end, y, wall);
         bay(start, end, y + 4, trim);
         if !tower {
-            // End posts meet the adjoining wall or door jamb as before.
+            // End posts meet the adjoining wall or the edge of a leaf.
             for j in [8, 12, 16] {
                 bay(start, start + 1, y + j, post);
                 bay(end - 1, end, y + j, post);
@@ -239,46 +304,69 @@ impl Builder {
         }
     }
 
-    fn storey(&mut self, y: i32, door: Option<bool>) {
+    // Keep the installed ID and corner stable when the leaf turns. A half
+    // turn puts the right hinge on the opposite edge of the opening.
+    fn leaf(&mut self, x: i32, y: i32, right: bool, door: DoorOverride) {
+        let at = [x, y, self.depth - 2];
+        let side = if right { "right" } else { "left" };
+        if door.tile {
+            let mut tile = Parameters::new(4, 1, 0xffecc4);
+            tile.shape_type = Shape::Tile as u8;
+            tile.height = Height::Quad;
+            tile.roughness = 11;
+            self.parts.push(Placement {
+                key: format!("threshold-{side}"),
+                brick_id: BrickId::encode(tile).expect("valid threshold").raw(),
+                at,
+                swing: 0,
+            });
+        }
+        let mut leaf = Parameters::new(4, 1, self.roof);
+        leaf.shape_type = Shape::Door as u8;
+        leaf.door_design = door.design;
+        leaf.handle_color = door.handle_color;
+        leaf.direction = if right { 2 } else { 0 };
+        leaf.roughness = 11;
+        self.parts.push(Placement {
+            key: format!("door-{side}"),
+            brick_id: BrickId::encode(leaf).expect("valid door").raw(),
+            at,
+            swing: if !door.open {
+                0
+            } else if right != door.outward {
+                1
+            } else {
+                -1
+            },
+        });
+    }
+
+    fn storey(&mut self, y: i32, door: Option<&Plan>) {
         let (w, d) = (self.width, self.depth);
         self.bays(y, 1, false, 1, w - 1);
         for x in [1, w - 2] {
             self.bays(y, x, true, 2, d - 2);
         }
-        let Some(open) = door else {
+        let Some(plan) = door else {
             self.bays(y, d - 2, false, 1, w - 1);
             return;
         };
         let c = w / 2;
         self.bays(y, d - 2, false, 1, c - 4);
         self.bays(y, d - 2, false, c + 4, w - 1);
-        for j in 0..5 {
-            let h = y + 4 * j;
-            for x in [c - 4, c + 3] {
-                self.block(
-                    x,
-                    h,
-                    d - 2,
-                    1,
-                    2,
-                    if j == 0 || j == 4 { GOLD } else { self.post },
-                );
+        let primary = plan.primary_door();
+        if plan.door_layout == DoorLayout::Double {
+            self.leaf(c - 4, y, false, primary);
+            self.leaf(c, y, true, plan.right_door.unwrap_or(primary));
+        } else {
+            // Extend the existing wall on both sides of the centred leaf.
+            for x in [c - 4, c + 2] {
+                for j in 0..5 {
+                    let color = if j == 1 { self.trim } else { self.wall };
+                    self.block(x, y + 4 * j, d - 2, 2, 1, color);
+                }
             }
-            // The paired three-stud leaves pivot inward against the jambs.
-            let color = match j {
-                1 | 3 => self.post,
-                2 => self.roof,
-                _ => OAK,
-            };
-            for x in [c - 3, c] {
-                let (x, z, width, depth) = if open {
-                    (if x == c { c + 3 } else { c - 4 }, d - 5, 1, 3)
-                } else {
-                    (x, d - 2, 3, 1)
-                };
-                self.door_leaves.push([x, h, z]);
-                self.block(x, h, z, width, depth, color);
-            }
+            self.leaf(c - 2, y, plan.door_layout == DoorLayout::Right, primary);
         }
     }
 
@@ -321,7 +409,8 @@ impl Builder {
             self.block(0, h, high, right, d - high, FLOOR);
             self.block(right, h, 0, w - right, d, FLOOR);
         } else {
-            // A continuous lintel rests on both doorposts even when open.
+            // The double entrance spans the whole middle plot. Its 8×2
+            // lintel is fixed at both ends to the adjoining floor beams.
             self.block(0, h, d - 2, w, 2, FLOOR);
             self.block(0, h, 0, left, d - 2, FLOOR);
             self.block(right, h, 0, w - right, d - 2, FLOOR);
@@ -348,11 +437,13 @@ impl Builder {
     fn house(&mut self) {
         self.window_boxes([0xea4758, CREAM, 0xea4758]);
         self.storey(28, None);
-        // The last half step fits between the newels just below the landing.
-        self.half_step(9, 24, 8, 6);
+        // Keep the newels on the central plot to support its roof brick.
+        // The last half step now lies one stud beyond them.
+        let landing = Kind::House.flights().0.min[2];
+        self.half_step(8, 24, landing, 8);
         for x in [8, 15] {
             for h in (24..48).step_by(4) {
-                self.block(x, h, 8, 1, 1, self.post);
+                self.block(x, h, landing + 1, 1, 1, self.post);
             }
         }
         self.block(0, 48, 0, 24, 24, self.post);
@@ -448,6 +539,17 @@ impl Builder {
 }
 
 impl Plan {
+    /// Settings for a single leaf, or for both leaves without an override.
+    pub fn primary_door(&self) -> DoorOverride {
+        DoorOverride {
+            open: self.open,
+            outward: self.outward,
+            design: self.door_design,
+            handle_color: self.handle_color,
+            tile: self.door_tiles,
+        }
+    }
+
     /// Stair volumes follow the same dimensions and rotation as the brickwork.
     pub fn flights(&self) -> impl Iterator<Item = Flight> {
         let (kind, turns) = (self.kind, self.direction);
@@ -492,10 +594,9 @@ fn unrotated(plan: &Plan) -> Builder {
         roof,
         trim,
         parts: Vec::new(),
-        door_leaves: Vec::with_capacity(10),
     };
     b.block(0, 0, 0, width, depth, STONE);
-    b.storey(4, Some(plan.open));
+    b.storey(4, Some(plan));
     let (first, second) = plan.kind.flights();
     b.flight(first);
     if let Some(second) = second {
@@ -511,15 +612,30 @@ fn unrotated(plan: &Plan) -> Builder {
 }
 
 /// Generate a building on a flat pad. Rotation is about the full footprint.
-/// Keys refer to the unrotated local brick corner, independent of direction.
+/// Keys identify fixed local corners or hinge sides, independent of direction.
 pub fn generate(plan: &Plan) -> Result<Building, String> {
     if plan.direction > 3 {
         return Err("Building direction must be 0–3".into());
     }
+    if plan.door_layout != DoorLayout::Double {
+        if plan.kind == Kind::Tower {
+            return Err("A tower needs a double entrance at the central plot boundary".into());
+        }
+        if plan.right_door.is_some() {
+            return Err("rightDoor requires a double entrance".into());
+        }
+    }
+    for leaf in std::iter::once(plan.primary_door()).chain(plan.right_door) {
+        if usize::from(leaf.design) >= DOOR_DESIGNS.len() {
+            return Err("Door design must be 0–4".into());
+        }
+        if usize::from(leaf.handle_color) >= HANDLE_COLORS.len() {
+            return Err("Door handle color must be 0–31".into());
+        }
+    }
     let mut b = unrotated(plan);
-    // Both leaves must swing independently, even where they meet matching
-    // timber on the jambs. Merge the fixed masonry before turning the plan.
-    merge_bricks(&mut b.parts, [0, 0], |p| b.door_leaves.contains(&p.at));
+    // Each smooth threshold belongs to one leaf, even when both are tiled.
+    merge_bricks(&mut b.parts, [0, 0], |p| p.key.starts_with("threshold-"));
     let mut size = [b.width, b.depth];
     let mut door = [b.width / 2, b.depth - 1];
     for _ in 0..plan.direction {

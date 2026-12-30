@@ -1,7 +1,7 @@
 import {
   BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
   CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, MINIFIGURE, packRGB666, unpackRGB666,
-  encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
+  DOOR, DOOR_DESIGNS, encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry, hasPocketRow, PocketFitError, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
@@ -15,6 +15,7 @@ export const shapeNames = Object.freeze({
   [RIDGE_TILE]: 'Ridge Tile',
   [ROUND_BRICK]: 'Round Brick',
   [ARCH_BRICK]: 'Arch Brick',
+  [DOOR]: 'Door',
   [MINIFIGURE]: 'Minifigure',
 });
 
@@ -100,6 +101,16 @@ export const standard = () => ({
   studsX: 2, studsZ: 4, height: 'full', shapeType: RECTANGULAR, direction: 0, geometry: { ...defaults }, ...preset('Gold'),
 });
 
+export function door(doorDesign = 0, handleColor = 0) {
+  return { ...standard(), ...preset('Plastic'), shapeType: DOOR, studsX: 4, studsZ: 1,
+    doorDesign, handleColor, color: studioColor('#287DA1') };
+}
+
+// Older settings omit the handle color, which corresponds to brass in the ID.
+function doorSettings({ shapeType, doorDesign = 0, handleColor = 0 }) {
+  return shapeType === DOOR ? { doorDesign, handleColor } : {};
+}
+
 // The ID carries torso colour, finish, hair and seated posture. JSON also
 // keeps each individual joint and colour. Omitted arms follow the torso.
 function figureSettings({ studsX, studsZ, height, figure }) {
@@ -140,7 +151,13 @@ export function fromFile(data) {
   let part = { studsX, studsZ, height, shapeType, direction, color: studioColor(color), ...codes, geometry, overrides: {} };
   if (shapeType === MINIFIGURE) part.figure = figureSettings(data);
   else if (Object.hasOwn(data, 'figure')) throw new Error('Figure settings require shape 42.');
-  encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codes, ...(part.figure && { figure: part.figure }) });
+  if (shapeType !== DOOR && (Object.hasOwn(data, 'doorDesign') || Object.hasOwn(data, 'handleColor'))) {
+    throw new Error('Door design and handle color require shape 11.');
+  }
+  const design = doorSettings(data);
+  Object.assign(part, design);
+  encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codes,
+    ...(part.figure && { figure: part.figure }), ...design });
   for (const [key, value] of Object.entries(overrides)) part = withPhysical(part, key, value);
   return part;
 }
@@ -148,7 +165,9 @@ export function fromFile(data) {
 export function build(part, previous) {
   const { studsX, studsZ, height, shapeType = RECTANGULAR, direction = 0, color, geometry: g, overrides } = part;
   const figure = shapeType === MINIFIGURE ? figureSettings(part) : null;
-  const encoded = encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codesFor(part), ...(figure && { figure }) });
+  const design = doorSettings(part);
+  const encoded = encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codesFor(part),
+    ...(figure && { figure }), ...design });
   for (const [k, value] of Object.entries(overrides)) {
     if (k === 'metalness') throw new RangeError('Set metalness directly to 0 or 1.');
     if (!Object.hasOwn(properties, k)) throw new Error('Unknown material override.');
@@ -170,9 +189,10 @@ export function build(part, previous) {
     if (g.pocketBaseSize >= g.pitch - g.clearance || ceiling <= 0) throw new PocketFitError('Pocket width must exceed ' + inset.toFixed(3) + ' mm and stay below ' + (g.pitch - g.clearance).toFixed(3) + ' mm.');
   }
   // Unassigned shapes retain their own code but use a rectangular preview.
-  const placeholder = !SUPPORTED_SHAPES.includes(shapeType);
+  const placeholder = !SUPPORTED_SHAPES.includes(shapeType) || (shapeType === DOOR && !DOOR_DESIGNS[design.doorDesign]);
   const renderedType = placeholder ? RECTANGULAR : shapeType;
-  const appearance = figure ? { figure, color: studioColor(color) } : {};
+  const door = renderedType === DOOR;
+  const appearance = figure ? { figure, color: studioColor(color) } : door ? { ...design, color: studioColor(color) } : {};
   const key = JSON.stringify([renderedType, studsX, studsZ, height, g, appearance]);
   const geometry = key === previous?.key ? previous.geometry :
     createFrustumBrickGeometry(studsX, studsZ, { ...g, height, shapeType: renderedType, ...appearance });
@@ -180,9 +200,13 @@ export function build(part, previous) {
   const { slope, round, arch, studCount } = geometry.userData;
   const hasStuds = studCount > 0;
   const material = createBrickMaterial(encoded);
+  if (placeholder && shapeType === DOOR) {
+    material.vertexColors = false;
+    material.color.set(studioColor(color));
+  }
   const base = Object.fromEntries(Object.keys(properties).map(k => [k, material[k]]));
   Object.assign(material, overrides);
-  if (material.emissiveIntensity > 0) material.emissive.copy(material.color);
+  if (material.emissiveIntensity > 0) material.emissive.set(door ? studioColor(color) : material.color);
   else material.emissive.set(0);
   material.transparent = material.opacity < 1;
   material.depthWrite = material.opacity === 1;
@@ -192,12 +216,12 @@ export function build(part, previous) {
   // Keep the mesh in local coordinates and fit the camera to its placed footprint.
   const [x, z] = direction % 2 ? [studsZ, studsX] : [studsX, studsZ];
   let size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + (hasStuds ? g.studHeight : 0)];
-  if (figure) {
-    // Posed hands and feet can reach well beyond the design footprint.
+  if (figure || door) {
+    // Poses and door leaves have physical extents distinct from their mounting footprint.
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     const { min, max } = geometry.boundingBox;
     const width = max.x - min.x, depth = max.z - min.z;
     size = [...(direction % 2 ? [depth, width] : [width, depth]), max.y - min.y];
   }
-  return { key, id, placeholder, material, base, geometry, triangleCount, slope, round, arch, studCount, hasStuds, tip, ceiling, body, size, figure, yaw: directionYaw(direction) };
+  return { key, id, placeholder, material, base, geometry, triangleCount, slope, round, arch, studCount, hasStuds, tip, ceiling, body, size, figure, door, yaw: directionYaw(direction) };
 }

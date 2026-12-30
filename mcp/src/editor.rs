@@ -3,7 +3,10 @@
 use crate::blueprint::{FigureSpec, Finish, Model, Palette, Part};
 use crate::glb;
 use axum::body::Bytes;
-use frustum_brick::{id::BrickId, Brick, Height, Shape};
+use frustum_brick::{
+    id::{BrickId, HANDLE_COLORS},
+    Brick, Height, Shape, DOOR_DESIGNS,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -92,6 +95,7 @@ pub(crate) enum Kind {
     RidgeTile,
     RoundBrick,
     ArchBrick,
+    Door,
     Minifigure,
 }
 
@@ -109,6 +113,7 @@ impl From<Kind> for Shape {
             Kind::RidgeTile => Shape::RidgeTile,
             Kind::RoundBrick => Shape::RoundBrick,
             Kind::ArchBrick => Shape::ArchBrick,
+            Kind::Door => Shape::Door,
             Kind::Minifigure => Shape::Minifigure,
         }
     }
@@ -220,17 +225,23 @@ struct Design {
     /// Complete v1 design. Supply only brickId and optional matching figure settings, or use individual fields.
     #[schemars(regex(pattern = r"^0[xX][0-9A-Fa-f]{16}$"))]
     brick_id: Option<String>,
-    /// World footprint after rotation. Required on add except for a minifigure or brickId.
+    /// World footprint after rotation. Required on add except for a door, minifigure or brickId.
     #[schemars(inner(range(min = 1, max = 32)))]
     size: Option<[u8; 2]>,
     /// Use #RRGGBB or a palette name. Required on add unless using brickId.
     color: Option<String>,
     shape: Option<Kind>,
+    /// Door only. 0 Classic, 1 Panelled, 2 French, 3 Porthole, 4 Cottage.
+    #[schemars(range(min = 0, max = 4))]
+    door_design: Option<u8>,
+    /// Door handle palette index. Defaults to 0 (brass). Use 1 for silver or 2 for black.
+    #[schemars(range(min = 0, max = 31))]
+    handle_color: Option<u8>,
     /// Per-instance pose and colours for a minifigure.
     #[serde(default, deserialize_with = "crate::blueprint::optional_figure")]
     #[schemars(with = "FigureSpec", skip_serializing_if = "Option::is_none")]
     figure: Option<FigureSpec>,
-    /// Full (4 layers) or quad (1 layer).
+    /// Full (4 layers) or quad (1 layer). Doors use Full with a 20-layer opening.
     height: Option<Body>,
     /// Clockwise quarter turns. Turning without resizing preserves the local part.
     #[schemars(range(min = 0, max = 3))]
@@ -250,6 +261,8 @@ impl Design {
             if self.size.is_some()
                 || self.color.is_some()
                 || self.shape.is_some()
+                || self.door_design.is_some()
+                || self.handle_color.is_some()
                 || self.height.is_some()
                 || self.direction.is_some()
                 || self.material.is_some()
@@ -268,7 +281,7 @@ impl Design {
             let color = palette.rgb(params.color, None);
             return Ok((brick, color, params.into()));
         }
-        let brick = if let Some(p) = current {
+        let mut brick = if let Some(p) = current {
             let mut b = p.brick;
             if let Some(v) = self.direction {
                 b.direction = v;
@@ -281,9 +294,9 @@ impl Design {
             }
             if let Some(v) = self.shape {
                 b.shape = v.into();
-                if b.shape == Shape::Minifigure {
+                if matches!(b.shape, Shape::Minifigure | Shape::Door) {
                     if self.size.is_none() {
-                        b.studs_x = 2;
+                        b.studs_x = if b.shape == Shape::Door { 4 } else { 2 };
                         b.studs_z = 1;
                     }
                     if self.height.is_none() {
@@ -302,6 +315,7 @@ impl Design {
                 self.figure,
             )?
         };
+        configure_door(&mut brick, self.door_design, self.handle_color)?;
         let color = match self.color {
             Some(c) => palette.color(&c)?,
             None => current.ok_or("Provide color or brickId")?.color,
@@ -363,6 +377,30 @@ pub(crate) fn footprint(b: Brick) -> [u8; 2] {
     }
 }
 
+fn configure_door(
+    b: &mut Brick,
+    design: Option<u8>,
+    handle_color: Option<u8>,
+) -> Result<(), String> {
+    if b.shape == Shape::Door {
+        b.door_design = design.unwrap_or(b.door_design);
+        if b.door_design as usize >= DOOR_DESIGNS.len() {
+            return Err("Choose a doorDesign from 0 to 4".into());
+        }
+        b.handle_color = handle_color.unwrap_or(b.handle_color);
+        if b.handle_color as usize >= HANDLE_COLORS.len() {
+            return Err("Choose a handleColor from 0 to 31".into());
+        }
+    } else {
+        if design.is_some() || handle_color.is_some() {
+            return Err("Only a door accepts doorDesign or handleColor".into());
+        }
+        b.door_design = 0;
+        b.handle_color = 0;
+    }
+    Ok(())
+}
+
 pub fn origin_mm(p: &Part) -> [f64; 3] {
     let [x, y, z] = p.pos.map(f64::from);
     let [w, d] = footprint(p.brick).map(f64::from);
@@ -410,6 +448,8 @@ pub(crate) fn stats_with_limit(
             b.studs_x,
             b.studs_z,
             b.direction,
+            b.door_design,
+            b.handle_color,
             b.figure.hair_style,
             b.figure.pose,
         );
@@ -454,6 +494,7 @@ fn shape_name(shape: Shape) -> &'static str {
         Shape::RidgeTile => "ridgeTile",
         Shape::RoundBrick => "roundBrick",
         Shape::ArchBrick => "archBrick",
+        Shape::Door => "door",
         Shape::Minifigure => "minifigure",
     }
 }
@@ -574,6 +615,14 @@ impl Editor {
                             "height": if b.height==Height::Full {"full"} else {"quad"},
                             "color": format!("#{:06X}",model.palette[p.color].1),
                         });
+                        if b.shape == Shape::Door {
+                            detail["doorDesign"] = json!(b.door_design);
+                            detail["doorDesignName"] = json!(DOOR_DESIGNS[b.door_design as usize]);
+                            detail["handleColor"] = json!(b.handle_color);
+                            detail["handleColorHex"] =
+                                json!(format!("#{:06X}", HANDLE_COLORS[b.handle_color as usize]));
+                            detail["heightLayers"] = json!(b.height_layers());
+                        }
                         if b.shape == Shape::Minifigure {
                             detail["figure"] = json!(FigureSpec::from(b.figure));
                         }
@@ -836,6 +885,150 @@ mod tests {
             stats(&model).unwrap_err(),
             "Preview limit is 500000000 triangles"
         );
+    }
+
+    #[test]
+    fn door_handles_are_independent_despite_matching_leaf_meshes() {
+        let mut editor = Editor::new(Create::default().model().unwrap()).unwrap();
+        let stats = editor
+            .add(
+                from_value(json!({"bricks":[
+                    {"at":[0,0,0],"shape":"door","color":"#287da1"},
+                    {"at":[4,0,0],"shape":"door","color":"#287da1","handleColor":1}
+                ]}))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(stats["uniqueDesigns"], 2);
+        let details = editor
+            .inspect(Inspect {
+                details: Some(true),
+                ..Inspect::default()
+            })
+            .unwrap();
+        assert_eq!(details["details"][0]["handleColor"], 0);
+        assert_eq!(details["details"][0]["handleColorHex"], "#FFB32E");
+        assert_eq!(details["details"][1]["handleColor"], 1);
+        assert_eq!(details["details"][1]["handleColorHex"], "#C4CBD3");
+        // The GLB cache must retain two distinct sets of vertex colours.
+        let original = editor.glb().unwrap();
+        let end = 20 + u32::from_le_bytes(original[12..16].try_into().unwrap()) as usize;
+        let gltf: Value = serde_json::from_slice(&original[20..end]).unwrap();
+        assert_ne!(gltf["nodes"][0]["mesh"], gltf["nodes"][1]["mesh"]);
+        let changed = editor
+            .update(
+                from_value(json!({"changes":[
+                    {"instanceId":1,"handleColor":1}
+                ]}))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(changed["uniqueDesigns"], 1);
+        assert_ne!(editor.glb().unwrap(), original);
+        editor.undo().unwrap();
+        assert_eq!(editor.glb().unwrap(), original);
+    }
+
+    #[test]
+    fn editing_a_packed_door_preserves_its_material_and_untouched_fields() {
+        let mut editor = Editor::new(Create::default().model().unwrap()).unwrap();
+        let mut params = frustum_brick::id::Parameters::new(4, 1, 0x287da1);
+        params.shape_type = Shape::Door as u8;
+        params.direction = 3;
+        params.door_design = 2;
+        params.handle_color = 6;
+        params.roughness = 3;
+        params.emission = 4;
+        let id = BrickId::encode(params).unwrap();
+        let add = json!({"bricks":[{"at":[0,0,0],"brickId":id.to_string()}]});
+        editor.add(from_value(add).unwrap()).unwrap();
+        assert_eq!(editor.model.parts[0].id(&editor.model.palette), id);
+        let update = |v: Value| from_value(json!({"changes":[v]})).unwrap();
+        for field in ["doorDesign", "handleColor"] {
+            let mixed = json!({"instanceId":1,"brickId":id.to_string(), (field):0});
+            assert!(editor.update(update(mixed)).is_err());
+        }
+        editor
+            .update(update(
+                json!({"instanceId":1,"handleColor":7,"material":{"metalness":1}}),
+            ))
+            .unwrap();
+        params.handle_color = 7;
+        params.metalness = 1;
+        let changed = BrickId::encode(params).unwrap();
+        assert_eq!(editor.model.parts[0].id(&editor.model.palette), changed);
+        let restored =
+            Model::from_json(&editor.model.resolved_json().unwrap(), None, None).unwrap();
+        assert_eq!(restored.parts[0].id(&restored.palette), changed);
+    }
+
+    #[test]
+    fn door_designs_survive_edits_cache_keys_and_resolved_blueprints() {
+        let mut editor = Editor::new(Create::default().model().unwrap()).unwrap();
+        let stats = editor
+            .add(
+                from_value(json!({"bricks":[
+                    {"at":[0,0,0],"shape":"door","color":"#287da1"},
+                    {"at":[4,0,0],"shape":"door","doorDesign":3,"color":"#287da1"}
+                ]}))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(stats["uniqueDesigns"], 2);
+        assert_eq!(stats["byShape"]["door"], 2);
+        let counts: Vec<_> = editor
+            .model
+            .parts
+            .iter()
+            .map(|p| p.brick.mesh().unwrap().triangle_count())
+            .collect();
+        assert_ne!(counts[0], counts[1]);
+        assert_eq!(stats["triangleCount"], counts[0] + counts[1]);
+        let update = |v: Value| from_value(json!({"changes":[v]})).unwrap();
+        editor
+            .update(update(json!({"instanceId":1,"handleColor":31})))
+            .unwrap();
+        editor
+            .update(update(json!({"instanceId":1,"doorDesign":2,"direction":3})))
+            .unwrap();
+        let record = editor
+            .inspect(Inspect {
+                details: Some(true),
+                ..Inspect::default()
+            })
+            .unwrap();
+        let d = &record["details"][0];
+        assert_eq!(d["size"], json!([1, 4]));
+        assert_eq!(d["doorDesign"], 2);
+        assert_eq!(d["doorDesignName"], "French");
+        assert_eq!(d["handleColor"], 31);
+        assert_eq!(d["handleColorHex"], "#C4A5E6");
+        assert_eq!(d["heightLayers"], 20);
+        let restored = Model::from_json(&record["blueprint"].to_string(), None, None).unwrap();
+        assert_eq!(restored.parts, editor.model.parts);
+        let glb = editor.glb().unwrap();
+        for change in [
+            json!({"instanceId":1,"size":[4,1]}),
+            json!({"instanceId":1,"height":"quad"}),
+            json!({"instanceId":1,"doorDesign":5}),
+            json!({"instanceId":1,"handleColor":32}),
+            json!({"instanceId":1,"shape":"brick","handleColor":0}),
+            json!({"instanceId":1,"shape":"brick","doorDesign":0}),
+        ] {
+            assert!(editor.update(update(change)).is_err());
+            assert_eq!(editor.glb().unwrap(), glb);
+        }
+        editor
+            .update(update(
+                json!({"instanceId":1,"shape":"brick","size":[2,2],"height":"quad"}),
+            ))
+            .unwrap();
+        assert_eq!(editor.model.parts[0].brick.door_design, 0);
+        assert_eq!(editor.model.parts[0].brick.handle_color, 0);
+        editor
+            .update(update(json!({"instanceId":1,"shape":"door"})))
+            .unwrap();
+        assert_eq!(footprint(editor.model.parts[0].brick), [1, 4]);
     }
 
     #[test]
