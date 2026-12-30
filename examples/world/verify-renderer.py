@@ -105,6 +105,7 @@ def check_wall(page, args, backend):
     print(path, "brick joints and flat face verified", flush=True)
     check_plastic(renderer, wall)
     check_landscape(renderer, wall)
+    check_brick_faces(renderer, wall)
 
 
 def check_landscape(renderer, wall):
@@ -183,6 +184,85 @@ def check_landscape(renderer, wall):
       if (!r.render() || r.triangles !== 2) throw Error('Horizon culled before 4,096 studs');
     }""")
     print("Verified 1,016-stud bricks, 4,096-stud skyline, overlap and isolation", flush=True)
+
+
+def check_brick_faces(renderer, wall):
+    """Compare each outward quad against two adjoining boxes in chunk (-3,-3)."""
+    renderer.evaluate("r => r.landscape(new Uint8Array())")
+
+    def sample(face, merged):
+        renderer.evaluate("""(r, [face, merged]) => {
+          const axis = face >> 1, side = face & 1;
+          const start = [72,6,72], size = [24,36,16]; // Y in Quad layers
+          const rgb = [45,183,83], paint = [0,1,2,3,4,0][face];
+          const center = [-172,8,-176], eye = center.slice();
+          eye[axis] += side ? 44 : -44;
+          if (axis === 1) eye[2] += 0.01; // Keep world up distinct from the view axis.
+          r.walk(eye, center, 1, 1.5, 0, center);
+          if (merged) {
+            const quad = new Uint8Array(16);
+            start[axis] += side * size[axis];
+            new Int16Array(quad.buffer).set([...start, 5*8+face,
+              size[(axis+1)%3], size[(axis+2)%3]]);
+            quad.set([...rgb,paint], 12);
+            r.meshedBrickPage(-4,-4,new Float32Array(),new Uint32Array(),quad);
+          } else {
+            const tint = [1,1,0.86,1.16,1.35][paint];
+            const linear = rgb.map(c => tint*((c/255+0.055)/1.055)**2.4);
+            const split = axis === 0 ? 2 : 0;
+            size[split] /= 2;
+            start[1] /= 3;
+            size[1] /= 3;
+            const box = () => [0,...start,...size,...linear,Number(paint !== 0)];
+            const first = box();
+            start[split] += size[split];
+            r.brickPage(-4,-4,new Float32Array([...first,...box()]),new Uint32Array());
+          }
+          if (!r.render() || r.triangles !== (merged ? 3 : 25) ||
+              r.shadowTriangles || r.pick(0,0).length) throw Error('Wrong page face count');
+        }""", [face, merged])
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    for face in range(6):
+        boxes, quad = sample(face, False), sample(face, True)
+        red, green, blue = quad.getpixel((192, 128))
+        assert green > max(red, blue) + 20, (face, red, green, blue)
+        diff = ImageStat.Stat(ImageChops.difference(boxes, quad))
+        assert max(diff.mean) < 1, (face, diff.mean)
+
+    renderer.evaluate("""r => {
+      const none = new Float32Array(), designs = new Uint32Array();
+      r.brickPage(-4,-4,none,designs);
+      // A face on the positive Z boundary still belongs to the preceding chunk.
+      const quad = new Uint8Array(16);
+      new Int16Array(quad.buffer).set([0,0,64,5,64,108]);
+      quad.set([0,255,0,0],12);
+      const ridge = new Uint8Array(48);
+      for (const [i,x,y] of [[0,0,0],[1,64,0],[2,32,108]]) {
+        new Int16Array(ridge.buffer,i*16,3).set([x,y,-224]);
+        ridge[i*16+7] = -4;
+        ridge.set([0,0,127,0,255,0,0,255], i*16+8);
+      }
+      r.landscape(ridge);
+      r.walk([32,18,0],[32,18,-1],1,1.5,0,[32,12,0]);
+      function expect(z, count) {
+        r.brickCenter(0,z);
+        r.landscapeOffset(0,-z);
+        if (!r.render() || r.triangles !== count || r.shadowTriangles || r.pick(0,0).length)
+          throw Error('Expected '+count+' triangles at Z='+z+', got '+r.triangles);
+      }
+      r.meshedBrickPage(0,-4,none,designs,quad);
+      expect(0,3);   // The face alone hides its chunk of the skyline.
+      expect(-1,3);  // Rebase without a new upload.
+      expect(-2,1);  // The close window now owns this chunk.
+      expect(16,2);  // Beyond brick range only the ridge remains.
+      const box = new Float32Array([0,8,2,8,8,8,8,1,0,0,0]);
+      r.meshedBrickPage(0,-4,box,designs,quad);
+      expect(0,15);  // One box, one quad and the sky.
+      r.brickPage(0,-4,none,designs);
+      expect(0,2);   // Eviction restores the ridge.
+    }""")
+    print("Verified merged faces, terrain paint, mixed pages and eviction", flush=True)
 
 
 def check_plastic(renderer, wall):

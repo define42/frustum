@@ -110,6 +110,17 @@ pub extern "C" fn read_brick_page(cx: i32, cz: i32) -> *const u8 {
     })
 }
 
+/// Walking pages with merged static faces and residual shape instances.
+#[no_mangle]
+pub extern "C" fn read_meshed_brick_page(cx: i32, cz: i32) -> *const u8 {
+    output(|s| {
+        s.world
+            .as_ref()
+            .ok_or("Missing world")?
+            .meshed_brick_page([cx, cz])
+    })
+}
+
 #[derive(Serialize)]
 struct Tile {
     #[serde(flatten)]

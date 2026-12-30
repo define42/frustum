@@ -23,7 +23,9 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 
 `landscape(bytes)` uploads a [packed triangle list](../frustum-world/README.md#distant-landscape) in one buffer. `landscapeOffset(dx, dz)` moves the previous mesh by whole chunks between uploads. The offset is the landscape center minus the current local center. A new upload resets it to zero.
 
-`brickPage(cx, cz, records, designs)` caches a 4 × 4 group of chunks on the GPU. Use a chunk origin divisible by four on each axis and an empty array of records to evict a page. `brickCenter(cx, cz)` updates the local origin without uploading the pages again. The renderer draws a chunk when its nearest horizontal point is within 1,016 studs of the camera and its bounds intersect the view. It merges adjacent draws that share a mesh and buffer.
+`meshedBrickPage(cx, cz, records, designs, faces)` caches a 4 × 4 group of chunks in a single GPU buffer. Use a chunk origin divisible by four on each axis. Each [merged face](../frustum-world/README.md#brick-pages) occupies 16 bytes. The vertex shader expands it into two triangles. The remaining shapes keep their own mesh instances. Either stream may be empty. `brickPage(cx, cz, records, designs)` uploads only instances, and calling it with no records evicts the entire page.
+
+`brickCenter(cx, cz)` updates the local origin without uploading the pages again. The renderer tests each chunk once using the combined bounds of its faces and instances. It draws a chunk when its nearest horizontal point is within 1,016 studs of the camera and its bounds intersect the view. Adjacent visible face ranges share one draw, as do adjacent instance ranges with the same mesh and buffer.
 
 The detailed 5 × 5 window takes precedence over streamed bricks. Both hide corresponding landscape tiles so the terrain can fill in for missing pages. The two distant passes skip shadow maps, picking and stud shading. All three layers share height-dependent haze that fades into the sky near the 4,096-stud horizon. Uploading an empty landscape clears it and restores short fog. Orthographic views skip both distant passes.
 

@@ -144,10 +144,32 @@ try {
     for (let i=0; i<count; i++) mesh(wasm.read_mesh_lod(page.readBigUInt64LE(8+i*8),2));
     return page;
   }
+  function meshedPage(x, z) {
+    const raw = brickPage(x, z);
+    const ptr = wasm.read_meshed_brick_page(x, z);
+    const page = Buffer.from(new Uint8Array(wasm.memory.buffer, ptr, wasm.output_len()));
+    const table = page.readUInt32LE(0)*8;
+    const instances = page.readUInt32LE(8), faces = page.readUInt32LE(12);
+    const offset = 16 + table + instances*44;
+    assert.deepEqual(page.subarray(0,8),raw.subarray(0,8)); // physical and design counts
+    assert.deepEqual(page.subarray(16,16+table),raw.subarray(8,8+table));
+    assert.equal(page.length,offset+faces*16);
+    assert.ok(faces && 6*instances+faces < 6*(raw.length-8-table)/44);
+    let owner = -1;
+    for (let i=offset; i<page.length; i+=16) {
+      const flags = page.readUInt16LE(i+6);
+      assert.ok((flags>>3) >= owner && flags < 128 && (flags&7) < 6);
+      owner = flags>>3;
+      assert.ok(page.readUInt16LE(i+8) && page.readUInt16LE(i+10) && page[i+15] <= 4);
+    }
+    return page.subarray(offset);
+  }
   const west = brickPage(-4,0);
   brickPage(12,-4);
+  meshedPage(-(2**28),2**28-4);
   assert.ok(west.equals(brickPage(-4,0)));
   assert.throws(() => output(wasm.read_brick_page(2**28,0)), /outside/);
+  assert.throws(() => output(wasm.read_meshed_brick_page(2**28,0)), /outside/);
   console.log('Distant landscape covers the horizon and rebases across signed chunks.');
 
   // The plot immediately west of zero is the final column in chunk -1.
@@ -229,15 +251,20 @@ try {
   assert.ok(validation.valid, JSON.stringify(validation.failures));
   const near = [-12,28];
   samePlayer(output(wasm.spawn_player(...near)), await call('spawn_player',{near}));
+  const openFaces = meshedPage(-4,0);
   const closed = output(wasm.toggle_door());
   assert.equal(closed.plan.open,false);
+  const closedFaces = meshedPage(-4,0);
+  assert.ok(!openFaces.equals(closedFaces));
   assert.deepEqual(output(wasm.saved_buildings()), [closed]);
   await call('set_door',{id:closed.id,open:false});
   const saved = {...meadow, buildings:[closed]};
   assert.deepEqual(init(saved), saved);
   await compare([-1,0], saved);
+  assert.ok(closedFaces.equals(meshedPage(-4,0)));
   output(wasm.spawn_player(...near));
   assert.ok(output(wasm.toggle_door()).plan.open);
+  assert.ok(openFaces.equals(meshedPage(-4,0)));
   assert.deepEqual(output(wasm.saved_buildings()), []);
   console.log('Generated grassland house, terrain plates and door save match across MCP and Wasm.');
 

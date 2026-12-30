@@ -23,10 +23,11 @@ function landscapeWorker() {
     } else {
       const buffers = [];
       for (const page of pages) {
-        const bytes = copy(world.read_brick_page(page.cx, page.cz));
-        const count = bytes.length >= 8 ? new DataView(bytes.buffer).getUint32(0, true) : 0;
-        const records = bytes.length - 8 - count*8;
-        if (records <= 0 || records % 44) {
+        const bytes = copy(world.read_meshed_brick_page(page.cx, page.cz));
+        const header = new DataView(bytes.buffer);
+        const count = offset => bytes.length >= 16 ? header.getUint32(offset, true) : 0;
+        const records = count(8), faces = count(12);
+        if (!(records || faces) || 16 + count(0)*8 + records*44 + faces*16 !== bytes.length) {
           page.error = new TextDecoder().decode(bytes);
           continue;
         }
@@ -149,10 +150,12 @@ function createLandscape(module) {
       // lower-detail background and continue loading surrounding pages.
       console.warn('Cannot load brick page', key, error);
     } else {
-      const count = new DataView(bytes.buffer).getUint32(0,true);
-      const ids = new BigUint64Array(bytes.buffer, 8, count);
+      const header = new DataView(bytes.buffer);
+      const ids = new BigUint64Array(bytes.buffer, 16, header.getUint32(0,true));
       const designs = Uint32Array.from(ids, id => geometry({id},2));
-      renderer.brickPage(cx, cz, new Float32Array(bytes.buffer, 8+8*count), designs);
+      const start = 16 + ids.byteLength;
+      const records = new Float32Array(bytes.buffer, start, 11*header.getUint32(8,true));
+      renderer.meshedBrickPage(cx, cz, records, designs, bytes.subarray(start+records.byteLength));
     }
     resident.set(key, {key, cx, cz, error});
   }

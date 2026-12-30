@@ -88,10 +88,12 @@ Chase and first person use three levels of detail.
 | Range | What you see |
 | --- | --- |
 | Local 5 × 5 chunks | Playable bricks, collisions, doors and nearby players. The brick and chunk counts describe this window. |
-| Chunks within 1,016 studs of the camera | Simplified brick meshes for buildings and features, one ground column per plot and grouped tree tiers. Multiplayer includes edits and building plans in this range. |
+| Chunks within 1,016 studs of the camera | Merged terrain and building surfaces, simplified shaped bricks and grouped tree tiers. Multiplayer includes edits and building plans in this range. |
 | [Landscape out to 4,096 studs](../../crates/frustum-world/README.md#distant-landscape) | Stepped hills, snowy peaks, water, tree crowns and building silhouettes. Haze fades the distant terrain into the sky. Multiplayer uses the seed outside the received edits. |
 
 A [background worker](landscape.mjs) builds the landscape first, then streams groups of 4 × 4 chunks starting with the closest. The landscape fills in while these groups load. Distant scenery adds no collisions, selectable objects or shadow casters. Fog stays close until the landscape is ready or if the browser blocks workers. Explorer and map views keep their existing ranges.
+
+The worker [removes hidden faces](../../crates/frustum-world/README.md#brick-pages) between touching boxes inside a chunk and combines matching surfaces into larger rectangles. The renderer expands each rectangle into two triangles. This preserves openings and colors while reducing geometry for buildings and terrain. Editing a door or structure refreshes the affected pages.
 
 To inspect the horizon, load seed **17427**, jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
 
@@ -122,9 +124,11 @@ node examples/world/verify.mjs
 
 The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
 
+Run `node examples/world/benchmark-brick-pages.mjs` after the default build to compare ordinary and merged pages for three seeds. The benchmark reports generation time, transfer size and triangle counts. The `inRange` column excludes the local 5 × 5 chunks and the preload margin. It counts every camera direction before view culling. Use the in-game HUD to measure frame rates on a particular device.
+
 To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
 
-The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles.
+The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It checks all six face directions against unmerged boxes, compares terrain and water colors, and verifies that evicting a page reveals the landscape. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles.
 
 ```sh
 python3 examples/world/verify-renderer.py

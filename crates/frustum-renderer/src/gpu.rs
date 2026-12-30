@@ -289,17 +289,32 @@ impl Renderer {
         records: &[f32],
         designs: &[u32],
     ) -> Result<(), JsValue> {
+        self.meshed_brick_page(cx, cz, records, designs, &[])
+    }
+
+    /// Cache remaining brick instances and pre-merged opaque faces together.
+    /// Empty inputs evict both streams, including pages containing only faces.
+    #[wasm_bindgen(js_name = meshedBrickPage)]
+    pub fn meshed_brick_page(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        records: &[f32],
+        designs: &[u32],
+        faces: &[u8],
+    ) -> Result<(), JsValue> {
         let chunk = IVec2::new(cx, cz);
-        if records.is_empty() {
+        if records.is_empty() && faces.is_empty() {
             self.pages.remove(&chunk);
             return Ok(());
         }
-        if size_of_val(records) as u64 > self.device.limits().max_buffer_size {
+        let bytes = size_of_val(records) as u64 + faces.len() as u64;
+        if bytes > self.device.limits().max_buffer_size {
             return Err(error("Brick page too large"));
         }
-        let (page, instances) =
-            page::Page::build(chunk, records, designs, &self.bounds).map_err(error)?;
-        let buffer = vertex_buffer(&self.device, "Brick page", cast_slice(&instances));
+        let (page, data) =
+            page::Page::build(chunk, records, designs, &self.bounds, faces).map_err(error)?;
+        let buffer = vertex_buffer(&self.device, "Brick page", &data);
         self.pages.insert(chunk, (buffer, page));
         Ok(())
     }
@@ -554,7 +569,7 @@ impl Renderer {
         triangles
     }
 
-    fn distant_pass(&self, pass: &mut w::RenderPass) -> u64 {
+    fn distant_pass(&mut self, pass: &mut w::RenderPass) -> u64 {
         let mut view = page::View::new(
             Mat4::from_cols_array_2d(&self.frame.view_proj),
             Vec3::from_slice(&self.frame.eye),
@@ -563,8 +578,9 @@ impl Renderer {
         let mut last = None;
         pass.set_pipeline(&self.pipelines.pages.pipeline);
         pass.set_bind_group(0, &self.pipelines.pages.group, &[]);
-        for (&origin, (buffer, page)) in &self.pages {
-            for (id, range) in page.visible(origin - self.brick_center, &mut view) {
+        for (&origin, (buffer, page)) in &mut self.pages {
+            page.cull(origin - self.brick_center, &mut view);
+            for (id, range) in page.bricks() {
                 let mesh = &self.meshes[id];
                 if last != Some(id) {
                     pass.set_vertex_buffer(0, mesh.buffer.slice(..));
@@ -575,6 +591,18 @@ impl Renderer {
                 pass.set_vertex_buffer(1, buffer.slice(start..));
                 pass.draw(0..mesh.vertices, 0..count);
                 triangles += u64::from(mesh.vertices / 3) * u64::from(count);
+            }
+        }
+        // Draw all visible greedy faces together, reusing the culling result.
+        pass.set_pipeline(&self.pipelines.faces.pipeline);
+        pass.set_bind_group(0, &self.pipelines.faces.group, &[]);
+        for (buffer, page) in self.pages.values() {
+            for range in page.faces() {
+                let start = page.face_offset + u64::from(range.start) * page::FACE_STRIDE as u64;
+                let count = range.end - range.start;
+                pass.set_vertex_buffer(0, buffer.slice(start..));
+                pass.draw(0..6, 0..count);
+                triangles += 2 * u64::from(count);
             }
         }
         if let Some((buffer, landscape)) = &self.landscape {
@@ -657,13 +685,13 @@ impl Renderer {
             }
             if self.frame.eye[3] > 0. {
                 triangles += self.distant_pass(&mut pass);
-                pass.set_pipeline(&pipelines.sky.pipeline);
-                pass.set_bind_group(0, &pipelines.sky.group, &[]);
+                pass.set_pipeline(&self.pipelines.sky.pipeline);
+                pass.set_bind_group(0, &self.pipelines.sky.group, &[]);
                 pass.draw(0..3, 0..1);
                 triangles += 1;
             }
             if !self.visible_labels.is_empty() {
-                pass.set_pipeline(&pipelines.label);
+                pass.set_pipeline(&self.pipelines.label);
                 for (i, id) in self.visible_labels.iter().enumerate() {
                     pass.set_bind_group(0, &self.labels[id].group, &[]);
                     pass.set_vertex_buffer(0, self.names.0.slice(i as u64 * 20..));

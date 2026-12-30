@@ -52,9 +52,23 @@ The walking viewer uses two visual layers outside its detailed 5 × 5 chunk wind
 
 ### Brick pages
 
-Call `world.brick_page([cx, cz])?` with the northwest chunk of a 4 × 4 group. The [page generator](src/brick_page.rs) merges stacks into one column per plot and groups the foliage of seeded tall trees into tiers. Buildings and authored features keep their brick placements. The viewer caches pages and draws the chunks that intersect a 1,016-stud radius around the eye. A page larger than 4 MiB returns an error so the viewer can keep the landscape there.
+Call `world.meshed_brick_page([cx, cz])?` with the northwest chunk of a 4 × 4 group. The [page generator](src/brick_page.rs) combines stacks into one column per plot and groups the foliage of seeded tall trees into tiers. The viewer caches pages and draws the chunks that intersect a 1,016-stud radius around the eye.
 
-The little-endian header contains a u32 design count, a u32 physical brick count and a u64 brick ID per design. Each instance has eleven f32 values. These are a mesh index (0 for a box, otherwise a one-based design index), XYZ in studs relative to the page origin at Y = 0, XYZ scale, linear RGB and a material flag (1 for a ground column, 0 for a feature).
+The [greedy mesher](src/brick_page/greedy.rs) works on the columns and rectangular bricks and tiles in buildings, paving and authored templates. It divides each chunk at the edges of these boxes. Where two solid cells meet, both internal faces disappear. On each plane, it joins exposed faces with the same direction, paint and material into rectangles. A chunk keeps its outer walls because its neighbors can unload independently. Edits and door changes rebuild the affected pages.
+
+Slopes, arches, sparse vegetation and parts extending past a chunk edge retain individual instances. The generator also keeps ordinary boxes when the grid would exceed 262,144 cells, merging saves less than one third of the triangles, or the faces would exceed the page budget. A page exceeding 4 MiB even as ordinary instances returns an error so the viewer can keep the terrain there.
+
+The little-endian page header has four u32 counts for designs, physical bricks, remaining instances and merged faces. It precedes the design, instance and face arrays in that order.
+
+| Record | Layout |
+| --- | --- |
+| Design | One u64 brick ID. |
+| Instance | Eleven f32 values for mesh index (0 for a box, otherwise a one-based design index), XYZ in studs relative to the page origin at Y = 0, XYZ scale, linear RGB and material (1 ground, 0 feature). |
+| Face | Three i16 coordinates for the minimum corner on the face, one u16 for ownership and orientation, two u16 spans, three sRGB bytes and a material byte (0 feature, 1 dry terrain, 2 ocean, 3 lake, 4 river). |
+
+Faces use studs along X and Z and Quad layers along Y. The low three flag bits select −X, +X, −Y, +Y, −Z or +Z in order. The remaining bits give the chunk index with X increasing first. Faces are grouped by chunk. The spans follow the normal axis cyclically, so an X face stores Y and Z spans.
+
+`world.brick_page` still supplies every box as an instance. Its header contains just the design and physical brick counts, followed by the same design and instance layouts. Both paths use the same world data.
 
 ### Terrain mesh
 

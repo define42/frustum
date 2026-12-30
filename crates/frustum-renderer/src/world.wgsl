@@ -289,13 +289,40 @@ struct Distant {
     return Distant(frame.view_proj * vec4f(point,1.0),point,normal.xyz,paint);
 }
 
-@vertex fn page_brick(v: Brick) -> Distant {
-    // Only horizontal coordinates wrap. Rebase before applying vertex offsets
-    // so seams are independent of the page's absolute world position.
-    let delta = v.offset.xz - frame.brick_origin.xz;
+// Wrap before applying local vertex offsets so seams stay aligned even
+// when a page ends exactly at the coordinate wrap.
+fn page_position(position: vec3f) -> vec3f {
+    let delta = position.xz - frame.brick_origin.xz;
     let offset = delta - 16384.0 * round(delta / 16384.0);
-    let point = v.position * v.scale + vec3f(offset.x,v.offset.y,offset.y);
+    return vec3f(offset.x,position.y,offset.y);
+}
+
+@vertex fn page_brick(v: Brick) -> Distant {
+    let point = v.position * v.scale + page_position(v.offset);
     return Distant(frame.view_proj * vec4f(point,1.0),point,v.normal / v.scale,vec4f(v.paint,v.material));
+}
+
+fn linear_rgb(rgb: vec3f) -> vec3f {
+    return select(rgb/12.92,pow((rgb+0.055)/1.055,vec3f(2.4)),rgb > vec3f(0.04045));
+}
+
+@vertex fn page_face(@location(0) packed: vec4i, @location(1) span: vec2u,
+                     @location(2) paint: vec4f, @builtin(vertex_index) index: u32) -> Distant {
+    // The two in-plane axes cyclically follow the normal axis. Reverse
+    // winding on the negative side to retain ordinary back-face culling.
+    let direction = packed.w & 7;
+    let positive = (direction & 1) != 0;
+    let axis = array<vec3f,3>(vec3f(1,0,0),vec3f(0,1,0),vec3f(0,0,1))[direction >> 1u];
+    let corner = array<vec2f,6>(vec2f(0,0),vec2f(1,0),vec2f(1,1),
+                                vec2f(1,1),vec2f(0,1),vec2f(0,0))[index];
+    let uv = select(corner.yx,corner,positive) * vec2f(span);
+    let point = (page_position(vec3f(packed.xyz)) + axis.zxy * uv.x + axis.yzx * uv.y)
+                * vec3f(1.0,1.0/3.0,1.0);
+    let normal = select(-axis,axis,positive);
+    let material = u32(round(paint.a*255.0));
+    let tint = array<f32,5>(1.0,1.0,0.86,1.16,1.35)[material];
+    let color = vec4f(linear_rgb(paint.rgb)*tint,select(0.0,COLUMN,material != 0u));
+    return Distant(frame.view_proj * vec4f(point,1.0),point,normal,color);
 }
 
 // Both distant layers share diffuse light and broad sky reflections without
@@ -320,8 +347,7 @@ fn distant_color(v: Distant, albedo: vec3f) -> vec4f {
 }
 
 @fragment fn landscape(v: Distant) -> @location(0) vec4f {
-    let rgb = v.paint.rgb;
-    let linear = select(rgb/12.92,pow((rgb+0.055)/1.055,vec3f(2.4)),rgb > vec3f(0.04045));
+    let linear = linear_rgb(v.paint.rgb);
     let water = array<f32,4>(0.86,1.16,1.35,1.0)[min(3u,u32(round(v.paint.a*255.0)))];
     return distant_color(v,linear * water);
 }

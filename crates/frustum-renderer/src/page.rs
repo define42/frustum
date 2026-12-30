@@ -1,6 +1,7 @@
 //! Cached 4 × 4 chunk pages for the walking brick layer. Only the GPU
 //! instances and these per-chunk draw ranges survive the initial upload.
 use crate::scene::{planes, Bounds, Instance};
+use bytemuck::{bytes_of, cast_slice, pod_read_unaligned, Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec4};
 use std::{collections::BTreeMap, ops::Range};
 
@@ -78,9 +79,47 @@ pub fn merged(
     })
 }
 
+// The worker and GPU share this layout. A face occupies 16 bytes regardless
+// of its area. The six vertices are expanded in the vertex shader.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Face {
+    corner: [i16; 3],
+    flags: u16,
+    span: [u16; 2],
+    paint: [u8; 4],
+}
+
+pub const FACE_STRIDE: usize = size_of::<Face>();
+
+impl Face {
+    fn bounds(&self, cell: usize) -> Result<Bounds, &'static str> {
+        let direction = usize::from(self.flags & 7);
+        if cell >= SIDE * SIDE || direction >= 6 || self.span.contains(&0) || self.paint[3] > 4 {
+            return Err("Invalid brick face");
+        }
+        let axis = direction / 2;
+        let mut min = Vec3::from_array(self.corner.map(f32::from));
+        let mut max = min;
+        max[(axis + 1) % 3] += f32::from(self.span[0]);
+        max[(axis + 2) % 3] += f32::from(self.span[1]);
+        let x = (cell % SIDE) as f32 * STUDS;
+        let z = (cell / SIDE) as f32 * STUDS;
+        if min.x < x || min.z < z || max.x > x + STUDS || max.z > z + STUDS {
+            return Err("Brick face outside chunk");
+        }
+        min.y /= 3.;
+        max.y /= 3.;
+        Ok(Bounds { min, max })
+    }
+}
+
 pub struct Page {
     bounds: [Bounds; SIDE * SIDE],
     batches: Vec<(usize, usize, Range<u32>)>,
+    face_ranges: [Range<u32>; SIDE * SIDE],
+    pub face_offset: u64,
+    visible: [bool; SIDE * SIDE],
 }
 
 impl Page {
@@ -89,9 +128,15 @@ impl Page {
         records: &[f32],
         designs: &[u32],
         meshes: &[Bounds],
-    ) -> Result<(Self, Vec<Instance>), &'static str> {
+        packed: &[u8],
+    ) -> Result<(Self, Vec<u8>), &'static str> {
         let (rows, extra) = records.as_chunks::<11>();
-        if !extra.is_empty() || chunk.x % SIDE as i32 != 0 || chunk.y % SIDE as i32 != 0 {
+        let (faces, tail) = packed.as_chunks::<FACE_STRIDE>();
+        if !extra.is_empty()
+            || !tail.is_empty()
+            || chunk.x % SIDE as i32 != 0
+            || chunk.y % SIDE as i32 != 0
+        {
             return Err("Invalid brick page");
         }
         let base = origin(chunk);
@@ -118,40 +163,82 @@ impl Page {
             groups.entry((mesh, cell)).or_default().push(instance);
         }
         let mut batches = Vec::with_capacity(groups.len());
-        let mut instances = Vec::with_capacity(rows.len());
+        // Both streams share a single GPU upload. Bind the appropriate byte
+        // range for each pipeline with a zero first-instance index for WebGL.
+        let face_offset = rows.len() * size_of::<Instance>();
+        let mut data = Vec::with_capacity(face_offset + packed.len());
+        let mut start = 0;
         for ((mesh, cell), group) in groups {
-            let start = instances.len() as u32;
-            instances.extend(group);
-            batches.push((mesh, cell, start..instances.len() as u32));
+            let end = start + group.len() as u32;
+            data.extend_from_slice(cast_slice(&group));
+            batches.push((mesh, cell, start..end));
+            start = end;
         }
-        Ok((Self { bounds, batches }, instances))
+        let mut face_ranges = std::array::from_fn(|_| 0..0);
+        for (i, row) in faces.iter().enumerate() {
+            let mut face: Face = pod_read_unaligned(row);
+            let cell = usize::from(face.flags >> 3);
+            let b = face.bounds(cell)?;
+            bounds[cell].min = bounds[cell].min.min(b.min);
+            bounds[cell].max = bounds[cell].max.max(b.max);
+            let range = &mut face_ranges[cell];
+            if range.end == 0 {
+                range.start = i as u32;
+            } else if range.end != i as u32 {
+                return Err("Brick faces must be grouped by chunk");
+            }
+            range.end = i as u32 + 1;
+            face.corner[0] += base.x as i16;
+            face.corner[2] += base.z as i16;
+            data.extend_from_slice(bytes_of(&face));
+        }
+        Ok((
+            Self {
+                bounds,
+                batches,
+                face_ranges,
+                face_offset: face_offset as u64,
+                visible: [false; SIDE * SIDE],
+            },
+            data,
+        ))
     }
 
-    pub fn visible(
-        &self,
-        offset: IVec2,
-        view: &mut View,
-    ) -> impl Iterator<Item = (usize, Range<u32>)> + '_ {
+    /// Cull each chunk once, using the union of the face and instance bounds.
+    pub fn cull(&mut self, offset: IVec2, view: &mut View) {
         let shift = Vec3::new(offset.x as f32, 0., offset.y as f32) * STUDS;
-        let mut visible = [false; SIDE * SIDE];
+        self.visible.fill(false);
         for (i, bounds) in self.bounds.iter().enumerate() {
             let chunk = offset + IVec2::new((i % SIDE) as i32, (i / SIDE) as i32);
             // Even off-screen bricks replace their simplified terrain. A
             // taller approximation must not poke into the view above them.
             if bounds.min.x.is_finite() && view.claim(chunk) {
-                visible[i] = Bounds {
+                self.visible[i] = Bounds {
                     min: bounds.min + shift,
                     max: bounds.max + shift,
                 }
                 .visible(&view.planes);
             }
         }
+    }
+
+    pub fn bricks(&self) -> impl Iterator<Item = (usize, Range<u32>)> + '_ {
         merged(
             self.batches
                 .iter()
-                .filter(move |(_, cell, _)| visible[*cell])
+                .filter(|(_, cell, _)| self.visible[*cell])
                 .map(|(mesh, _, range)| (*mesh, range.clone())),
         )
+    }
+
+    pub fn faces(&self) -> impl Iterator<Item = Range<u32>> + '_ {
+        let ranges = self
+            .face_ranges
+            .iter()
+            .enumerate()
+            .filter(|(cell, range)| self.visible[*cell] && !range.is_empty())
+            .map(|(_, range)| (0, range.clone()));
+        merged(ranges).map(|(_, range)| range)
     }
 }
 
@@ -188,15 +275,16 @@ mod tests {
             [0., 0., 0., 0., 8., 1., 8., 1., 0., 0., 1.],
             [0., 0., 0., 128., 8., 1., 8., 1., 0., 0., 1.],
         ];
-        let (page, instances) =
-            Page::build(anchor, rows.as_flattened(), &[2], &[bounds; 3]).unwrap();
-        let delta = Vec3::from(instances[1].offset) - origin(anchor + IVec2::new(0, 4));
+        let (mut page, data) =
+            Page::build(anchor, rows.as_flattened(), &[2], &[bounds; 3], &[]).unwrap();
+        let second: Instance =
+            pod_read_unaligned(&data[size_of::<Instance>()..2 * size_of::<Instance>()]);
+        let delta = Vec3::from(second.offset) - origin(anchor + IVec2::new(0, 4));
         let wrapped = delta - 16384. * (delta / 16384.).round();
         assert_eq!(wrapped, Vec3::new(0., 0., -192.));
         let mut v = view(Vec3::ZERO);
-        assert!(page
-            .visible(IVec2::new(0, -4), &mut v)
-            .eq([(0, 0..2), (2, 3..4)]));
+        page.cull(IVec2::new(0, -4), &mut v);
+        assert!(page.bricks().eq([(0, 0..2), (2, 3..4)]));
         // A missing chunk still draws its skyline, while the brick page
         // suppresses the matching chunk even when the skyline reanchors.
         let mut triangles = [[0; 3 * LANDSCAPE_STRIDE]; 2];
@@ -205,11 +293,103 @@ mod tests {
         let sky = Landscape::build(triangles.as_flattened());
         assert!(sky.visible(&v, IVec2::new(0, 2)).eq(std::iter::once(0..3)));
         let mut next = view(Vec3::ZERO);
-        assert!(page
-            .visible(IVec2::new(0, -5), &mut next)
-            .eq([(0, 0..3), (2, 3..4)]));
+        page.cull(IVec2::new(0, -5), &mut next);
+        assert!(page.bricks().eq([(0, 0..3), (2, 3..4)]));
         let mut behind = view(Vec3::ZERO);
-        assert_eq!(page.visible(IVec2::new(0, 4), &mut behind).count(), 0);
+        page.cull(IVec2::new(0, 4), &mut behind);
+        assert_eq!(page.bricks().count(), 0);
+    }
+
+    #[test]
+    fn merged_faces_and_meshes_share_bounds_and_a_single_upload() {
+        let anchor = IVec2::new(-4, -4);
+        let row = [0., 0., 5., 6., 1., 1., 1., 1., 0., 0., 0.];
+        let panel = Face {
+            corner: [12, -1, 64],
+            flags: 5, // +Z boundary still belongs to the first chunk
+            span: [52, 13],
+            paint: [20, 70, 120, 4],
+        };
+        let (mut page, data) = Page::build(
+            anchor,
+            &row,
+            &[],
+            &[Bounds::from_vertices(&cube())],
+            bytes_of(&panel),
+        )
+        .unwrap();
+        assert_eq!(page.bounds[0].min, Vec3::new(0., -1. / 3., 6.));
+        assert_eq!(page.bounds[0].max, Vec3::new(64., 6., 64.));
+        assert_eq!(page.face_offset, size_of::<Instance>() as u64);
+        assert_eq!(data.len(), size_of::<Instance>() + 16);
+        let stored: Face = pod_read_unaligned(&data[page.face_offset as usize..]);
+        assert_eq!(stored.corner, [16128 + 12, -1, 16128 + 64]);
+        assert_eq!(stored.span, panel.span);
+        assert_eq!(stored.flags, panel.flags);
+        assert_eq!(stored.paint, panel.paint);
+        page.cull(IVec2::new(0, -4), &mut view(Vec3::ZERO));
+        assert!(page.faces().eq(std::iter::once(0..1)));
+        assert!(page.bricks().eq([(0, 0..1)]));
+        page.cull(IVec2::ZERO, &mut view(Vec3::ZERO));
+        assert!(page.faces().next().is_none() && page.bricks().next().is_none());
+    }
+
+    #[test]
+    fn face_only_pages_merge_visible_cells_and_relinquish_distant_chunks() {
+        let floor = [0, 1, 2].map(|z| Face {
+            corner: [0, 6, z * 64],
+            flags: (z as u16 * 4) * 8 + 3, // +Y, spans in Z then X
+            span: [64, 8],
+            paint: [40, 100, 140, 1],
+        });
+        let (mut page, data) = Page::build(IVec2::ZERO, &[], &[], &[], cast_slice(&floor)).unwrap();
+        assert_eq!(page.face_offset, 0);
+        assert_eq!(data.len(), 3 * FACE_STRIDE);
+        assert_eq!(page.bounds[4].max, Vec3::new(8., 2., 128.));
+        let mut v = view(Vec3::ZERO);
+        page.cull(IVec2::new(0, -4), &mut v);
+        assert!(page.faces().eq(std::iter::once(0..2)));
+        assert!(page.bricks().next().is_none());
+        assert!(v.covered(IVec2::new(0, -4)));
+        assert!(!v.covered(IVec2::new(1, -4)));
+        let mut far = view(Vec3::ZERO);
+        page.cull(IVec2::new(0, -17), &mut far);
+        assert!(page.faces().eq(std::iter::once(1..3)));
+        assert!(!far.covered(IVec2::new(0, -17)));
+        assert!(far.covered(IVec2::new(0, -16)));
+    }
+
+    #[test]
+    fn reject_invalid_faces_before_indexing_cells_or_uploading_bytes() {
+        let check = |bytes: &[u8]| Page::build(IVec2::ZERO, &[], &[], &[], bytes);
+        let side = Face {
+            corner: [64, -1, 4],
+            flags: 1,
+            span: [12, 60],
+            paint: [64, 91, 28, 0],
+        };
+        let other = Face { flags: 8, ..side };
+        assert_eq!(side.bounds(0).unwrap().max, Vec3::new(64., 11. / 3., 64.));
+        for face in [
+            Face { flags: 6, ..side },
+            Face { flags: 128, ..side },
+            Face {
+                span: [0, 1],
+                ..side
+            },
+            Face {
+                span: [12, 61],
+                ..side
+            },
+            Face {
+                paint: [0, 0, 0, 5],
+                ..side
+            },
+        ] {
+            assert!(check(bytes_of(&face)).is_err());
+        }
+        assert!(check(&[0; 15]).is_err());
+        assert!(check(cast_slice(&[side, other, side])).is_err());
     }
 
     #[test]
