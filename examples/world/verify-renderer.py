@@ -6,6 +6,7 @@ multiplayer server. The default tests both backends with software rendering.
 
 import argparse
 import io
+import math
 import shutil
 import traceback
 from pathlib import Path
@@ -54,7 +55,7 @@ def open_viewer(page, args):
 
 def check_wall(page, args, backend):
     """Four identical bricks at 96 pixels per stud, viewed square on."""
-    actual = page.evaluate("""
+    renderer = page.evaluate_handle("""
     async () => {
       const wall = document.createElement('canvas');
       wall.id = 'wall';
@@ -75,11 +76,12 @@ def check_wall(page, args, backend):
       r.scene(new Float32Array(records), 3);
       r.explore([0,0,0], 0, 0, 4, 8/3);
       r.render();
-      return r.backend;
+      return r;
     }""")
-    assert actual == backend
+    assert renderer.evaluate("r => r.backend") == backend
+    wall = page.locator("#wall")
     path = args.out / f"{backend}-wall.png"
-    image = Image.open(io.BytesIO(page.locator("#wall").screenshot(path=path))).convert("L")
+    image = Image.open(io.BytesIO(wall.screenshot(path=path))).convert("L")
 
     def contrast(box):
         low, high = image.crop(box).getextrema()
@@ -90,6 +92,56 @@ def check_wall(page, args, backend):
     assert contrast((48, 116, 144, 140)) >= 10, f"Missing horizontal joint in {path}"
     assert contrast((16, 16, 176, 112)) < 6, f"Unexpected interior edge in {path}"
     print(path, "brick joints and flat face verified", flush=True)
+    check_plastic(renderer, wall)
+
+
+def check_plastic(renderer, wall):
+    """Compare roughness from above and refractive index from the side."""
+    renderer.evaluate("""r => {
+      const {finishes} = JSON.parse(document.querySelector('#assets').textContent);
+      r.scene(new Float32Array([
+        0, -4,-1, 0, 8,1,4, 0.02,0.02,0.02, finishes[3][8],  // Plastic, roughness 0.25
+        0, -4,-1,-4, 8,1,4, 0.02,0.02,0.02, finishes[3][13], // Plastic, roughness 0.65
+        0, -4,-2, 0, 8,1,4, 0.02,0.02,0.02, finishes[0][8],  // IOR 1.00
+        0, -4,-3, 0, 8,1,4, 0.02,0.02,0.02, finishes[7][8]   // IOR 2.33
+      ]), 3);
+    }""")
+
+    def sample(yaw, pitch, focus=(0, 0, 0)):
+        renderer.evaluate("""(r, [yaw, pitch, focus]) => {
+          r.explore(focus, yaw, pitch, 4, 8/3);
+          r.render();
+        }""", [yaw, pitch, focus])
+        return Image.open(io.BytesIO(wall.screenshot())).convert("L")
+
+    # Rotate away from the reflected sun at constant elevation. The rough
+    # tile should have a lower peak and retain a larger fraction of its shine.
+    yaw = math.atan2(185, -145)
+    pitch = math.atan2(325, math.hypot(185, 145))
+    peak, shoulder, base = [sample(angle, pitch) for angle in (yaw, yaw - 0.75, yaw - 1.9)]
+
+    def highlight(x):
+        baseline = base.getpixel((x, 128))
+        height = peak.getpixel((x, 128)) - baseline
+        return height, (shoulder.getpixel((x, 128)) - baseline) / max(1, height)
+
+    glossy, glossy_spread = highlight(96)
+    rough, rough_spread = highlight(288)
+    assert glossy > rough + 50 and rough > 10, (glossy, rough)
+    assert rough_spread > glossy_spread + 0.15, (glossy_spread, rough_spread)
+
+    # The +X faces receive no direct sunlight and reflect the same horizon
+    # at both angles. The IOR 1 control should show no reflections.
+    def side(yaw):
+        image = sample(yaw, 0, (4, -1.5, 2))
+        return [image.getpixel((192, y)) for y in (32, 128, 224)]
+
+    normal, control, high_ior = side(math.pi / 2)
+    grazing, grazing_control, _ = side(0.10)
+    assert grazing > normal + 50 and normal > control + 10, (normal, grazing, control)
+    assert high_ior > normal + 15, (high_ior, normal)
+    assert abs(grazing_control - control) <= 2, (control, grazing_control)
+    print("GGX highlights and Fresnel reflections verified", flush=True)
 
 
 def check_touch_controls(page):

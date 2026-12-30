@@ -36,7 +36,8 @@ pub struct Instance {
     pub offset: [f32; 3],
     pub scale: [f32; 3],
     pub paint: [f32; 3],
-    /// Zero for default plastic, -1 - roughness for a finish, 1 or 2 for terrain.
+    /// 0 for default plastic, -1 - roughness for standard IOR, 1 or 2 for terrain.
+    /// Other dielectrics use -3 - roughness_percent - normal_reflectance.
     pub material: f32,
 }
 

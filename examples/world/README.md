@@ -63,7 +63,7 @@ The readout counts physical bricks in all cached chunks, including buried course
 
 The browser streams chunks and selects detail levels. Rust uploads one mesh per design, batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. A change to the scene refreshes the sun shadow map. Minifigures share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.
 
-In close views, highlights trace the edges of each piece and its tapered studs. The [renderer](../../crates/frustum-renderer/README.md#brick-edges-and-finishes) uses the roughness in each brick ID to control how sharply it reflects light. Edge detail fades with distance. This shading leaves the exported meshes, triangle counts and collisions unchanged.
+In close views, highlights trace the edges of each piece and its tapered studs. The [renderer](../../crates/frustum-renderer/README.md#brick-edges-and-finishes) reads both roughness and refractive index from each brick ID. Roughness controls the width of the sun highlight. Fresnel reflections grow stronger as you look along a surface, especially on smooth plastic. This shading leaves exported meshes, triangle counts and collisions unchanged.
 
 JavaScript handles browser events, the HUD, WebSocket messages and the handoff between the generator and renderer. The build runs [frustum-bindgen](../../crates/frustum-bindgen) using Cargo.lock, so no global wasm-bindgen installation is needed. Brick Studio uses Three.js separately.
 
@@ -88,7 +88,7 @@ The parity check compares native MCP and WebAssembly terrain, feature choices an
 
 To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
 
-The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal.
+The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles.
 
 ```sh
 python3 examples/world/verify-renderer.py

@@ -27,7 +27,7 @@ struct Surface {
     @location(0) point: vec3f,
     @location(1) normal: vec3f,
     @location(2) albedo: vec3f,
-    @location(3) @interpolate(flat) material: f32,
+    @location(3) @interpolate(flat) material: vec3f, // roughness, F0, terrain flag
     @location(4) rims: vec4f,
 }
 const HORIZON = vec3f(0.61, 0.79, 0.86);
@@ -51,11 +51,24 @@ fn box_rims(v: Brick) -> vec4f {
     return vec4f(u,w);
 }
 
+// Decode the instance once per vertex. Plastic with IOR 1.50 reflects
+// 4% at normal incidence. Other IORs carry their own F0 in the fraction.
+const PLASTIC = vec3f(0.25, 0.04, 0.0);
+fn material(code: f32) -> vec3f {
+    if code > 0.0 { return vec3f(0.44, PLASTIC.y, 1.0); }
+    if code <= -3.0 {
+        let packed = -3.0 - code;
+        return vec3f(floor(packed) * 0.01, fract(packed), 0.0);
+    }
+    if code < 0.0 { return vec3f(-1.0 - code, PLASTIC.y, 0.0); }
+    return PLASTIC;
+}
+
 @vertex fn brick(v: Brick) -> Surface {
     let point = v.position * v.scale + v.offset;
     let rims = select(64.0 * v.edges, box_rims(v), all(v.edges == vec4f(-1.0)));
     return Surface(frame.view_proj * vec4f(point, 1.0), point,
-        normalize(v.normal / v.scale), v.paint, v.material, rims);
+        normalize(v.normal / v.scale), v.paint, material(v.material), rims);
 }
 
 // Signed distances are linear on each triangle. Their screen derivatives
@@ -91,28 +104,34 @@ fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
     return Finish(normal, 1.0 - 0.36*rim);
 }
 
-// A broad GGX lobe gives moulded plastic a soft sun glint. Use a dielectric
-// Fresnel response and the sky/ground gradient as a cheap environment map.
-fn plastic(n: vec3f, view: vec3f, light: vec3f, sun: f32, roughness: f32) -> vec3f {
-    let nv = clamp(dot(n,view),0.0,1.0);
+fn sky_color(elevation: f32) -> vec3f {
+    return mix(HORIZON,vec3f(0.082,0.333,0.79),smoothstep(-0.05,0.72,elevation));
+}
+
+fn schlick(cosine: f32, f0: f32, grazing: f32) -> f32 {
+    let x = 1.0 - cosine;
+    let x2 = x * x;
+    return mix(f0, grazing, x2 * x2 * x);
+}
+
+// GGX microfacets with height-correlated Smith visibility. The caller
+// supplies the cosine-weighted, shadowed sunlight exactly once.
+fn ggx(n: vec3f, view: vec3f, light: vec3f, nv: f32, roughness: f32, f0: f32) -> f32 {
     let nl = max(dot(n,light),0.0);
     let sum = light + view;
     let halfway = sum * inverseSqrt(max(1e-8,dot(sum,sum)));
     let nh = clamp(dot(n,halfway),0.0,1.0);
     let vh = clamp(dot(view,halfway),0.0,1.0);
-    let a2 = roughness*roughness*roughness*roughness;
-    let den = 1.0 + (a2 - 1.0)*nh*nh;
-    let distribution = a2 / (3.141593*den*den);
-    let k = 0.5*roughness*roughness;
-    let masking = mix(nv,1.0,k) * mix(nl,1.0,k);
-    let f = 0.04 + 0.96*pow(1.0-vh,5.0);
-    let glint = sun * distribution * f / (4.0*masking);
-
-    let elevation = reflect(-view,n).y;
-    let sky = mix(HORIZON,vec3f(0.12,0.36,0.8),smoothstep(0.0,0.95,elevation));
-    let environment = mix(vec3f(0.12,0.085,0.06),sky,smoothstep(-0.40,0.18,elevation));
-    let fresnel = 0.04 + max(0.0,0.96-roughness)*pow(1.0-nv,5.0);
-    return vec3f(1.0,0.95,0.86)*(glint/(1.0+glint)) + environment*(0.39*fresnel);
+    // Broaden the narrowest glints so a small bevel cannot flash white
+    // as it moves between pixels. Preserve the order of the ID finishes.
+    let alpha = roughness * roughness;
+    let a2 = mix(0.012, 1.0, alpha * alpha);
+    let d = 1.0 + (a2 - 1.0) * nh * nh;
+    let distribution = a2 / (3.141593 * d * d);
+    let smith_v = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+    let smith_l = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    let visibility = 0.5 / max(smith_v + smith_l, 1e-6);
+    return distribution * visibility * schlick(vh, f0, 1.0);
 }
 
 // Distant studs fade into a flat surface before they become subpixel.
@@ -151,14 +170,24 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
     let sun = max(dot(n,sunlight),0.0) * mix(lit,1.0,fade);
     let ambient = mix(vec3f(0.29,0.255,0.24), vec3f(0.54,0.61,0.71), n.y*0.5+0.5);
     var color = v.albedo * (ambient + vec3f(0.69,0.60,0.48)*sun);
-    if v.material > 0.5 {
+    if v.material.z > 0.5 {
         color *= courses(v.point,face,max(px.x,px.y));
     }
-    if detail > 0.0 {
-        // Preserve the ID's finish ordering, broadening sharp highlights
-        // to keep tiny bevels from sparkling when the camera moves.
-        let roughness = select(select(0.25,0.44,v.material>0.5),-1.0-v.material,v.material<0.0);
-        color += detail * plastic(n,view,sunlight,sun,0.26+0.74*roughness);
+    let roughness = v.material.x;
+    let f0 = v.material.y;
+    if f0 > 0.0 {
+        let nv = clamp(dot(n,view),0.0,1.0);
+        // Trade diffuse colour for reflected light at grazing angles.
+        // The broad sky reflection stays visible as fine bevels fade.
+        let elevation = reflect(-view,n).y;
+        let environment = mix(vec3f(0.12,0.085,0.06),sky_color(elevation),
+                              smoothstep(-0.40,0.18,elevation));
+        color = mix(color, environment, schlick(nv, f0, max(1.0 - roughness, f0)));
+        if sun > 0.0 && nv > 0.0 && detail > 0.0 {
+            let glint = 2.4 * sun * ggx(n,view,sunlight,nv,roughness,f0);
+            // Compress the direct reflection into the display range.
+            color = mix(color, vec3f(1.0,0.97,0.91), detail * glint / (1.0 + glint));
+        }
     }
     color *= finish.occlusion;
     let gap = frame.foot.y - v.point.y;
@@ -181,8 +210,7 @@ struct Sky {
     return Sky(vec4f(xy,1.0,1.0),point.xyz/point.w - frame.eye.xyz);
 }
 @fragment fn atmosphere(v: Sky) -> @location(0) vec4f {
-    let t = smoothstep(-0.05,0.72,normalize(v.ray).y);
-    return vec4f(encode(mix(HORIZON,vec3f(0.082,0.333,0.79),t)),1.0);
+    return vec4f(encode(sky_color(normalize(v.ray).y)),1.0);
 }
 
 struct Label {
@@ -240,5 +268,5 @@ struct Figure {
     let point = v.transform.xyz + turn*p;
     var dye = v.color;
     if dye.r < 0.0 { dye = select(v.jacket,v.sleeve,dye.r < -1.5); }
-    return Surface(frame.view_proj * vec4f(point,1.),point,normalize(turn*n),dye,0.,vec4f(64.));
+    return Surface(frame.view_proj * vec4f(point,1.),point,normalize(turn*n),dye,PLASTIC,vec4f(64.));
 }

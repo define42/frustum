@@ -8,7 +8,7 @@ const view = { x: 4, z: 4, yaw: 25, pitch: 42, span: 215 };
 const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
 const decoder = new TextDecoder();
-let api, pack, roughness, renderer, anchor, current, previousView, message;
+let api, pack, finishes, renderer, anchor, current, previousView, message;
 let width, height, dirty = true, stopped = false;
 
 function notify(text, transient = true) {
@@ -112,9 +112,7 @@ function design(hex) {
   const color = [28,22,16].map(bit => linear(channel(bit)));
   const size = [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
   if (field(45, 1)) [size[0], size[2]] = [size[2], size[0]];
-  // Negative values encode the plastic finish in the existing instance
-  // record. Zero is default plastic, positive values identify terrain.
-  const material = -1 - roughness[field(12, 15)];
+  const material = finishes[field(52, 7)][field(12, 15)]; // IOR, roughness
   const info = { id, color, size, material, shape: field(34, 63) };
   designs.set(hex, info);
   return info;
@@ -123,7 +121,7 @@ function design(hex) {
 const meshesByDesign = new Map();
 function geometry(info) {
   // Pieces with different paints or finishes can share the same mesh.
-  const key = info.id & ~(0x3fffffn << 12n);
+  const key = info.id & ~((0x3fffffn << 12n) | (7n << 52n));
   if (meshesByDesign.has(key)) return meshesByDesign.get(key);
   const ptr = api.read_mesh(info.id);
   const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len()).slice();
@@ -479,7 +477,7 @@ function advance(time) {
 try {
   const payload = JSON.parse($('assets').textContent);
   pack = parseBytes(payload.pack);
-  roughness = payload.roughness;
+  finishes = payload.finishes;
   api = (await WebAssembly.instantiate(parseBytes(payload.wasm))).instance.exports;
   await initRenderer(parseBytes(payload.renderer));
   if (document.documentElement.hasAttribute('data-multiplayer')) {
