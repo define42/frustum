@@ -607,7 +607,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--no-preview" => port = None,
             "--preview-port" => port = Some(args.next().ok_or("Missing port")?.parse()?),
             "--help" | "-h" => {
-                println!("frustum-mcp [--input blueprint.json] [--output-dir frustum-exports] [--content-dir DIR] [--live-server http://127.0.0.1:4174 --live-token-file ABSOLUTE_PATH] [--preview-port PORT | --no-preview]\nRun as an MCP stdio server. The read-only viewer uses an available loopback port by default.");
+                println!("frustum-mcp [--input blueprint.json] [--output-dir frustum-exports] [--content-dir DIR] [--live-server http://127.0.0.1:8080 --live-token-file ABSOLUTE_PATH] [--preview-port PORT | --no-preview]\nRun as an MCP stdio server. The read-only viewer uses an available loopback port by default.");
                 return Ok(());
             }
             _ => return Err(format!("Unknown option {flag}").into()),

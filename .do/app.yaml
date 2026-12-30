@@ -1,0 +1,22 @@
+name: frustum
+services:
+  - name: frustum-server
+    github:
+      repo: define42/frustum
+      branch: main
+      deploy_on_push: false
+    source_dir: /
+    dockerfile_path: Dockerfile
+    http_port: 8080
+    health_check:
+      http_path: /health
+    # One shared simulation. App Platform discards local saves on replacement.
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-0.5gb
+ingress:
+  rules:
+    - match:
+        path:
+          prefix: /
+      component:
+        name: frustum-server

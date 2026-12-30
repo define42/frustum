@@ -16,7 +16,7 @@ Open `target/world/index.html` in a browser. Alternatively, run `npm start` and 
 
 ## Multiplayer
 
-Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:4174/) in two tabs. Each tab gets its own minifigure. The [Rust server](../../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../../mcp/README.md#edit-a-live-multiplayer-world). The seed and save come from the server. In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
+Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:8080/) in two tabs. Each tab gets its own minifigure. The [Rust server](../../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../../mcp/README.md#edit-a-live-multiplayer-world). The seed and save come from the server. In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
 
 ## Play Harbor Row
 

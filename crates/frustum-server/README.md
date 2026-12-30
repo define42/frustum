@@ -4,6 +4,26 @@ Play in a shared Frustum world with up to 32 simultaneous guests. The Rust serve
 
 <img src="../../docs/harbor-multiplayer.png" alt="Two minifigures in Harbor Row's market square with the second player's name above their blue jacket" width="720">
 
+## Run with Docker
+
+From the repository root, build and start the game with Docker.
+
+```sh
+docker build -t frustum-server .
+docker run --rm --name frustum-server -p 127.0.0.1:8080:8080 \
+  -v frustum-data:/app/frustum-data frustum-server
+```
+
+Open [Harbor Row](http://127.0.0.1:8080/) in two tabs. The Rust server listens on `0.0.0.0:8080` inside the container for HTTP, WebSockets and [health checks](http://127.0.0.1:8080/health). The port mapping above limits access to the Docker host. The image includes the compiled viewer, content pack and default village. Node.js runs only during the build.
+
+The named volume keeps the SQLite world, checkpoints and private token when you replace the container. Use a fresh volume and append `--seed 17427` to the run command to try a different world. If using a bind mount, make the directory writable by UID 10001. The live MCP endpoint only accepts loopback connections from within the server's network namespace. A host MCP process can use the native setup below.
+
+## Test on DigitalOcean App Platform
+
+[The app spec](../../.do/app.yaml) builds the Dockerfile from `define42/frustum` on `main`. One instance handles all players. The root route includes WebSockets at `/ws`, and App Platform checks `/health` on port 8080.
+
+This configuration is for testing. App Platform [uses temporary local storage](https://docs.digitalocean.com/products/app-platform/details/limits/#storage-limits). Replacing the container or deploying again resets the world, checkpoints and live token. Anyone with the game URL can join as a guest.
+
 ## Try it in two tabs
 
 From the repository root, use stable Rust, Node.js 22 or newer and a WebGL 2 browser.
@@ -14,7 +34,7 @@ npm ci
 npm run multiplayer
 ```
 
-Open [the game](http://127.0.0.1:4174/) in two tabs. The first player starts in Market Square facing Harbor House. In the first tab, walk toward the open entrance with **W**. When the door prompt appears, press **E** and watch the doors close in the other tab. The **?** menu shows the seed, revision and online count.
+Open [the game](http://127.0.0.1:8080/) in two tabs. The first player starts in Market Square facing Harbor House. In the first tab, walk toward the open entrance with **W**. When the door prompt appears, press **E** and watch the doors close in the other tab. The **?** menu shows the seed, revision and online count.
 
 **V** cycles between chase, first person and explorer. Press **M** to explore from above, then **M** again to return to your player. Jumping to a distant plot in the explorer moves the camera only. **R** returns your player to their spawn. See the [full controls](../../examples/world/README.md#play-harbor-row) for touch and keyboard movement.
 
@@ -31,7 +51,7 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--bind` | `127.0.0.1:4174` | HTTP and WebSocket listener |
+| `--bind` | `127.0.0.1:8080` | HTTP and WebSocket listener |
 | `--assets` | `target/world` | Directory containing matching `index.html` and `world.frcp` |
 | `--db` | `frustum-data/world.sqlite3` | SQLite file for one world, its revision and player checkpoints |
 | `--world` | `examples/world/harbor.json` | Initial [Changes](../frustum-world/README.md) JSON for a fresh database |

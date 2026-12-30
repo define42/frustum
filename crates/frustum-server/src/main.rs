@@ -48,7 +48,7 @@ fn token_file(path: &Path) -> Result<String, String> {
     }
 }
 
-const HELP: &str = "frustum-server [--bind 127.0.0.1:4174] [--assets target/world]
+const HELP: &str = "frustum-server [--bind 127.0.0.1:8080] [--assets target/world]
     [--db frustum-data/world.sqlite3] [--token-file frustum-data/live.token]
     [--world examples/world/harbor.json | --seed N] [--spawn X Z]
 
@@ -56,7 +56,7 @@ Run npm run world before starting the server. An existing database retains its w
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut bind = "127.0.0.1:4174".to_owned();
+    let mut bind = "127.0.0.1:8080".to_owned();
     let mut assets = PathBuf::from("target/world");
     let mut db = PathBuf::from("frustum-data/world.sqlite3");
     let mut token = PathBuf::from("frustum-data/live.token");

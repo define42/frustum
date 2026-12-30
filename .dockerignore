@@ -1,0 +1,11 @@
+# Only send the inputs required by the Rust server and the world viewer.
+**
+!Cargo.toml
+!Cargo.lock
+!package.json
+!package-lock.json
+!rust/**
+!crates/**
+!examples/world/**
+!web/inter.woff2
+!web/Inter-LICENSE.txt

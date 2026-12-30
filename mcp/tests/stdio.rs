@@ -1643,17 +1643,17 @@ fn world_map_marks_visible_buildings_and_streets_only() {
 #[test]
 fn live_options_are_paired_and_local_only() {
     for flags in [
-        vec!["--live-server", "http://127.0.0.1:4174"],
+        vec!["--live-server", "http://127.0.0.1:8080"],
         vec!["--live-token-file", "/unused"],
         vec![
             "--live-server",
-            "http://192.0.2.1:4174",
+            "http://192.0.2.1:8080",
             "--live-token-file",
             "/unused",
         ],
         vec![
             "--live-server",
-            "http://127.0.0.1:4174",
+            "http://127.0.0.1:8080",
             "--live-token-file",
             "relative.token",
         ],

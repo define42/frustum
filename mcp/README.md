@@ -78,7 +78,7 @@ With [frustum-server](../crates/frustum-server) running on the same machine, add
 
 ```sh
 codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
-  --live-server http://127.0.0.1:4174 \
+  --live-server http://127.0.0.1:8080 \
   --live-token-file "$PWD/frustum-data/live.token"
 ```
 

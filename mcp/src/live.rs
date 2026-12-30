@@ -62,7 +62,7 @@ fn endpoint(url: &str) -> Result<SocketAddr, &'static str> {
         .map(|s| s.strip_suffix('/').unwrap_or(s))
         .and_then(|s| s.parse::<SocketAddr>().ok())
         .filter(|a| a.ip().is_loopback() && a.port() != 0)
-        .ok_or("Use a numeric loopback URL with --live-server, such as http://127.0.0.1:4174")
+        .ok_or("Use a numeric loopback URL with --live-server, such as http://127.0.0.1:8080")
 }
 
 impl Client {
@@ -198,18 +198,18 @@ impl Frustum {
 
 #[test]
 fn only_numeric_loopback_http_origins_are_allowed() {
-    assert!(endpoint("http://127.0.0.1:4174").is_ok());
-    assert!(endpoint("http://[::1]:4174/").is_ok());
+    assert!(endpoint("http://127.0.0.1:8080").is_ok());
+    assert!(endpoint("http://[::1]:8080/").is_ok());
     for bad in [
-        "https://127.0.0.1:4174",
-        "http://localhost:4174",
+        "https://127.0.0.1:8080",
+        "http://localhost:8080",
         "http://127.0.0.1",
         "http://127.0.0.1:0",
-        "http://127.0.0.1:4174@192.0.2.1:80",
-        "http://127.0.0.1:4174/api",
-        "http://127.0.0.1:4174?query=1",
-        "http://0.0.0.0:4174",
-        "http://[2001:db8::1]:4174",
+        "http://127.0.0.1:8080@192.0.2.1:80",
+        "http://127.0.0.1:8080/api",
+        "http://127.0.0.1:8080?query=1",
+        "http://0.0.0.0:8080",
+        "http://[2001:db8::1]:8080",
     ] {
         assert!(endpoint(bad).is_err());
     }
