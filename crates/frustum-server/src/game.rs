@@ -7,7 +7,7 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_content::Pack;
 use frustum_mcp::live_render::{Figure, Snapshot};
-use frustum_world::live::{ControllerId, Edit, Inspect, Operation, Walk};
+use frustum_world::live::{CameraSettings, ControllerId, Edit, Inspect, Operation, Walk};
 use frustum_world::{
     chunk_of, origin, Changes, Input, Player, State, World, WorldAction, LOCAL_REACH, STUDS,
 };
@@ -84,6 +84,8 @@ pub enum Command {
     Look {
         yaw: f64,
         pitch: f64,
+        #[serde(default)]
+        settings: Option<CameraSettings>,
     },
     Door {
         revision: u64,
@@ -112,6 +114,7 @@ struct Guest {
     owner: Owner,
     yaw: f64,
     look: Option<(f64, f64)>,
+    camera_settings: Option<CameraSettings>,
     input: Input,
     jump_pending: bool,
     last_input: u64,
@@ -128,6 +131,7 @@ impl Guest {
             owner,
             yaw: 0.,
             look: None,
+            camera_settings: None,
             input: Input::default(),
             jump_pending: false,
             last_input: tick,
@@ -477,13 +481,17 @@ impl Game {
                 };
                 guest.last_input = self.tick;
             }
-            Command::Look { yaw, pitch } => {
+            Command::Look { yaw, pitch, settings } => {
                 if !(0.0..=std::f64::consts::PI).contains(&yaw.abs())
                     || !(0.0..=89_f64.to_radians()).contains(&pitch.abs())
                 {
                     return Err("Invalid viewing angles".into());
                 }
+                if let Some(settings) = settings {
+                    settings.validate()?;
+                }
                 guest.look = Some((yaw, pitch));
+                guest.camera_settings = settings;
             }
             Command::View { chunk, radius } => {
                 if !(1..=7).contains(&radius) {
@@ -743,6 +751,7 @@ impl Game {
                             state: g.player.state(),
                             yaw: g.yaw,
                             gaze: g.gaze(),
+                            camera_settings: g.camera_settings,
                         })
                         .collect(),
                 }));
@@ -922,6 +931,11 @@ mod tests {
             Command::Look {
                 yaw: 1.,
                 pitch: 0.2,
+                settings: Some(CameraSettings {
+                    vertical_fov: 1.1,
+                    aspect: 1.5,
+                    landscape_ready: true,
+                }),
             },
         )
         .unwrap();
@@ -941,6 +955,10 @@ mod tests {
         assert_eq!((game.revision, game.tick), (revision, tick));
         assert_eq!(game.guests[&id].player.state(), state);
         assert_eq!(game.guests[&id].gaze(), (1., 0.2));
+        assert_eq!(
+            snapshot.players.iter().find(|p| p.id == id).unwrap().camera_settings,
+            game.guests[&id].camera_settings,
+        );
         assert_eq!(game.guests[&guest].last_input, 0);
 
         // Simulate the worker still holding the snapshot as players move,
@@ -989,8 +1007,10 @@ mod tests {
         game.play(id, serde_json::from_value(command).unwrap())
             .unwrap();
         for (yaw, pitch) in [(3.2, 0.), (0., -1.6), (f64::NAN, 0.), (0., f64::INFINITY)] {
-            assert!(game.play(id, Command::Look { yaw, pitch }).is_err());
+            assert!(game.play(id, Command::Look { yaw, pitch, settings: None }).is_err());
         }
+        let invalid = json!({"type":"look","yaw":0,"pitch":0,"settings":{"verticalFov":4,"aspect":1.5,"landscapeReady":true}});
+        assert!(game.play(id, serde_json::from_value(invalid).unwrap()).is_err());
         let spoof = json!({"type":"look","yaw":0,"pitch":0,"position":[0,1,2]});
         assert!(serde_json::from_value::<Command>(spoof).is_err());
         let guest = &game.guests[&id];

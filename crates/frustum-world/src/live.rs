@@ -3,6 +3,26 @@ use crate::{Changes, WorldAction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Browser's projection and horizon availability, independent of physics.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CameraSettings {
+    pub vertical_fov: f32,
+    pub aspect: f32,
+    pub landscape_ready: bool,
+}
+
+impl CameraSettings {
+    pub fn validate(self) -> Result<(), String> {
+        if !(0.1..=3.0).contains(&self.vertical_fov)
+            || !(0.1..=10.).contains(&self.aspect)
+        {
+            return Err("Invalid camera projection".into());
+        }
+        Ok(())
+    }
+}
+
 /// Private to one MCP editor. Never accept this from a public tool argument.
 pub type ControllerId = [u8; 16];
 

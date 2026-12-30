@@ -16,7 +16,7 @@ function connectMultiplayer() {
   let token, socket, id, revision, latest, previous, received, lastView, lastRegion;
   let regionPack = pack;
   let input, lastSent = -Infinity, retry = 500, connected = false;
-  let supportsLook, gaze, sentLook, lastLookAt;
+  let supportsLook, supportsViewSettings, gaze, sentLook, lastLookAt;
   let interval, reports, seq = 0;
   const sharing = $('shareStats');
   try { sharing.checked = localStorage.getItem('frustum.shareStats') !== 'off'; } catch { /* private browsing */ }
@@ -59,12 +59,14 @@ function connectMultiplayer() {
 
   // Use the rendered eye-to-target direction, including chase camera
   // adjustments under ceilings. Never send a position or the explorer view.
-  function look(eye,target) {
+  function look(eye,target,settings) {
     if (!supportsLook || !connected) return;
     const x = eye[0]-target[0], y = eye[1]-target[1], z = eye[2]-target[2];
     const yaw = Math.atan2(x,z), pitch = Math.atan2(y,Math.hypot(x,z));
-    if (gaze && Math.abs(yaw-gaze.yaw)<1e-5 && Math.abs(pitch-gaze.pitch)<1e-5) return;
-    gaze = {type:'look',yaw,pitch};
+    if (!supportsViewSettings) settings = undefined;
+    if (gaze && Math.abs(yaw-gaze.yaw)<1e-5 && Math.abs(pitch-gaze.pitch)<1e-5
+        && JSON.stringify(settings) === JSON.stringify(gaze.settings)) return;
+    gaze = {type:'look',yaw,pitch,settings};
   }
 
   function steer(dx,dz,jump,sprint) {
@@ -100,6 +102,7 @@ function connectMultiplayer() {
       id = data.id;
       token = data.token;
       supportsLook = data.supportsLook === true;
+      supportsViewSettings = data.supportsViewSettings === true;
       const ms = data.performanceIntervalMs;
       interval = Number.isInteger(ms) && ms >= 1000 && ms <= 60000 ? ms : 0;
       $('reportSetting').hidden = !interval;

@@ -12,6 +12,16 @@ fn world(seed: u32, version: u32) -> World {
 }
 
 #[test]
+fn cancelled_horizon_does_not_generate_tiles() {
+    let mut landscape = world(42, crate::GENERATOR_VERSION).landscape();
+    assert_eq!(
+        landscape.mesh_until([0, 0], || true).unwrap_err(),
+        "Landscape render timed out",
+    );
+    assert!(landscape.chunks.is_empty());
+}
+
+#[test]
 fn first_ring_matches_ground_and_water_and_closes_every_step() {
     for version in [1, crate::GENERATOR_VERSION] {
         check_first_ring(world(17_427, version));

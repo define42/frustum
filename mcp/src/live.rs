@@ -350,7 +350,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Render a first-person perspective PNG from a connected player's eyes using their latest viewing direction. Use inspect_live_world for playerId. Guests without camera updates face their last movement direction. Defaults to 640×480. Returns revision, tick, camera in studs, triangle count and render time.",
+        description = "Render a first-person perspective PNG from a connected player's eyes using their latest viewing direction. Use inspect_live_world for playerId. Guests without camera updates face their last movement direction. The native renderer uses the world horizon when available. Defaults to 640×480. Returns revision, tick, camera in studs, detail radius, landscape reach, triangle count and render time.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn render_player_view(
