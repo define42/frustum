@@ -1308,7 +1308,8 @@ fn world_server() -> Server {
         ]}),
         json!({"kind":"template","id":"overlap","version":1,"parts":[
             {"key":"a","asset":"clay","at":[0,0,0]},
-            {"key":"b","asset":"clay","at":[0,0,0]}
+            {"key":"b","asset":"clay","at":[0,0,0]},
+            {"key":"floating","asset":"clay","at":[0,8,0]}
         ]}),
     ] {
         s.run("create_content", json!({"asset":asset}));
@@ -1350,7 +1351,21 @@ fn world_edits_round_trip_and_keep_content_and_model_independent() {
     assert_eq!(saved["plots"][7]["surface"]["elevation"], 144);
     let good = s.run("validate_world", json!({"chunk":[-1,0]}));
     assert_eq!(good["valid"], true);
-    assert_eq!(good["checkedBricks"], 65);
+    // Every plate and feature should be checked. Only the buried Full and
+    // Quad bricks under each plot are excluded.
+    let fill: u64 = saved["plots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plot| {
+            let height = plot["surface"]["elevation"].as_u64().unwrap();
+            height / 4 + height % 4
+        })
+        .sum();
+    assert_eq!(
+        good["checkedBricks"],
+        saved["brickCount"].as_u64().unwrap() - fill
+    );
     assert_eq!(good["brickCount"], saved["brickCount"]);
 
     s.run(
@@ -1361,10 +1376,11 @@ fn world_edits_round_trip_and_keep_content_and_model_independent() {
     assert_eq!(bad["valid"], false);
     assert_eq!(bad["invalidPlots"], 1);
     assert_eq!(bad["failures"][0]["plot"], json!([-1, 0]));
-    assert_eq!(
-        bad["failures"][0]["validation"]["placementKeys"]["2"],
-        "tile/-1/0/overlap/a"
-    );
+    let validation = &bad["failures"][0]["validation"];
+    assert_eq!(validation["separatedCount"], 1);
+    let keys = validation["placementKeys"].as_object().unwrap();
+    assert!(keys.values().any(|key| key == "tile/-1/0/overlap/a"));
+    assert!(keys.values().any(|key| key == "tile/-1/0/overlap/floating"));
 
     let reset = s.run("regenerate_chunk", json!({"chunk":[-1,0]}));
     assert_eq!(reset["editCount"], 1);

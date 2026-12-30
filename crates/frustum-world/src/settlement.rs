@@ -50,19 +50,25 @@ impl Lot {
 }
 
 impl World {
-    fn structure(&self, id: &str) -> Option<&Structure> {
+    pub(super) fn structure(&self, id: &str) -> Option<&Structure> {
         let buildings = &self.changes.buildings;
         let i = buildings.binary_search_by(|b| b.id.as_str().cmp(id)).ok()?;
         buildings.get(i)
     }
 
-    pub fn building_at(&self, plot: [i32; 2]) -> Option<&Structure> {
-        self.structure(self.lots.get(&plot)?.id())
+    pub fn building_at(&self, plot: [i32; 2]) -> Option<Structure> {
+        if let Some(lot) = self.lots.get(&plot) {
+            return self.structure(lot.id()).cloned();
+        }
+        self.home_at(plot).map(|h| h.structure())
     }
 
     /// Footprint in plots, accounting for rotation.
     pub fn building_size(&self, id: &str) -> Option<[i32; 2]> {
-        self.lots.get(&self.structure(id)?.plot).map(|lot| lot.size)
+        if let Some(b) = self.structure(id) {
+            return self.lots.get(&b.plot).map(|lot| lot.size);
+        }
+        self.home_by_id(id).map(|_| [3; 2])
     }
 
     /// Reserve all plots, flatten terrain and replace generated vegetation.
@@ -83,6 +89,12 @@ impl World {
         }
         if !(1..=144).contains(&building.elevation) {
             return Err("Site elevation must be 1–144 Quad layers".into());
+        }
+        if self
+            .initial_home(id)
+            .is_some_and(|home| home.plot != building.plot)
+        {
+            return Err("Use a new id to move a generated house away from its site".into());
         }
         let index = self.changes.buildings.binary_search_by(|b| b.id.cmp(id));
         if index.is_err() && self.changes.buildings.len() >= MAX_BUILDINGS {
@@ -144,56 +156,94 @@ impl World {
         Ok(())
     }
 
-    pub fn remove_building(&mut self, id: &str) -> Result<(), String> {
-        let i = self
+    fn drop_plan(&mut self, id: &str) -> bool {
+        let Ok(i) = self
             .changes
             .buildings
             .binary_search_by(|b| b.id.as_str().cmp(id))
-            .map_err(|_| format!("Unknown building {id}"))?;
+        else {
+            return false;
+        };
         self.changes.buildings.remove(i);
         self.lots.retain(|_, lot| lot.id() != id);
+        true
+    }
+
+    pub fn remove_building(&mut self, id: &str) -> Result<(), String> {
+        let mut next = self.clone();
+        if !next.drop_plan(id) && self.home_by_id(id).is_none() {
+            return Err(format!("Unknown building {id}"));
+        }
+        // A single saved plot edit suppresses the natural site, including
+        // after removing a house that had a saved door state.
+        if let Some(home) = next.home_by_id(id) {
+            let y = crate::terrain::sample(next.seed(), home.plot, &next.pack).elevation;
+            next.edit_terrain(home.plot, y)?;
+        }
+        *self = next;
         Ok(())
     }
 
     pub fn set_door(&mut self, id: &str, open: bool) -> Result<(), String> {
         let mut building = self
             .structure(id)
-            .ok_or_else(|| format!("Unknown building {id}"))?
-            .clone();
+            .cloned()
+            .or_else(|| self.home_by_id(id))
+            .ok_or_else(|| format!("Unknown building {id}"))?;
         building.plan.open = open;
+        // Returning a natural door to its initial position releases its
+        // save slot. Walking through the world never fills the plan table.
+        if self.initial_home(id).as_ref() == Some(&building) {
+            self.drop_plan(id);
+            return Ok(());
+        }
         self.place_building(building)
     }
 
     /// In-game interaction. Reject the operation if the moving panels would
     /// occupy the player's body or the place they will return to after a fall.
-    pub fn use_door(&mut self, player: &crate::Player) -> Result<&Structure, String> {
-        let building = self
+    pub fn use_door(&mut self, player: &crate::Player) -> Result<Structure, String> {
+        let mut building = self
             .nearby_door(player.state().position)
             .ok_or("Move closer to a door")?;
-        let (id, open) = (building.id.clone(), building.plan.open);
-        self.set_door(&id, !open)?;
-        if !player.has_clearance(self) {
-            self.set_door(&id, open)?;
+        building.plan.open = !building.plan.open;
+        let mut next = self.clone();
+        next.set_door(&building.id, building.plan.open)?;
+        if !player.has_clearance(&next) {
             return Err("Step clear of the doorway".into());
         }
-        Ok(self.structure(&id).expect("same building id"))
+        *self = next;
+        Ok(building)
     }
 
     /// Nearest entrance within reach of a player on the lower floor.
-    pub fn nearby_door(&self, [x, y, z]: [f64; 3]) -> Option<&Structure> {
+    pub fn nearby_door(&self, [x, y, z]: [f64; 3]) -> Option<Structure> {
         // Inside a building, don't operate a neighbour's door through a wall.
         let side = f64::from(PLOT_STUDS);
         let plot = [x, z].map(|n| (n / side).floor() as i32);
+        let home = self.home_in(chunk_of(plot), None);
+        let natural = home.map(|h| (h.structure(), h.door()));
+        let inside = self.lots.get(&plot).map(|lot| lot.id()).or_else(|| {
+            natural
+                .as_ref()
+                .filter(|_| home.is_some_and(|h| h.contains(plot)))
+                .map(|(b, _)| b.id.as_str())
+        });
         let candidates = self
-            .building_at(plot)
-            .map_or(self.changes.buildings.as_slice(), std::slice::from_ref);
+            .changes
+            .buildings
+            .iter()
+            .map(|b| (b, self.lots[&b.plot].door))
+            .chain(natural.iter().map(|(b, door)| (b, *door)));
         let mut found = None;
         let mut closest = 6.5_f64.powi(2);
-        for b in candidates {
+        for (b, [dx, dz]) in candidates {
+            if inside.is_some_and(|id| id != b.id) {
+                continue;
+            }
             if (y - f64::from(b.elevation) / 3.).abs() > 3. {
                 continue;
             }
-            let [dx, dz] = self.lots[&b.plot].door;
             let distance = (x - f64::from(b.plot[0]) * side - f64::from(dx)).powi(2)
                 + (z - f64::from(b.plot[1]) * side - f64::from(dz)).powi(2);
             if distance < closest {
@@ -201,7 +251,7 @@ impl World {
                 found = Some(b);
             }
         }
-        found
+        found.cloned()
     }
 
     pub(crate) fn clear_sites(&mut self, chunk: [i32; 2]) {

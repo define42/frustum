@@ -20,6 +20,34 @@ fn brick(version: u32) -> Asset {
 }
 
 #[test]
+fn house_rules_are_opt_in_and_checked_when_compiling_biomes() {
+    let registry = Registry::load(sample()).unwrap();
+    let compile = |chance| {
+        let edited = registry.iter().cloned().map(|mut asset| {
+            if let Asset::Biome {
+                id, house_chance, ..
+            } = &mut asset
+            {
+                if id == "forest" {
+                    *house_chance = chance;
+                }
+            }
+            asset
+        });
+        Registry::new(edited)?.compile()
+    };
+    let old = compile(0).unwrap();
+    assert!(old.starts_with(b"FRCP\x01"));
+    assert_eq!(Pack::from_bytes(&old).unwrap().house_chance("forest"), 0);
+    let bytes = compile(48).unwrap();
+    assert!(bytes.starts_with(b"FRCP\x02"));
+    let updated = Pack::from_bytes(&bytes).unwrap();
+    assert_eq!(updated.house_chance("forest"), 48);
+    assert_eq!(updated.house_chance("desert"), 0);
+    assert!(compile(101).unwrap_err().contains("houseChance"));
+}
+
+#[test]
 fn runtime_reproduces_the_full_draft_and_detects_corruption() {
     let registry = Registry::load(sample()).unwrap();
     let mut reversed: Vec<_> = registry.iter().cloned().collect();

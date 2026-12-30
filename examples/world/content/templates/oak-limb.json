@@ -1,0 +1,21 @@
+{
+  "kind": "template",
+  "id": "oak-limb",
+  "version": 1,
+  "parts": [
+    {"key": "fork", "asset": "limb", "at": [0, 0, 0], "direction": 2},
+    {"key": "branch", "asset": "limb", "at": [0, 4, 1], "direction": 1},
+    {"key": "shade", "asset": "oak-heart", "at": [0, 8, 0]},
+    {"key": "fan", "asset": "oak-spray", "at": [0, 12, 0]},
+    {"key": "split", "asset": "oak-spray", "at": [0, 16, 0], "direction": 1},
+    {"key": "lower", "asset": "oak-heart", "at": [0, 16, 2]},
+    {"key": "core", "asset": "oak-heart", "at": [0, 20, 0]},
+    {"key": "outer", "asset": "oak-tuft", "at": [2, 20, 0]},
+    {"key": "lower-tip", "asset": "oak-rim", "at": [0, 20, 2], "direction": 2},
+    {"key": "diagonal", "asset": "oak-bud", "at": [1, 24, 2], "direction": 2},
+    {"key": "upper", "asset": "oak-tuft", "at": [0, 24, 0]},
+    {"key": "outer-tip", "asset": "oak-bud", "at": [2, 24, 0], "direction": 2},
+    {"key": "rise", "asset": "oak-rim", "at": [0, 28, 0], "direction": 1},
+    {"key": "crest", "asset": "oak-bud", "at": [0, 32, 0], "direction": 2}
+  ]
+}

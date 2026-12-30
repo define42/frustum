@@ -136,11 +136,20 @@ pub enum Asset {
         /// Percentage chance of planting or building on each plot.
         #[schemars(range(min = 0, max = 100))]
         density: u8,
+        /// Percentage of chunks to consider for a walk-in house in this biome.
+        /// Frustum World also checks slope, water, entrance clearance and edits.
+        #[serde(default, rename = "houseChance", skip_serializing_if = "no_houses")]
+        #[schemars(range(min = 0, max = 100))]
+        house_chance: u8,
         #[serde(default, deserialize_with = "objects")]
         vegetation: Vec<Weighted>,
         #[serde(default, deserialize_with = "objects")]
         buildings: Vec<Weighted>,
     },
+}
+
+fn no_houses(chance: &u8) -> bool {
+    *chance == 0
 }
 
 impl Asset {

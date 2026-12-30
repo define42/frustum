@@ -1,0 +1,15 @@
+{
+  "kind": "template",
+  "id": "fieldstones",
+  "version": 1,
+  "parts": [
+    {"key": "base", "asset": "outcrop", "at": [0, 0, 0]},
+    {"key": "boulder", "asset": "slab", "at": [0, 1, 0]},
+    {"key": "edge", "asset": "crag", "at": [2, 1, 1], "direction": 1},
+    {"key": "tip", "asset": "shard", "at": [1, 5, 2]},
+    {"key": "moss", "asset": "stem", "at": [2, 1, 0]},
+    {"key": "stalk", "asset": "stem", "at": [2, 2, 0]},
+    {"key": "flower", "asset": "daisy", "at": [2, 3, 0]},
+    {"key": "shoot", "asset": "pine-tip", "at": [3, 1, 0], "direction": 1}
+  ]
+}

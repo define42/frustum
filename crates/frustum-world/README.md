@@ -44,7 +44,15 @@ Add both crates from the `crates` directory as local path dependencies. Build a 
 
 Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its first plot. For example, plot `[-1,0]` lies at local X = 56 studs in chunk `[-1,0]`. Plot coordinates cover the full signed 32-bit range. Multiply the chunk coordinates by 64 using 64-bit arithmetic to recover absolute stud positions.
 
-`sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each stack starts at Y = −1, uses Full bricks followed by Quad fillers and ends with the biome's 8 × 8 Quad plate. Water is one plate at sea level. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
+`sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each stack starts at Y = −1 and uses Full bricks followed by Quad fillers. On exposed land, six studded Quad plates cover the top. Seeded layouts stagger the seams and shift the biome color slightly across patches of land. Water, paved plots and building foundations retain a single 8 × 8 plate. Physics and picking use the same continuous floor across all six plates. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
+
+## Generated houses
+
+A biome can set `houseChance` to a percentage from 0 to 100. The [grassland biome](../../examples/world/content/biomes/grassland.json) considers a house in 48% of chunks where the center of the candidate site is grassland. The generator leaves chunk `[0,0]` open. It checks all nine plots for dry land within six Quads of the entrance height and finds two clear plots outside the door. It aligns the foundation with the approach so a minifigure can walk in and climb the stairs.
+
+Each house occupies 24 × 24 studs. Its position, palette and rotation depend on the seed and chunk. The world shares twelve designs and caches up to 32 site checks. Use `building_at` to get an owned plan for either a generated or an authored building. The `home-<chunkX>x<chunkZ>` ID belongs to that site. For example, the house west of the multiplayer start is `home--1x0`.
+
+Pristine houses take no save slots. Closing a door stores the plan, and returning it to its original state frees the slot. An edit on an unmodified site replaces the entire generated house. To clear a saved house, use `remove_building` first. Removing a generated house leaves one terrain edit to keep the site clear. Regenerating its chunk restores the original house.
 
 ## Multi-plot construction
 
@@ -68,9 +76,9 @@ fn build(world: &mut World) -> Result<(), String> {
 }
 ```
 
-The anchor is the northwest plot of the rotated footprint. A building levels the site, covers any water and replaces generated vegetation. It reserves every plot, including those in adjacent chunks. Each brick belongs to exactly one plot. The world rejects any overlap with another building or an explicit plot edit before changing the site. Reuse an ID to relocate a building or change its plan. `remove_building` restores the generated terrain. Regenerating a chunk also removes whole buildings touching it.
+The anchor is the northwest plot of the rotated footprint. A building levels the site, covers any water and replaces generated vegetation. It reserves every plot, including those in adjacent chunks. Each brick belongs to exactly one plot. The world rejects any overlap with another saved building or an explicit plot edit before changing the site. Reuse an ID to relocate a building or change its plan. `remove_building` restores the generated terrain. Regenerating a chunk also removes whole buildings touching it.
 
-A street is an inclusive strip between two plots sharing X or Z. Each paving pattern adds one Quad above the chosen elevation. Join several strips at a common endpoint to turn a corner. An intersection takes the latest paving. The entire edit fails if part of the street crosses a building.
+A street is an inclusive strip between two plots sharing X or Z. Each paving pattern adds one Quad above the chosen elevation. Join several strips at a common endpoint to turn a corner. An intersection takes the latest paving. The entire edit fails if part of the street crosses a saved building.
 
 [Harbor Row](../../examples/world/harbor.json) is a complete JSON example with three palettes, connected paths, a public square and a walkway across the water. Use the same save with the browser or the [MCP tools](../../mcp/README.md#explore-a-world).
 
@@ -101,6 +109,6 @@ World saves include terrain, paving, building plans and door states. Player and 
 
 Version 1 uses integer noise in world coordinates for hills, mountain ridges, climate, coasts, lakes and winding river channels. A plot uses the same inputs regardless of which neighboring chunks have loaded. Ground bricks, climate ranges and weighted features come from the [five world biomes](../../examples/world/content/biomes). The `ocean` ground covers all water types. Each dry plot has room for one centered template with minimum Y of zero.
 
-A terrain edit replaces the ground height and clears the previous feature. Raising water creates grassland. Placing a structure replaces the feature while preserving height. A world accepts up to 4,096 edited plots and 128 named buildings. For a chunk to stay within the 100,000-part budget at every elevation, each feature may contain up to 1,523 parts. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings.
+A terrain edit replaces the ground height and clears the previous feature. Raising water creates grassland. Placing a structure replaces the feature while preserving height. A world accepts up to 4,096 edited plots and 128 saved building plans. For a chunk to stay within the 100,000-part budget at every elevation, each feature may contain up to 1,523 parts. Custom features above 1,518 parts keep a single ground plate. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings.
 
 Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides and building plans. Existing version 1 saves without buildings or paving remain readable. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. The [multiplayer server](../frustum-server/README.md) uses `WorldAction` to validate and apply [live edits from MCP](../../mcp/README.md#edit-a-live-multiplayer-world).

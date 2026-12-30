@@ -16,7 +16,7 @@ pub struct Surface {
 }
 
 // Coordinate counter with the SplitMix64 finalizer. Only the hash wraps.
-fn hash(seed: u32, x: i64, z: i64, channel: u64) -> u64 {
+pub(super) fn hash(seed: u32, x: i64, z: i64, channel: u64) -> u64 {
     let mut n = u64::from(seed)
         .wrapping_add((x as u64).wrapping_mul(0x9e3779b97f4a7c15))
         .wrapping_add((z as u64).wrapping_mul(0xd1b54a32d192ed03))
@@ -27,7 +27,7 @@ fn hash(seed: u32, x: i64, z: i64, channel: u64) -> u64 {
 }
 
 // Signed value noise, smoothed with 3t²−2t³ in fixed point.
-fn noise(seed: u32, x: i64, z: i64, step: i64, channel: u64) -> i64 {
+pub(super) fn noise(seed: u32, x: i64, z: i64, step: i64, channel: u64) -> i64 {
     const Q: i64 = 1024;
     let smooth = |v: i64| {
         let t = v.rem_euclid(step) * Q / step;

@@ -5,8 +5,10 @@
 mod action;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
+mod homestead;
 pub mod live;
 mod physics;
+mod plates;
 mod settlement;
 mod terrain;
 #[cfg(target_arch = "wasm32")]
@@ -127,6 +129,7 @@ pub struct World {
     pack: Arc<Pack>,
     changes: Changes,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
+    sites: Arc<homestead::Sites>,
 }
 
 impl World {
@@ -152,6 +155,7 @@ impl World {
             pack: Arc::new(pack),
             changes,
             lots: BTreeMap::new(),
+            sites: Arc::default(),
         })
     }
 
@@ -185,7 +189,7 @@ impl World {
             return Err("Too many buildings in save".into());
         }
         for building in changes.buildings {
-            if world.building_size(&building.id).is_some() {
+            if world.structure(&building.id).is_some() {
                 return Err("Duplicate building in save".into());
             }
             world.place_building(building)?;
@@ -215,12 +219,17 @@ impl World {
 
     /// Sample only the terrain. No bricks are allocated.
     pub fn sample(&self, plot: [i32; 2]) -> Surface {
+        self.surface_at(plot, self.home_at(plot))
+    }
+
+    fn surface_at(&self, plot: [i32; 2], home: Option<homestead::Home>) -> Surface {
         let mut surface = terrain::sample(self.seed(), plot, &self.pack);
         if let Some(y) = self
             .lots
             .get(&plot)
             .map(|lot| lot.elevation)
             .or_else(|| self.edit(plot).and_then(|e| e.elevation))
+            .or_else(|| home.map(|h| h.elevation))
         {
             surface.elevation = y;
             if surface.water.take().is_some() {
@@ -298,7 +307,8 @@ impl World {
     }
 
     fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
-        let surface = self.sample(coord);
+        let home = self.home_at(coord);
+        let surface = self.surface_at(coord, home);
         let sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
         let feature = if let Some(lot) = self.lots.get(&coord) {
             Some(lot.feature())
@@ -308,6 +318,8 @@ impl World {
                 .map(|id| self.pack.feature(id))
                 .transpose()?
                 .or_else(|| edit.paving.map(Paving::feature))
+        } else if let Some(house) = home {
+            Some(house.feature(coord))
         } else if surface.water.is_some() {
             None
         } else {
@@ -323,10 +335,10 @@ impl World {
     pub fn plot(&self, coord: [i32; 2]) -> Result<Plot, String> {
         let mut parts = Vec::new();
         let column = self.column(coord)?;
-        column.append(coord, [0; 2], &mut parts)?;
+        column.append(self.seed(), coord, [0; 2], &mut parts)?;
         Ok(Plot {
             surface: column.surface,
-            feature: column.feature.map(|f| f.id.to_owned()),
+            feature: column.feature_id(coord),
             parts,
         })
     }
@@ -341,11 +353,16 @@ impl World {
                 let coord = [x + dx, z + dz];
                 let column = self.column(coord)?;
                 let start = parts.len();
-                column.append(coord, [dx * PLOT_STUDS, dz * PLOT_STUDS], &mut parts)?;
+                column.append(
+                    self.seed(),
+                    coord,
+                    [dx * PLOT_STUDS, dz * PLOT_STUDS],
+                    &mut parts,
+                )?;
                 plots.push(PlotInfo {
                     coord,
                     surface: column.surface,
-                    feature: column.feature.map(|f| f.id.to_owned()),
+                    feature: column.feature_id(coord),
                     part_count: parts.len() - start,
                 });
             }
@@ -358,8 +375,8 @@ impl World {
     }
 }
 
-/// A stack of 8 × 8 bricks starting at Y = -1. A Quad plate caps each
-/// column so ground colours, material codes and studs come from the pack.
+/// A stack of 8 × 8 bricks starting at Y = -1. The top course uses
+/// smaller Quad plates where the terrain is visible.
 struct Column<'a> {
     surface: Surface,
     ground: u64,
@@ -367,13 +384,26 @@ struct Column<'a> {
 }
 
 impl Column<'_> {
+    // Generate the name only for exported data. Collision queries borrow
+    // the shared house design without allocating a name per plot.
+    fn feature_id(&self, plot: [i32; 2]) -> Option<String> {
+        self.feature.map(|f| {
+            if f.id == homestead::NATURAL {
+                format!("building.{}", homestead::home_id(chunk_of(plot)))
+            } else {
+                f.id.to_owned()
+            }
+        })
+    }
+
     fn count(&self) -> usize {
         let height = self.surface.elevation as usize;
-        height / 4 + height % 4 + 1 + self.feature.map_or(0, |f| f.parts.len())
+        height / 4 + height % 4 + self.plate_count() + self.feature.map_or(0, |f| f.parts.len())
     }
 
     fn append(
         &self,
+        seed: u32,
         [x, z]: [i32; 2],
         [u, v]: [i32; 2],
         out: &mut Vec<Placement>,
@@ -398,17 +428,24 @@ impl Column<'_> {
             });
             y += if tall { 4 } else { 1 };
         }
-        out.push(Placement {
-            key: format!("{prefix}/ground"),
-            at: [u, top - 1, v],
-            brick_id: self.ground,
-        });
+        for (i, (brick_id, dx, dz)) in self.plates(seed, [x, z])?.into_iter().enumerate() {
+            out.push(Placement {
+                key: if i == 0 {
+                    format!("{prefix}/ground")
+                } else {
+                    format!("{prefix}/ground-{i}")
+                },
+                at: [u + dx, top - 1, v + dz],
+                brick_id,
+            });
+        }
         if let Some(Feature {
-            id,
+            id: _,
             parts,
             offset: [ox, oz],
         }) = self.feature
         {
+            let id = self.feature_id([x, z]).unwrap();
             for part in parts {
                 let [px, py, pz] = part.at;
                 out.push(Placement {

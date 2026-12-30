@@ -1,9 +1,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use frustum_brick::{id::BrickId, Height, Shape};
+use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
 use frustum_content::{Pack, Registry};
 use frustum_world::{
-    chunk_of, origin, Changes, Edit, World, GENERATOR_VERSION, MAX_EDITS, PLOTS, PLOT_STUDS,
+    chunk_of, origin, Changes, Edit, Paving, Plan, Structure, World, GENERATOR_VERSION, MAX_EDITS,
+    PLOTS, PLOT_STUDS,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -57,7 +58,7 @@ fn signed_chunk_coordinates_and_local_parts_agree_with_plot_queries() {
 }
 
 #[test]
-fn stacks_start_at_minus_one_and_end_with_the_biome_plate() {
+fn stacks_start_at_minus_one_and_end_with_a_single_course_of_plates() {
     let mut world = World::new(42, pack()).unwrap();
     let pos = [0, 0];
     let sea = world.plot(pos).unwrap();
@@ -74,14 +75,9 @@ fn stacks_start_at_minus_one_and_end_with_the_biome_plate() {
         assert_eq!(plot.surface.elevation, top);
         assert_eq!(plot.surface.biome, "grassland");
         assert!(plot.surface.water.is_none() && plot.feature.is_none());
-        let cap = plot.parts.last().unwrap();
-        assert_eq!(
-            cap.brick_id,
-            world.pack().resolve("meadow").unwrap()[0].brick_id
-        );
-        assert_eq!(cap.at, [0, top - 1, 0]);
+        let (fill, plates) = plot.parts.split_at((top / 4 + top % 4) as usize);
         let mut y = -1;
-        for p in &plot.parts {
+        for p in fill {
             assert_eq!(p.at, [0, y, 0]);
             let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
             assert_eq!(
@@ -90,7 +86,84 @@ fn stacks_start_at_minus_one_and_end_with_the_biome_plate() {
             );
             y += if brick.height == Height::Full { 4 } else { 1 };
         }
-        assert_eq!(y, top);
+        assert_eq!(y, top - 1);
+        assert_eq!(plates.len(), 6);
+        assert!(plates.iter().all(|p| p.at[1] == top - 1));
+    }
+}
+
+#[test]
+fn ground_plates_cover_each_stud_once_and_preserve_the_biome_finish() {
+    let mut world = World::new(26_289, pack()).unwrap();
+    let mut footprints = BTreeSet::new();
+    let mut colors = BTreeSet::new();
+    for pos in [[0, 4], [-1, -8], [i32::MIN, i32::MAX], [i32::MAX, i32::MIN]]
+        .into_iter()
+        .chain((-24..=24).map(|x| [x, 0]))
+    {
+        world.edit_terrain(pos, 20).unwrap();
+        let plot = world.plot(pos).unwrap();
+        let ground = world
+            .pack()
+            .sample_plot(plot.surface.biome, world.seed(), pos)
+            .unwrap()
+            .ground;
+        let base = BrickId::try_from(ground).unwrap().decode();
+        let mut studs = BTreeSet::new();
+        for p in plot.parts.iter().filter(|p| p.at[1] == 19) {
+            let id = BrickId::try_from(p.brick_id).unwrap();
+            let plate = id.decode();
+            let mut expected = base;
+            expected.studs_x = plate.studs_x;
+            expected.studs_z = plate.studs_z;
+            expected.color = plate.color;
+            assert_eq!(plate, expected);
+            if plot.surface.biome == "grassland" {
+                colors.insert(plate.color);
+            }
+            let [w, d] = Piece::new(p.at, id.brick().unwrap()).footprint();
+            footprints.insert((w, d));
+            let [x, _, z] = p.at;
+            assert!(x >= 0 && z >= 0 && x + w <= PLOT_STUDS && z + d <= PLOT_STUDS);
+            for u in x..x + w {
+                for v in z..z + d {
+                    assert!(studs.insert([u, v]), "plates overlap in {pos:?}");
+                }
+            }
+        }
+        assert_eq!(studs.len(), (PLOT_STUDS * PLOT_STUDS) as usize);
+    }
+    assert!(footprints.contains(&(2, 4)));
+    assert!(footprints.contains(&(4, 4)));
+    assert!(colors.len() >= 3);
+}
+
+#[test]
+fn foundations_and_paving_keep_a_single_biome_plate() {
+    let mut world = World::new(42, pack()).unwrap();
+    world
+        .place_building(Structure {
+            id: "home".into(),
+            plot: [0, 0],
+            elevation: 9,
+            plan: Plan::default(),
+        })
+        .unwrap();
+    world.pave([-1, 0], [-1, 0], 9, Paving::Path).unwrap();
+    for pos in [[0, 0], [-1, 0]] {
+        let plot = world.plot(pos).unwrap();
+        let mut plates = plot.parts.iter().filter(|p| p.at[1] == 8);
+        let cap = plates.next().unwrap();
+        assert_eq!(cap.at, [0, 8, 0]);
+        assert_eq!(
+            cap.brick_id,
+            world
+                .pack()
+                .sample_plot(plot.surface.biome, world.seed(), pos)
+                .unwrap()
+                .ground
+        );
+        assert!(plates.next().is_none());
     }
 }
 

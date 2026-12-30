@@ -182,8 +182,25 @@ async function verifyFreshWorld() {
   a.send({type:'input',movement:[0,0],jump:false,sprint:false});
   await a.until(() => a.self().grounded && a.self().velocity[2] === 0);
   assert.equal(a.self().respawns,0);
+  const id = 'home--1x0';
+  const west = await remoteCall('inspect_live_world',{chunk:[-1,0]});
+  assert.equal(west.chunk.plots.filter(p => p.feature === 'building.' + id).length,9);
+  let revision = west.revision;
+  for (const open of [false,true]) {
+    const changed = await remoteCall('edit_live_world',{revision, edits:[{kind:'door',id,open}]});
+    revision = changed.revision;
+    for (const client of [a,b]) {
+      await client.until(s => s.revision === revision);
+      const plans = client.changes.buildings ?? [];
+      assert.equal(plans.length, open ? 0 : 1);
+      if (!open) {
+        assert.equal(plans[0].id,id);
+        assert.equal(plans[0].plan.open,false);
+      }
+    }
+  }
   await stop();
-  console.log('New players start on dry grassland and can walk forward without jumping.');
+  console.log('Two players spawn on dry land and see the generated house door close and reopen.');
 }
 
 async function verifyLivePlayers(observer) {
@@ -259,7 +276,7 @@ async function compareChunks(client,forestGround) {
     const tiles = read(wasm.read_chunk(...chunk));
     const native = (await call('inspect_live_world',{chunk})).chunk;
     assert.equal(native.brickCount,tiles.reduce((sum,t) => sum+t.count,0));
-    assert.deepEqual(native.plots,tiles.map(({count,feature,ground,parts,...surface},i) => {
+    assert.deepEqual(native.plots,tiles.map(({count,feature,ground,tone,plates,parts,...surface},i) => {
       biomes.add(surface.biome);
       if (forestGround && surface.biome === 'forest') assert.equal(ground,forestGround);
       return {coord:[chunk[0]*8+i%8,chunk[1]*8+Math.floor(i/8)],partCount:count,feature,surface};

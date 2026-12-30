@@ -1,17 +1,20 @@
 {
   "kind": "biome",
   "id": "forest",
-  "version": 1,
+  "version": 2,
   "ground": "moss",
   "temperature": [1, 35],
   "moisture": [44, 88],
-  "density": 82,
+  "density": 49,
   "vegetation": [
-    {"template": "oak", "weight": 32},
-    {"template": "pine", "weight": 29},
-    {"template": "fir", "weight": 23},
-    {"template": "maple", "weight": 11},
-    {"template": "flowers", "weight": 5}
+    {"template": "tall-oak", "weight": 23},
+    {"template": "tall-pine", "weight": 21},
+    {"template": "tall-fir", "weight": 17},
+    {"template": "tall-maple", "weight": 9},
+    {"template": "hazel-bush", "weight": 13},
+    {"template": "meadow-grass", "weight": 8},
+    {"template": "fieldstones", "weight": 5},
+    {"template": "flowers", "weight": 4}
   ],
   "buildings": []
 }

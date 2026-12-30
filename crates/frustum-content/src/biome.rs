@@ -54,6 +54,7 @@ struct Zone {
     temperature: [i32; 2],
     moisture: [i32; 2],
     density: u8,
+    house_chance: u8,
     choices: Vec<Choice>,
 }
 
@@ -79,6 +80,7 @@ pub(crate) fn prepare(
             vegetation,
             buildings,
             density,
+            house_chance,
             ..
         } = asset
         else {
@@ -93,6 +95,9 @@ pub(crate) fn prepare(
             return Err(format!(
                 "{id}: expected ordered moisture range within 0..100"
             ));
+        }
+        if *house_chance > 100 {
+            return Err(format!("{id}: houseChance must be 0..100"));
         }
         if *density > 100 {
             return Err(format!("{id}: density must be 0..100"));
@@ -144,6 +149,7 @@ pub(crate) fn prepare(
             temperature: [i32::from(*cold), i32::from(*hot)],
             moisture: [i32::from(*dry), i32::from(*wet)],
             density: *density,
+            house_chance: *house_chance,
             choices,
         });
     }
@@ -215,6 +221,10 @@ pub struct Sample<'a> {
 }
 
 impl Biomes {
+    pub(crate) fn house_chance(&self, id: &str) -> u8 {
+        self.named(id).map_or(0, |zone| zone.house_chance)
+    }
+
     fn named(&self, id: &str) -> Result<&Zone, String> {
         self.zones
             .binary_search_by(|zone| zone.id.as_str().cmp(id))
@@ -438,6 +448,7 @@ mod tests {
             ("moisture", json!([0, 101])),
             ("moisture", json!([50, 49])),
             ("density", json!(101)),
+            ("houseChance", json!(101)),
             ("ground", json!("bar")),
             ("vegetation", json!([{"template":"reed","weight":0}])),
             ("buildings", json!([{"template":"grass","weight":1}])),

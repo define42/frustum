@@ -1,0 +1,25 @@
+{
+  "kind": "template",
+  "id": "tall-oak",
+  "version": 1,
+  "parts": [
+    {"key": "base", "asset": "timber", "at": [-1, 0, -1]},
+    {"key": "east-4", "asset": "bark", "at": [-1, 4, -1], "direction": 1},
+    {"key": "west-4", "asset": "bark", "at": [0, 4, -1], "direction": 1},
+    {"key": "east-8", "asset": "bark", "at": [-1, 8, -1]},
+    {"key": "west-8", "asset": "bark", "at": [-1, 8, 0]},
+    {"key": "knot-12", "asset": "timber", "at": [-1, 12, -1]},
+    {"key": "east-16", "asset": "bark", "at": [-1, 16, -1]},
+    {"key": "west-16", "asset": "bark", "at": [-1, 16, 0]},
+    {"key": "east-20", "asset": "bark", "at": [-1, 20, -1], "direction": 1},
+    {"key": "west-20", "asset": "bark", "at": [0, 20, -1], "direction": 1},
+    {"key": "stem-0-0", "asset": "twig", "at": [0, 24, 0]},
+    {"key": "limb-0", "asset": "oak-limb", "at": [0, 28, 0]},
+    {"key": "limb-1", "asset": "oak-limb", "at": [0, 24, 0], "direction": 1},
+    {"key": "stem-2-0", "asset": "twig", "at": [-1, 24, -1]},
+    {"key": "stem-2-1", "asset": "twig", "at": [-1, 28, -1]},
+    {"key": "limb-2", "asset": "oak-limb", "at": [0, 32, 0], "direction": 2},
+    {"key": "stem-3-0", "asset": "twig", "at": [0, 24, -1]},
+    {"key": "limb-3", "asset": "oak-limb", "at": [0, 28, 0], "direction": 3}
+  ]
+}

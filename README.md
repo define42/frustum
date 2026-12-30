@@ -88,7 +88,7 @@ cargo run --example tree -- --input target/region.json --out target/region.glb
 
 ## Explore a procedural world
 
-<img src="docs/world-explorer.png" alt="The Riverbank village with four red-roofed cottages beside a river below a snowy mountain" width="600">
+<img src="docs/world-explorer.png" alt="Generated oak, maple and fir trees beside a river, a two-storey house and snowy hills" width="600">
 
 The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](examples/world/README.md) runs the generator and [wgpu renderer](crates/frustum-renderer) in WebAssembly. Both the offline and multiplayer clients use WebGPU where available and fall back to WebGL 2 through wgpu. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
 
@@ -111,7 +111,7 @@ The [village save](examples/world/harbor.json) uses [frustum-architecture](crate
 
 <img src="docs/grassland-multiplayer.png" alt="Two players on open grassland in a new multiplayer world" width="600">
 
-Use [Docker](crates/frustum-server/README.md#run-with-docker) or run `npm run multiplayer` after the [world explorer setup](#explore-a-procedural-world). Open [the game](http://127.0.0.1:8080/) in two tabs. New worlds start on open grassland. You can also [load Harbor Row or choose another seed](crates/frustum-server/README.md#select-a-world).
+Use [Docker](crates/frustum-server/README.md#run-with-docker) or run `npm run multiplayer` after the [world explorer setup](#explore-a-procedural-world). Open [the game](http://127.0.0.1:8080/) in two tabs. New worlds start on open grassland among trees and walk-in houses. To try the same starting area offline, choose **? → Walk the grassland**. You can also [load Harbor Row or choose another seed](crates/frustum-server/README.md#select-a-world).
 
 The [Rust multiplayer server](crates/frustum-server/README.md) runs physics, streams nearby changes and saves player checkpoints and world edits to SQLite. The generator creates terrain across all five biomes as you explore. The [live MCP tools](mcp/README.md#edit-a-live-multiplayer-world) can inspect and edit the world while players are connected.
 

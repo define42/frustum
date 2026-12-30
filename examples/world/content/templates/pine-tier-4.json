@@ -1,0 +1,12 @@
+{
+  "kind": "template",
+  "id": "pine-tier-4",
+  "version": 1,
+  "parts": [
+    {"key": "branch", "asset": "pine-spar", "at": [0, 0, 0], "direction": 2},
+    {"key": "base", "asset": "pine-fan", "at": [0, 4, 0]},
+    {"key": "end", "asset": "pine-fan", "at": [0, 4, 2]},
+    {"key": "sweep", "asset": "pine-blade", "at": [0, 8, 2], "direction": 2},
+    {"key": "hood", "asset": "pine-mantle", "at": [0, 8, 0], "direction": 2}
+  ]
+}

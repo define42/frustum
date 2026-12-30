@@ -1,0 +1,10 @@
+{
+  "kind": "template",
+  "id": "pine-tier-3",
+  "version": 1,
+  "parts": [
+    {"key": "shoulder", "asset": "pine-flare", "at": [0, 0, 0], "direction": 2},
+    {"key": "middle", "asset": "pine-spray-3", "at": [0, 4, 0]},
+    {"key": "hood", "asset": "pine-mantle", "at": [0, 8, 0], "direction": 2}
+  ]
+}

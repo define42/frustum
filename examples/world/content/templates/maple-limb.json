@@ -1,0 +1,21 @@
+{
+  "kind": "template",
+  "id": "maple-limb",
+  "version": 1,
+  "parts": [
+    {"key": "fork", "asset": "limb", "at": [0, 0, 0], "direction": 2},
+    {"key": "branch", "asset": "limb", "at": [0, 4, 1], "direction": 1},
+    {"key": "shade", "asset": "maple-heart", "at": [0, 8, 0]},
+    {"key": "fan", "asset": "maple-spray", "at": [0, 12, 0]},
+    {"key": "split", "asset": "maple-spray", "at": [0, 16, 0], "direction": 1},
+    {"key": "lower", "asset": "maple-heart", "at": [0, 16, 2]},
+    {"key": "core", "asset": "maple-heart", "at": [0, 20, 0]},
+    {"key": "outer", "asset": "maple-tuft", "at": [2, 20, 0]},
+    {"key": "lower-tip", "asset": "maple-rim", "at": [0, 20, 2], "direction": 2},
+    {"key": "diagonal", "asset": "maple-bud", "at": [1, 24, 2], "direction": 2},
+    {"key": "upper", "asset": "maple-tuft", "at": [0, 24, 0]},
+    {"key": "outer-tip", "asset": "maple-bud", "at": [2, 24, 0], "direction": 2},
+    {"key": "rise", "asset": "maple-rim", "at": [0, 28, 0], "direction": 1},
+    {"key": "crest", "asset": "maple-bud", "at": [0, 32, 0], "direction": 2}
+  ]
+}

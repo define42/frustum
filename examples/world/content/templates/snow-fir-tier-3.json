@@ -1,0 +1,10 @@
+{
+  "kind": "template",
+  "id": "snow-fir-tier-3",
+  "version": 1,
+  "parts": [
+    {"key": "shoulder", "asset": "snow-fir-flare", "at": [0, 0, 0], "direction": 2},
+    {"key": "middle", "asset": "snow-fir-spray-3", "at": [0, 4, 0]},
+    {"key": "hood", "asset": "snow-fir-mantle", "at": [0, 8, 0], "direction": 2}
+  ]
+}

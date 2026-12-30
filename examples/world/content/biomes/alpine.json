@@ -1,14 +1,15 @@
 {
   "kind": "biome",
   "id": "alpine",
-  "version": 1,
+  "version": 2,
   "ground": "snow",
   "temperature": [-50, 0],
   "moisture": [0, 100],
-  "density": 29,
+  "density": 26,
   "vegetation": [
-    {"template": "snow-fir", "weight": 3},
-    {"template": "granite", "weight": 2}
+    {"template": "tall-snow-fir", "weight": 5},
+    {"template": "granite", "weight": 4},
+    {"template": "fieldstones", "weight": 3}
   ],
   "buildings": []
 }

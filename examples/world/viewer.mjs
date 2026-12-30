@@ -3,7 +3,7 @@ const canvas = $('scene');
 const clamp = (x, low, high) => Math.min(high, Math.max(low, x));
 const rad = Math.PI / 180;
 const parseBytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-const cache = new Map(), designs = new Map();
+const cache = new Map(), designs = new Map(), templates = new Map();
 const view = { x: 4, z: 4, yaw: 25, pitch: 42, span: 215 };
 const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
@@ -62,6 +62,7 @@ function loadRegion(seed, changes, content = pack) {
   bytes.set(save, content.length);
   current = read(api.init_world(seed, content.length));
   cache.clear();
+  templates.clear();
   anchor = null;
   dirty = true;
 }
@@ -148,10 +149,47 @@ function tile(x, z) {
 }
 
 function topColor(tile) {
-  const color = design(tile.ground).color;
-  const gain = tile.water ? { ocean: .86, lake: 1.16, river: 1.35 }[tile.water]
-    : .91 + .14 * Math.sin(tile.elevation * .18);
-  return color.map(c => c * gain);
+  const color = design(tile.tone).color;
+  if (!tile.water) return color;
+  return color.map(c => c * { ocean: .86, lake: 1.16, river: 1.35 }[tile.water]);
+}
+
+// At map scale, retain the trunk and the outline and dominant paint of
+// each foliage tier. Never merge bricks used for collisions or placement.
+function distantTree(parts) {
+  const tiers = new Map();
+  for (const [hex, x, y, z] of parts) {
+    const info = design(hex);
+    const [w,h,d] = info.size;
+    const level = Math.max(0, 1 + Math.floor((y - 20) / 12));
+    if (!tiers.has(level)) tiers.set(level, {
+      x, y: y/3, z, right: 0, top: 0, back: 0, area: 0,
+    });
+    const tier = tiers.get(level);
+    tier.x = Math.min(tier.x, x);
+    tier.y = Math.min(tier.y, y/3);
+    tier.z = Math.min(tier.z, z);
+    tier.right = Math.max(tier.right, x+w);
+    tier.top = Math.max(tier.top, y/3+h);
+    tier.back = Math.max(tier.back, z+d);
+    if (w*d > tier.area) Object.assign(tier, {area: w*d, color: info.color});
+  }
+  return [...tiers.values()];
+}
+
+function sceneChunk(x, z) {
+  const tiles = read(api.read_scene_chunk(x, z));
+  for (const tile of tiles) {
+    const id = tile.feature;
+    if (!id || id.startsWith('building.')) continue;
+    if (!templates.has(id)) {
+      const {parts} = tile;
+      const distant = id.startsWith('tall-') ? distantTree(parts) : null;
+      templates.set(id, {parts, distant});
+    }
+    Object.assign(tile, templates.get(id));
+  }
+  return {x, z, tiles};
 }
 
 // Keep only the rectangle around the camera. Rebase coordinates at every chunk
@@ -170,7 +208,7 @@ function stream(cx, cz, radius, lod) {
       if (x < -268435456 || z < -268435456 || x > 268435455 || z > 268435455) continue;
       const key = x + ',' + z;
       live.add(key);
-      if (!cache.has(key)) cache.set(key, { x, z, tiles: read(api.read_chunk(x, z)) });
+      if (!cache.has(key)) cache.set(key, sceneChunk(x, z));
       const { tiles } = cache.get(key);
       for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
@@ -179,22 +217,37 @@ function stream(cx, cz, radius, lod) {
         const distance = Math.hypot(u + 4 - 32, v + 4 - 32);
         const exact = lod >= 2 && distance < 84;
         const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
-        const plate = exact && !covered && (lod !== 3 || !t.water || distance < 54);
+        const plate = !covered && (t.water ? exact && (lod !== 3 || distance < 54)
+          : lod > 0 && distance < 155);
         const color = topColor(t);
         // Preserve the full picking volume even where the top layer
-        // is rendered separately with an exact plate mesh (terrain 2).
+        // is rendered separately as individual plates (terrain 2).
         instance(0, color, u, -1/3, v, 8, (t.elevation + 1)/3, 8, plate ? 2 : 1);
         if (plate) {
-          const ground = design(t.ground);
-          instance(geometry(ground), color, u, (t.elevation-1)/3, v, 1,1,1, ground.material);
+          for (const [hex, ox, oz] of t.plates) {
+            const ground = design(hex);
+            const y = (t.elevation-1)/3;
+            if (exact) {
+              instance(geometry(ground), t.water ? color : ground.color, u+ox, y, v+oz, 1,1,1, ground.material);
+            } else {
+              instance(0, ground.color, u+ox, y, v+oz, ...ground.size, 3);
+            }
+          }
+        }
+        if (t.distant && distance > (lod ? 195 : 115)) {
+          for (const b of t.distant) {
+            instance(0, b.color, u+b.x, t.elevation/3+b.y, v+b.z, b.right-b.x, b.top-b.y, b.back-b.z);
+          }
+          continue;
         }
         for (const [hex, px, py, pz] of t.parts) {
           const info = design(hex);
-          const detailed = exact || info.shape === 42 || (info.shape > 0 && distance < (lod === 3 ? 100 : lod ? 205 : 145));
+          const detailed = exact || info.shape === 42 || (info.shape > 0 && distance < (lod === 3 ? 135 : lod ? 205 : 145));
+          const y = (t.elevation + py)/3;
           if (detailed && !(covered && info.shape === 3)) {
-            instance(geometry(info), info.color, dx*64+px, py/3, dz*64+pz, 1,1,1, info.material);
+            instance(geometry(info), info.color, u+px, y, v+pz, 1,1,1, info.material);
           } else {
-            instance(0, info.color, dx*64+px, py/3, dz*64+pz, ...info.size, info.material);
+            instance(0, info.color, u+px, y, v+pz, ...info.size, info.material);
           }
         }
       }
@@ -214,7 +267,8 @@ function location(x, z, yaw) {
   const position = [view.x,y,view.z].map(Math.round).join(', ');
   if ($('position').textContent !== position) $('position').textContent = position;
   const name = plot.water || plot.biome;
-  const site = plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
+  const site = /^building\.home--?\d+x-?\d+$/.test(plot.feature) ? name + ' house'
+    : plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
   $('biome').textContent = site ? site.replaceAll(/[-_]/g,' ').replace(/\b\w/g,l=>l.toUpperCase()) : name[0].toUpperCase()+name.slice(1);
   $('coords').textContent = 'Plot ' + x + ', ' + z;
@@ -543,6 +597,13 @@ try {
 }
 
 function startOffline(payload) {
+  const grassland = () => {
+    $('guide').close();
+    openWorld(26289);
+    enterWalk(4,36);
+  };
+  $('grassland').hidden = false;
+  $('grassland').onclick = grassland;
   if (payload.village) {
     $('village').hidden = false;
     $('village').onclick = () => {
@@ -551,6 +612,7 @@ function startOffline(payload) {
     };
   }
   setupWalking(payload.trail,payload.harbor);
+  if (window.location.hash === '#grassland') return grassland();
   const harbor = window.location.hash === '#village' && payload.harbor;
   const trail = window.location.hash === '#walk' && payload.trail;
   openWorld(17427, harbor || trail || (window.location.hash === '#riverbank' ? payload.village : null));

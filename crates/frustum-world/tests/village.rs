@@ -2,7 +2,9 @@
 
 use frustum_brick::{architecture::Piece, id::BrickId};
 use frustum_content::{Pack, Registry};
-use frustum_world::{camera, Changes, Input, Paving, Plan, Structure, World};
+use frustum_world::{
+    camera, chunk_of, origin, Changes, Input, Kind, Paving, Plan, Structure, World, PLOT_STUDS,
+};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -25,6 +27,89 @@ fn harbor() -> World {
     let save: Changes =
         serde_json::from_str(include_str!("../../../examples/world/harbor.json")).unwrap();
     World::restore(save, pack()).unwrap()
+}
+
+fn natural_home(world: &World) -> Structure {
+    (-8..=8)
+        .flat_map(|z| (-8..=8).map(move |x| [x, z]))
+        .find_map(|chunk| world.building_at(origin(chunk).unwrap().map(|n| n + 3)))
+        .expect("a generated home near the grassland start")
+}
+
+#[test]
+fn generated_home_has_a_walkable_entrance_stairs_and_persistent_door() {
+    let mut world = World::new(26_289, pack()).unwrap();
+    let home = natural_home(&world);
+    assert_eq!(home.plan.kind, Kind::House);
+    assert!(home.plan.open);
+    assert_eq!(world.building_size(&home.id), Some([3, 3]));
+    assert!(world.changes().buildings.is_empty());
+
+    // Start in the plot immediately outside the entrance, facing inward.
+    let movement = [[0., -1.], [1., 0.], [0., 1.], [-1., 0.]][usize::from(home.plan.direction)];
+    let center = home.plot.map(|n| f64::from(n * PLOT_STUDS) + 12.);
+    let approach = std::array::from_fn(|i| center[i] - 16. * movement[i]);
+    let mut player = world.spawn_player(approach).unwrap();
+    let [x, _, z] = player.state().position;
+    assert_eq!([x, z], approach);
+    let walk = Input {
+        movement,
+        ..Input::default()
+    };
+    for _ in 0..210 {
+        player.step(&world, walk);
+    }
+    let upstairs = player.state();
+    assert_eq!(upstairs.respawns, 0);
+    assert!(upstairs.grounded);
+    assert_eq!(upstairs.position[1], f64::from(home.elevation + 28) / 3.);
+
+    let mut outside = world.spawn_player(approach).unwrap();
+    assert!(!world.use_door(&outside).unwrap().plan.open);
+    let mut restored = World::restore(world.changes().clone(), pack()).unwrap();
+    assert!(!restored.building_at(home.plot).unwrap().plan.open);
+    for _ in 0..80 {
+        outside.step(&restored, walk);
+    }
+    assert_eq!(
+        outside.state().position[1],
+        f64::from(home.elevation + 4) / 3.
+    );
+    assert!(restored.use_door(&outside).unwrap().plan.open);
+    assert!(restored.changes().buildings.is_empty());
+    restored.remove_building(&home.id).unwrap();
+    let mut cleared = World::restore(restored.changes().clone(), pack()).unwrap();
+    assert!(cleared.building_at(home.plot).is_none());
+    cleared.regenerate_chunk(chunk_of(home.plot)).unwrap();
+    assert_eq!(cleared.building_at(home.plot).unwrap(), home);
+}
+
+#[test]
+fn editing_one_plot_suppresses_the_whole_generated_home_until_regeneration() {
+    let mut world = World::new(26_289, pack()).unwrap();
+    let home = natural_home(&world);
+    let chunk = chunk_of(home.plot);
+    let original = world.chunk(chunk).unwrap();
+    assert_eq!(
+        original
+            .plots
+            .iter()
+            .filter(|p| p.feature == Some(format!("building.{}", home.id)))
+            .count(),
+        9
+    );
+    let opposite = home.plot.map(|n| n + 2);
+    assert_eq!(world.building_at(opposite).unwrap(), home);
+    world.edit_terrain(home.plot, home.elevation).unwrap();
+    assert!(world.building_at(opposite).is_none());
+    let edited = world.chunk(chunk).unwrap();
+    let feature = format!("building.{}", home.id);
+    assert!(edited
+        .plots
+        .iter()
+        .all(|plot| plot.feature.as_ref() != Some(&feature)));
+    world.regenerate_chunk(chunk).unwrap();
+    assert_eq!(world.chunk(chunk).unwrap(), original);
 }
 
 #[test]

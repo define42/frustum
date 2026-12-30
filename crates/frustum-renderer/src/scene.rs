@@ -36,8 +36,10 @@ pub struct Instance {
     pub offset: [f32; 3],
     pub scale: [f32; 3],
     pub paint: [f32; 3],
-    /// 0 for default plastic, -1 - roughness for standard IOR, 1 or 2 for terrain.
+    /// 0 for default plastic, -1 - roughness for standard IOR.
     /// Other dielectrics use -3 - roughness_percent - normal_reflectance.
+    /// Terrain uses 1 for a whole column, 2 under separate plates and
+    /// 3 for a box plate with shader studs at medium distance.
     pub material: f32,
 }
 
@@ -140,12 +142,12 @@ impl Scene {
             let [x, _, z] = instance.offset;
             let cell = if walking && mesh != 0 { 16. } else { 64. };
             let key = (mesh, (x / cell).floor() as i32, (z / cell).floor() as i32);
-            if instance.material > 0. {
+            if instance.material == 1. || instance.material == 2. {
                 let mut bounds = Bounds::EMPTY;
                 bounds.extend(meshes[0], instance);
                 scene.columns.push(bounds);
-                // Pick the whole column regardless of LOD. At close zoom a
-                // separate surface plate replaces the uppermost Quad.
+                // Pick the whole plot, even where several separate surface
+                // plates (exact meshes or shaded boxes) replace its top Quad.
                 if instance.material == 2. {
                     instance.scale[1] -= 1. / 3.;
                     if instance.scale[1] <= 0. {
@@ -235,6 +237,26 @@ mod tests {
         assert!(scene.batches.is_empty());
         let (vp, _) = explorer(Vec3::new(4., 0., 4.), 0., 1.4, 32., 32.);
         assert_eq!(scene.pick(vp, 0., 0.), Some([0, 0]));
+    }
+
+    #[test]
+    fn medium_plates_draw_but_only_the_underlying_plot_is_picked() {
+        let scene = Scene::build(
+            [
+                [0., -8., 0., -8., 8., 4., 8., 1., 1., 1., 2.],
+                [0., -4., 4. - 1. / 3., -2., 4., 1. / 3., 2., 1., 1., 1., 3.],
+            ]
+            .as_flattened(),
+            &[Bounds::from_vertices(&cube())],
+            true,
+        );
+        assert_eq!(scene.instances.len(), 2);
+        assert_eq!(scene.instances[0].scale[1], 4. - 1. / 3.);
+        assert_eq!(scene.instances[1].scale[1], 1. / 3.);
+        assert_eq!(scene.columns.len(), 1);
+        assert_eq!(scene.columns[0].max.y, 4.);
+        let (vp, _) = explorer(Vec3::new(-2., 4., -1.), 0., 1.4, 32., 32.);
+        assert_eq!(scene.pick(vp, 0., 0.), Some([-1, -1]));
     }
 
     #[test]

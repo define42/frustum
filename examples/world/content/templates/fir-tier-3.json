@@ -1,0 +1,10 @@
+{
+  "kind": "template",
+  "id": "fir-tier-3",
+  "version": 1,
+  "parts": [
+    {"key": "shoulder", "asset": "fir-flare", "at": [0, 0, 0], "direction": 2},
+    {"key": "middle", "asset": "fir-spray-3", "at": [0, 4, 0]},
+    {"key": "hood", "asset": "fir-mantle", "at": [0, 8, 0], "direction": 2}
+  ]
+}

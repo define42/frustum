@@ -27,7 +27,7 @@ struct Surface {
     @location(0) point: vec3f,
     @location(1) normal: vec3f,
     @location(2) albedo: vec3f,
-    @location(3) @interpolate(flat) material: vec3f, // roughness, F0, terrain flag
+    @location(3) @interpolate(flat) material: vec3f, // roughness, F0, surface type
     @location(4) rims: vec4f,
 }
 const HORIZON = vec3f(0.61, 0.79, 0.86);
@@ -54,8 +54,11 @@ fn box_rims(v: Brick) -> vec4f {
 // Decode the instance once per vertex. Plastic with IOR 1.50 reflects
 // 4% at normal incidence. Other IORs carry their own F0 in the fraction.
 const PLASTIC = vec3f(0.25, 0.04, 0.0);
+const COLUMN = 1.0;
+const PLATE = 3.0;
 fn material(code: f32) -> vec3f {
-    if code > 0.0 { return vec3f(0.44, PLASTIC.y, 1.0); }
+    if code == PLATE { return vec3f(PLASTIC.xy, PLATE); }
+    if code > 0.0 { return vec3f(0.44, PLASTIC.y, COLUMN); }
     if code <= -3.0 {
         let packed = -3.0 - code;
         return vec3f(floor(packed) * 0.01, fract(packed), 0.0);
@@ -86,10 +89,14 @@ fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
     let sy = dpdy(v.rims);
     let recess = v.rims < vec4f(-0.5);
     let d = select(v.rims, -v.rims - 1.0, recess);
-    if detail <= 0.0 || all(d > vec4f(0.18)) { return Finish(face, 1.0); }
+    let plate = v.material.z == PLATE;
+    let limit = select(0.20,0.65,plate);
+    if (!plate && detail <= 0.0) || all(d > vec4f(RADIUS + 0.5*limit)) {
+        return Finish(face, 1.0);
+    }
 
     let span = abs(sx) + abs(sy);
-    let half_pixel = 0.5 * min(span, vec4f(0.20));
+    let half_pixel = 0.5 * min(span, vec4f(limit));
     let coverage = 1.0 - smoothstep(-half_pixel,vec4f(RADIUS)+half_pixel,d);
     let weight = detail * coverage * (1.0 - smoothstep(vec4f(0.045),vec4f(0.22),span));
 
@@ -100,8 +107,40 @@ fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
     let area = dot(x, dx);
     let tilt = (x*dot(sx,weight) + y*dot(sy,weight)) * sign(area)/max(abs(area),1e-12);
     let normal = normalize(face - 0.91 * tilt);
-    let rim = max(max(weight.x,weight.y),max(weight.z,weight.w));
+    // At medium range the bevel normal can no longer be resolved, but
+    // the joint still shades a fraction of a pixel along each plate edge.
+    var joint = weight;
+    if plate {
+        joint = coverage * min(vec4f(1.0), vec4f(0.10) / max(span,vec4f(0.001)));
+    }
+    let rim = max(max(joint.x,joint.y),max(joint.z,joint.w));
     return Finish(normal, 1.0 - 0.36*rim);
+}
+
+// Approximate the real tapered stud at medium range without extra triangles.
+// The square narrows from 0.68 to 0.52 studs over a height of 0.22. Integrate
+// the four sloping sides independently so an oblique view can still resolve
+// the rows running into the distance. The grid repeats at chunk boundaries.
+fn studded(finish: Finish, p: vec2f, px: vec2f, sunlight: vec3f, view: vec3f) -> Finish {
+    let st = fract(p) - 0.5;
+    let half_pixel = 0.5 * px;
+    let visible = 1.0 - smoothstep(vec2f(0.15),vec2f(0.65),px);
+    let base = 1.0 - smoothstep(vec2f(0.34)-half_pixel,vec2f(0.34)+half_pixel,abs(st));
+    // Hide the rear wall behind the cap. Limit parallax to the clearance
+    // around the base so grazing views cannot pull studs across joints.
+    let top = abs(st + 0.16 * view.xz);
+    let cap = 1.0 - smoothstep(vec2f(0.26)-half_pixel,vec2f(0.26)+half_pixel,top);
+    let width = mix(vec2f(0.68),base,visible);
+    let wall = sign(st) * max(base-cap,vec2f(0.0)) * width.yx * visible;
+    let normal = normalize(finish.normal + 2.75 * vec3f(wall.x,0.0,wall.y));
+
+    // Project the cap onto the deck. Real mesh studs cast these shadows
+    // in the close view, but the medium plate is a box in the shadow map.
+    let projected = abs(st + 0.22 * sunlight.xz / sunlight.y);
+    let shade = 1.0 - smoothstep(vec2f(0.26)-half_pixel,vec2f(0.26)+half_pixel,projected);
+    let deck = 1.0 - max(base.x*base.y,cap.x*cap.y);
+    let shadowed = shade.x * shade.y * deck * min(visible.x,visible.y);
+    return Finish(normal, finish.occlusion * (1.0-0.38*shadowed));
 }
 
 fn sky_color(elevation: f32) -> vec3f {
@@ -161,7 +200,19 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
     // governs detail there, while walking also fades it from 36 to 84 studs.
     let detail = 1.0 - select(smoothstep(0.12,0.36,length(pixel)),
                               smoothstep(36.0,84.0,length(to_eye)),walking);
-    let finish = rounded(v,face,detail);
+    var finish = rounded(v,face,detail);
+    var roughness = v.material.x;
+    var gloss = detail;
+    if v.material.z == PLATE && face.y > 0.9 {
+        if min(px.x,px.y) < 0.65 {
+            finish = studded(finish,v.point.xz,px,sunlight,view);
+        }
+        // Broaden highlights as individual slopes disappear, approaching
+        // the roughness of distant terrain before switching to columns.
+        let blur = smoothstep(0.04,0.45,max(px.x,px.y));
+        roughness = mix(roughness,0.44,blur);
+        gloss = max(detail,1.0-blur);
+    }
     let n = finish.normal;
     let light = (frame.light * vec4f(v.point + face * 0.09,1.0)).xyz;
     let uv = light.xy * vec2f(0.5,-0.5) + 0.5;
@@ -170,10 +221,9 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
     let sun = max(dot(n,sunlight),0.0) * mix(lit,1.0,fade);
     let ambient = mix(vec3f(0.29,0.255,0.24), vec3f(0.54,0.61,0.71), n.y*0.5+0.5);
     var color = v.albedo * (ambient + vec3f(0.69,0.60,0.48)*sun);
-    if v.material.z > 0.5 {
+    if v.material.z == COLUMN {
         color *= courses(v.point,face,max(px.x,px.y));
     }
-    let roughness = v.material.x;
     let f0 = v.material.y;
     if f0 > 0.0 {
         let nv = clamp(dot(n,view),0.0,1.0);
@@ -183,10 +233,10 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
         let environment = mix(vec3f(0.12,0.085,0.06),sky_color(elevation),
                               smoothstep(-0.40,0.18,elevation));
         color = mix(color, environment, schlick(nv, f0, max(1.0 - roughness, f0)));
-        if sun > 0.0 && nv > 0.0 && detail > 0.0 {
+        if sun > 0.0 && nv > 0.0 && gloss > 0.0 {
             let glint = 2.4 * sun * ggx(n,view,sunlight,nv,roughness,f0);
             // Compress the direct reflection into the display range.
-            color = mix(color, vec3f(1.0,0.97,0.91), detail * glint / (1.0 + glint));
+            color = mix(color, vec3f(1.0,0.97,0.91), gloss * glint / (1.0 + glint));
         }
     }
     color *= finish.occlusion;

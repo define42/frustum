@@ -114,7 +114,8 @@ impl World {
                         let hi = start + SIDE - RADIUS - 0.25;
                         [target.clamp(lo, hi), lo, start + SIDE / 2., hi]
                     };
-                    let indoors = self.lots.contains_key(&[px, pz]);
+                    let indoors =
+                        self.lots.contains_key(&[px, pz]) || self.home_at([px, pz]).is_some();
                     let floor = if indoors {
                         4 // Every building has a Full foundation.
                     } else if self.edit([px, pz]).is_some_and(|e| e.paving.is_some()) {

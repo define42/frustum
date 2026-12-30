@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8] = b"FRCP\x01";
+const WITH_HOUSES: &[u8] = b"FRCP\x02";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the
@@ -32,6 +33,7 @@ type Entries = BTreeMap<String, (u32, Entry)>;
 impl Registry {
     /// Compile validated definitions to a deterministic, versioned Postcard pack.
     pub fn compile(&self) -> Result<Vec<u8>, String> {
+        let mut houses = BTreeMap::new();
         let entries: Entries = self
             .iter()
             .map(|asset| {
@@ -46,25 +48,38 @@ impl Registry {
                         density,
                         vegetation,
                         buildings,
+                        house_chance,
                         ..
-                    } => Entry::Biome {
-                        ground: ground.clone(),
-                        temperature: *temperature,
-                        moisture: *moisture,
-                        density: *density,
-                        vegetation: vegetation.clone(),
-                        buildings: buildings.clone(),
-                    },
+                    } => {
+                        if *house_chance > 0 {
+                            houses.insert(id, *house_chance);
+                        }
+                        Entry::Biome {
+                            ground: ground.clone(),
+                            temperature: *temperature,
+                            moisture: *moisture,
+                            density: *density,
+                            vegetation: vegetation.clone(),
+                            buildings: buildings.clone(),
+                        }
+                    }
                 };
                 (id.to_owned(), (asset.version(), entry))
             })
             .collect();
-        let data = postcard::to_allocvec(&entries).map_err(|e| e.to_string())?;
+        // Preserve v1 checksums for libraries without houses. V2 appends a
+        // sparse table of biome rules to the original entries.
+        let (magic, data) = if houses.is_empty() {
+            (MAGIC, postcard::to_allocvec(&entries))
+        } else {
+            (WITH_HOUSES, postcard::to_allocvec(&(entries, houses)))
+        };
+        let data = data.map_err(|e| e.to_string())?;
         if data.len() + MAGIC.len() + 4 > MAX_BYTES {
             return Err("Compiled pack exceeds 128 MiB".into());
         }
         let mut bytes = Vec::with_capacity(MAGIC.len() + 4 + data.len());
-        bytes.extend(MAGIC);
+        bytes.extend(magic);
         bytes.extend(crc32fast::hash(&data).to_le_bytes());
         bytes.extend(data);
         Ok(bytes)
@@ -94,8 +109,9 @@ impl Pack {
         if bytes.len() > MAX_BYTES {
             return Err("Pack exceeds 128 MiB".into());
         }
+        let has_houses = bytes.starts_with(WITH_HOUSES);
         let (checksum, data) = bytes
-            .strip_prefix(MAGIC)
+            .strip_prefix(if has_houses { WITH_HOUSES } else { MAGIC })
             .and_then(|b| b.split_at_checked(4))
             .ok_or("Unsupported or truncated Frustum content pack")?;
         let actual = crc32fast::hash(data);
@@ -104,6 +120,11 @@ impl Pack {
         }
         let (entries, tail) =
             postcard::take_from_bytes::<Entries>(data).map_err(|e| e.to_string())?;
+        let (mut houses, tail) = if has_houses {
+            postcard::take_from_bytes::<BTreeMap<String, u8>>(tail).map_err(|e| e.to_string())?
+        } else {
+            (BTreeMap::new(), tail)
+        };
         if !tail.is_empty() || entries.len() > MAX_ASSETS {
             return Err("Invalid content pack".into());
         }
@@ -138,6 +159,7 @@ impl Pack {
                     biomes.insert(
                         id.clone(),
                         Asset::Biome {
+                            house_chance: houses.remove(&id).unwrap_or_default(),
                             id,
                             version,
                             ground,
@@ -168,6 +190,9 @@ impl Pack {
             }
             resolved.insert(id, parts);
         }
+        if !houses.is_empty() {
+            return Err("Unknown biome in house rules".into());
+        }
         let biomes = biome::prepare(&biomes, &resolved, |id| index.get(id).map(|m| m.kind))?;
         Ok(Self {
             checksum: actual,
@@ -180,6 +205,11 @@ impl Pack {
     /// CRC32 of the payload for detecting accidental changes between releases.
     pub fn checksum(&self) -> u32 {
         self.checksum
+    }
+
+    /// Chance of a house site per chunk, as a percentage. Defaults to zero.
+    pub fn house_chance(&self, biome: &str) -> u8 {
+        self.biomes.house_chance(biome)
     }
 
     /// Select a loaded candidate by climate using the same scoring as preview.

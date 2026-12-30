@@ -66,6 +66,7 @@ For example, this is the complete snow pine.
 - `at` is `[x,y,z]` in studs on X and Z and Quad layers on Y. A Full brick adds four layers. A brick uses the minimum corner of its rotated footprint. A nested template uses its local origin. `direction` adds 0–3 clockwise quarter turns about Y.
 - Keys are unique within each template. The placement `tree/stump` keeps its identity when the part list is reordered. Missing references, cycles and invalid brick designs fail validation.
 - A biome uses a studded 8 × 8 Quad ground brick. Each plot can hold one centered template with minimum Y of zero and an 8 × 8 or smaller footprint. `density` is a percentage. The positive integer weights of `vegetation` and `buildings` form one pool. Both lists may be empty.
+- Optional `houseChance` (0–100, default 0) lets [Frustum World](../frustum-world/README.md#generated-houses) try one full-size house per chunk. The flat content preview and `sample_plot` use only the single-plot choices.
 - Automatic selection uses temperature in °C from −50 to 50 and moisture in percent from 0 to 100. The closest climate range wins. Ties use distance to the range center, then asset ID. A fixed seed and world plot coordinates produce the same features across adjacent or overlapping requests.
 
 The native loader accepts 10,000 definitions, 16 MiB per file and 64 MiB total. Expansion allows 32 template levels, 100,000 parts per template or region and 500,000 cached placements across the registry. A region covers 1–16 plots on each axis. These limits apply to the content library independently of the model editor.
@@ -97,7 +98,7 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP v1 uses a versioned header, a CRC32 checksum and a Postcard payload. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. The compiler retains v1 for libraries without house rules. With any nonzero `houseChance`, it writes v2 with a table of biome IDs and percentages. The reader accepts both versions. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Run checks
 

@@ -1,0 +1,12 @@
+{
+  "kind": "template",
+  "id": "snow-fir-tier-4",
+  "version": 1,
+  "parts": [
+    {"key": "branch", "asset": "snow-fir-spar", "at": [0, 0, 0], "direction": 2},
+    {"key": "base", "asset": "snow-fir-fan", "at": [0, 4, 0]},
+    {"key": "end", "asset": "snow-fir-fan", "at": [0, 4, 2]},
+    {"key": "sweep", "asset": "snow-fir-blade", "at": [0, 8, 2], "direction": 2},
+    {"key": "hood", "asset": "snow-fir-mantle", "at": [0, 8, 0], "direction": 2}
+  ]
+}

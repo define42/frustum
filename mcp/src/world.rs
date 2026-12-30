@@ -292,7 +292,7 @@ fn inspect(world: &World, args: Inspect) -> Result<Value, String> {
         .plots
         .iter()
         .filter_map(|p| world.building_at(p.coord))
-        .map(|b| (b.id.as_str(), b))
+        .map(|b| (b.id.clone(), b))
         .collect();
     result["buildings"] = json!(buildings.values().collect::<Vec<_>>());
     if args.details {
@@ -467,15 +467,11 @@ fn ground(column: &[Placement]) -> Result<usize, String> {
 
 // Bring together all plots of a building, including those outside the requested
 // chunk. Use building-relative studs to avoid overflowing at signed grid edges.
-fn building_parts(
-    world: &World,
-    building: &Structure,
-) -> Result<(Vec<Placement>, Vec<usize>), String> {
+fn building_parts(world: &World, building: &Structure) -> Result<(Vec<Placement>, usize), String> {
     let [width, depth] = world
         .building_size(&building.id)
         .ok_or("Unknown building")?;
     let mut parts = Vec::new();
-    let mut plates = Vec::new();
     for z in 0..depth {
         for x in 0..width {
             let at = |i: usize, offset| {
@@ -485,7 +481,6 @@ fn building_parts(
             };
             let plot = world.plot([at(0, x)?, at(1, z)?])?;
             let top = ground(&plot.parts)?;
-            plates.push(parts.len());
             for mut part in plot.parts.into_iter().skip(top) {
                 part.at[0] += x * PLOT_STUDS;
                 part.at[2] += z * PLOT_STUDS;
@@ -493,11 +488,11 @@ fn building_parts(
             }
         }
     }
-    Ok((parts, plates))
+    Ok((parts, (width * depth) as usize))
 }
 
-// Check ordinary features against their own top plate. Check each whole
-// building only once, with its plates supported by the same foundation.
+// Check ordinary features against their own plot. Check each whole building
+// only once, including all plots of its level site.
 fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
     let data = world.chunk(chunk)?;
     let mut parts = data.parts.as_slice();
@@ -513,23 +508,30 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
         parts = rest;
         let building = world.building_at(plot.coord);
         let full;
-        let (placements, foundation) = if let Some(b) = building {
-            if !buildings.insert(b.id.as_str()) {
+        let placements = if let Some(b) = building.as_ref() {
+            if !buildings.insert(b.id.clone()) {
                 continue;
             }
             full = building_parts(world, b)?;
-            plots += full.1.len();
-            (full.0.as_slice(), full.1.as_slice())
+            plots += full.1;
+            full.0.as_slice()
         } else {
             plots += 1;
-            (&column[ground(column)?..], &[][..])
+            &column[ground(column)?..]
         };
         checked += placements.len();
         let (model, _) = content::model(placements)?;
         let (_, triangles) = crate::editor::stats_with_limit(&model, remaining)
             .map_err(|why| format!("Validation stopped at plot {:?}. {why}", plot.coord))?;
         remaining -= triangles;
-        let validation = content::grid_validation(&model, placements, foundation)?;
+        // All surface plates rest on the omitted fill. Only those plates
+        // share support. Features above them must connect through real studs.
+        let foundation: Vec<_> = placements
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.at[1] == plot.surface.elevation - 1).then_some(i))
+            .collect();
+        let validation = content::grid_validation(&model, placements, &foundation)?;
         if validation["valid"] != true {
             if building.is_some() {
                 invalid_buildings += 1;
@@ -538,7 +540,7 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
             }
             if failures.len() < 4 {
                 failures.push(json!({"plot":plot.coord,"feature":plot.feature,
-                    "building":building.map(|b|&b.id),"validation":validation}));
+                    "building":building.map(|b| b.id),"validation":validation}));
             }
         }
     }

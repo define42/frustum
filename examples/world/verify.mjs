@@ -46,10 +46,22 @@ async function call(name, args) {
 async function compare(chunk, changes) {
   const native = await call('inspect_chunk', { chunk, details: true, includeChanges: true });
   const tiles = output(wasm.read_chunk(...chunk));
+  const scene = output(wasm.read_scene_chunk(...chunk));
+  const templates = new Map();
+  for (const [i, tile] of scene.entries()) {
+    const {feature, plates, parts, elevation, water} = tile;
+    const building = feature?.startsWith('building.');
+    if (feature && !building && !templates.has(feature)) templates.set(feature, parts);
+    const local = templates.get(feature) ?? parts;
+    assert.equal(plates.length, water || building || feature?.startsWith('paving.') || local.length > 1518 ? 1 : 6);
+    assert.deepEqual(plates, tiles[i].plates);
+    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+elevation, z+Math.floor(i/8)*8]),
+      tiles[i].parts);
+  }
   assert.deepEqual(native.changes, changes);
   assert.equal(tiles.length, 64);
   assert.equal(tiles.reduce((sum, tile) => sum + tile.count, 0), native.brickCount);
-  assert.deepEqual(tiles.map(({ feature, count, ground, parts, ...surface }, i) => ({
+  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, parts, ...surface }, i) => ({
     coord: [chunk[0] * 8 + i % 8, chunk[1] * 8 + Math.floor(i / 8)],
     surface, feature, partCount: count,
   })), native.plots);
@@ -133,6 +145,29 @@ try {
   const result = wasm.step_player(0,0,false,false,1);
   assert.match(JSON.parse(Buffer.from(wasm.memory.buffer,result,wasm.output_len()).toString()).error,/player/i);
   console.log('Player replay matches across two boulders, signed chunk borders and a water respawn.');
+
+  // The generated house west of the grassland spawn faces east. Interacting
+  // with its door creates the first saved plan in this otherwise empty world.
+  const meadow = {...original, seed:26289};
+  init(meadow);
+  await call('create_world', {changes:meadow});
+  const house = await compare([-1,0], meadow);
+  assert.equal(house.filter(t => t.feature === 'building.home--1x0').length, 9);
+  const validation = await call('validate_world', {chunk:[-1,0]});
+  assert.ok(validation.valid, JSON.stringify(validation.failures));
+  const near = [-12,28];
+  samePlayer(output(wasm.spawn_player(...near)), await call('spawn_player',{near}));
+  const closed = output(wasm.toggle_door());
+  assert.equal(closed.plan.open,false);
+  assert.deepEqual(output(wasm.saved_buildings()), [closed]);
+  await call('set_door',{id:closed.id,open:false});
+  const saved = {...meadow, buildings:[closed]};
+  assert.deepEqual(init(saved), saved);
+  await compare([-1,0], saved);
+  output(wasm.spawn_player(...near));
+  assert.ok(output(wasm.toggle_door()).plan.open);
+  assert.deepEqual(output(wasm.saved_buildings()), []);
+  console.log('Generated grassland house, terrain plates and door save match across MCP and Wasm.');
 
   const harbor = JSON.parse(await readFile('examples/world/harbor.json'));
   assert.deepEqual(init(harbor), harbor);

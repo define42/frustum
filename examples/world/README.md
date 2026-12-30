@@ -58,6 +58,10 @@ In an offline world, choose **Walk** to start near the center of the view. Drag 
 
 Choose **? → Visit Riverbank village** to inspect [15 original plot edits](riverbank.json) made through MCP. The bundled examples appear when the embedded pack and generator match their saves.
 
+Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for the multiplayer seed **26289**. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk through the open door and continue straight up the stairs.
+
+<img src="../../docs/grassland-house.png" alt="The view facing west from the clearing, with a two-storey house and trees beside a minifigure" width="720">
+
 Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to look down from the summit. With seed **42**, the origin lies at sea level.
 
 ## Position and performance
@@ -71,7 +75,7 @@ The strip identifies the active graphics backend and updates the following measu
 - **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
 - **tri/s** counts submitted triangles per second after culling, including instances, characters, sky, labels and any shadow map refresh.
 
-The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines the buried stacks into columns, simplifies distant details and uses exact surface meshes for close views. It rebases the camera at chunk boundaries to maintain precision far from the origin.
+The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines buried stacks into columns. At close range it draws the six surface plates on each exposed plot with exact meshes. At medium range it shades studs and joints on the same six plates. Each chunk sends repeated tree templates to the viewer once. Distant trees use a trunk and simplified foliage tiers. It rebases the camera at chunk boundaries to maintain precision far from the origin.
 
 ## Renderer
 
@@ -85,7 +89,7 @@ JavaScript handles browser events, the HUD, WebSocket messages and the handoff b
 
 Edit [harbor.json](harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
 
-The [library](content) contains original definitions for 49 brick designs, ten templates and five biomes. Try editing the [forest](content/biomes/forest.json), [fir](content/templates/fir.json) or [cottage](content/templates/cottage.json). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The library needs the five biome IDs described in the [MCP world guide](../../mcp/README.md#explore-a-world).
+The [library](content) contains original definitions for 84 brick designs, 29 templates and five biomes. The five woodland trees each use 54–72 bricks and stand 20–23 studs tall. Edit the [forest weights](content/biomes/forest.json) or [grassland house chance](content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tree, bush, grass and fieldstone JSON from the [woodland generator](grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The library needs the five biome IDs described in the [MCP world guide](../../mcp/README.md#explore-a-world).
 
 To use MCP edits in the browser, launch the server with `--content-dir` pointing to the same library used to build the page. Call `create_world`, `edit_terrain` or `place_structure`, then `inspect_chunk` with `includeChanges` set to true. Save its `changes` object as JSON. In the explorer, choose **? → Open saved world** and select that file. The viewer also accepts the full structured result of `inspect_chunk`. This is a snapshot. Later edits require another import.
 

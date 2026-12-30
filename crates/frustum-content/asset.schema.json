@@ -90,6 +90,13 @@
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]{0,63}$"
         },
+        "houseChance": {
+          "description": "Percentage of chunks to consider for a walk-in house in this biome.\nFrustum World also checks slope, water, entrance clearance and edits.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0
+        },
         "id": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]{0,63}$"

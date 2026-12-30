@@ -296,6 +296,7 @@ mod tests {
             temperature: [25, 45],
             moisture: [0, 20],
             density: 0,
+            house_chance: 0,
             vegetation: vec![],
             buildings: vec![],
         };

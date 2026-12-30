@@ -97,7 +97,7 @@ function useDoor() {
   }
   try {
     const building = read(api.toggle_door());
-    current.buildings.find(b => b.id === building.id).plan = building.plan;
+    current.buildings = read(api.saved_buildings());
     // Refresh all visible chunks the building occupies, including any
     // adjoining chunk on the other side of a door.
     for (const [key,chunk] of cache) {

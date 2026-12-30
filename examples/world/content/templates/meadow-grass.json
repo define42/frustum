@@ -1,0 +1,15 @@
+{
+  "kind": "template",
+  "id": "meadow-grass",
+  "version": 1,
+  "parts": [
+    {"key": "bank", "asset": "bank", "at": [0, 0, 0]},
+    {"key": "stem", "asset": "stem", "at": [1, 1, 0]},
+    {"key": "neck", "asset": "bud", "at": [1, 2, 0]},
+    {"key": "tall", "asset": "pine-treetop", "at": [1, 3, 0], "direction": 1},
+    {"key": "left", "asset": "pine-tip", "at": [0, 1, 0]},
+    {"key": "right", "asset": "pine-tip", "at": [2, 1, 1], "direction": 2},
+    {"key": "young", "asset": "bud", "at": [0, 1, 1]},
+    {"key": "bud", "asset": "buttercup", "at": [0, 2, 1]}
+  ]
+}

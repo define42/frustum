@@ -66,11 +66,13 @@ pub extern "C" fn init_world(seed: u32, pack_len: usize) -> *const u8 {
 }
 
 #[derive(Serialize)]
-struct Tile<'a> {
+struct Tile {
     #[serde(flatten)]
     surface: crate::Surface,
     ground: String,
-    feature: Option<&'a str>,
+    tone: String,
+    plates: Vec<(String, i32, i32)>,
+    feature: Option<String>,
     count: usize,
     parts: Vec<(String, i32, i32, i32)>,
 }
@@ -79,29 +81,56 @@ struct Tile<'a> {
 /// terrain column by its height and surface design. Positions are chunk-local.
 #[no_mangle]
 pub extern "C" fn read_chunk(cx: i32, cz: i32) -> *const u8 {
+    chunk_tiles(cx, cz, false)
+}
+
+/// Scene tiles use offsets from the plot surface and send each repeating
+/// template once per chunk. Building fragments are unique to each plot.
+#[no_mangle]
+pub extern "C" fn read_scene_chunk(cx: i32, cz: i32) -> *const u8 {
+    chunk_tiles(cx, cz, true)
+}
+
+fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
     output(|s| {
         let world = s.world.as_ref().ok_or("Missing world")?;
         let [x, z] = crate::origin([cx, cz])?;
         let mut tiles = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
         for dz in 0..PLOTS {
             for dx in 0..PLOTS {
-                let col = world.column([x + dx, z + dz])?;
+                let plot = [x + dx, z + dz];
+                let col = world.column(plot)?;
                 let mut parts = Vec::new();
-                if let Some(feature) = col.feature {
+                if let Some(feature) = col
+                    .feature
+                    .filter(|f| !compact || f.id.starts_with("building.") || seen.insert(f.id))
+                {
                     let [ox, oz] = feature.offset;
+                    let [u, y, v] = if compact {
+                        [0; 3]
+                    } else {
+                        [dx * PLOT_STUDS, col.surface.elevation, dz * PLOT_STUDS]
+                    };
                     for p in feature.parts {
                         parts.push((
                             format!("0x{:016X}", p.brick_id),
-                            dx * PLOT_STUDS + ox + p.at[0],
-                            col.surface.elevation + p.at[1],
-                            dz * PLOT_STUDS + oz + p.at[2],
+                            u + ox + p.at[0],
+                            y + p.at[1],
+                            v + oz + p.at[2],
                         ));
                     }
                 }
                 tiles.push(Tile {
                     surface: col.surface,
                     ground: format!("0x{:016X}", col.ground),
-                    feature: col.feature.map(|f| f.id),
+                    tone: format!("0x{:016X}", col.ground_tone(world.seed(), plot)?),
+                    plates: col
+                        .plates(world.seed(), plot)?
+                        .into_iter()
+                        .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
+                        .collect(),
+                    feature: col.feature_id(plot),
                     count: col.count(),
                     parts,
                 });
@@ -233,6 +262,14 @@ pub extern "C" fn toggle_door() -> *const u8 {
         let world = s.world.as_mut().ok_or("Missing world")?;
         let player = s.player.as_ref().ok_or("Missing player")?;
         let building = world.use_door(player)?;
-        serde_json::to_vec(building).map_err(|e| e.to_string())
+        serde_json::to_vec(&building).map_err(|e| e.to_string())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn saved_buildings() -> *const u8 {
+    output(|s| {
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        serde_json::to_vec(&world.changes().buildings).map_err(|e| e.to_string())
     })
 }
