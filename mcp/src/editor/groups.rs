@@ -372,12 +372,21 @@ impl Editor {
     }
 
     pub fn insert_prefab(&mut self, args: InsertPrefab) -> Result<Value, String> {
-        let mut prefab = Model::from_json(&Value::Object(args.blueprint).to_string(), None, None)?;
+        let prefab = Model::from_json(&Value::Object(args.blueprint).to_string(), None, None)?;
+        self.insert_model(prefab, args.at, args.name)
+    }
+
+    pub(crate) fn insert_model(
+        &mut self,
+        mut prefab: Model,
+        at: [i32; 3],
+        name: String,
+    ) -> Result<Value, String> {
         let mut draft = self.model.clone();
-        if !super::in_grid(args.at) {
+        if !super::in_grid(at) {
             return Err("Placement outside blueprint grid".into());
         }
-        relocate(&mut prefab.parts, args.at);
+        relocate(&mut prefab.parts, at);
         // Two models may give the same paint name different meanings.
         let mut colours: HashMap<_, _> = draft
             .palette
@@ -399,7 +408,7 @@ impl Editor {
                 draft.palette.len() - 1
             });
         }
-        self.append_parts(draft, prefab.parts, Some(args.name))
+        self.append_parts(draft, prefab.parts, Some(name))
     }
 }
 

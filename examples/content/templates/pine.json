@@ -1,0 +1,12 @@
+{
+  "kind": "template",
+  "id": "pine",
+  "version": 1,
+  "parts": [
+    {"key": "stump", "asset": "trunk", "at": [2, 0, 2]},
+    {"key": "stem", "asset": "trunk", "at": [2, 4, 2]},
+    {"key": "lower", "asset": "boughs", "at": [0, 8, 0]},
+    {"key": "middle", "asset": "needles", "at": [1, 12, 1]},
+    {"key": "crown", "asset": "treetop", "at": [2, 16, 2]}
+  ]
+}

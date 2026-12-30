@@ -1,0 +1,27 @@
+{
+  "kind": "biome",
+  "id": "forest",
+  "version": 1,
+  "ground": "grass",
+  "temperature": [
+    1,
+    30
+  ],
+  "moisture": [
+    36,
+    100
+  ],
+  "density": 78,
+  "vegetation": [
+    {
+      "template": "pine",
+      "weight": 12
+    }
+  ],
+  "buildings": [
+    {
+      "template": "gate",
+      "weight": 1
+    }
+  ]
+}

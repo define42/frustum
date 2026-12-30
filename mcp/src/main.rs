@@ -7,6 +7,7 @@ mod blueprint;
 #[path = "../../examples/tree/builder.rs"]
 mod builder;
 mod connect;
+mod content;
 mod editor;
 mod export;
 #[path = "../../examples/tree/glb.rs"]
@@ -586,16 +587,18 @@ impl ServerHandler for Frustum {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mut input = None;
+    let mut content_dir = None;
     let mut output_dir = PathBuf::from("frustum-exports");
     let mut port = Some(0_u16);
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--input" => input = Some(args.next().ok_or("Missing --input JSON file")?),
             "--output-dir" => output_dir = args.next().ok_or("Missing --output-dir path")?.into(),
+            "--content-dir" => content_dir = Some(args.next().ok_or("Missing --content-dir path")?),
             "--no-preview" => port = None,
             "--preview-port" => port = Some(args.next().ok_or("Missing port")?.parse()?),
             "--help" | "-h" => {
-                println!("frustum-mcp [--input blueprint.json] [--output-dir frustum-exports] [--preview-port PORT | --no-preview]\nRun as an MCP stdio server. The read-only viewer uses an available loopback port by default.");
+                println!("frustum-mcp [--input blueprint.json] [--output-dir frustum-exports] [--content-dir DIR] [--preview-port PORT | --no-preview]\nRun as an MCP stdio server. The read-only viewer uses an available loopback port by default.");
                 return Ok(());
             }
             _ => return Err(format!("Unknown option {flag}").into()),
@@ -605,7 +608,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(file) => Model::from_json(&std::fs::read_to_string(file)?, None, None)?,
         None => Create::default().model()?,
     };
-    let editor = Arc::new(Mutex::new(Editor::new(model)?));
+    let mut editor = Editor::new(model)?;
+    let mut tool_router = Frustum::tool_router();
+    if let Some(dir) = content_dir {
+        editor.content = Some(frustum_content::Store::open(dir)?);
+        tool_router.merge(Frustum::content_router());
+    }
+    let editor = Arc::new(Mutex::new(editor));
     let preview = if let Some(port) = port {
         let url = preview::start(editor.clone(), port).await?;
         eprintln!("Frustum preview at {url}");
@@ -617,7 +626,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         editor,
         output_dir: std::env::current_dir()?.join(output_dir),
         preview,
-        tool_router: Frustum::tool_router(),
+        tool_router,
     };
     server
         .serve(rmcp::transport::stdio())

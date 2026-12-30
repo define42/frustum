@@ -269,6 +269,10 @@ fn mesh_stats(b: Brick) -> Result<(usize, [f64; 3], [f64; 3]), String> {
 }
 
 fn stats(model: &Model) -> Result<Value, String> {
+    stats_with_limit(model, MAX_TRIANGLES)
+}
+
+pub(crate) fn stats_with_limit(model: &Model, max_triangles: usize) -> Result<Value, String> {
     if model.name.trim().is_empty() || model.name.len() > 256 {
         return Err("Use a nonempty model name of up to 256 bytes".into());
     }
@@ -300,8 +304,8 @@ fn stats(model: &Model) -> Result<Value, String> {
             v
         };
         triangles += count;
-        if triangles > MAX_TRIANGLES {
-            return Err(format!("Preview limit is {MAX_TRIANGLES} triangles"));
+        if triangles > max_triangles {
+            return Err(format!("Preview limit is {max_triangles} triangles"));
         }
         let base = origin_mm(p);
         for i in 0..3 {
@@ -353,6 +357,8 @@ fn validate_draft(index: &mut crate::validate::Index, model: &Model) -> Result<V
 }
 
 pub struct Editor {
+    // Shares the session lock, but is independent of model history and checkpoints.
+    pub(crate) content: Option<frustum_content::Store>,
     pub model: Model,
     pub revision: u64,
     next_id: u64,
@@ -371,6 +377,7 @@ impl Editor {
         prepare(&mut model, &mut next)?;
         let summary = stats(&model)?;
         Ok(Self {
+            content: None,
             model,
             revision: 0,
             next_id: next,

@@ -39,6 +39,7 @@ The client starts one process and communicates over **stdio**. Each process owns
 | --- | --- |
 | `--input FILE` | Load an editable or resolved [v1 blueprint](../examples/tree/README.md). Defaults to an empty model. |
 | `--output-dir DIR` | Write exports here. Defaults to `frustum-exports` in the working directory. |
+| `--content-dir DIR` | Enable the [content library](#manage-a-content-library) and open or create its local directory. Disabled by default. |
 | `--preview-port 4174` | Use a fixed local port. By default the OS chooses a free port for each session. |
 | `--no-preview` | Disable HTTP. The PNG renderer and all editing tools still work. |
 
@@ -46,7 +47,7 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 
 ## Tool reference
 
-[Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+[Content](#manage-a-content-library) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
 
 | Tool | Example arguments |
 | --- | --- |
@@ -68,6 +69,41 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 `get_model` returns the resolved `blueprint`, or `null` for an empty model. Omit filters to read the entire assembly. To inspect specific placements, supply `instanceIds`. For large models use `limit` and `offset` and continue at `nextOffset` until it is null. A filtered blueprint contains only the requested placements. Use `details: true` to include readable sizes, shapes, turns, colours and positions.
 
 A **brickId** is a 64-bit design ID represented as a hex string. Two identical bricks share it. A numeric **instanceId** identifies one placement. Moving or recolouring a brick preserves its instance ID. Use the actual IDs returned by `add_bricks` or `get_model`. A full JSON export preserves them for the next session.
+
+### Manage a content library
+
+Add `--content-dir /absolute/path/to/content` to the server arguments to enable these tools. Without it the server omits them and leaves the library untouched. The directory holds editable JSON definitions in `bricks/`, `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
+
+Try these calls in an empty library. Create the two bricks first, then the template and biome that refer to them.
+
+| Tool | Example arguments |
+| --- | --- |
+| `get_content_schema` | `{}` |
+| `create_content` | `{"asset":{"kind":"brick","id":"grass","version":1,"brickId":"0x173000015891B4E7"}}` |
+| `create_content` | `{"asset":{"kind":"brick","id":"clay","version":1,"brickId":"0x17300003678CB001"}}` |
+| `create_content` | `{"asset":{"kind":"template","id":"post","version":1,"parts":[{"key":"bottom","asset":"clay","at":[0,0,0]},{"key":"top","asset":"clay","at":[0,4,0]}]}}` |
+| `create_content` | `{"asset":{"kind":"biome","id":"meadow","version":1,"ground":"grass","temperature":[0,30],"moisture":[0,100],"density":100,"vegetation":[{"template":"post","weight":1}]}}` |
+| `list_content` | `{}` |
+| `get_content` | `{"id":"clay"}` |
+| `validate_content` | `{"asset":{"kind":"brick","id":"clay","version":2,"brickId":"0x17300002A658B001"}}` |
+| `update_content` | `{"expectedVersion":1,"asset":{"kind":"brick","id":"clay","version":2,"brickId":"0x17300002A658B001"}}` |
+| `reload_content` | `{}` |
+| `preview_template` | `{"id":"post","camera":{"width":512,"height":512}}` |
+| `preview_biome` | `{"id":"meadow","seed":7,"origin":[-5,6],"size":[2,1]}` |
+| `preview_region` | `{"seed":7,"origin":[-5,6],"size":[2,1]}` |
+| `insert_content` | `{"id":"post","at":[0,0,0],"name":"lamp"}` |
+| `publish_content` | `{}` |
+| `rollback_content` | `{"release":1}` |
+
+Use `validate_content` with an `asset` to check a candidate and its dependants against the loaded definitions. To replace an asset, supply its current `expectedVersion` and a higher `version` with the same ID and kind. After external edits, `validate_content` with `{}` checks the files on disk. Call `reload_content` to adopt them without restarting. A failed reload keeps the last working definitions.
+
+The three previews return a PNG, counts and grid `validation` for a temporary model of up to 1,000,000 triangles. Preview IDs are local to the result. For each ID in `validation.collisions[].instanceIds` or `validation.separated`, `validation.placementKeys` provides the stable placement key, such as `tile/-4/6/post/top`. Separate ground plates can appear as disconnected components.
+
+All previews accept an optional `camera` with the same fields as `render_model`. For a brick or template use `preview_template`. For a fixed biome use `preview_biome`, or let `preview_region` choose by climate. Both default to seed 42, origin `[0,0]` and size `[2,2]`. Origin and size use 8 × 8 stud plots, with 1–16 plots per axis.
+
+`insert_content` places the minimum corner of a brick or expanded template at `[x,layer,z]` as one undoable group with fresh instance IDs. Run `validate_model` to check the fit. Previews and insertions use the editor’s standard nonmetallic finish and report the number of adjusted placements as `normalizedMaterialCount`. The library retains the original IDs.
+
+`publish_content` saves an immutable numbered local pack in `.frustum/` and returns its `release`. `rollback_content` switches the published pointer to an existing release. Both leave the working definitions and active model unchanged. Previews and insertions always use the loaded working definitions.
 
 ### Generate architecture
 

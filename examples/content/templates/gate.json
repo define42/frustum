@@ -1,0 +1,11 @@
+{
+  "kind": "template",
+  "id": "gate",
+  "version": 1,
+  "parts": [
+    {"key": "west", "asset": "pier", "at": [0, 0, 0]},
+    {"key": "east", "asset": "pier", "at": [7, 0, 0]},
+    {"key": "entrance", "asset": "arch", "at": [0, 20, 0]},
+    {"key": "cap", "asset": "coping", "at": [0, 24, 0]}
+  ]
+}

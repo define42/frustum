@@ -25,6 +25,10 @@ impl Drop for Server {
 
 impl Server {
     fn start(preview: bool) -> Self {
+        Self::configured(preview, false)
+    }
+
+    fn configured(preview: bool, content: bool) -> Self {
         let nonce = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
@@ -38,6 +42,9 @@ impl Server {
         let mut command = Command::new(env!("CARGO_BIN_EXE_frustum-mcp"));
         if !preview {
             command.arg("--no-preview");
+        }
+        if content {
+            command.arg("--content-dir").arg(dir.join("content"));
         }
         let mut child = command
             .current_dir(&dir)
@@ -95,7 +102,7 @@ impl Server {
     }
 }
 
-fn initialize(server: &mut Server) {
+fn handshake(server: &mut Server) -> Value {
     let hello = server.request(
         "initialize",
         json!({
@@ -105,7 +112,11 @@ fn initialize(server: &mut Server) {
     );
     assert_eq!(hello["protocolVersion"], "2025-11-25");
     server.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
-    let list = server.request("tools/list", json!({}));
+    server.request("tools/list", json!({}))
+}
+
+fn initialize(server: &mut Server) {
+    let list = handshake(server);
     let mut names: Vec<_> = list["tools"]
         .as_array()
         .unwrap()
@@ -1066,4 +1077,197 @@ fn individual_generators_and_angle_search_work_over_stdio() {
         assert_eq!(v["addedCount"], v["instanceIds"].as_array().unwrap().len());
         assert_eq!(s.run("undo", json!({}))["brickCount"], 0);
     }
+}
+
+fn content_server() -> Server {
+    let mut server = Server::configured(false, true);
+    let list = handshake(&mut server);
+    for name in [
+        "list_content",
+        "get_content",
+        "get_content_schema",
+        "validate_content",
+        "create_content",
+        "update_content",
+        "reload_content",
+        "publish_content",
+        "rollback_content",
+        "preview_template",
+        "preview_biome",
+        "preview_region",
+        "insert_content",
+    ] {
+        assert!(
+            list["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name),
+            "{name}"
+        );
+    }
+    server
+}
+
+#[test]
+fn content_versions_reload_and_publication_are_separate_from_model_edits() {
+    let mut s = content_server();
+    let schema = s.run("get_content_schema", json!({}));
+    assert!(schema["schema"].to_string().contains("brickId"));
+    let initial = s.run("get_statistics", json!({}));
+    let mut asset = json!({"kind":"brick","id":"clay","version":1,"brickId":"0x17300003678CB001"});
+    assert_eq!(
+        s.run("validate_content", json!({"asset":asset}))["valid"],
+        true
+    );
+    assert_eq!(s.run("list_content", json!({}))["count"], 0);
+    s.run("create_content", json!({"asset":asset}));
+    assert_eq!(
+        s.call("create_content", json!({"asset":asset}))["isError"],
+        true
+    );
+    let first = s.run("publish_content", json!({}))["release"]
+        .as_u64()
+        .unwrap();
+    asset["version"] = json!(2);
+    asset["brickId"] = json!("0x17300002A6588001");
+    s.run("update_content", json!({"asset":asset,"expectedVersion":1}));
+    let second = s.run("publish_content", json!({}))["release"]
+        .as_u64()
+        .unwrap();
+    assert!(second > first);
+    s.run("rollback_content", json!({"release":first}));
+    let list = s.run("list_content", json!({}));
+    assert_eq!(list["published"], first);
+    assert_eq!(list["assets"][0]["version"], 2);
+
+    asset["version"] = json!(3);
+    assert_eq!(
+        s.call("update_content", json!({"asset":asset,"expectedVersion":1}))["isError"],
+        true
+    );
+    let file = s.dir.join("content/bricks/clay.json");
+    fs::write(&file, b"{").unwrap();
+    for tool in ["validate_content", "reload_content"] {
+        assert_eq!(s.call(tool, json!({}))["isError"], true);
+    }
+    let query = json!({"id":"clay"});
+    assert_eq!(s.run("get_content", query.clone())["asset"]["version"], 2);
+    fs::write(&file, asset.to_string()).unwrap();
+    assert_eq!(s.run("validate_content", json!({}))["count"], 1);
+    assert_eq!(s.run("get_content", query.clone())["asset"]["version"], 2);
+    s.run("reload_content", json!({}));
+    assert_eq!(s.run("get_content", query)["asset"], asset);
+    assert_eq!(s.run("get_statistics", json!({})), initial);
+}
+
+#[test]
+fn content_previews_are_isolated_and_insertion_is_one_prefab_edit() {
+    let mut s = content_server();
+    s.run(
+        "add_bricks",
+        json!({"bricks":[{"at":[23,0,7],"size":[2,1],"color":"#257ACC"}]}),
+    );
+    let before = s.run("get_statistics", json!({}));
+    let draft = json!({"kind":"template","id":"post","version":1,"parts":[
+        {"key":"bottom","asset":"clay","at":[-4,0,2],"direction":1},
+        {"key":"top","asset":"clay","at":[-4,4,2],"direction":1}
+    ]});
+    assert_eq!(
+        s.call("validate_content", json!({"asset":draft}))["isError"],
+        true
+    );
+    for asset in [
+        json!({"kind":"brick","id":"grass","version":1,"brickId":"0x173000015891B4E7"}),
+        json!({"kind":"brick","id":"clay","version":1,"brickId":"0x17300002A6588001"}),
+        draft,
+        json!({"kind":"biome","id":"meadow","version":1,"ground":"grass","temperature":[0,30],
+           "moisture":[0,100],"density":100,"vegetation":[{"template":"post","weight":1}]}),
+    ] {
+        s.run("create_content", json!({"asset":asset}));
+    }
+    let camera = json!({"width":96,"height":64});
+    let mut biome_image = Value::Null;
+    for (tool, mut args, count, components) in [
+        ("preview_template", json!({"id":"grass"}), 1, 1),
+        ("preview_template", json!({"id":"post"}), 2, 1),
+        (
+            "preview_biome",
+            json!({"id":"meadow","seed":7,"origin":[-5,6],"size":[2,1]}),
+            6,
+            2,
+        ),
+        (
+            "preview_region",
+            json!({"seed":7,"origin":[-5,6],"size":[2,1]}),
+            6,
+            2,
+        ),
+    ] {
+        args["camera"] = camera.clone();
+        let reply = s.call(tool, args);
+        assert_ne!(reply["isError"], true, "{tool}: {reply}");
+        let report = &reply["structuredContent"];
+        assert_eq!(report["brickCount"], count);
+        assert!(report["triangleCount"].as_u64().unwrap() > 0);
+        assert_eq!(report["validation"]["collisions"], json!([]));
+        assert_eq!(report["validation"]["connectedComponents"], components);
+        let keys = &report["validation"]["placementKeys"];
+        if components == 2 {
+            assert_eq!(
+                keys,
+                &json!({
+                    "4":"tile/-4/6/ground","5":"tile/-4/6/post/bottom","6":"tile/-4/6/post/top"
+                })
+            );
+        } else {
+            assert_eq!(keys, &json!({}));
+        }
+        assert_eq!(report["revision"], before["revision"]);
+        let image = &reply["content"][1];
+        assert_eq!(image["mimeType"], "image/png");
+        let bytes = STANDARD.decode(image["data"].as_str().unwrap()).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&bytes[16..24], &[0, 0, 0, 96, 0, 0, 0, 64]);
+        if tool == "preview_biome" {
+            biome_image = image.clone();
+        }
+        if tool == "preview_region" {
+            assert_eq!(image, &biome_image);
+        }
+    }
+    assert_eq!(
+        s.call("preview_region", json!({"size":[0,1]}))["isError"],
+        true
+    );
+    assert_eq!(s.run("get_statistics", json!({})), before);
+
+    let entry = json!({"id":"post","at":[7,2,-9],"name":"lamp"});
+    let inserted = s.run("insert_content", entry.clone());
+    assert_eq!(inserted["instanceIds"], json!([2, 3]));
+    assert_eq!(inserted["normalizedMaterialCount"], 2);
+    let post = s.run("get_model", json!({"group":"lamp","details":true}));
+    assert_eq!(post["details"][0]["at"], json!([7, 2, -9]));
+    assert_eq!(post["details"][1]["at"], json!([7, 6, -9]));
+    assert_eq!(post["details"][1]["direction"], 1);
+    assert_eq!(s.call("insert_content", entry)["isError"], true);
+    s.run("undo", json!({}));
+    let after = s.run("get_statistics", json!({}));
+    assert_eq!(after["brickCount"], 1);
+    assert_eq!(after["groupCount"], 0);
+    assert_eq!(after["undoDepth"], before["undoDepth"]);
+    assert_eq!(s.run("list_content", json!({}))["count"], 4);
+
+    s.run(
+        "create_content",
+        json!({"asset":{"kind":"template","id":"overlap","version":1,"parts":[
+            {"key":"pillar","asset":"post","at":[4,0,-2]},
+            {"key":"extra","asset":"clay","at":[0,0,0],"direction":1}
+        ]}}),
+    );
+    let bad = s.run("preview_template", json!({"id":"overlap","camera":camera}));
+    assert_eq!(
+        bad["validation"]["placementKeys"],
+        json!({"1":"extra","2":"pillar/bottom"})
+    );
 }

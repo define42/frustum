@@ -1,0 +1,199 @@
+//! Runtime data contains final placements. No JSON reader, mesh build or
+//! recursive template expansion is needed to look up a published template.
+
+use crate::{
+    biome, valid_id, Asset, Assets, Placement, Registry, Resolved, Weighted, MAX_ASSETS, MAX_PARTS,
+};
+use frustum_brick::id::BrickId;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const MAGIC: &[u8] = b"FRCP\x01";
+pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
+
+// Postcard uses numeric enum tags. Keep this layout separate from the
+// internally tagged JSON schema. Bump MAGIC when changing the wire layout.
+#[derive(Serialize, Deserialize)]
+enum Entry {
+    Brick(u64),
+    Template(Vec<Placement>),
+    Biome {
+        ground: String,
+        temperature: [i16; 2],
+        moisture: [u8; 2],
+        density: u8,
+        vegetation: Vec<Weighted>,
+        buildings: Vec<Weighted>,
+    },
+}
+
+type Entries = BTreeMap<String, (u32, Entry)>;
+
+impl Registry {
+    /// Compile validated definitions to a deterministic, versioned Postcard pack.
+    pub fn compile(&self) -> Result<Vec<u8>, String> {
+        let entries: Entries = self
+            .iter()
+            .map(|asset| {
+                let id = asset.id();
+                let entry = match asset {
+                    Asset::Brick { .. } => Entry::Brick(self.resolved[id][0].brick_id),
+                    Asset::Template { .. } => Entry::Template(self.resolved[id].clone()),
+                    Asset::Biome {
+                        ground,
+                        temperature,
+                        moisture,
+                        density,
+                        vegetation,
+                        buildings,
+                        ..
+                    } => Entry::Biome {
+                        ground: ground.clone(),
+                        temperature: *temperature,
+                        moisture: *moisture,
+                        density: *density,
+                        vegetation: vegetation.clone(),
+                        buildings: buildings.clone(),
+                    },
+                };
+                (id.to_owned(), (asset.version(), entry))
+            })
+            .collect();
+        let data = postcard::to_allocvec(&entries).map_err(|e| e.to_string())?;
+        if data.len() + MAGIC.len() + 4 > MAX_BYTES {
+            return Err("Compiled pack exceeds 128 MiB".into());
+        }
+        let mut bytes = Vec::with_capacity(MAGIC.len() + 4 + data.len());
+        bytes.extend(MAGIC);
+        bytes.extend(crc32fast::hash(&data).to_le_bytes());
+        bytes.extend(data);
+        Ok(bytes)
+    }
+}
+
+/// Identity of one definition pinned in a runtime pack.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Metadata {
+    pub kind: &'static str,
+    pub version: u32,
+}
+
+/// Read-only release for the game or browser. Load once and reuse across chunks.
+#[derive(Debug)]
+pub struct Pack {
+    index: BTreeMap<String, Metadata>,
+    resolved: Resolved,
+    biomes: biome::Biomes,
+}
+
+impl Pack {
+    /// Read a pack produced by [Registry::compile]. The checksum detects
+    /// accidental corruption. Only load packs from a trusted publisher.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > MAX_BYTES {
+            return Err("Pack exceeds 128 MiB".into());
+        }
+        let (checksum, data) = bytes
+            .strip_prefix(MAGIC)
+            .and_then(|b| b.split_at_checked(4))
+            .ok_or("Unsupported or truncated Frustum content pack")?;
+        if checksum != crc32fast::hash(data).to_le_bytes() {
+            return Err("Content pack checksum mismatch".into());
+        }
+        let (entries, tail) =
+            postcard::take_from_bytes::<Entries>(data).map_err(|e| e.to_string())?;
+        if !tail.is_empty() || entries.len() > MAX_ASSETS {
+            return Err("Invalid content pack".into());
+        }
+        let mut index = BTreeMap::new();
+        let mut resolved = Resolved::new();
+        let mut biomes = Assets::new();
+        for (id, (version, entry)) in entries {
+            if !valid_id(&id) || version == 0 {
+                return Err(format!("Invalid pack entry {id:?}"));
+            }
+            let kind = match &entry {
+                Entry::Brick(_) => "brick",
+                Entry::Template(_) => "template",
+                Entry::Biome { .. } => "biome",
+            };
+            index.insert(id.clone(), Metadata { kind, version });
+            let parts = match entry {
+                Entry::Brick(brick_id) => vec![Placement {
+                    key: id.clone(),
+                    brick_id,
+                    at: [0; 3],
+                }],
+                Entry::Template(parts) => parts,
+                Entry::Biome {
+                    ground,
+                    temperature,
+                    moisture,
+                    density,
+                    vegetation,
+                    buildings,
+                } => {
+                    biomes.insert(
+                        id.clone(),
+                        Asset::Biome {
+                            id,
+                            version,
+                            ground,
+                            temperature,
+                            moisture,
+                            density,
+                            vegetation,
+                            buildings,
+                        },
+                    );
+                    continue;
+                }
+            };
+            if parts.is_empty() || parts.len() > MAX_PARTS {
+                return Err(format!("Bad placement count for {id}"));
+            }
+            if parts.windows(2).any(|pair| pair[0].key >= pair[1].key) {
+                return Err(format!("Duplicate or out of order placement key in {id}"));
+            }
+            for p in &parts {
+                if !p.at.iter().all(|v| (-32800..=32800).contains(v)) {
+                    return Err(format!("Invalid placement in {id}"));
+                }
+                BrickId::try_from(p.brick_id)
+                    .map_err(|e| e.to_string())?
+                    .brick()
+                    .map_err(|e| e.to_string())?;
+            }
+            resolved.insert(id, parts);
+        }
+        let biomes = biome::prepare(&biomes, &resolved, |id| index.get(id).map(|m| m.kind))?;
+        Ok(Self {
+            index,
+            resolved,
+            biomes,
+        })
+    }
+
+    /// Iterate over asset IDs with their pinned source versions.
+    pub fn index(&self) -> &BTreeMap<String, Metadata> {
+        &self.index
+    }
+
+    pub fn resolve(&self, id: &str) -> Result<&[Placement], String> {
+        self.resolved
+            .get(id)
+            .map(Vec::as_slice)
+            .ok_or_else(|| format!("Expected a brick or template, got {id:?}"))
+    }
+
+    /// Same deterministic sampling as [Registry::preview].
+    pub fn preview(
+        &self,
+        biome: Option<&str>,
+        seed: u32,
+        origin: [i32; 2],
+        size: [u8; 2],
+    ) -> Result<Vec<Placement>, String> {
+        biome::generate(&self.biomes, &self.resolved, biome, seed, origin, size)
+    }
+}

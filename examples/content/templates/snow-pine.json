@@ -1,0 +1,9 @@
+{
+  "kind": "template",
+  "id": "snow-pine",
+  "version": 1,
+  "parts": [
+    {"key": "tree", "asset": "pine", "at": [0, 0, 0]},
+    {"key": "snowcap", "asset": "frost", "at": [1, 20, 1]}
+  ]
+}

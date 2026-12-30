@@ -1,0 +1,27 @@
+{
+  "kind": "biome",
+  "id": "alpine",
+  "version": 1,
+  "ground": "snow",
+  "temperature": [
+    -50,
+    0
+  ],
+  "moisture": [
+    0,
+    100
+  ],
+  "density": 45,
+  "vegetation": [
+    {
+      "template": "snow-pine",
+      "weight": 12
+    }
+  ],
+  "buildings": [
+    {
+      "template": "gate",
+      "weight": 1
+    }
+  ]
+}

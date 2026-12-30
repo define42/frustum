@@ -1,0 +1,427 @@
+//! A tile is addressed in world space, but placements are relative to the preview.
+//! Sampling uses only the world coordinate, seed and channel, never a stream cursor.
+
+use crate::{Asset, Assets, Placement, Resolved, MAX_PARTS};
+use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
+use std::collections::{btree_map::Entry, BTreeMap};
+
+const TILE: i32 = 8;
+
+fn brick(p: &Placement) -> Result<frustum_brick::Brick, String> {
+    BrickId::try_from(p.brick_id)
+        .map_err(|e| e.to_string())?
+        .brick()
+        .map_err(|e| e.to_string())
+}
+
+// Use the rotated footprints, not the template origin. An odd spare stud
+// stays on the positive side of the tile.
+fn center(parts: &[Placement]) -> Result<[i32; 2], String> {
+    if parts.iter().map(|p| p.at[1]).min() != Some(0) {
+        return Err("template minimum Y must be 0".into());
+    }
+    let mut lo = [i32::MAX; 2];
+    let mut hi = [i32::MIN; 2];
+    for p in parts {
+        let [x, y, z] = p.at;
+        if y >= 32_800 || x.unsigned_abs() > 32_800 || z.unsigned_abs() > 32_800 {
+            return Err("template exceeds the grid when placed on the ground".into());
+        }
+        let size = Piece::new(p.at, brick(p)?).footprint();
+        for (i, start) in [x, z].into_iter().enumerate() {
+            lo[i] = lo[i].min(start);
+            hi[i] = hi[i].max(start + size[i]);
+        }
+    }
+    if (0..2).any(|i| hi[i] - lo[i] > TILE) {
+        return Err("template must fit an 8×8 tile".into());
+    }
+    Ok(std::array::from_fn(|i| {
+        (TILE - (hi[i] - lo[i])) / 2 - lo[i]
+    }))
+}
+
+/// Prepared once per registry or pack. Zones stay in asset ID order for ties.
+#[derive(Debug, Default)]
+pub(crate) struct Biomes {
+    zones: Vec<Zone>,
+}
+
+#[derive(Debug)]
+struct Zone {
+    id: String,
+    ground: u64,
+    temperature: [i32; 2],
+    moisture: [i32; 2],
+    density: u8,
+    choices: Vec<Choice>,
+}
+
+#[derive(Debug)]
+struct Choice {
+    template: String,
+    offset: [i32; 2],
+    end: u64,
+}
+
+pub(crate) fn prepare(
+    assets: &Assets,
+    resolved: &Resolved,
+    kind: impl Fn(&str) -> Option<&'static str>,
+) -> Result<Biomes, String> {
+    let mut zones = Vec::new();
+    let mut offsets = BTreeMap::new();
+    for (id, asset) in assets {
+        let Asset::Biome {
+            ground,
+            temperature: [cold, hot],
+            moisture: [dry, wet],
+            vegetation,
+            buildings,
+            density,
+            ..
+        } = asset
+        else {
+            continue;
+        };
+        if cold > hot || *cold < -50 || *hot > 50 {
+            return Err(format!(
+                "{id}: expected ordered temperature range within -50..50"
+            ));
+        }
+        if dry > wet || *wet > 100 {
+            return Err(format!(
+                "{id}: expected ordered moisture range within 0..100"
+            ));
+        }
+        if *density > 100 {
+            return Err(format!("{id}: density must be 0..100"));
+        }
+        if kind(ground) != Some("brick") {
+            return Err(format!("{id}: ground {ground} must reference a brick"));
+        }
+        let p = resolved
+            .get(ground)
+            .and_then(|v| v.first())
+            .ok_or_else(|| format!("{id}: unresolved ground {ground}"))?;
+        let b = brick(p)?;
+        if (b.shape, b.height, b.studs_x, b.studs_z) != (Shape::Brick, Height::Quad, 8, 8) {
+            return Err(format!("{id}: ground {ground} must be an 8×8 Quad brick"));
+        }
+        let mut weights = BTreeMap::<&str, u64>::new();
+        for w in vegetation.iter().chain(buildings) {
+            let name = w.template.as_str();
+            if w.weight == 0 {
+                return Err(format!("{id}: weight for {name} must be positive"));
+            }
+            if kind(name) != Some("template") {
+                return Err(format!("{id}: {name} must reference a template"));
+            }
+            if let Entry::Vacant(slot) = offsets.entry(name) {
+                let parts = resolved
+                    .get(name)
+                    .ok_or_else(|| format!("{id}: unresolved template {name}"))?;
+                slot.insert(center(parts).map_err(|e| format!("{id}/{name}: {e}"))?);
+            }
+            *weights.entry(name).or_default() += u64::from(w.weight);
+        }
+        // Combine repeated names and store cumulative bounds in template ID order.
+        let mut total = 0;
+        let choices = weights
+            .into_iter()
+            .map(|(name, weight)| {
+                total += weight;
+                Choice {
+                    template: name.to_owned(),
+                    offset: offsets[name],
+                    end: total,
+                }
+            })
+            .collect();
+        zones.push(Zone {
+            id: id.clone(),
+            ground: p.brick_id,
+            temperature: [i32::from(*cold), i32::from(*hot)],
+            moisture: [i32::from(*dry), i32::from(*wet)],
+            density: *density,
+            choices,
+        });
+    }
+    Ok(Biomes { zones })
+}
+
+// SplitMix64's finalizer on a coordinate-specific counter. Explicit wrapping
+// and integer interpolation keep the same map on every target.
+fn sample(seed: u32, x: i64, z: i64, channel: u64) -> u64 {
+    let mut n = u64::from(seed)
+        .wrapping_add((x as u64).wrapping_mul(0x9e3779b97f4a7c15))
+        .wrapping_add((z as u64).wrapping_mul(0xd1b54a32d192ed03))
+        .wrapping_add(channel.wrapping_mul(0x94d049bb133111eb));
+    n = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    n = (n ^ (n >> 27)).wrapping_mul(0x94d049bb133111eb);
+    n ^ (n >> 31)
+}
+
+fn field(seed: u32, x: i64, z: i64, channel: u64) -> i32 {
+    const STEP: i64 = 6;
+    let [u, v] = [x, z].map(|p| p.div_euclid(STEP));
+    let [dx, dz] = [x, z].map(|p| p.rem_euclid(STEP));
+    let corner = |a, b| (sample(seed, a, b, channel) % 101) as i64;
+    let row = |b| (STEP - dx) * corner(u, b) + dx * corner(u + 1, b);
+    let sum = (STEP - dz) * row(v) + dz * row(v + 1);
+    ((sum + STEP * STEP / 2) / (STEP * STEP)) as i32
+}
+
+// Prefer a containing rectangle. In gaps, use the distance to the nearest
+// edge. Break ties by distance to the centre, then by the sorted asset IDs.
+fn distance(value: i32, [min, max]: [i32; 2]) -> (i32, i32) {
+    (
+        (value - value.clamp(min, max)).pow(2),
+        (2 * value - min - max).pow(2),
+    )
+}
+
+impl Zone {
+    fn choose(&self, seed: u32, x: i64, z: i64) -> Option<&Choice> {
+        let total = self.choices.last()?.end;
+        if sample(seed, x, z, 3) % 100 >= u64::from(self.density) {
+            return None;
+        }
+        let draw = sample(seed, x, z, 4) % total;
+        let index = self.choices.partition_point(|c| c.end <= draw);
+        Some(&self.choices[index])
+    }
+}
+
+pub(crate) fn generate(
+    biomes: &Biomes,
+    resolved: &Resolved,
+    biome: Option<&str>,
+    seed: u32,
+    origin: [i32; 2],
+    size: [u8; 2],
+) -> Result<Vec<Placement>, String> {
+    if !size.iter().all(|n| (1..=16).contains(n)) {
+        return Err("region width and depth must be 1..16 tiles".into());
+    }
+    let zones = &biomes.zones;
+    let fixed = match biome {
+        Some(id) => {
+            let i = zones
+                .binary_search_by(|zone| zone.id.as_str().cmp(id))
+                .map_err(|_| format!("unknown biome {id}"))?;
+            Some(&zones[i])
+        }
+        None if zones.is_empty() => return Err("no biomes defined".into()),
+        None if zones.len() == 1 => zones.first(),
+        None => None,
+    };
+    let mut out = Vec::with_capacity(usize::from(size[0]) * usize::from(size[1]));
+    for dz in 0..i32::from(size[1]) {
+        for dx in 0..i32::from(size[0]) {
+            let x = i64::from(origin[0]) + i64::from(dx);
+            let z = i64::from(origin[1]) + i64::from(dz);
+            let zone = fixed.unwrap_or_else(|| {
+                let t = field(seed, x, z, 1) - 50;
+                let m = field(seed, x, z, 2);
+                zones
+                    .iter()
+                    .min_by_key(|zone| {
+                        let (dt, ct) = distance(t, zone.temperature);
+                        let (dm, cm) = distance(m, zone.moisture);
+                        (dt + dm, ct + cm)
+                    })
+                    .unwrap()
+            });
+            let tile = format!("tile/{x}/{z}");
+            let [u, v] = [dx * TILE, dz * TILE];
+            if out.len() == MAX_PARTS {
+                return Err(format!("region exceeds {MAX_PARTS} parts"));
+            }
+            out.push(Placement {
+                key: format!("{tile}/ground"),
+                brick_id: zone.ground,
+                at: [u, 0, v],
+            });
+            if let Some(choice) = zone.choose(seed, x, z) {
+                let name = &choice.template;
+                let parts = &resolved[name];
+                if parts.len() > MAX_PARTS - out.len() {
+                    return Err(format!("region exceeds {MAX_PARTS} parts"));
+                }
+                let [sx, sz] = choice.offset;
+                out.extend(parts.iter().map(|p| Placement {
+                    key: format!("{tile}/{name}/{}", p.key),
+                    at: [u + sx + p.at[0], 1 + p.at[1], v + sz + p.at[2]],
+                    brick_id: p.brick_id,
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Asset, Pack, Registry};
+
+    fn assets() -> Vec<Asset> {
+        serde_json::from_str(
+            r#"[
+          {"kind":"brick","id":"snow","version":1,"brickId":"0x17300003FFFF84E7"},
+          {"kind":"brick","id":"grass","version":1,"brickId":"0x17300000000084E7"},
+          {"kind":"brick","id":"bar","version":1,"brickId":"0x1730000362498060"},
+          {"kind":"template","id":"reed","version":1,"parts":[
+            {"key":"stem","asset":"bar","at":[-17,0,9],"direction":1}
+          ]},
+          {"kind":"template","id":"tower","version":1,"parts":[
+            {"key":"base","asset":"bar","at":[0,0,0]},
+            {"key":"cap","asset":"bar","at":[0,4,0]}
+          ]},
+          {"kind":"biome","id":"cold","version":1,"ground":"snow",
+           "temperature":[-50,-20],"moisture":[0,100],"density":0},
+          {"kind":"biome","id":"warm","version":1,"ground":"grass",
+           "temperature":[20,50],"moisture":[0,100],"density":70,
+           "vegetation":[{"template":"reed","weight":3}],
+           "buildings":[{"template":"tower","weight":1}]}
+        ]"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn climate_gaps_and_weighted_features_have_stable_world_keys() {
+        let reg = Registry::new(assets()).unwrap();
+        // Both samples lie in the gap between the temperature ranges.
+        let cold = reg.preview(None, 42, [-6, 0], [1, 1]).unwrap();
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].brick_id, reg.resolve("snow").unwrap()[0].brick_id);
+        let warm = reg.preview(None, 42, [0, 0], [1, 1]).unwrap();
+        assert_eq!(warm[0].key, "tile/0/0/ground");
+        assert_eq!(warm[1].key, "tile/0/0/reed/stem");
+        assert_eq!(warm[1].at, [2, 1, 3]); // rotated 1×4 at a signed offset
+        let house = reg.preview(Some("warm"), 42, [1, 1], [1, 1]).unwrap();
+        assert_eq!(house[1].at, [3, 1, 2]);
+        assert_eq!(house[2].key, "tile/1/1/tower/cap");
+        assert_eq!(house[2].at, [3, 5, 2]);
+    }
+
+    #[test]
+    fn signed_subregions_match_across_input_orders_and_runtime_pack() {
+        let mut defs = assets();
+        let reg = Registry::new(defs.clone()).unwrap();
+        let whole = reg.preview(None, 42, [-8, -8], [16, 16]).unwrap();
+        assert_ne!(whole, reg.preview(None, 43, [-8, -8], [16, 16]).unwrap());
+        let Asset::Biome {
+            vegetation,
+            buildings,
+            ..
+        } = defs.last_mut().unwrap()
+        else {
+            unreachable!()
+        };
+        // Split a weight across lists and reverse the catalogue order.
+        vegetation[0].weight = 2;
+        let mut extra = vegetation[0].clone();
+        extra.weight = 1;
+        buildings.push(extra);
+        defs.reverse();
+        let pack = Pack::from_bytes(&Registry::new(defs).unwrap().compile().unwrap()).unwrap();
+        let clipped = pack.preview(None, 42, [-3, -2], [7, 6]).unwrap();
+        let expected: Vec<_> = whole
+            .into_iter()
+            .filter_map(|mut p| {
+                p.at[0] -= 5 * 8;
+                p.at[2] -= 6 * 8;
+                ((0..7 * 8).contains(&p.at[0]) && (0..6 * 8).contains(&p.at[2])).then_some(p)
+            })
+            .collect();
+        assert_eq!(clipped, expected);
+    }
+
+    #[test]
+    fn explicit_biomes_and_density_extremes() {
+        let mut defs = assets();
+        if let Asset::Biome { density, .. } = defs.last_mut().unwrap() {
+            *density = 100
+        }
+        let reg = Registry::new(defs).unwrap();
+        let origin = [i32::MAX, i32::MIN];
+        let full = reg.preview(Some("warm"), 0, origin, [2, 3]).unwrap();
+        assert_eq!(full.iter().filter(|p| p.at[1] == 1).count(), 6);
+        let bare = reg.preview(Some("cold"), 0, origin, [2, 3]).unwrap();
+        assert_eq!(bare.len(), 6);
+        assert_eq!(bare[5].at, [8, 0, 16]);
+        assert_eq!(bare[5].key, "tile/2147483648/-2147483646/ground");
+        assert!(reg.preview(Some("bar"), 0, origin, [1, 1]).is_err());
+        for size in [[0, 2], [2, 17]] {
+            assert!(reg.preview(None, 0, origin, size).is_err());
+        }
+    }
+
+    #[test]
+    fn only_biome_matches_override_and_empty_catalogues_report_errors() {
+        let mut defs = assets();
+        defs.retain(|a| a.id() != "cold");
+        let reg = Registry::new(defs).unwrap();
+        let sample = |id| reg.preview(id, 17, [-5, 6], [4, 3]).unwrap();
+        assert_eq!(sample(None), sample(Some("warm")));
+        let empty = Registry::default();
+        for id in [None, Some("absent")] {
+            assert!(empty.preview(id, 0, [0; 2], [1; 2]).is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_biomes_and_oversized_features_are_rejected_before_sampling() {
+        use serde_json::json;
+        for (field, invalid) in [
+            ("temperature", json!([21, 20])),
+            ("temperature", json!([-51, 30])),
+            ("moisture", json!([0, 101])),
+            ("moisture", json!([50, 49])),
+            ("density", json!(101)),
+            ("ground", json!("bar")),
+            ("vegetation", json!([{"template":"reed","weight":0}])),
+            ("buildings", json!([{"template":"grass","weight":1}])),
+        ] {
+            let mut defs = assets();
+            let mut warm = serde_json::to_value(defs.pop().unwrap()).unwrap();
+            warm[field] = invalid;
+            defs.push(serde_json::from_value(warm).unwrap());
+            assert!(Registry::new(defs).is_err(), "{field}");
+        }
+        for at in [[0, 1, 0], [8, 0, 0], [0, -1, 0]] {
+            let mut defs = assets();
+            if let Asset::Template { parts, .. } = &mut defs[4] {
+                parts[0].at = at
+            }
+            assert!(Registry::new(defs).is_err());
+        }
+    }
+
+    #[test]
+    fn part_limit_counts_repeated_templates() {
+        let mut defs = assets();
+        if let Asset::Template { parts, .. } = &mut defs[3] {
+            let base = parts.pop().unwrap();
+            for i in 0..400 {
+                parts.push(crate::Reference {
+                    key: format!("layer{i}"),
+                    at: [0, i * 4, 0],
+                    ..base.clone()
+                });
+            }
+        }
+        if let Asset::Biome {
+            density, buildings, ..
+        } = defs.last_mut().unwrap()
+        {
+            *density = 100;
+            buildings.clear();
+        }
+        let reg = Registry::new(defs).unwrap();
+        let err = reg.preview(Some("warm"), 0, [0, 0], [16, 16]).unwrap_err();
+        assert!(err.contains("100000"));
+    }
+}

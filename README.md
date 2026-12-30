@@ -72,6 +72,20 @@ The example uses Node.js 22 or newer to call the MCP server over stdio. It adds 
 
 [The Minas Tirith example](examples/minas-tirith/README.md) builds a city of 85,427 pieces through the MCP server. Replay the 21 construction stages, walk all seven ring walls and enter 136 houses with a minifigure. The Python client generates two offline viewers, an editable blueprint and a GLB. Its optional route tests check the figure's feet and clearance throughout the city.
 
+## Generate regions from JSON
+
+<img src="docs/content-region.png" alt="A region of snowy pines, green forest and desert with stone gates" width="520">
+
+The [`frustum-content` workspace crate](crates/frustum-content/README.md) loads a catalogue of brick IDs, reusable templates and biome rules. Edit the [starter library](examples/content) in JSON, preview changes through [MCP](mcp/README.md#manage-a-content-library) and compile a binary pack for a game or WebAssembly client. The geometry crate stays dependency-free.
+
+Run these commands once from the repository root to reproduce the 12 × 12 region above. Open `target/region.html` to orbit the model and inspect its layers. The compiler requires a fresh output filename.
+
+```sh
+cargo run -p frustum-content -- compile examples/content target/starter.frcp
+cargo run -p frustum-content --example region -- target/starter.frcp 102 > target/region.json
+cargo run --example tree -- --input target/region.json --out target/region.glb
+```
+
 ## Edit models through MCP
 
 The [Frustum MCP server](mcp/README.md) lets a connected assistant create, inspect and edit individual bricks. Use [procedural generators](mcp/README.md#generate-architecture) to build a single structure or an entire assembly in one undoable operation. The server returns PNGs directly to the client and updates a read-only browser preview as edits arrive. Pick a brick from a PNG, find free studs, mirror a named group or reuse it as a JSON prefab. Inspect sections, preview changes, check support and review proposed brick merges before exporting JSON, GLB or STL.

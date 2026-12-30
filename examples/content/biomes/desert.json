@@ -1,0 +1,22 @@
+{
+  "kind": "biome",
+  "id": "desert",
+  "version": 1,
+  "ground": "sand",
+  "temperature": [
+    10,
+    50
+  ],
+  "moisture": [
+    0,
+    35
+  ],
+  "density": 8,
+  "vegetation": [],
+  "buildings": [
+    {
+      "template": "gate",
+      "weight": 1
+    }
+  ]
+}

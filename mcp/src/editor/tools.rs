@@ -142,6 +142,7 @@ impl Editor {
     // Isolate speculative changes without cloning the history or checkpoints.
     fn scratch(&self) -> Self {
         Self {
+            content: None,
             model: self.model.clone(),
             groups: self.groups.clone(),
             revision: self.revision,
