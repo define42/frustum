@@ -9,6 +9,7 @@ const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
 const decoder = new TextDecoder();
 let api, pack, finishes, renderer, landscape, preload, lighting, anchor, current, chunkEdits, previousView, message;
+let frameReport, trace;
 let width, height, dirty = true, stopped = false;
 
 function notify(text, transient = true) {
@@ -132,7 +133,9 @@ function geometry(info, detail = 0) {
   const ptr = api.read_mesh_lod(info.id, detail);
   const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len()).slice();
   if (!bytes.length || bytes.length % 72 !== 0) throw new Error('Invalid brick mesh');
+  const previous = trace?.phase('uploadsMs');
   const mesh = renderer.mesh(new Float32Array(bytes.buffer));
+  trace?.phase(previous);
   meshes.set(key,mesh);
   return mesh;
 }
@@ -178,6 +181,7 @@ function stream(cx, cz, radius, lod, eye) {
   if (!moved && Math.hypot(eye[0]-anchor.x,eye[2]-anchor.z) < 2) return;
   const start = performance.now();
   if (moved) {
+    if (trace && anchor) trace.sample.shifted = cx !== anchor.cx || cz !== anchor.cz;
     const walking = lod === 3 && radius === 2;
     if (walking) preload?.retain(cx,cz);
     else if (anchor?.lod === 3) preload?.clear();
@@ -190,11 +194,18 @@ function stream(cx, cz, radius, lod, eye) {
         const key = x + ',' + z;
         if (cache.has(key)) continue;
         const prepared = walking ? preload?.take(key,cx,cz,eye) : null;
+        if (trace) {
+          if (!prepared) trace.sample.loaded++;
+          else if (prepared.levels) trace.sample.reused++;
+          else trace.sample.repacked++;
+        }
         cache.set(key,prepared ?? sceneChunk(x,z));
       }
     }
     anchor = {cx, cz, radius, lod};
+    trace?.phase('landscapeMs');
     landscape.move(cx,cz,lod === 3);
+    trace?.phase('chunksMs');
   }
   anchor.x = eye[0];
   anchor.z = eye[2];
@@ -204,7 +215,9 @@ function stream(cx, cz, radius, lod, eye) {
       if (chunk.rebuild) {
         const selectors = lod === 3 ? [] : null;
         const records = chunkRecords(chunk,selectors);
+        trace?.phase('uploadsMs');
         renderer.sceneChunk(chunk.x,chunk.z,records,lod === 3,new Uint32Array(selectors),chunk.levels);
+        trace?.phase('chunksMs');
         chunk.instances = records.length/11;
         upload = true;
       } else {
@@ -215,10 +228,12 @@ function stream(cx, cz, radius, lod, eye) {
     instances += chunk.instances;
   }
   if (!upload) return;
+  trace?.phase('uploadsMs');
   renderer.sceneWindow(cx,cz,radius,lod);
+  trace?.phase('chunksMs');
   anchor.bricks = bricks;
   anchor.instances = instances;
-  online?.reports?.scene(performance.now()-start);
+  if (trace) online?.reports?.scene(performance.now()-start);
   if (moved) $('stats').textContent = bricks.toLocaleString('en-US') + ' bricks · ' + cache.size + ' chunks';
 }
 
@@ -308,8 +323,11 @@ function draw(cx,cz) {
   const radius = player ? 2 : clamp(Math.ceil(reach/64 + .5), 1, 7);
   const lod = player ? 3 : view.span < 93 ? 2 : view.span < 280 ? 1 : 0;
   online?.view(player ? null : [cx,cz], radius);
+  if (player) trace?.phase('movementMs');
   const camera = player && followPlayer(cx,cz,aspect);
+  trace?.phase('chunksMs');
   stream(cx,cz,radius,lod,camera?.eye ?? [view.x-cx*64,0,view.z-cz*64]);
+  trace?.phase('otherMs');
   const x = Math.floor(view.x/8), z = Math.floor(view.z/8);
   if (player) {
     const {eye,target,fov,shift,foot} = camera;
@@ -319,13 +337,18 @@ function draw(cx,cz) {
   }
   drawAvatars();
   renderer.waterTime(reducedMotion.matches ? 0 : lastFrame/1000);
-  if (!renderer.render()) return; // Retry a resized or temporarily unavailable surface.
+  trace?.phase('renderMs');
+  const drawn = renderer.render();
+  trace?.phase('otherMs');
+  if (!drawn) return; // Retry a resized or temporarily unavailable surface.
+  if (trace && camera?.settling) online?.reports?.cameraMoving();
   if (!canvas.dataset.backend) {
     canvas.dataset.backend = renderer.backend;
     const backend = canvas.dataset.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2';
     $('backend').textContent = 'wgpu · ' + backend;
     $('graphics').textContent = backend;
     $('telemetry').hidden = !$('showStats').checked;
+    frameReport.visibility();
   }
   lastDraw = lastFrame;
   location(x,z,yaw);
@@ -496,6 +519,7 @@ $('full').onclick = async () => {
   } catch (e) { notify(e.message); }
 };
 $('help').onclick = () => {
+  frameReport?.log.pause();
   $('x').value = Math.floor(view.x/8);
   $('z').value = Math.floor(view.z/8);
   releaseControls();
@@ -544,7 +568,8 @@ $('seedForm').onsubmit = e => {
   canvas.focus();
 };
 addEventListener('keydown', e => {
-  if (stopped || e.target.tagName === 'INPUT' || $('guide').open || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (stopped || e.target.tagName === 'INPUT' || $('guide').open || $('frameReport').open ||
+      e.ctrlKey || e.metaKey || e.altKey) return;
   const key = e.key.toLowerCase();
   if (key === 'h' && !e.repeat) $('showStats').click();
   walkKeys(e,key);
@@ -561,11 +586,15 @@ addEventListener('pagehide', releaseControls);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) releaseControls();
   else lighting?.resync();
+  frameReport?.log.pause();
+  frameReport?.log.resetInterval();
+  if (!document.hidden) frameReport?.update();
   lastFrame = undefined;
   metrics = null;
 });
 $('showStats').onchange = () => {
   $('telemetry').hidden = !$('showStats').checked || !canvas.dataset.backend;
+  frameReport?.visibility();
   metrics = null;
 };
 addEventListener('resize', () => {
@@ -577,13 +606,17 @@ addEventListener('resize', () => {
 // The world only redraws on demand. Count successful submissions, not idle
 // animation callbacks, and keep the CPU timer separate from frame spacing.
 let metrics;
-function measureFrame(start, now, rendered, submitted) {
-  metrics ??= newMetrics(start);
-  if (rendered) countFrame(metrics, start, now, submitted);
+function beginTelemetry(now) {
+  if (!metrics) {
+    // A draw made while the HUD was hidden may just have been committed.
+    frameReport.log.resetInterval();
+    metrics = newMetrics(now);
+  }
   const elapsed = now - metrics.start;
   if (elapsed < 1000) return;
   const {frames, peak, cpu, triangles, last} = metrics;
   metrics = newMetrics(now, frames ? last : undefined);
+  frameReport.update();
   const fps = frames * 1000 / elapsed;
   const rate = triangles * 1000 / elapsed;
   const label = frames ? (fps < 1 ? '<1' : Math.round(fps)) + ' FPS' : '0 FPS (idle)';
@@ -599,18 +632,37 @@ function frame(time) {
   if (stopped) return;
   if (document.hidden) return requestAnimationFrame(frame);
   try {
+    const start = performance.now();
     if (renderer.lost) return stopRendering();
     checkCaptures();
-    const start = performance.now();
+    // Both the local log and multiplayer reports are independent of the HUD.
+    // Exclude the initial world load and callbacks behind a modal dialog.
+    trace = canvas.dataset.backend && !$('guide').open && !$('frameReport').open ? frameReport.log : null;
+    const reports = online?.reports, hud = !$('telemetry').hidden;
+    // Finish the previous draw before either timer can roll over. Both
+    // reports then include its CPU cost, interval and stage timings together.
+    trace?.begin(start,reports?.sample);
+    reports?.begin(start);
+    if (hud) beginTelemetry(start);
     if (current) lighting.update(start);
     // Give local installs priority over distant page uploads this frame.
-    if (!preload.installing) landscape.upload();
+    if (!preload.installing) {
+      trace?.phase('landscapeMs');
+      landscape.upload();
+      trace?.phase('otherMs');
+    }
     const rendered = advance(time);
-    if (!$('telemetry').hidden || online?.reports) {
-      const now = rendered ? performance.now() : start;
-      const triangles = rendered ? renderer.triangles : 0;
-      if (!$('telemetry').hidden) measureFrame(start, now, rendered, triangles);
-      online?.reports?.frame(start, now, rendered, triangles);
+    const end = performance.now();
+    const submitted = !!(trace && rendered);
+    if (trace) {
+      const camera = player ? (firstPerson ? 'First person' : 'Chase') : overview() ? 'Map' : 'Explorer';
+      trace.finish(end,rendered,camera,renderer);
+      trace = null;
+    }
+    if (hud || reports) {
+      const triangles = submitted ? renderer.triangles : 0;
+      if (hud && submitted) countFrame(metrics, start, end, triangles);
+      reports?.frame(start, end, submitted, triangles);
     }
     requestAnimationFrame(frame);
   } catch (error) { stopRendering(error); }
@@ -622,12 +674,15 @@ function advance(time) {
   const held = (a,b) => Number(keys.has(a) || keys.has(b));
   const right = held('d','arrowright')-held('a','arrowleft');
   const down = held('s','arrowdown')-held('w','arrowup');
+  trace?.phase('movementMs');
   if (player) advancePlayer(elapsed,time,right,down);
   else if (right || down) {
     const speed = view.span * Math.min(.09,elapsed) * .55;
     pan(right*speed,down*speed);
   }
+  trace?.phase('chunksMs');
   const [cx,cz] = player ? walkingWindow(view.x,view.z) : [windowAxis(view.x),windowAxis(view.z)];
+  trace?.phase('otherMs');
   if (online?.crowd.draw(cx,cz,time)) dirty = true;
   if (!reducedMotion.matches && renderer.waterVisible && time-lastDraw >= 1000/24) dirty = true;
   return dirty && current && draw(cx,cz);
@@ -641,6 +696,7 @@ try {
   api = world.instance.exports;
   landscape = createLandscape(world.module);
   await initRenderer(parseBytes(payload.renderer));
+  frameReport = setupFrameReport();
   preload = createPreload(world.module, payload.chunkWorker);
   const multiplayer = document.documentElement.hasAttribute('data-multiplayer');
   lighting = setupLighting(multiplayer);

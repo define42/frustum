@@ -159,7 +159,7 @@ Call the read-only `inspect_live_performance` tool with `{}` to list connected b
 
 To investigate a slowdown, call `inspect_live_performance` with `{"playerId":7,"samples":10}` while that player walks or turns the camera. Omit `playerId` to compare players. `samples` accepts 1–15 reports per player and defaults to 1. Browser reports typically cover about two seconds each and appear newest first in `players[].samples`. The server holds reports in memory for up to 30 seconds and drops them on disconnect. An empty list means no recent reports. Check `ageMs` before interpreting a spike.
 
-Each sample includes the server's `tick`, world `revision`, player `position` in studs at receipt and browser-reported `stats`. Compare the current `serverTickHz` with its 60 Hz target. The rate is measured over 60 simulation steps and is initially null. Treat client measurements as diagnostic hints. They can be missing when the tab is hidden or the player has turned off **? → Diagnostics**.
+Each sample includes the server's `tick`, world `revision`, player `position` in studs at receipt and browser-reported `stats`. Compare the current `serverTickHz` with its 60 Hz target. The rate is measured over 60 simulation steps and is initially null. Treat client measurements as diagnostic hints. Visible multiplayer tabs automatically send reports even with the performance strip hidden. Hidden tabs pause reporting and a busy socket can skip a report.
 
 | What to check | Fields in `stats` |
 | --- | --- |
@@ -169,6 +169,14 @@ Each sample includes the server's `tick`, world `revision`, player `position` in
 | Main thread | `cpuMs` averages game updates and render submission per drawn frame. Compare `peakCpuMs` with the number of scene rebuilds (`sceneBuilds`) and the slowest rebuild (`peakSceneMs`). GPU completion is asynchronous. |
 | Geometry | `chunks`, `bricks` and static `instances` describe the loaded scene. `trianglesPerSecond` and the largest frame (`peakTriangles`) include shadow passes. `shadowTriangles` counts shadow work across the whole window. |
 | Connection | Expect about 20 `snapshots` per second. Compare `peakSnapshotGapMs` with the usual 50 ms interval. `rttMs` measures a report's round trip including browser and server scheduling. It is null until a reply arrives. |
+
+When both ends support detailed reporting, inspect `players[].samples[].stats.diagnostics` for the [frame breakdown](../client/README.md#inspect-a-slow-frame). Older clients may omit it.
+
+- `frames` matches `stats.frames`. The client finalizes each draw's interval at the next animation callback before closing the reporting window. Startup and dialogs are excluded. `slowUpdates` counts updates over 16.7 ms without a draw.
+- `over16` and `over33` count all samples exceeding 16.7 ms and 33.3 ms respectively. Browser clock precision and scheduling can push an otherwise steady interval just over either threshold. These counts alone cannot establish dropped frames. Start with `over33` and `worstMs`, the maximum of callback interval and CPU time across the window.
+- `meanMs` gives average CPU costs for motion, chunks, uploads, landscape, shadows, rendering and other work across the draws and slow updates. Shadow encoding is separate from the rest of rendering.
+- `slowFrames` holds up to three individual samples over 16.7 ms, slowest first. Check `frameMs`, `intervalMs`, `cpuMs`, the stage breakdown, `resolution` and `camera`. The draw number `frame` is relative to this report. For an update without a draw, `submitted` is false and `frame` is the number of draws so far. A missing interval is null.
+- A true `shifted` flags a local window move. Compare chunks `staged` ahead of travel, `reused` from prepared buffers, `loaded` synchronously or `repacked` from cached tiles. `workerMs` measures earlier background generation for chunks staged in this sample. Keep it separate from CPU time. A long interval with little CPU work requires further investigation because GPU completion is asynchronous.
 
 ### Walk in the live world
 

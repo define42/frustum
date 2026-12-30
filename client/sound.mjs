@@ -55,7 +55,7 @@ function setupFootsteps() {
 
   function play([vx,,vz], feet, other) {
     if (!toggle.checked || context?.state !== 'running' || document.hidden ||
-        !player || $('guide').open || feet < -4) return;
+        !player || $('guide').open || $('frameReport').open || feet < -4) return;
     const speed = Math.hypot(vx,vz);
     if (speed < .1) return;
     let volume = .1 + Math.min(speed/14,1)*.12, pan = 0;

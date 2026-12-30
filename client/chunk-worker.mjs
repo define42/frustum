@@ -18,6 +18,7 @@ self.onmessage = ({data:{init, generation, jobs}}) => {
     templates.clear();
   }
   for (const {x,z,cx,cz} of jobs) {
+    const start = performance.now();
     const ptr = api.read_scene_chunk(x,z);
     // Transfer a copy of the compact tiles for radar, picking and later edits.
     // Wasm owns the original and can overwrite it on its next call.
@@ -32,7 +33,8 @@ self.onmessage = ({data:{init, generation, jobs}}) => {
     const records = chunkRecords(chunk,masks);
     const selectors = new Uint32Array(masks);
     const {levels} = chunk;
-    self.postMessage({generation,x,z,bytes,meshes,records,selectors,levels},
+    const workerMs = performance.now()-start;
+    self.postMessage({generation,x,z,bytes,meshes,records,selectors,levels,workerMs},
       [bytes.buffer,records.buffer,selectors.buffer,levels.buffer]);
   }
 };

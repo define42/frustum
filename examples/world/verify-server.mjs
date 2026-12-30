@@ -173,7 +173,7 @@ async function player(token) {
     const msg = JSON.parse(data);
     if (msg.type === 'welcome') Object.assign(client,{
       id:msg.id, token:msg.token, performanceIntervalMs:msg.performanceIntervalMs,
-      supportsLook:msg.supportsLook,
+      supportsLook:msg.supportsLook, performanceDetails:msg.performanceDetails,
     });
     if (msg.type === 'performanceAck') client.performanceAck = msg.seq;
     if (msg.type === 'error') client.error = msg.error;
@@ -290,11 +290,11 @@ async function verifyFreshWorld() {
 }
 
 // Run the same sampler as the bundled viewer with a deterministic clock.
-async function samplePerformance(interval) {
+async function samplePerformance(interval, details) {
   let now = 0;
   const browser = {
     performance:{now:()=>now}, view:{x:12,z:21,yaw:23,span:1,pitch:0},
-    player:{position:[12,5,21]}, firstPerson:false, canvas:{dataset:{backend:'webgpu'}},
+    player:{position:[12,5,21]}, firstPerson:false, lens:1, armLength:19, canvas:{dataset:{backend:'webgpu'}},
     renderer:{shadowTriangles:0,renderWidth:1536,renderHeight:1152,samples:4},
     anchor:{bricks:42000,instances:24000}, cache:{size:25},
     navigator:{maxTouchPoints:5}, innerWidth:1024, innerHeight:768, devicePixelRatio:2,
@@ -303,18 +303,37 @@ async function samplePerformance(interval) {
   const create = runInNewContext(source+'\ncreateReporter', browser);
   const reports = [];
   const sampler = create(interval,'1700000000000-0123456789abcdef',
-    stats => ({seq:reports.push(structuredClone(stats)),sent:now}));
+    stats => ({seq:reports.push(structuredClone(stats)),sent:now}), details);
+  // The recorder reuses a single sample and numbers draws across report windows.
+  const costs = {movementMs:0.5,chunksMs:0.5,uploadsMs:0.4,landscapeMs:0.1,shadowsMs:0,renderMs:3,otherMs:0.5};
+  const sample = {frame:0,resolution:[1536,1152]};
+  const gaps = new Map([[121,33.3],[124,55],[182,18],[193,40]]);
   for (let i=1;i<=360;i++) {
     const moving = i>120 && i<=240;
     const draw = moving || (i<=120 && i%12===0);
-    now = i*1000/60;
+    now = (i-1)*1000/60;
+    sampler.begin(now);
     if (i%3===0) sampler.snapshot();
-    if (i===243) sampler.acknowledge(1); // Arrived after report 2 was sent.
+    if (i===244) sampler.acknowledge(1); // Arrived after report 2 was sent.
     if (moving) browser.view.z++;
     if (i===124) sampler.scene(4);
     browser.renderer.shadowTriangles = i===124 ? 500 : 0;
-    sampler.frame(now-5,now,draw,1000+browser.renderer.shadowTriangles);
+    if (draw || i===256) {
+      if (draw) sample.frame++;
+      const gap = gaps.get(i) ?? 16.7, crossing = i===124;
+      Object.assign(sample,costs,{
+        timeMs:now, camera:crossing ? 'First person' : 'Chase', submitted:draw,
+        intervalMs:draw ? gap : null, frameMs:draw ? gap : 23, cpuMs:draw ? 5 : 23,
+        chunksMs:draw ? costs.chunksMs : 18.5, shadowTriangles:browser.renderer.shadowTriangles,
+        workerMs:crossing ? 9 : 0, staged:+crossing, reused:crossing ? 4 : 0,
+        loaded:+crossing, repacked:+crossing, shifted:crossing,
+      });
+      sampler.sample(sample);
+    }
+    sampler.frame(now,now+5,draw,1000+browser.renderer.shadowTriangles);
   }
+  now = 6000;
+  sampler.begin(now);
   assert.deepEqual(reports.map(r=>[r.active,r.fps,r.callbackHz,r.rttMs]),[
     [false,5,60,null], [true,60,60,null], [false,0,60,2050],
   ]);
@@ -325,13 +344,30 @@ async function samplePerformance(interval) {
   assert.equal(moving.trianglesPerSecond,60250);
   assert.equal(moving.peakSceneMs,4);
   assert.equal(moving.snapshots,40);
+  const {frames,slowUpdates,over16,over33,worstMs,meanMs,slowFrames} = moving.diagnostics;
+  assert.deepEqual([frames,slowUpdates,over16,over33,worstMs],[120,0,4,2,55]);
+  assert.deepEqual(meanMs,costs);
+  assert.deepEqual(slowFrames.map(f=>[f.frame,f.frameMs,f.camera]),[
+    [4,55,'firstPerson'],[73,40,'chase'],[1,33.3,'chase'],
+  ]);
+  assert.ok(slowFrames.every(f=>!('timeMs' in f)));
+  assert.deepEqual(slowFrames[0],{
+    ...costs,frame:4,resolution:[1536,1152],camera:'firstPerson',submitted:true,
+    intervalMs:55,frameMs:55,cpuMs:5,shadowTriangles:500,workerMs:9,
+    staged:1,reused:4,loaded:1,repacked:1,shifted:true,
+  });
+  const idle = reports[2].diagnostics;
+  assert.deepEqual([idle.frames,idle.slowUpdates,idle.over16,idle.over33],[0,1,1,0]);
+  assert.equal(idle.slowFrames[0].submitted,false);
+  assert.equal(idle.slowFrames[0].intervalMs,null);
   return moving;
 }
 
 async function verifyPerformance(sender,other) {
   const {revision} = sender.snapshot;
   assert.equal(sender.performanceIntervalMs,2000);
-  const stats = await samplePerformance(sender.performanceIntervalMs);
+  assert.equal(sender.performanceDetails,true);
+  const stats = await samplePerformance(sender.performanceIntervalMs,sender.performanceDetails);
   sender.send({type:'performance',seq:7,stats});
   await sender.until(() => sender.performanceAck === 7);
   const tool = 'inspect_live_performance';
@@ -344,14 +380,14 @@ async function verifyPerformance(sender,other) {
   assert.deepEqual(samples[0].stats,stats);
   assert.deepEqual(samples[0].position,sender.self().position);
   assert.equal(samples[0].revision,revision);
-  assert.ok(samples[0].ageMs >= 0 && samples[0].tick <= report.tick);
+  assert.ok(samples[0].ageMs >= 0 && samples[0].ageMs < 30_000 && samples[0].tick <= report.tick);
   const filtered = await call(tool,{playerId:sender.id,samples:3});
   assert.deepEqual(filtered.players.map(p => p.playerId),[sender.id]);
   assert.deepEqual(filtered.players[0].samples[0].stats,stats);
   for (const client of [sender,other]) {
     await client.until(s => s.tick > report.tick);
     assert.equal(client.snapshot.revision,revision);
-    assert.doesNotMatch(JSON.stringify(client.snapshot),/"(?:stats|performance|trianglesPerSecond)":/);
+    assert.doesNotMatch(JSON.stringify(client.snapshot),/"(?:stats|performance|trianglesPerSecond|diagnostics|slowFrames)":/);
   }
   assert.equal(other.performanceAck,undefined);
   console.log('Both MCP transports read per-browser performance without publishing it to players.');

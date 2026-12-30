@@ -18,6 +18,12 @@ use std::{
 use wasm_bindgen::prelude::*;
 use wgpu::{self as w, util::DeviceExt};
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn performance_now() -> f64;
+}
+
 struct Mesh {
     buffer: w::Buffer,
     vertices: u32,
@@ -180,6 +186,7 @@ pub struct Renderer {
     backend: String,
     triangles: u64,
     shadow_triangles: u64,
+    shadow_cpu_ms: f64,
     water_visible: bool,
     device: w::Device,
     queue: w::Queue,
@@ -288,6 +295,7 @@ impl Renderer {
             backend: backend.into(),
             triangles: 0,
             shadow_triangles: 0,
+            shadow_cpu_ms: 0.,
             water_visible: false,
             surface,
             config,
@@ -341,6 +349,12 @@ impl Renderer {
     #[wasm_bindgen(getter = shadowTriangles)]
     pub fn shadow_triangles(&self) -> f64 {
         self.shadow_triangles as f64
+    }
+
+    /// CPU milliseconds encoding the sun depth pass in the latest render attempt.
+    #[wasm_bindgen(getter = shadowCpuMs)]
+    pub fn shadow_cpu_ms(&self) -> f64 {
+        self.shadow_cpu_ms
     }
 
     /// True if the last frame submitted water or had a submerged camera.
@@ -920,6 +934,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self) -> Result<bool, JsValue> {
+        self.shadow_cpu_ms = 0.;
         let result = self.draw();
         self.people.clear();
         self.visible_labels.clear();
@@ -1181,13 +1196,17 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let pipelines = &self.pipelines;
         let mut triangles = 0;
+        let mut shadow_cpu_ms = 0.;
         if let Some(center) = refresh_shadow {
+            let start = performance_now();
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("Sun"),
                 depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),
                 ..Default::default()
             });
             triangles += self.world_pass(&mut pass, &pipelines.shadow, WorldPass::Shadow);
+            drop(pass); // Finish encoding before reading the clock.
+            shadow_cpu_ms = performance_now() - start;
             self.shadow_center = Some(center);
         }
         let shadow_triangles = triangles;
@@ -1257,6 +1276,7 @@ impl Renderer {
         output.present();
         self.triangles = triangles;
         self.shadow_triangles = shadow_triangles;
+        self.shadow_cpu_ms = shadow_cpu_ms;
         Ok(true)
     }
 }

@@ -19,13 +19,7 @@ function connectMultiplayer() {
   const encoder = new TextEncoder();
   let input, lastSent = -Infinity, retry = 500, connected = false;
   let supportsLook, gaze, sentLook, lastLookAt;
-  let interval, reports, seq = 0;
-  const sharing = $('shareStats');
-  try { sharing.checked = localStorage.getItem('frustum.shareStats') !== 'off'; } catch { /* private browsing */ }
-  sharing.onchange = () => {
-    try { localStorage.setItem('frustum.shareStats', sharing.checked ? 'on' : 'off'); } catch { /* tab only */ }
-    resetReports();
-  };
+  let interval, performanceDetails, reports, seq = 0;
   document.addEventListener('visibilitychange', resetReports);
   try { token = sessionStorage.getItem(key); } catch { /* ephemeral guest */ }
   $('walkHelp').textContent = 'Press M to explore freely. Press M again to return to your player. Moving the camera leaves your player in place.';
@@ -48,8 +42,8 @@ function connectMultiplayer() {
   }
 
   function resetReports() {
-    reports = connected && interval && !document.hidden && sharing.checked
-      ? createReporter(interval, version, sendReport) : undefined;
+    reports = connected && interval && !document.hidden
+      ? createReporter(interval, version, sendReport, performanceDetails) : undefined;
   }
 
   function requestView(chunk,radius) {
@@ -123,7 +117,14 @@ function connectMultiplayer() {
       supportsLook = data.supportsLook === true;
       const ms = data.performanceIntervalMs;
       interval = Number.isInteger(ms) && ms >= 1000 && ms <= 60000 ? ms : 0;
+      // Older servers strictly reject fields outside the original schema.
+      performanceDetails = data.performanceDetails === true;
       $('reportSetting').hidden = !interval;
+      $('reportDetails').hidden = !interval || !performanceDetails;
+      $('frameSharing').hidden = !interval;
+      $('frameSharing').textContent = performanceDetails
+        ? 'Multiplayer shares stage averages and up to three slow samples per report with server admins.'
+        : 'Multiplayer shares performance summaries with server admins.';
       try { sessionStorage.setItem(key,token); } catch { /* ephemeral guest */ }
       const next = data.clientVersion;
       if (/^\d{13}-[0-9a-f]{16}$/.test(next) && next > version && (!pending || next > pending)) {
@@ -161,7 +162,8 @@ function connectMultiplayer() {
     // Explorer snapshots omit prediction until we have the walking region
     // again, including any buildings near the player.
     if (data.prediction) {
-      const reset = !prediction || !connected || refresh || !player || document.hidden || $('guide').open ||
+      const reset = !prediction || !connected || refresh || !player || document.hidden ||
+        $('guide').open || $('frameReport').open ||
         performance.now() - received > 400 || self.respawns !== latest?.respawns;
       fresh ||= reset;
       if (!prediction || refresh || self.respawns !== latest?.respawns) input = null;

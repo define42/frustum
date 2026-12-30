@@ -25,11 +25,12 @@ function client() {
     },
     predict_player(...args) { steps.push(args); return {}; },
   };
+  const report = {open:false};
   const page = {
     api, read:result=>result, pack:{}, TextEncoder, URL, WebSocket:Socket,
     window:{location:{href:'https://example.test/'}}, history:{},
     document:{addEventListener(){},querySelector:()=>({})},
-    $:()=>({classList:{add(){}},querySelector:()=>({})}),
+    $:id=>id==='frameReport'?report:{classList:{add(){}},querySelector:()=>({})},
     performance:{now:()=>now}, setInterval(fn) { heartbeat=fn; },
     notify(){}, lighting:{resync(){}}, createCrowd:()=>({sync(){}}),
     player:{}, current:{seed:201}, avatar:null, firstPerson:false, enterWalk(){},
@@ -41,7 +42,7 @@ function client() {
   const state = {id:1,position:[0,0,0],distance:0,respawns:0};
   const snapshot = prediction => receive({type:'snapshot',players:[state],revision:1,online:1,prediction});
   const move = (x,z,ticks=1) => online.move(x,z,false,false,now+=17,ticks);
-  return {sent,steps,sync,move,snapshot,heartbeat};
+  return {sent,steps,sync,move,snapshot,heartbeat,report};
 }
 
 test('predict exactly what was sent, including a one-frame press, turns and heartbeats', () => {
@@ -63,6 +64,18 @@ test('predict exactly what was sent, including a one-frame press, turns and hear
   move(0,1);
   assert.equal(sent.at(-1).seq,5);
   assert.equal(steps.at(-1)[0],5);
+});
+
+test('opening the frame report resets pending prediction before walking resumes', () => {
+  const {steps,sync,move,snapshot,report} = client();
+  snapshot({seq:0,held:0});
+  move(1,0);
+  report.open = true;
+  snapshot({seq:1,held:0});
+  report.open = false;
+  move(1,0,9);
+  assert.equal(sync.at(-1).reset,true);
+  assert.equal(steps.at(-1).at(-1),1);
 });
 
 test('wait for walking-region data after Explore and accept legacy snapshots', () => {

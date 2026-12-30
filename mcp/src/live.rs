@@ -230,7 +230,7 @@ impl Client {
         let independent = matches!(op, Operation::Walk { .. } | Operation::Render(_));
         let response_limit = match op {
             Operation::Inspect(args) if args.include_changes => MAX_TRANSFER,
-            Operation::Render(_) => 4 * MAX_RESPONSE,
+            Operation::Render(_) | Operation::Performance(_) => 4 * MAX_RESPONSE,
             _ => MAX_RESPONSE,
         };
         timeout(DEADLINE, async {
@@ -370,7 +370,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Read recent performance reports from connected browsers and the server tick rate. Returns FPS, frame gaps, CPU time, triangles and graphics backend. Omit playerId to discover players. Use samples for recent spikes and check ageMs before interpreting a report. Idle views can have very low FPS.",
+        description = "Read recent performance reports from connected browsers and the server tick rate. Returns FPS, frame gaps, CPU time, triangles and graphics backend. Updated clients include stats.diagnostics with stage averages, slow counts and up to three slowest individual frames per report. Omit playerId to discover players. Use samples for recent spikes and check ageMs. Idle views can have very low FPS.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn inspect_live_performance(
@@ -512,6 +512,41 @@ async fn live_controls_share_a_guest_only_with_clones_of_the_same_editor() {
     assert_eq!(received.try_recv().unwrap(), id);
     editor().join_live_world(Parameters(NoArgs {})).await;
     assert_ne!(received.try_recv().unwrap(), id);
+}
+
+#[tokio::test]
+async fn live_performance_accepts_large_histories_up_to_four_mib() {
+    // Thirty-two players with 15 detailed reports each can exceed 1 MiB.
+    // Pad valid JSON to exercise both sides of the actual HTTP body limit.
+    for size in [4 * MAX_RESPONSE, 4 * MAX_RESPONSE + 1] {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client {
+            address: socket.local_addr().unwrap(),
+            token: "a".repeat(64),
+            gate: Mutex::new(()),
+        };
+        let app = axum::Router::new().route(
+            "/api/live",
+            axum::routing::post(move || async move {
+                let mut body = br#"{"revision":7,"players":[]}"#.to_vec();
+                body.resize(size, b' ');
+                body
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let result = client
+            .call(Operation::Performance(Performance {
+                player_id: None,
+                samples: Performance::MAX_SAMPLES,
+            }))
+            .await;
+        server.abort();
+        if size == 4 * MAX_RESPONSE {
+            assert_eq!(result.unwrap()["revision"], 7);
+        } else {
+            assert!(result.unwrap_err().contains("larger than 4 MiB"));
+        }
+    }
 }
 
 #[test]

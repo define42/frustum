@@ -71,19 +71,28 @@ def live_tools(address, token):
     return call
 
 
-def check_performance(page, call, player_id):
+def check_performance(page, call, world):
     # H only hides the local HUD. It must not interrupt remote diagnostics.
     page.keyboard.press("h")
     expect(page.locator("#telemetry")).to_be_hidden()
+    player_id = world["players"][0]["id"]
     backend = page.locator("#scene").get_attribute("data-backend")
     version = page.locator('meta[name="frustum-version"]').get_attribute("content")
+    # A world change clears history. Allow time for two reports and an ACK
+    # after the browser has finished rebuilding and returned to chase view.
+    hidden_at = call("inspect_live_performance", playerId=player_id, samples=1)["tick"]
     deadline = monotonic() + 60
     while True:
         report = call("inspect_live_performance", playerId=player_id, samples=2)
         assert [p["playerId"] for p in report["players"]] == [player_id]
         samples = report["players"][0]["samples"]
-        if len(samples) == 2 and samples[0]["stats"]["rttMs"] is not None:
-            break
+        assert report["revision"] == world["revision"]
+        assert all(s["revision"] == world["revision"] for s in samples)
+        if len(samples) == 2 and samples[1]["tick"] > hidden_at:
+            stats = samples[0]["stats"]
+            if (stats["rttMs"] is not None and stats["camera"] == "chase"
+                    and stats["frames"] and stats["diagnostics"]["frames"]):
+                break
         assert monotonic() < deadline, report
         page.wait_for_timeout(250)
     latest, older = samples
@@ -91,19 +100,30 @@ def check_performance(page, call, player_id):
     assert report["tick"] >= latest["tick"] > older["tick"]
     assert 0 <= latest["ageMs"] < older["ageMs"] < 30_000
     assert len(latest["position"]) == 3
-    stats = latest["stats"]
     assert stats["backend"] == backend and stats["clientVersion"] == version
     assert stats["chunks"] == 25 and stats["bricks"] > 0 and stats["instances"] > 0
     assert stats["windowMs"] >= 2000 and stats["snapshots"] > 0 and stats["rttMs"] >= 0
     assert stats["resolution"] == page.locator("#scene").evaluate("c => [c.width,c.height]")
     assert stats["frames"] and stats["peakTriangles"] and stats["trianglesPerSecond"]
     assert stats["callbackHz"] >= stats["fps"] and stats["peakCallbackGapMs"] > 0
+    details = stats["diagnostics"]
+    assert details["frames"] == stats["frames"]
+    assert 0 <= details["over33"] <= details["over16"] <= details["frames"] + details["slowUpdates"]
+    assert set(details["meanMs"]) == {
+        "movementMs", "chunksMs", "uploadsMs", "landscapeMs", "shadowsMs", "renderMs", "otherMs",
+    }
+    assert all(value >= 0 for value in details["meanMs"].values())
+    assert len(details["slowFrames"]) == min(details["over16"], 3)
+    for frame in details["slowFrames"]:
+        assert 16.7 < frame["frameMs"] <= details["worstMs"]
+        if frame["submitted"]:
+            assert frame["cpuMs"] <= stats["peakCpuMs"]
+            assert frame["shadowTriangles"] <= stats["shadowTriangles"]
+        assert frame["resolution"] == stats["resolution"]
+        assert "timeMs" not in frame
     page.keyboard.press("h")
     expect(page.locator("#telemetry")).to_be_visible()
-    print(f"Received {backend} browser reports via MCP with the local HUD hidden.")
-    page.locator("#help").click()
-    page.locator("#shareStats").uncheck()
-    page.keyboard.press("Escape")
+    print(f"Received {backend} frame diagnostics for revision {report['revision']} with the HUD hidden.")
 
 
 def check_view(page, socket, call, player):
@@ -133,6 +153,8 @@ def check(page, url, call, db_path):
     sockets, errors = [], []
     page.on("websocket", lambda socket: sockets.append(socket))
     page.on("pageerror", lambda error: errors.append(error))
+    # A setting left behind by a previous client must not disable reporting.
+    page.add_init_script("localStorage.setItem('frustum.shareStats', 'off')")
     page.goto(url)
     page.locator("#online.connected").wait_for()
     expect(page.locator("#biome")).to_have_text("Grassland")
@@ -154,7 +176,11 @@ def check(page, url, call, db_path):
 
     initial = call("inspect_live_world")
     verify(initial, True)
-    check_performance(page, call, initial["players"][0]["id"])
+    check_performance(page, call, initial)
+    page.locator("#help").click()
+    expect(page.locator("#shareStats")).to_have_count(0)
+    expect(page.locator("#reportDetails")).to_be_visible()
+    page.keyboard.press("Escape")
     check_view(page, sockets[0], call, initial["players"][0])
     guest = call("join_live_world")
     count = page.locator("#online.connected span")
@@ -208,9 +234,7 @@ def check(page, url, call, db_path):
     page.keyboard.press("m")
     expect(page.locator("#height")).to_contain_text("Grounded")
     verify(restored, True)
-    # Switching worlds clears reports and must respect the sharing preference.
-    reports = call("inspect_live_performance")
-    assert reports["players"] == [{"playerId": initial["players"][0]["id"], "samples": []}]
+    check_performance(page, call, restored)
     print("MCP guest, live reset, biome reload and draft replacement passed on one player connection.")
 
 

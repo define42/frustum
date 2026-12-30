@@ -101,7 +101,7 @@ function setupMouseLook() {
     notify('Mouse capture unavailable. Drag to look around.');
   }
   canvas.ondblclick = e => {
-    if (!player || !mouseClick || e.button !== 0 || mouseLook || stopped || $('guide').open) return;
+    if (!player || !mouseClick || e.button !== 0 || mouseLook || stopped || $('guide').open || $('frameReport').open) return;
     if (!canvas.requestPointerLock) return notify('Drag to look around in this browser.');
     mouseLook = true;
     firstMotion = true;
@@ -235,7 +235,7 @@ function setupWalking(trail,harbor) {
 }
 
 function advancePlayer(elapsed, time, right, down) {
-  if ($('guide').open || document.hidden) return;
+  if ($('guide').open || $('frameReport').open || document.hidden) return;
   const ptr = api.walk_input(elapsed,view.yaw,right,down,
     keys.has(' ') || rise.pointer !== null, keys.has('shift') || dive.pointer !== null,
     player.position[1] < 0);

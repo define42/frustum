@@ -89,7 +89,13 @@ function createPreload(module, source) {
       job.chunk = {...chunk,levels,instances:records.length/11};
       if (performance.now() >= end) return false;
     }
+    trace?.phase('uploadsMs');
     renderer.stageChunk(x,z,records,selectors,levels);
+    trace?.phase('chunksMs');
+    if (trace) {
+      trace.sample.staged++;
+      trace.sample.workerMs += job.workerMs;
+    }
     ready.set(x+','+z,job.chunk);
     return true;
   }
@@ -115,7 +121,10 @@ function createPreload(module, source) {
     preparedFor = undefined;
     banksPending = true;
     for (let i=0; i<4 && performance.now()<end; i++) {
-      if (renderer.prepareWindow(mx,mz)) {
+      trace?.phase('uploadsMs');
+      const prepared = renderer.prepareWindow(mx,mz);
+      trace?.phase('chunksMs');
+      if (prepared) {
         preparedFor = target;
         banksPending = false;
         return true;

@@ -39,6 +39,8 @@ Walking chunks keep a fixed set of shadow casters in the same instance buffer as
 
 The renderer refreshes depth when the active light changes, a scene or window is committed, or the walking eye moves more than 32 studs from the cached centre. The centre snaps to the same eight-stud grid across chunk origins. This keeps nearby shadows in range even with the offline sun frozen at noon.
 
+`shadowTriangles` counts triangles in the last successful frame's sun depth pass. The read-only `shadowCpuMs` getter reports elapsed CPU time in milliseconds for encoding that pass, including culling and closing the pass. It excludes the frame's shared queue submission and GPU execution. The renderer reads `performance.now()` twice per refresh. Cached, disabled and unsuccessful render attempts report zero milliseconds. A short refresh can also round to zero at the browser's timer resolution.
+
 [Cloud generation](src/clouds.rs) runs once per renderer. A 512 × 512 RGBA8 texture (1 MiB) stores coverage, edge brightness and two normal components. Both camera rays and rays toward the light intersect the same horizontal layer 240 studs above sea level. The texture repeats every 1,024 studs, an exact divisor of the wrapped world origin. Cloud shadows fade at low light angles and in distant haze. Disabling cloud shadows leaves the sky and its water reflections intact.
 
 To compare synchronized frame times on a fixed test scene, run `python3 examples/world/benchmark-sky.py` after `npm run world`. Use `--baseline path/to/previous.html` to include an earlier build. The benchmark simulates an 8 Hz sun at 32 FPS and counts shadow passes. It uses Chromium SwiftShader and includes synchronization costs. Measure real device performance separately.

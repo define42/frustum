@@ -111,12 +111,35 @@ The strip identifies the active graphics backend and updates the following measu
 - **Peak** is the longest gap between consecutive rendered frames. It includes deliberate pauses between redraws.
 - **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
 - **tri/s** counts submitted triangles per second after culling, including instances, distant landscape, characters, sky, labels and any shadow map refresh.
+- **Over 16.7 ms** counts frames and updates exceeding this time budget during the last measurement window. The count turns amber when a sample exceeds 33.3 ms. Browser timers can round a steady 60 Hz interval to 17 ms. Check the longer intervals first when investigating a visible hitch.
 
 The readout counts physical bricks in the active window, including buried courses. Each flat land plot starts with as many 8 × 8 Full bricks as fit. The remaining zero to three Quad plates go on top. A flat water bed uses one Quad. On detailed shores, each layer uses rectangular bricks up to 8 × 8 studs. A piece can run under a step or across a plot boundary within a chunk. The minimap and water keep the original 2 × 2 height samples. Nearby exposed bricks use exact meshes. Flat terrain combines the pieces underneath into a single column and shades the joints at the original brick boundaries. Studs and bevels fade with distance. Each chunk sends repeated tree templates to the viewer once. Distant trees use a trunk and simplified foliage tiers. The renderer uses chunk-local coordinates to maintain precision far from the origin.
 
-In multiplayer, the game shares [performance diagnostics](../mcp/README.md#inspect-live-performance) with server admins by default. To stop sharing, uncheck **? → Diagnostics → Share performance stats with server admins**. The browser remembers this setting when local storage is available. **H** controls only the local display. Hidden tabs pause reporting, and the offline viewer sends nothing.
+Visible multiplayer tabs automatically share [performance diagnostics](../mcp/README.md#inspect-live-performance) with server admins every two seconds. **? → Diagnostics** describes the data shared. **H** only controls the local display. Previous sharing preferences no longer apply. Hidden tabs pause reporting, and the offline viewer sends nothing.
 
-Reports include the client version, touch capability, display and renderer settings, camera mode, activity, scene counts and timings. The server adds the player ID and position and keeps reports in memory for up to 30 seconds. To investigate a slowdown, give an admin your player number and move around the problem area for about ten seconds while they inspect the reports.
+Reports include the client version, touch capability, display and renderer settings, camera mode, activity, scene counts and timings. Updated servers also receive the stage averages, both slow counts and up to three individual samples with the longest delays in each report. The server adds the player ID and position at receipt and keeps reports in memory for up to 30 seconds. To investigate a slowdown, give an admin your player number and move around the problem area for about ten seconds while they inspect the reports.
+
+### Inspect a slow frame
+
+Tap the chart on the performance strip or use **? → Stats → View frame report**. Choose **Show stage timings while playing** to pin the breakdown for the slowest frame in each one-second window. To check a particular route, clear the history, close the report, walk the route and reopen the report. Choose a frame from the list to inspect it. **Save JSON** downloads `frustum-frames.json`.
+
+The [local recorder](diagnostics.mjs) starts after the first successful draw. It keeps totals, the latest 120 samples over 16.7 ms and the slowest such sample since clearing. The report opens on that slowest sample, then groups recent entries by duration. In the JSON download, `worstFrame` preserves the longest delay even after it leaves the newest-first `slowFrames` list. Each sample includes timings, camera mode, resolution, chunk counts and shadow triangles. The download includes the client version and omits positions and inputs.
+
+Recording continues while the strip is hidden. It pauses in Help, in the report and in hidden tabs. Returning to the tab starts a fresh measurement window and preserves local history. Closing or reloading the tab discards that history. Clearing it leaves the current multiplayer reporting window intact.
+
+**Interval** measures the time from the draw's animation callback to the next callback, even when that callback skips drawing. This keeps deliberate gaps between idle redraws out of the count. The larger of interval and main-thread CPU time determines the frame's duration, rounded to 0.1 ms. The two counts overlap. A frame over 33.3 ms also counts toward the 16.7 ms total. Updates taking over 16.7 ms without a draw appear as **Update** with CPU time only.
+
+| Stage | Main-thread work |
+| --- | --- |
+| Motion & physics | Movement input, offline physics, multiplayer movement prediction or interpolation, and camera collision checks |
+| Chunks | Prefetching along the walking route, local chunk selection, detail changes, synchronous generation and packing |
+| Uploads | Shared mesh registration, local chunk buffer preparation, shoreline updates and window commits |
+| Landscape | Distant page and horizon updates, including page uploads |
+| Shadows | Encoding the sun or moon shadow pass. Cached frames take zero here. |
+| Render | Remaining renderer work, including command submission |
+| Other | Lighting, avatars, map and other frame updates |
+
+Worker time for a newly staged chunk appears separately because it runs in parallel. GPU execution also runs asynchronously. A long interval with little CPU work can indicate a delay outside the measured stages. The report cannot identify the cause of that delay on its own.
 
 ## Renderer
 

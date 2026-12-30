@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
-const viewer = ['landscape','chunks','preload'].map(script).join('\n') + '\n' +
+const viewer = ['landscape','chunks','preload','diagnostics'].map(script).join('\n') + '\n' +
   script('viewer').split('function location(')[0];
 const generator = script('chunks') + '\n' + script('chunk-worker');
 
@@ -12,7 +12,7 @@ const generator = script('chunks') + '\n' + script('chunk-worker');
 // long each mesh/shore upload takes, independently of the test machine.
 function fixture() {
   const calls = {reads:[],jobs:[],stages:[],used:[],windows:[],warn:[],pending:[],banks:0};
-  const clock = {time:0,mesh:0,water:0};
+  const clock = {time:0,mesh:0,water:0,stage:0};
   const live = new Map(), staged = new Map();
   const grass = {elevation:18,base:-1,count:5,plates:[['0x17300000000080E7',0,0]],parts:[]};
   const tiles = Array(64).fill(grass);
@@ -27,6 +27,7 @@ function fixture() {
     sceneDetail() {},
     sceneChunk(x,z,rows,walking) { live.set(x+','+z,{x,z,walking}); },
     stageChunk(x,z,rows,selectors) {
+      clock.time+=clock.stage;
       assert.equal(rows.length,selectors.length*11);
       assert.ok(rows.some((n,i)=>i%11 === 0 && n === 17),'local mesh IDs resolved');
       assert.ok(rows.some((n,i)=>i%11 === 0 && n === 18 && rows[i+2] === 6),'covered brick uses bare mesh');
@@ -42,6 +43,7 @@ function fixture() {
     useChunk(x,z) {
       const key=x+','+z;
       assert.ok(staged.has(key));
+      if (calls.missing === key) return false;
       live.set(key,staged.get(key));
       staged.delete(key);
       calls.used.push([x,z]);
@@ -68,7 +70,9 @@ function fixture() {
   const self = {postMessage(data,transfer) {
     worker.onmessage({data:structuredClone(data,{transfer})});
   }};
-  runInNewContext(generator,{self, TextDecoder, workerWorld:()=>({...wasm,read_scene_chunk:()=>0})});
+  let workerTime = 0;
+  runInNewContext(generator,{self, performance:{now:()=>workerTime}, TextDecoder,
+    workerWorld:()=>({...wasm,read_scene_chunk:()=>{ workerTime+=23; return 0; }})});
   const document = {getElementById:()=>({addEventListener(){}})};
   const state=runInNewContext(viewer+`
     api=wasm;
@@ -81,6 +85,17 @@ function fixture() {
     const reset=()=>preload.reset(42,new Uint8Array(),new Uint8Array());
     reset();
     ({cache,reset,radarOffset,anchor:()=>anchor,
+      record(x,z) {
+        trace=createFrameLog();
+        trace.begin(clock.time);
+        trace.phase('chunksMs');
+        this.move(x,z);
+        trace.finish(clock.time,true,'Chase',{shadowTriangles:0,shadowCpuMs:0});
+        trace.begin(clock.time+40);
+        const [sample]=trace.records();
+        trace=null;
+        return sample;
+      },
       move(x,z) {
         const [cx,cz]=walkingWindow(x,z);
         stream(cx,cz,2,3,[x-cx*64,10,z-cz*64]);
@@ -103,6 +118,35 @@ function fixture() {
   calls.reads.length=0;
   return {...state,calls,pump,reply,worker,live,staged,clock};
 }
+
+test('a staged chunk reports its worker time separately from the main thread upload', () => {
+  const v=fixture();
+  v.move(32,60);
+  v.reply();
+  v.clock.stage=3;
+  const stage=v.record(32,60);
+  assert.equal(stage.staged,1);
+  assert.equal(stage.workerMs,23);
+  assert.equal(stage.uploadsMs,3);
+  assert.equal(stage.cpuMs,3);
+  v.pump(32,60);
+  const shift=v.record(32,80);
+  assert.equal(shift.reused,5);
+  assert.equal(shift.loaded,0);
+  assert.equal(shift.workerMs,0);
+  assert.equal(shift.shifted,true);
+});
+
+test('a missing prepared buffer counts as a repack without a second tile read', () => {
+  const v=fixture();
+  v.pump(32,60);
+  v.calls.missing='0,3';
+  const shift=v.record(32,80);
+  assert.equal(shift.reused,4);
+  assert.equal(shift.repacked,1);
+  assert.equal(shift.loaded,0);
+  assert.equal(v.calls.reads.length,0);
+});
 
 test('diagonal prediction keeps hidden buffers separate and supports either first crossing', () => {
   for (const [x,z,count] of [[80,80,9],[80,79,5],[79,80,5]]) {

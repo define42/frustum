@@ -225,9 +225,14 @@ def check_walking_shadows(renderer):
       const walk = z => r.walk([32,8,z],[32,2,24],1.2,1.5,0,[0,-100,0]);
       function expect(camera, shadows) {
         // Each box has 12 triangles. The walking sky adds one.
+        const start = performance.now();
         if (!r.render() || r.shadowTriangles !== 12*shadows ||
             r.triangles !== 12*(camera+shadows)+1)
           throw Error('Unexpected walking draw: '+r.triangles+' / '+r.shadowTriangles);
+        // A short pass can round to zero with a coarse browser clock.
+        const ms = r.shadowCpuMs;
+        if (!(ms >= 0 && ms <= performance.now() - start) || (!shadows && ms !== 0))
+          throw Error('Unexpected shadow CPU time: '+ms);
       }
       r.setSolarTick(2400);
       r.setShadows(true,false);
@@ -247,6 +252,9 @@ def check_walking_shadows(renderer):
       install(false); // Same origin and column bounds, different casters.
       expect(2,1);
       expect(2,0);
+      r.setShadows(false,false);
+      install(true);
+      expect(3,0);
     }""")
     print("Verified walking shadow reuse, coverage and same-window edits", flush=True)
 

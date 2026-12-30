@@ -24,6 +24,114 @@ enum Camera {
     Map,
 }
 
+fn duration(ms: f64) -> bool {
+    (0.0..=60_000.0).contains(&ms)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StageMeans {
+    movement_ms: f64,
+    chunks_ms: f64,
+    uploads_ms: f64,
+    landscape_ms: f64,
+    shadows_ms: f64,
+    render_ms: f64,
+    other_ms: f64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SlowFrame {
+    frame: u32,
+    camera: Camera,
+    resolution: [u16; 2],
+    submitted: bool,
+    interval_ms: Option<f64>,
+    frame_ms: f64,
+    cpu_ms: f64,
+    movement_ms: f64,
+    chunks_ms: f64,
+    uploads_ms: f64,
+    landscape_ms: f64,
+    shadows_ms: f64,
+    render_ms: f64,
+    other_ms: f64,
+    worker_ms: f64,
+    shadow_triangles: u64,
+    staged: u16,
+    reused: u16,
+    loaded: u16,
+    repacked: u16,
+    shifted: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Diagnostics {
+    frames: u32,
+    slow_updates: u32,
+    over16: u32,
+    over33: u32,
+    worst_ms: f64,
+    mean_ms: StageMeans,
+    slow_frames: Vec<SlowFrame>,
+}
+
+impl Diagnostics {
+    fn valid(&self) -> bool {
+        let means = &self.mean_ms;
+        self.frames <= 60_000
+            && self.slow_updates <= 60_000
+            && self.over16 <= self.frames + self.slow_updates
+            && self.slow_updates <= self.over16
+            && self.over33 <= self.over16
+            && self.slow_frames.len() <= self.over16.min(3) as usize
+            && [
+                self.worst_ms,
+                means.movement_ms,
+                means.chunks_ms,
+                means.uploads_ms,
+                means.landscape_ms,
+                means.shadows_ms,
+                means.render_ms,
+                means.other_ms,
+            ]
+            .into_iter()
+            .all(duration)
+            && self.slow_frames.iter().all(|sample| sample.valid(self))
+    }
+}
+
+impl SlowFrame {
+    fn valid(&self, report: &Diagnostics) -> bool {
+        self.frame <= report.frames
+            && (!self.submitted || self.frame > 0)
+            && self.resolution.into_iter().all(|n| n > 0)
+            && self.interval_ms.is_none_or(duration)
+            && self.frame_ms > 16.7
+            && self.frame_ms <= report.worst_ms
+            && self.cpu_ms <= self.frame_ms
+            && [
+                self.cpu_ms,
+                self.movement_ms,
+                self.chunks_ms,
+                self.uploads_ms,
+                self.landscape_ms,
+                self.shadows_ms,
+                self.render_ms,
+                self.other_ms,
+                self.worker_ms,
+            ]
+            .into_iter()
+            .all(duration)
+            && self.shadow_triangles <= 1_000_000_000_000
+            && [self.staged, self.reused, self.loaded, self.repacked]
+                .into_iter()
+                .all(|n| n <= 225)
+    }
+}
+
 // Accept only bounded measurements, never arbitrary browser metadata.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -57,11 +165,12 @@ pub struct Stats {
     snapshots: u32,
     peak_snapshot_gap_ms: f64,
     rtt_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostics: Option<Diagnostics>,
 }
 
 impl Stats {
     fn valid(&self) -> bool {
-        let duration = |ms| (0.0..=60_000.0).contains(&ms);
         self.client_version
             .as_deref()
             .is_none_or(crate::valid_version)
@@ -95,6 +204,7 @@ impl Stats {
             && self.bricks <= 22_500_000
             && self.instances <= 22_500_000
             && self.snapshots <= 10_000
+            && self.diagnostics.as_ref().is_none_or(Diagnostics::valid)
     }
 }
 
@@ -215,6 +325,95 @@ mod tests {
         .unwrap()
     }
 
+    fn detailed_report() -> serde_json::Value {
+        let means = json!({
+            "movementMs":1.0, "chunksMs":2.0, "uploadsMs":3.0, "landscapeMs":4.0,
+            "shadowsMs":1.0, "renderMs":6.0, "otherMs":1.0
+        });
+        let mut sample = json!({
+            "frame":3, "camera":"firstPerson", "resolution":[1536,1152], "submitted":true,
+            "intervalMs":40.0, "frameMs":40.0, "cpuMs":18.0, "workerMs":22.0,
+            "shadowTriangles":42000, "staged":1, "reused":3, "loaded":1,
+            "repacked":1, "shifted":true
+        });
+        sample
+            .as_object_mut()
+            .unwrap()
+            .extend(means.as_object().unwrap().clone());
+        let mut second = sample.clone();
+        second["frame"] = json!(1);
+        second["camera"] = json!("chase");
+        second["frameMs"] = json!(25.0);
+        second["intervalMs"] = json!(25.0);
+        let mut update = sample.clone();
+        update["frame"] = json!(0);
+        update["submitted"] = json!(false);
+        update["intervalMs"] = json!(null);
+        update["frameMs"] = json!(18.0);
+        update["shadowTriangles"] = json!(0);
+        let mut report = json!({"type":"performance","seq":u32::MAX,"stats":stats()});
+        report["stats"]["frames"] = json!(3);
+        report["stats"]["fps"] = json!(1.5);
+        report["stats"]["diagnostics"] = json!({
+            "frames":3, "slowUpdates":1, "over16":4, "over33":1, "worstMs":40.0,
+            "meanMs":means, "slowFrames":[sample,second,update]
+        });
+        report
+    }
+
+    #[test]
+    fn detailed_reports_fit_the_socket_and_round_trip_through_history() {
+        let report = detailed_report();
+        let wire = report.to_string();
+        assert!(wire.len() <= 4096);
+        let Command::Performance { stats, .. } = serde_json::from_str(&wire).unwrap() else {
+            panic!("expected performance command");
+        };
+        let now = Instant::now();
+        let mut history = History::default();
+        history.record(now, 12, 3, [0.; 3], *stats).unwrap();
+        let recent = json!(history.recent(7, 1, now));
+        assert_eq!(
+            recent["samples"][0]["stats"]["diagnostics"],
+            report["stats"]["diagnostics"]
+        );
+        assert!(history.recent(7, 1, now + RETENTION).samples.is_empty());
+    }
+
+    #[test]
+    fn diagnostics_reject_unbounded_metrics_and_unknown_fields_at_each_level() {
+        let report = detailed_report();
+        for path in ["", "/meanMs", "/slowFrames/0"] {
+            let mut bad = report.clone();
+            bad["stats"]["diagnostics"].pointer_mut(path).unwrap()["url"] = json!("private");
+            assert!(serde_json::from_value::<Command>(bad).is_err(), "{path}");
+        }
+        for (path, value) in [
+            ("/over33", json!(5)),
+            ("/over16", json!(5)),
+            ("/frames", json!(60001)),
+            ("/worstMs", json!(60001)),
+            ("/meanMs/uploadsMs", json!(-1)),
+            ("/slowFrames/0/shadowsMs", json!(60001)),
+            ("/slowFrames/0/intervalMs", json!(-1)),
+            ("/slowFrames/0/workerMs", json!(60001)),
+            ("/slowFrames/0/reused", json!(226)),
+            ("/slowFrames/0/frame", json!(4)),
+            ("/slowFrames/0/resolution", json!([0, 100])),
+        ] {
+            let mut bad = report["stats"].clone();
+            *bad["diagnostics"].pointer_mut(path).unwrap() = value;
+            assert!(
+                !serde_json::from_value::<Stats>(bad).unwrap().valid(),
+                "{path}"
+            );
+        }
+        let mut stats: Stats = serde_json::from_value(report["stats"].clone()).unwrap();
+        let samples = &mut stats.diagnostics.as_mut().unwrap().slow_frames;
+        samples.push(samples[0].clone());
+        assert!(!stats.valid());
+    }
+
     #[test]
     fn reports_are_rate_limited_bounded_and_expire_on_wall_time() {
         let mut history = History::default();
@@ -246,6 +445,7 @@ mod tests {
     fn idle_reports_are_valid_but_untrusted_metadata_and_bad_measurements_are_rejected() {
         let mut stats = stats();
         assert!(stats.valid());
+        assert!(json!(stats).get("diagnostics").is_none());
         let mut command = json!({"type":"performance","seq":5,"stats":stats});
         assert!(serde_json::from_value::<Command>(command.clone()).is_ok());
         command["playerId"] = json!(2);

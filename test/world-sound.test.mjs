@@ -21,8 +21,9 @@ function audio(saved) {
     createGain() {return {gain:{},connect(node){this.output=node;return node}};},
     createStereoPanner() {return {pan:{},connect(){}};},
   };
+  const controls = {footsteps:toggle,guide:{open:false},frameReport:{open:false}};
   const page = {
-    $:id=>id==='footsteps'?toggle:{open:false},
+    $:id=>controls[id],
     player:{position:[4,0,4]}, view:{x:4,z:4,yaw:0}, rad:Math.PI/180,
     document:{hidden:false}, addEventListener:(event,fn)=>{events[event]=fn;},
     window:{AudioContext:class {constructor(){return context;}}},
@@ -54,6 +55,9 @@ test('footsteps wait for a gesture, reuse dry and wet samples, and respect saved
   page.document.hidden=true;
   play(velocity,0);
   page.document.hidden=false;
+  page.$('frameReport').open=true;
+  play(velocity,0,[7,4]);
+  page.$('frameReport').open=false;
   toggle.checked=false;
   toggle.onchange();
   play(velocity,0);
