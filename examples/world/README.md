@@ -17,7 +17,7 @@ Open `target/world/index.html` in a browser. Alternatively, run `npm ci` and `np
 
 ## Multiplayer
 
-Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:8080/) in two tabs. Each tab gets its own minifigure. The [Rust server](../../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../../mcp/README.md#edit-a-live-multiplayer-world). The seed and save come from the server. In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
+Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:8080/) in two tabs. Each tab gets its own minifigure. Fresh servers start on natural grassland. To play Harbor Row together, [load the example save explicitly](../../crates/frustum-server/README.md#select-a-world). The [Rust server](../../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../../mcp/README.md#edit-a-live-multiplayer-world). In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
 
 Multiplayer tabs [reload automatically](../../crates/frustum-server/README.md#automatic-client-updates) when they reconnect to a newer client build. Open **?** to see your client version alongside the world revision. The offline explorer never checks for updates.
 
@@ -94,6 +94,6 @@ The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscre
 
 ```sh
 python3 examples/world/verify-renderer.py
-# Optionally check a local server running Harbor Row with a fresh database.
+# Optionally check a local multiplayer server with a fresh database.
 python3 examples/world/verify-renderer.py --url http://127.0.0.1:8080
 ```

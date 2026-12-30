@@ -1,5 +1,5 @@
 // Exercise the real game process, two WebSockets, Wasm, both MCP transports and a restart.
-// Run the debug builds and npm run world first. Uses only a temporary database.
+// Run the debug builds and npm run world first. Uses only temporary databases.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -19,9 +19,10 @@ const auth = {authorization:'Bearer '+remoteToken};
 const init = {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'live-test',version:'1'}};
 let game, mcp, url, lines, sequence = 0;
 
-async function start(token) {
+async function start(token,fixture = 'harbor') {
+  const options = fixture === 'harbor' ? ['--world','examples/world/harbor.json','--spawn','4','36'] : [];
   game = spawn('target/debug/frustum-server', ['--bind',url?.host ?? '127.0.0.1:0',
-    '--db', join(dir,'test.sqlite3'), '--token-file',tokenFile], {
+    '--db', join(dir,fixture+'.sqlite3'), '--token-file',tokenFile,...options], {
     stdio:['ignore','pipe','inherit'], env:token === undefined ? env : {...env,FRUSTUM_MCP_TOKEN:token},
   });
   const reader = createInterface({input:game.stdout});
@@ -154,6 +155,35 @@ async function player(token) {
   ws.onopen = () => client.send({type:'join',token});
   await client.until(() => client.changes);
   return client;
+}
+
+async function verifyFreshWorld() {
+  await start(remoteToken,'fresh');
+  await remoteRpc('initialize',init);
+  await remoteRpc('notifications/initialized',{},true);
+  const a = await player(), b = await player();
+  assert.notEqual(a.id,b.id);
+  assert.notDeepEqual(a.self().position,b.self().position);
+  for (const client of [a,b]) {
+    const {position:[x,,z],grounded} = client.self();
+    assert.ok(grounded);
+    const chunk = [x,z].map(n => Math.floor(n/64));
+    const live = await remoteCall('inspect_live_world',{chunk});
+    assert.equal(live.editCount,0);
+    assert.equal(live.buildingCount,0);
+    const plot = live.chunk.plots.find(({coord:[i,j]}) => i === Math.floor(x/8) && j === Math.floor(z/8));
+    assert.equal(plot.surface.biome,'grassland');
+    assert.equal(plot.surface.water,null);
+    if (client === a) assert.equal(plot.feature,null);
+  }
+  const startZ = a.self().position[2];
+  a.send({type:'input',movement:[0,-1],jump:false,sprint:false});
+  await a.until(() => a.self().position[2] <= startZ-4);
+  a.send({type:'input',movement:[0,0],jump:false,sprint:false});
+  await a.until(() => a.self().grounded && a.self().velocity[2] === 0);
+  assert.equal(a.self().respawns,0);
+  await stop();
+  console.log('New players start on dry grassland and can walk forward without jumping.');
 }
 
 async function verifyLivePlayers(observer) {
@@ -306,6 +336,7 @@ async function verifyWorldSwitches() {
 }
 
 try {
+  await verifyFreshWorld();
   await start(remoteToken);
   assert.equal((await fetch(new URL('api/live',url),{method:'POST',body:'{}'})).status,401);
   assert.equal((await fetch(new URL('api/live',url),{method:'POST',body:'{}',headers:auth})).status,401);

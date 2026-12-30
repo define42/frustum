@@ -75,7 +75,8 @@ def check(page, url, call, db_path):
     page.on("pageerror", lambda error: errors.append(error))
     page.goto(url)
     page.locator("#online.connected").wait_for()
-    expect(page.locator("#biome")).to_have_text("Market Square")
+    expect(page.locator("#biome")).to_have_text("Grassland")
+    expect(page.locator("#height")).to_contain_text("Grounded")
     player = page.locator("#online strong").inner_text()
     token = page.evaluate("sessionStorage.getItem('frustum.player')")
     assert token
@@ -107,7 +108,7 @@ def check(page, url, call, db_path):
         assert db.execute("SELECT COUNT(*) FROM players").fetchone() == (1,)
     assert call("leave_live_world")["left"]
     expect(count).to_have_text("1 online")
-    expect(page.locator("#biome")).not_to_have_text("Market Square")
+    expect(page.locator("#biome")).to_have_text("Forest")
     expect(page.locator("#height")).to_contain_text("Grounded")
 
     # Save the original terrain as a draft before changing the ground color.

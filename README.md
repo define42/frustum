@@ -109,11 +109,11 @@ The [village save](examples/world/harbor.json) uses [frustum-architecture](crate
 
 ## Play together
 
-<img src="docs/harbor-multiplayer.png" alt="Two players in the Harbor Row market square" width="600">
+<img src="docs/grassland-multiplayer.png" alt="Two players on open grassland in a new multiplayer world" width="600">
 
-Use [Docker](crates/frustum-server/README.md#run-with-docker) or run `npm run multiplayer` after the [world explorer setup](#explore-a-procedural-world). Open [Harbor Row](http://127.0.0.1:8080/) in two tabs. Walk toward the entrance and press **E** to open or close the doors for everyone.
+Use [Docker](crates/frustum-server/README.md#run-with-docker) or run `npm run multiplayer` after the [world explorer setup](#explore-a-procedural-world). Open [the game](http://127.0.0.1:8080/) in two tabs. New worlds start on open grassland. You can also [load Harbor Row or choose another seed](crates/frustum-server/README.md#select-a-world).
 
-The [Rust multiplayer server](crates/frustum-server/README.md) runs physics, streams nearby changes and saves player checkpoints and world edits to SQLite. All five biomes continue beyond the village. The [live MCP tools](mcp/README.md#edit-a-live-multiplayer-world) can inspect and edit the world while players are connected.
+The [Rust multiplayer server](crates/frustum-server/README.md) runs physics, streams nearby changes and saves player checkpoints and world edits to SQLite. The generator creates terrain across all five biomes as you explore. The [live MCP tools](mcp/README.md#edit-a-live-multiplayer-world) can inspect and edit the world while players are connected.
 
 ## Walk as a minifigure
 

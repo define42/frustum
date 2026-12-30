@@ -48,9 +48,12 @@ fn token_file(path: &Path) -> Result<String, String> {
     }
 }
 
+// A broad natural grassland with clear walking routes around the spawn.
+const DEFAULT_SEED: u32 = 26_289;
+
 const HELP: &str = "frustum-server [--bind 127.0.0.1:8080] [--assets target/world]
     [--db frustum-data/world.sqlite3] [--token-file frustum-data/live.token]
-    [--world examples/world/harbor.json | --seed N] [--spawn X Z]
+    [--world FILE | --seed N] [--spawn X Z]
     [--mcp-content examples/world/content]
 
 Run npm run world before starting the server. An existing database retains its world.
@@ -95,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--seed" => seed = Some(value()?.parse()?),
             "--spawn" => spawn = Some([value()?.parse()?, value()?.parse()?]),
             "-h" | "--help" => {
-                println!("{HELP}");
+                println!("{HELP}\nDefault world seed is {DEFAULT_SEED} (grassland start).");
                 return Ok(());
             }
             _ => return Err(format!("Unknown option {flag}\n{HELP}").into()),
@@ -125,10 +128,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let initial = || {
         let pack = Pack::from_bytes(&bytes)?;
-        let initial = match seed {
-            Some(n) => World::new(n, pack)?,
-            None => {
-                let source = world.unwrap_or_else(|| "examples/world/harbor.json".into());
+        let initial = match world {
+            None => World::new(seed.unwrap_or(DEFAULT_SEED), pack)?,
+            Some(source) => {
                 let json = fs::read(&source)
                     .map_err(|e| format!("Cannot read {}. {e}", source.display()))?;
                 World::restore(

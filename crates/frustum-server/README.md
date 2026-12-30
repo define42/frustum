@@ -2,7 +2,7 @@
 
 Play in a shared Frustum world with up to 32 simultaneous guests. The Rust server owns the clock, player movement, doors and world edits. The [wgpu renderer](../frustum-renderer) runs in each browser. It draws the terrain, minifigures and player labels. The server needs no GPU.
 
-<img src="../../docs/harbor-multiplayer.png" alt="Two minifigures in Harbor Row's market square with the second player's name above their blue jacket" width="720">
+<img src="../../docs/grassland-multiplayer.png" alt="Two players on open grassland facing snow-covered hills" width="720">
 
 ## Run with Docker
 
@@ -14,7 +14,7 @@ docker run --rm --name frustum-server -p 127.0.0.1:8080:8080 \
   -v frustum-data:/app/frustum-data frustum-server
 ```
 
-Open [Harbor Row](http://127.0.0.1:8080/) in two tabs. The Rust server listens on `0.0.0.0:8080` inside the container for HTTP, WebSockets and [health checks](http://127.0.0.1:8080/health). The port mapping above limits access to the Docker host. The image includes the compiled viewer, content pack and default village. Node.js runs only during the build.
+Open [the game](http://127.0.0.1:8080/) in two tabs. The Rust server listens on `0.0.0.0:8080` inside the container for HTTP, WebSockets and [health checks](http://127.0.0.1:8080/health). The port mapping above limits access to the Docker host. The image includes the compiled viewer, content pack and optional Harbor Row save. Node.js runs only during the build.
 
 The named volume keeps the SQLite world, checkpoints and private token when you replace the container. Use a fresh volume and append `--seed 17427` to the run command to try a different world. If using a bind mount, make the directory writable by UID 10001. For [live MCP editing](#live-mcp-editing) from the host, export `FRUSTUM_MCP_TOKEN` and add `-e FRUSTUM_MCP_TOKEN` before the image name in the run command.
 
@@ -35,7 +35,7 @@ rustup target add wasm32-unknown-unknown
 npm run multiplayer
 ```
 
-Open [the game](http://127.0.0.1:8080/) in two tabs. The first player starts in Market Square facing Harbor House. In the first tab, walk toward the open entrance with **W**. When the door prompt appears, press **E** and watch the doors close in the other tab. The **?** menu shows the seed, revision and online count.
+Open [the game](http://127.0.0.1:8080/) in two tabs. In a new world, players start on open grassland facing snowy hills. Hold **W** in the first tab and watch the minifigure walk in the second. The **?** menu shows the seed, revision and online count.
 
 **V** cycles between chase, first person and explorer. Press **M** to explore from above, then **M** again to return to your player. Jumping to a distant plot in the explorer moves the camera only. **R** returns your player to their spawn. See the [full controls](../../examples/world/README.md#play-harbor-row) for touch and keyboard movement.
 
@@ -51,10 +51,11 @@ Rebuild the client when upgrading from a server without version support. Players
 
 ## Select a world
 
-The default [Harbor Row save](../../examples/world/harbor.json) places a village in the procedural world on seed 42. A new database can also start with pristine terrain or another saved world.
+With a fresh database and no world options, the server generates seed **26289** with no saved edits or buildings. The starting area is a grassy clearing at plot `[0,4]`. To try another seed or the [Harbor Row example](../../examples/world/harbor.json), use a separate database.
 
 ```sh
 cargo run --locked -p frustum-server -- --seed 17427 --db frustum-data/alpine.sqlite3
+cargo run --locked -p frustum-server -- --world examples/world/harbor.json --spawn 4 36 --db frustum-data/harbor.sqlite3
 cargo run --locked -p frustum-server -- --world examples/world/trail.json --db frustum-data/trail.sqlite3 --spawn 4 4
 ```
 
@@ -63,9 +64,9 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 | `--bind` | `127.0.0.1:8080` | HTTP and WebSocket listener |
 | `--assets` | `target/world` | Directory containing matching `index.html` and `world.frcp` |
 | `--db` | `frustum-data/world.sqlite3` | SQLite file for one world, its revision and player checkpoints |
-| `--world` | `examples/world/harbor.json` | Initial [Changes](../frustum-world/README.md) JSON for a fresh database |
-| `--seed` | unset | Create pristine terrain from an unsigned 32-bit seed. Mutually exclusive with `--world` |
-| `--spawn X Z` | `4 36` for the default village, otherwise `4 4` | Find a dry starting point near these coordinates in studs |
+| `--world` | unset | Initial [Changes](../frustum-world/README.md) JSON for a fresh database |
+| `--seed` | `26289` | Create pristine terrain from an unsigned 32-bit seed. Mutually exclusive with `--world` |
+| `--spawn X Z` | `4 36` by default, `4 4` with an explicit `--world` or `--seed` | Find a dry starting point near these coordinates in studs |
 | `--token-file` | `frustum-data/live.token` | Private token for the local MCP client, generated on first use |
 | `--mcp-content` | `examples/world/content` | JSON library to copy into a new remote MCP workspace on first use |
 
@@ -73,7 +74,7 @@ An existing database keeps its saved seed and edits. The server checks the gener
 
 ## Biomes and streaming
 
-The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. Forest, grassland, desert, alpine and ocean biomes, rivers, lakes and mountains continue beyond the village. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.
+The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. It generates forest, grassland, desert, alpine and ocean biomes, rivers, lakes and mountains as players explore. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.
 
 The server sends the seed, generator version, pack checksum and only the plot edits and complete building plans intersecting the current region. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. Walking keeps a 5 × 5 chunk window. The explorer can request up to 15 × 15 chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
 
