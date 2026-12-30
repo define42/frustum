@@ -16,7 +16,7 @@ button:hover{background:#ffffff1a;color:var(--green)}
 button:focus-visible,input:focus-visible{outline:2px solid var(--green);outline-offset:1px}
 .panel,dialog{background:rgba(16,30,33,.93);box-shadow:0 6px 24px #0f292634,inset 0 0 0 1px #ffffff18;border-radius:15px;backdrop-filter:blur(14px)}
 button.panel:hover{background:#253e3c}
-header,#readout,nav,.hints,#status{position:fixed;display:flex;align-items:center}
+header,#readout,nav,.hints{position:fixed;display:flex;align-items:center}
 header{left:var(--pad);right:var(--pad);top:var(--pad);justify-content:space-between;pointer-events:none}
 header>*{pointer-events:auto}
 .brand,.actions,form{display:flex;align-items:center}
@@ -47,9 +47,26 @@ nav{flex-direction:column;right:var(--pad);bottom:var(--pad);gap:10px}
 .hints span{display:flex;gap:6px;align-items:center;white-space:nowrap}
 .hints svg{height:17px;width:17px;stroke:var(--soft);stroke-width:1.7;fill:none;stroke-linejoin:round}
 kbd{padding:2px 4px;font:600 10px Inter,sans-serif;letter-spacing:.5px;border-radius:5px;border:1px solid #ffffff65;color:#e3eae6}
-#reticle,#status{position:fixed;pointer-events:none;top:50%;left:50%;transform:translate(-50%,-50%)}
+#reticle{position:fixed;pointer-events:none;top:50%;left:50%;transform:translate(-50%,-50%)}
 #reticle{width:12px;height:12px;border:2px solid #fff;box-shadow:0 0 2px 1px #0005,inset 0 0 1px #0005;border-radius:50%}
-#status{top:calc(var(--pad) + 82px);padding:12px 17px;max-width:90vw;width:max-content}
+#overlay{position:fixed;top:calc(var(--pad) + 64px);left:var(--pad);right:var(--pad);display:flex;flex-direction:column;align-items:flex-start;gap:10px;pointer-events:none}
+#telemetry{max-width:100%;padding:9px 14px;border-radius:20px;font-size:13px;font-weight:600;line-height:16px;font-variant-numeric:tabular-nums;color:var(--green)}
+#telemetry:not([hidden]),#telemetry div{display:flex;align-items:center}
+#telemetry svg{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;margin-right:6px;color:white}
+#position{color:white;overflow-wrap:anywhere}
+#telemetry span:not(#position){padding-left:10px;margin-left:10px;border-left:1px solid #ffffff42;white-space:nowrap}
+#showStats{accent-color:var(--green);margin:0 4px 0 0;vertical-align:middle}
+#status{align-self:center;padding:12px 17px}
+@media(max-width:700px){
+  #overlay{top:calc(var(--pad) + 52px)}
+  #telemetry{font-size:12px;padding:7px 10px}
+  #telemetry span:not(#position){margin-left:7px;padding-left:7px}
+}
+@media(max-width:600px){
+  #telemetry:not([hidden]){display:grid;grid-template-columns:auto 1fr;border-radius:14px;row-gap:5px}
+  #telemetry div+div{grid-row:2;grid-column:span 2;justify-content:space-between}
+  #telemetry span#peak{padding-left:0;margin-left:0;border-left:none}
+}
 #status[hidden],button[hidden]{display:none}
 dialog{border:none;background:#142324;color:#fff;width:min(410px,92vw);padding:26px;max-height:92dvh}
 dialog::backdrop{background:#11252570}
@@ -108,7 +125,7 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
 @media(max-width:350px){.brand{display:none}header{justify-content:flex-end}}
 @media(any-pointer:coarse),(max-width:740px){
   .walking .touchControls{position:fixed;display:flex;align-items:center;justify-content:space-between;left:22px;right:22px;bottom:max(24px,env(safe-area-inset-bottom));pointer-events:none}
-  .walking #readout{top:calc(var(--pad) + 60px);bottom:auto;padding:7px 10px}
+  .walking #readout{position:static;padding:7px 10px}
   .walking #readout h1{font-size:14px}
   .walking #stats,.walking #mapView{display:none}
   .walking nav{bottom:165px}
@@ -119,8 +136,15 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
   #leap svg{width:34px;height:34px;stroke-width:2.5}
 }
 @media(max-height:520px) and (any-pointer:coarse){
-  .walking nav{top:78px;bottom:auto;flex-direction:row}
+  .walking nav{top:calc(var(--pad) + 64px);bottom:auto;flex-direction:row}
+  .walking #telemetry{max-width:calc(100% - 112px)}
   .walking nav .zoom,.walking #readout{display:none}
+}
+@media(max-height:520px) and (max-width:820px) and (any-pointer:coarse){
+  .walking #telemetry div+div{display:none}
+}
+@media(max-height:520px) and (max-width:440px) and (any-pointer:coarse){
+  .walking #graphics{display:none}
 }
 #cameraMode,#door{display:flex;align-items:center;gap:9px;font-weight:600;padding:0 14px}
 #cameraMode svg{color:var(--green)}
@@ -137,7 +161,6 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
 @media(any-pointer:coarse),(max-width:740px){
   /* iPadOS zooms the page when focusing smaller form fields. */
   #seed,#jump input{font-size:16px}
-  .walking #status{top:calc(var(--pad) + 156px)}
   #door{bottom:165px;min-height:44px;font-size:13px}
   #door kbd{display:none}
 }

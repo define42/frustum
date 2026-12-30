@@ -79,6 +79,7 @@ impl Stream {
 #[wasm_bindgen]
 pub struct Renderer {
     backend: String,
+    triangles: u64,
     device: w::Device,
     queue: w::Queue,
     surface: w::Surface<'static>,
@@ -174,6 +175,7 @@ impl Renderer {
         let instances = vertex_buffer(&device, "Empty region", &[0; 4]);
         let mut renderer = Self {
             backend: backend.into(),
+            triangles: 0,
             surface,
             config,
             pipelines,
@@ -203,6 +205,12 @@ impl Renderer {
     #[wasm_bindgen(getter)]
     pub fn backend(&self) -> String {
         self.backend.clone()
+    }
+
+    /// Triangles submitted across all passes of the last successful render.
+    #[wasm_bindgen(getter)]
+    pub fn triangles(&self) -> f64 {
+        self.triangles as f64 // Return a JavaScript Number instead of a BigInt.
     }
 
     #[wasm_bindgen(getter)]
@@ -438,11 +446,17 @@ impl Renderer {
             .into();
     }
 
-    fn world_pass(&self, pass: &mut w::RenderPass, shader: &pipeline::Pass, matrix: [[f32; 4]; 4]) {
+    fn world_pass(
+        &self,
+        pass: &mut w::RenderPass,
+        shader: &pipeline::Pass,
+        matrix: [[f32; 4]; 4],
+    ) -> u64 {
         let planes = scene::planes(Mat4::from_cols_array_2d(&matrix));
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
         let mut last = None;
+        let mut triangles = 0;
         for batch in &self.scene.batches {
             if !batch.bounds.visible(&planes) {
                 continue;
@@ -456,7 +470,9 @@ impl Renderer {
             // the start of the buffer instead, without a second upload.
             pass.set_vertex_buffer(1, self.instances.slice(batch.start..));
             pass.draw(0..mesh.vertices, 0..batch.count);
+            triangles += u64::from(mesh.vertices / 3) * u64::from(batch.count);
         }
+        triangles
     }
 
     fn draw(&mut self) -> Result<bool, JsValue> {
@@ -478,13 +494,14 @@ impl Renderer {
             .upload(&self.device, &self.queue, cast_slice(&self.nameplates));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let pipelines = &self.pipelines;
+        let mut triangles = 0;
         if self.shadow_dirty {
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("Sun"),
                 depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),
                 ..Default::default()
             });
-            self.world_pass(&mut pass, &pipelines.shadow, self.frame.light);
+            triangles += self.world_pass(&mut pass, &pipelines.shadow, self.frame.light);
             self.shadow_dirty = false;
         }
         {
@@ -512,7 +529,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(depth(&self.targets.depth, w::StoreOp::Discard)),
                 ..Default::default()
             });
-            self.world_pass(&mut pass, &pipelines.solid, self.frame.view_proj);
+            triangles += self.world_pass(&mut pass, &pipelines.solid, self.frame.view_proj);
             if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
                 pass.set_pipeline(&pipelines.people.pipeline);
                 pass.set_bind_group(0, &pipelines.people.group, &[]);
@@ -520,11 +537,13 @@ impl Renderer {
                 pass.set_vertex_buffer(0, poses.mesh.buffer.slice(..));
                 pass.set_vertex_buffer(1, self.bodies.0.slice(..));
                 pass.draw(0..poses.mesh.vertices, 0..self.people.len() as u32);
+                triangles += u64::from(poses.mesh.vertices / 3) * self.people.len() as u64;
             }
             if self.frame.eye[3] > 0. {
                 pass.set_pipeline(&pipelines.sky.pipeline);
                 pass.set_bind_group(0, &pipelines.sky.group, &[]);
                 pass.draw(0..3, 0..1);
+                triangles += 1;
             }
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&pipelines.label);
@@ -532,11 +551,13 @@ impl Renderer {
                     pass.set_bind_group(0, &self.labels[id].group, &[]);
                     pass.set_vertex_buffer(0, self.names.0.slice(i as u64 * 20..));
                     pass.draw(0..6, 0..1);
+                    triangles += 2;
                 }
             }
         }
         self.queue.submit([encoder.finish()]);
         output.present();
+        self.triangles = triangles;
         Ok(true)
     }
 }

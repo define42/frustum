@@ -36,11 +36,27 @@
   </div>
 </header>
 <div id="reticle" aria-hidden="true"></div>
-<section id="readout" class="panel" aria-label="Location">
-  <button id="mapView" title="Toggle overhead map" aria-label="Toggle overhead map" aria-pressed="false"><canvas id="radar" width="216" height="216"></canvas><span>N</span></button>
-  <div><h1 id="biome">Loading</h1>
-    <p id="coords"></p><p id="height"></p><p id="stats"></p></div>
-</section>
+<div id="overlay">
+  <section id="telemetry" class="panel" aria-label="World position (X, Y, Z in studs) and performance" hidden>
+    <div>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      <span id="position"></span>
+      <span id="fps">— FPS</span>
+    </div>
+    <div>
+      <span id="peak">Peak — ms</span>
+      <span id="cpu">CPU — ms</span>
+      <span id="throughput">— tri/s</span>
+    </div>
+    <span id="graphics"></span>
+  </section>
+  <section id="readout" class="panel" aria-label="Location">
+    <button id="mapView" title="Toggle overhead map" aria-label="Toggle overhead map" aria-pressed="false"><canvas id="radar" width="216" height="216"></canvas><span>N</span></button>
+    <div><h1 id="biome">Loading</h1>
+      <p id="coords"></p><p id="height"></p><p id="stats"></p></div>
+  </section>
+  <div id="status" role="status" class="panel">Generating terrain…</div>
+</div>
 <div class="panel hints" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><svg viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="6.5"/><path d="M6 10h12M12 2v8"/></svg>Drag to orbit</span><span><svg viewBox="0 0 24 24"><path d="M12 3v18m-4-4 4 4 4-4M8 7l4-4 4 4"/></svg>Scroll to zoom</span></div>
 <div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> Sprint</span><span><kbd>Space</kbd> Jump</span><span><kbd>V</kbd> Camera</span></div>
 <button id="door" class="panel" hidden><kbd>E</kbd><span>Open door</span></button>
@@ -70,6 +86,7 @@
   <dt>Zoom</dt><dd>Scroll, pinch or use + and −.</dd>
   <dt>Focus</dt><dd>Click a plot to center it. Tap the minimap for an overhead view.</dd>
   <dt class="offline">New world</dt><dd class="offline">Enter a seed and press Return, or shuffle to choose one.</dd>
+  <dt>Stats</dt><dd><label><input id="showStats" type="checkbox" checked> Show position and performance (H)</label><br>FPS counts redraws. A still view can slow down or pause.</dd>
   <dt>Renderer</dt><dd id="backend">Initializing wgpu…</dd></dl>
   <p id="session"></p>
   <h3 id="plotTitle">Jump to a plot</h3>
@@ -78,7 +95,6 @@
   <button id="village" hidden>Visit Riverbank village</button>
   <div class="load"><button id="load">Open saved world</button><input id="save" type="file" accept=".json,application/json" hidden><span>Import JSON from MCP using the same content pack.</span></div>
 </dialog>
-<div id="status" role="status" class="panel">Generating terrain…</div>
 <script id="assets" type="application/json">@@RUNTIME@@</script>
 <script>@@BINDINGS@@</script>
 <script type="module">@@SCRIPT@@</script>

@@ -209,6 +209,10 @@ function stream(cx, cz, radius, lod) {
 function location(x, z, yaw) {
   const plot = tile(x,z);
   if (!plot) return;
+  // Use world studs even when the renderer rebases at a chunk boundary.
+  const y = player ? player.position[1] : plot.elevation/3;
+  const position = [view.x,y,view.z].map(Math.round).join(', ');
+  if ($('position').textContent !== position) $('position').textContent = position;
   const name = plot.water || plot.biome;
   const site = plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
@@ -270,10 +274,14 @@ function draw() {
   if (!renderer.render()) return; // Retry a resized or temporarily unavailable surface.
   if (!canvas.dataset.backend) {
     canvas.dataset.backend = renderer.backend;
-    $('backend').textContent = renderer.backend === 'webgpu' ? 'wgpu · WebGPU' : 'wgpu · WebGL 2';
+    const backend = canvas.dataset.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2';
+    $('backend').textContent = 'wgpu · ' + backend;
+    $('graphics').textContent = backend;
+    $('telemetry').hidden = !$('showStats').checked;
   }
   location(x,z,yaw);
   dirty = false;
+  return true;
 }
 
 const keys = new Set(), pointers = new Map();
@@ -433,6 +441,7 @@ $('seedForm').onsubmit = e => {
 addEventListener('keydown', e => {
   if (stopped || e.target.tagName === 'INPUT' || $('guide').open || e.ctrlKey || e.metaKey || e.altKey) return;
   const key = e.key.toLowerCase();
+  if (key === 'h' && !e.repeat) $('showStats').click();
   walkKeys(e,key);
   if (['a','d','w','s','arrowleft','arrowup','arrowright','arrowdown'].includes(key)) {
     e.preventDefault();
@@ -443,18 +452,59 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 addEventListener('blur', releaseControls);
-document.addEventListener('visibilitychange', () => { if (document.hidden) releaseControls(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) releaseControls();
+  metrics = null;
+});
+$('showStats').onchange = () => {
+  $('telemetry').hidden = !$('showStats').checked || !canvas.dataset.backend;
+  metrics = null;
+};
 addEventListener('resize', () => {
   if (renderer && !stopped) {
     try { resize(); } catch (error) { stopRendering(error); }
   }
 });
 
+// The world only redraws on demand. Count successful submissions, not idle
+// animation callbacks, and keep the CPU timer separate from frame spacing.
+let metrics;
+function newMetrics(start, last) {
+  return { start, last, frames:0, peak:0, cpu:0, triangles:0 };
+}
+
+function measureFrame(start, rendered) {
+  metrics ??= newMetrics(start);
+  const now = rendered ? performance.now() : start;
+  if (rendered) {
+    metrics.frames++;
+    metrics.cpu += now - start;
+    metrics.triangles += renderer.triangles;
+    if (metrics.last !== undefined) metrics.peak = Math.max(metrics.peak, now - metrics.last);
+    metrics.last = now;
+  }
+  const elapsed = now - metrics.start;
+  if (elapsed < 1000) return;
+  const {frames, peak, cpu, triangles, last} = metrics;
+  metrics = newMetrics(now, frames ? last : undefined);
+  const fps = frames * 1000 / elapsed;
+  const rate = triangles * 1000 / elapsed;
+  const label = frames ? (fps < 1 ? '<1' : Math.round(fps)) + ' FPS' : '0 FPS (idle)';
+  if (!frames && $('fps').textContent === label) return;
+  $('fps').textContent = label;
+  $('peak').textContent = 'Peak ' + (peak ? Math.round(peak) : '—') + ' ms';
+  $('cpu').textContent = 'CPU ' + (frames ? (cpu/frames).toFixed(1) : '—') + ' ms';
+  $('throughput').textContent = (rate >= 1e6 ? (rate/1e6).toFixed(1) + 'M'
+    : rate >= 1e3 ? (rate/1e3).toFixed(1) + 'k' : Math.round(rate)) + ' tri/s';
+}
+
 function frame(time) {
   if (stopped) return;
   try {
     if (renderer.lost) return stopRendering();
-    advance(time);
+    const start = performance.now();
+    const rendered = advance(time);
+    if (!$('telemetry').hidden && !document.hidden) measureFrame(start, rendered);
     requestAnimationFrame(frame);
   } catch (error) { stopRendering(error); }
 }
@@ -471,7 +521,7 @@ function advance(time) {
     pan(right*speed,down*speed);
   }
   if (online?.crowd.draw(Math.floor(view.x/64),Math.floor(view.z/64),time)) dirty = true;
-  if (dirty && current) draw();
+  return dirty && current && draw();
 }
 
 try {

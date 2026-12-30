@@ -75,7 +75,11 @@ def check_wall(page, args, backend):
       }
       r.scene(new Float32Array(records), 3);
       r.explore([0,0,0], 0, 0, 4, 8/3);
-      r.render();
+      // Each triangle has three vertices with six f32 components. All four
+      // instances appear in the initial shadow pass and both colour passes.
+      const triangles = 4 * api.output_len() / 72;
+      if (!r.render() || r.triangles !== triangles * 2) throw Error('Incorrect shadow triangle count');
+      if (!r.render() || r.triangles !== triangles) throw Error('Incorrect cached shadow triangle count');
       return r;
     }""")
     assert renderer.evaluate("r => r.backend") == backend
@@ -220,10 +224,23 @@ def exercise(page, args, backend):
     canvas = page.locator("#scene")
     actual = canvas.get_attribute("data-backend")
     assert actual == backend, (backend, actual, page.locator("#status").text_content())
-    expected = "wgpu · WebGPU" if backend == "webgpu" else "wgpu · WebGL 2"
-    assert page.locator("#backend").text_content() == expected
+    expected = "WebGPU" if backend == "webgpu" else "WebGL 2"
+    assert page.locator("#backend").text_content() == "wgpu · " + expected
+    assert page.locator("#graphics").inner_text() == expected
+    hud = page.locator("#telemetry")
+    hud.wait_for()
     canvas.focus()
     camera("Chase")
+    if not args.url:
+        position = page.locator("#position")
+        assert position.inner_text() == "4, 3, 36"
+        page.wait_for_function("""() =>
+          /[1-9]/.test(document.querySelector('#fps').textContent) &&
+          parseFloat(document.querySelector('#throughput').textContent) > 0""")
+        page.keyboard.press("h")
+        hud.wait_for(state="hidden")
+        page.keyboard.press("h")
+        hud.wait_for()
     shot("chase")
     page.keyboard.press("v")
     camera("First person")
@@ -270,6 +287,9 @@ def exercise(page, args, backend):
         page.locator("#seed").fill("17427")
         page.locator("#seed").press("Enter")
         page.wait_for_function("document.querySelector('#coords').textContent === 'Plot 0, 0'")
+        assert position.inner_text().split(", ")[::2] == ["4", "4"]
+        page.wait_for_function("document.querySelector('#fps').textContent === '0 FPS (idle)'")
+        assert page.locator("#throughput").inner_text() == "0 tri/s"
         shot("seed")
         page.locator("#help").click()
         page.locator("#harbor").click()

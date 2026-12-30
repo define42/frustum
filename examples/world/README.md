@@ -38,6 +38,7 @@ The [camera](../../crates/frustum-camera/README.md) moves closer when a wall blo
 | --- | --- |
 | V or camera name | Cycle chase → first person → explorer |
 | M or Walk / Explore | Switch directly between walking and the aerial view |
+| H or **? → Stats** | Show or hide position and performance |
 | E or door button | Open or close a nearby entrance |
 | WASD or arrows | Walk relative to the camera or pan in explore mode |
 | Shift, Space, R | Sprint, jump and return to spawn while walking |
@@ -58,6 +59,17 @@ In an offline world, choose **Walk** to start near the center of the view. Drag 
 Choose **? → Visit Riverbank village** to inspect [15 original plot edits](riverbank.json) made through MCP. The bundled examples appear when the embedded pack and generator match their saves.
 
 Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to look down from the summit. With seed **42**, the origin lies at sea level.
+
+## Position and performance
+
+The strip at the top left shows **X, Y, Z** rounded to whole studs. It follows the figure’s feet while walking and the camera’s focus on the terrain while exploring. The minimap still shows plot coordinates for the jump form. In multiplayer, the player badge shows how many people are online.
+
+The strip identifies the active graphics backend and updates the following measurements about once a second.
+
+- **FPS** counts frames the renderer successfully submitted. A still view can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS.
+- **Peak** is the longest gap between consecutive rendered frames. It includes deliberate pauses between redraws.
+- **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
+- **tri/s** counts submitted triangles per second after culling, including instances, characters, sky, labels and any shadow map refresh.
 
 The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines the buried stacks into columns, simplifies distant details and uses exact surface meshes for close views. It rebases the camera at chunk boundaries to maintain precision far from the origin.
 
