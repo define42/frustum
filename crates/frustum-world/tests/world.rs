@@ -5,7 +5,7 @@ use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
 };
-use frustum_content::{Asset, Pack, Placement, Registry};
+use frustum_content::{Asset, Pack, Placement, Reference, Registry};
 use frustum_world::{
     chunk_of, origin, Changes, Chunk, Edit, Paving, Plan, Plot, Structure, World,
     GENERATOR_VERSION, MAX_EDITS, PLOTS, PLOT_STUDS, STUDS,
@@ -23,6 +23,57 @@ fn pack() -> Pack {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     let bytes = BYTES.get_or_init(|| registry().compile().unwrap());
     Pack::from_bytes(bytes).unwrap()
+}
+
+#[test]
+fn seeded_and_explicit_features_share_merged_parts_without_changing_the_pack() {
+    // The pair straddles the template's origin but fits inside one centered plot.
+    let pair = |id: &str| Asset::Template {
+        id: id.into(),
+        version: 1,
+        parts: [("west", -1), ("east", 0)]
+            .map(|(key, x)| Reference {
+                key: key.into(),
+                asset: "twig".into(),
+                at: [x, 0, 0],
+                direction: 0,
+            })
+            .to_vec(),
+    };
+    let mut assets: Vec<_> = registry().iter().cloned().collect();
+    *assets.iter_mut().find(|a| a.id() == "tall-oak").unwrap() = pair("tall-oak");
+    assets.push(pair("explicit-pair"));
+    let bytes = Registry::new(assets).unwrap().compile().unwrap();
+    let load = || Pack::from_bytes(&bytes).unwrap();
+    let world = World::new_with_version(42, load(), 1).unwrap();
+    let mut edited = world.clone();
+    let natural = world.visible_plot([18, -15]).unwrap().feature.unwrap();
+    assert_eq!(natural.id, "tall-oak");
+    assert_eq!(natural.parts.len(), 1);
+    let brick = BrickId::try_from(natural.parts[0].brick_id)
+        .unwrap()
+        .brick()
+        .unwrap();
+    assert_eq!(Piece::new([0; 3], brick).footprint(), [2, 1]);
+
+    for (x, id) in [(-2, "tall-oak"), (-1, "explicit-pair")] {
+        let plot = [x, 0];
+        edited.edit_terrain(plot, 12).unwrap();
+        edited.place_structure(plot, id).unwrap();
+        let feature = edited.visible_plot(plot).unwrap().feature.unwrap();
+        assert_eq!(feature.parts, natural.parts);
+        if id == natural.id {
+            assert!(std::ptr::eq(natural.parts, feature.parts));
+        }
+        let placed = edited.plot(plot).unwrap();
+        assert_eq!(placed.parts.last().unwrap().at, [3, 12, 3]);
+        assert_eq!(edited.pack().resolve(id).unwrap().len(), 2);
+    }
+    let restored = World::restore(edited.changes().clone(), load()).unwrap();
+    assert_eq!(
+        restored.chunk([-1, 0]).unwrap(),
+        edited.chunk([-1, 0]).unwrap()
+    );
 }
 
 #[test]

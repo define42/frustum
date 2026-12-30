@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {encodeBrickId, RECTANGULAR, TILE, SLOPE} from '../src/brick-id.mjs';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
 const source = [script('landscape'), script('chunks'), script('viewer').split('function location(')[0]].join('\n');
@@ -17,6 +18,30 @@ const wall = '0x1730200000008023';
 const stack = {...grass,feature:'building.house',parts:[
   ['0x1730000000008021',2,4,1], [wall,2,0,1], ['0x1730000C00008421',2,4,3],
 ]};
+
+test('viewer and walking worker share equivalent rectangular meshes only', () => {
+  const document = {getElementById:()=>({addEventListener(){}})};
+  const view = runInNewContext(source + `
+    finishes = Array.from({length:8},()=>Array(16).fill(-1));
+    api = {memory:new Uint8Array(72),output_len:()=>72,read_mesh_lod:()=>0};
+    let next = 0;
+    renderer = {mesh:()=>++next};
+    ({design,geometry})
+  `, {document,TextDecoder,online:null});
+  const worker = runInNewContext(script('chunk-worker')+'\nmeshes = []; geometry', {self:{},TextDecoder});
+  for (const shapeType of [RECTANGULAR,TILE,SLOPE]) {
+    const piece = (w,d,direction) => encodeBrickId(w,d,'full',0,{shapeType,direction});
+    const original = piece(1,2,1);
+    const turned = view.design(original);
+    assert.equal(turned.id,original);
+    for (const geometry of [view.geometry,worker]) {
+      const straight = geometry(view.design(piece(2,1,0)));
+      assert.equal(geometry(turned) === straight,shapeType !== SLOPE);
+      assert.notEqual(geometry(view.design(piece(1,2,0))),straight);
+      assert.notEqual(geometry(turned,1),geometry(turned,0));
+    }
+  }
+});
 
 // Keep the viewer's detail selection and record packing. Track geometry
 // uploads separately from updates to the active detail flags.
@@ -193,10 +218,21 @@ test('stud coverage follows shared templates and is recalculated for edited part
   assert.deepEqual(Array.from(v.studCoverage.get(edited)),[0,0]);
 });
 
+test('distant foliage keeps its authored paint even when a merged branch is larger', () => {
+  const v = viewer();
+  const tree = {...grass, feature:'tall-tree', parts:[['foliage',0,12,0]],
+    tiers:[{min:[0,12,0],max:[8,16,8],color:0xffffff}]};
+  const chunk = v.expandChunk(0,0,[tree,{...grass,feature:tree.feature}]);
+  assert.equal(chunk.tiles[0].distant,chunk.tiles[1].distant);
+  v.updateDetail(chunk,0,0,2,3,[230,10,4]);
+  const records = v.chunkRecords(chunk);
+  assert.deepEqual(Array.from(records.slice(11,22)),[0,0,10,0,8,Math.fround(4/3),8,1,1,1,0]);
+});
+
 test('preloaded walking variants select the same terrain, trees and buildings at every distance', () => {
   const v = viewer();
   const tree = {...grass, feature:'tall-tree', parts:[['trunk',3,0,3],['foliage',0,12,0]],
-    distant:[{x:1,y:4,z:1,right:7,top:9,back:7,color:[.2,.5,.1]}]};
+    tiers:[{min:[1,12,1],max:[7,27,7],color:0x7cbc59}]};
   const paving = {...grass,feature:'paving.road',parts:[['tile',0,0,0]]};
   const shore = {...river, shore:{kind:'river', water:0x4267a4,
     heights:Array.from({length:16},(_,i)=>i%4<2 ? -2 : 2)},

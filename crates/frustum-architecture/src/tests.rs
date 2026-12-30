@@ -1,7 +1,7 @@
 use super::*;
 use frustum_brick::architecture::Piece;
 use frustum_physics::{Collider, Input, Player, RADIUS};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[test]
 fn plans_are_strict_and_default_to_open() {
@@ -78,6 +78,80 @@ fn plots_fit_and_every_brick_is_seated() {
                 })
                 .unwrap();
                 boxes(&b);
+            }
+        }
+    }
+}
+
+// Compare the occupied cells and their finishes independently of the seams
+// between rectangular bricks. Slopes and ridges must keep their exact IDs.
+fn cells(parts: &[Placement]) -> HashMap<[i32; 3], Parameters> {
+    let mut cells = HashMap::new();
+    for p in parts {
+        let id = BrickId::try_from(p.brick_id).unwrap();
+        let [w, d] = Piece::new([0; 3], id.brick().unwrap()).footprint();
+        let [x, y, z] = p.at;
+        let mut design = id.decode();
+        if design.shape_type == Shape::Brick as u8 {
+            design.studs_x = 1;
+            design.studs_z = 1;
+        }
+        for i in x..x + w {
+            for j in z..z + d {
+                assert!(cells.insert([i, y, j], design).is_none());
+            }
+        }
+    }
+    cells
+}
+
+#[test]
+fn merging_preserves_materials_and_both_moving_leaves() {
+    for (kind, saved) in [(Kind::House, 30), (Kind::Shop, 12), (Kind::Tower, 6)] {
+        for palette in [Palette::Classic, Palette::Coastal, Palette::Orchard] {
+            for open in [true, false] {
+                let plan = Plan {
+                    kind,
+                    palette,
+                    open,
+                    direction: 0,
+                };
+                let before = unrotated(&plan);
+                let after = generate(&plan).unwrap();
+                assert_eq!(after.parts.len() + saved, before.parts.len(), "{plan:?}");
+                let expected = cells(&before.parts);
+                let actual = cells(&after.parts);
+                assert_eq!(actual.len(), expected.len());
+                for (at, design) in expected {
+                    assert_eq!(actual[&at], design, "{plan:?} at {at:?}");
+                }
+                assert_eq!(before.door_leaves.len(), 10);
+                for at in before.door_leaves {
+                    let leaf = before.parts.iter().find(|p| p.at == at).unwrap();
+                    assert!(after.parts.contains(leaf), "{plan:?}: {leaf:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rotated_corner_posts_are_single_two_stud_bricks() {
+    for kind in [Kind::House, Kind::Shop] {
+        let building = generate(&Plan {
+            kind,
+            direction: 1,
+            ..Plan::default()
+        })
+        .unwrap();
+        let [w, d] = building.size;
+        for x in [1, w - 3] {
+            for z in [1, d - 2] {
+                for y in [12, 16, 20] {
+                    let p = building.parts.iter().find(|p| p.at == [x, y, z]).unwrap();
+                    let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
+                    assert_eq!(Piece::new([0; 3], brick).footprint(), [2, 1]);
+                }
             }
         }
     }

@@ -26,6 +26,8 @@ The equivalent JSON is `{"kind":"shop","direction":1,"palette":"coastal"}`. Only
 
 Place the northwest corner at a plot boundary on level terrain. Each placement uses studs for X and Z and Quad layers for Y. The foundation starts at layer zero. Each 8 × 8 plot has its own Full foundation brick and holds every brick above it, including after rotation. All brick IDs use nonmetallic materials with roughness code 11.
 
+Before rotation, the generator joins matching bricks that fill a rectangle within one plot and course. A house or shop corner post uses one 1 × 2 brick per course where two 1 × 1 bricks meet. The door leaves stay separate from each other and the jambs in both positions.
+
 For a direction-zero house, start at local X = 12 and Z = 27. Walk north through the six-stud entrance and keep walking to the upper window. The lower floor is at layer 4 and the landing at layer 28. In the tower, go west from this landing to X = 4, then south up the return flight to layer 52.
 
 `Plan::flights()` gives the rotated stair footprints in the same coordinates as the building parts. Frustum World uses these bounds to support continuous movement on the stairs. The individual treads remain in the model for rendering and camera collision.

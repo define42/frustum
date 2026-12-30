@@ -18,7 +18,13 @@ function design(hex) {
   const size = [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
   if (field(45, 1)) [size[0], size[2]] = [size[2], size[0]];
   const material = finishes[field(52, 7)][field(12, 15)]; // IOR, roughness
-  const info = { id, color, size, material, shape: field(34, 63), css: 'rgb('+rgb.join(',')+')' };
+  // A rotated 1×2 brick and a 2×1 brick have identical world geometry.
+  // Reuse the mesh for their actual footprint, keeping the authored ID intact.
+  const shape = field(34, 63);
+  const meshId = shape === 0 || shape === 3
+    ? (id & ~((3n << 45n) | 1023n)) | BigInt((size[0]-1) | ((size[2]-1) << 5))
+    : id;
+  const info = { id, meshId, color, size, material, shape, css: 'rgb('+rgb.join(',')+')' };
   designs.set(hex, info);
   return info;
 }
@@ -32,36 +38,18 @@ function topColor(tile) {
   return color.map(c => c * waterTint[tile.water]);
 }
 
-// At map scale, retain the trunk and the outline and dominant paint of
-// each foliage tier. Never merge bricks used for collisions or placement.
-function distantTree(parts) {
-  const tiers = new Map();
-  for (const [hex, x, y, z] of parts) {
-    const info = design(hex);
-    const [w,h,d] = info.size;
-    const level = Math.max(0, 1 + Math.floor((y - 20) / 12));
-    if (!tiers.has(level)) tiers.set(level, {
-      x, y: y/3, z, right: 0, top: 0, back: 0, area: 0,
-    });
-    const tier = tiers.get(level);
-    tier.x = Math.min(tier.x, x);
-    tier.y = Math.min(tier.y, y/3);
-    tier.z = Math.min(tier.z, z);
-    tier.right = Math.max(tier.right, x+w);
-    tier.top = Math.max(tier.top, y/3+h);
-    tier.back = Math.max(tier.back, z+d);
-    if (w*d > tier.area) Object.assign(tier, {area: w*d, color: info.color});
-  }
-  return [...tiers.values()];
-}
-
 function expandChunk(x, z, tiles) {
   for (const tile of tiles) {
     const id = tile.feature;
     if (!id || id.startsWith('building.')) continue;
     if (!templates.has(id)) {
       const {parts} = tile;
-      const distant = id.startsWith('tall-') ? distantTree(parts) : null;
+      // The world selects tier colours from the original tree, before
+      // nearby bricks are merged. Bounds are plot-local, in Quad layers on Y.
+      const distant = tile.tiers?.map(({min:[x,y,z],max:[right,top,back],color}) => ({
+        x, y:y/3, z, right, top:top/3, back,
+        color:[16,8,0].map(bit => linear((color >> bit) & 255)),
+      }));
       templates.set(id, {parts, distant});
     }
     Object.assign(tile, templates.get(id));

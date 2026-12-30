@@ -4,6 +4,8 @@
 
 [Starter library](../../examples/content) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
 
+For generated worlds, [`merge_bricks`](src/merge.rs) combines whole rectangular bricks or tiles within each 8 × 8 plot. It considers the largest filled rectangles first, preserving the northwest placement's key and orientation. Parts must share a layer, shape, height, color and finish. Fully covered bricks stay separate from exposed bricks so the viewer can still skip hidden studs. The pass runs on world placements and leaves the authored definitions and compiled pack intact.
+
 ## Try the starter library
 
 Use a current stable Rust toolchain from the repository root. Start in a fresh directory under `target` to keep edits separate from the examples.

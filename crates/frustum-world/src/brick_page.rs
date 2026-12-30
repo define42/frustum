@@ -7,7 +7,7 @@ use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
 };
-use frustum_content::Placement;
+use frustum_content::{Feature, Placement};
 use greedy::Block;
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -46,30 +46,34 @@ fn size(p: &Parameters) -> [i32; 3] {
     }
 }
 
-struct Tier {
+#[derive(Debug, serde::Serialize)]
+pub(super) struct Tier {
     min: [i32; 3],
     max: [i32; 3],
+    #[serde(skip)]
     area: i32,
     color: u32,
 }
 
-// Same trunk and foliage bounds as distantTree in the explorer. Compute
-// them only once per seeded tree template in a page.
-fn tiers(parts: &[Placement]) -> Vec<Tier> {
+// The explorer and walking pages use the same plot-local bounds. The largest
+// authored piece in each tier supplies its paint, with the first winning ties.
+fn tiers(parts: &[Placement], [ox, oz]: [i32; 2]) -> Box<[Tier]> {
     let mut groups = BTreeMap::new();
     for part in parts {
-        let level = (1 + (part.at[1] - 20).div_euclid(12)).max(0);
+        let [x, y, z] = part.at;
+        let at = [x + ox, y, z + oz];
+        let level = (1 + (y - 20).div_euclid(12)).max(0);
         let t = groups.entry(level).or_insert(Tier {
-            min: part.at,
-            max: part.at,
+            min: at,
+            max: at,
             area: 0,
             color: 0,
         });
         let p = design(part.brick_id);
         let extent = size(&p);
         for (i, length) in extent.into_iter().enumerate() {
-            t.min[i] = t.min[i].min(part.at[i]);
-            t.max[i] = t.max[i].max(part.at[i] + length);
+            t.min[i] = t.min[i].min(at[i]);
+            t.max[i] = t.max[i].max(at[i] + length);
         }
         let area = extent[0] * extent[2];
         if area > t.area {
@@ -215,6 +219,16 @@ impl Page {
 }
 
 impl World {
+    pub(super) fn tree_tiers(&self, feature: Feature<'_>) -> &[Tier] {
+        self.templates[feature.id].tree.get_or_init(|| {
+            let original = self
+                .pack
+                .resolve(feature.id)
+                .expect("validated tree template");
+            tiers(original, feature.offset)
+        })
+    }
+
     /// Build a square of PAGE_CHUNKS × PAGE_CHUNKS chunks from its northwest
     /// chunk. The little-endian header holds the u32 design count, u32 physical
     /// brick count and u64 design IDs. Each following record contains 11 f32s:
@@ -238,7 +252,6 @@ impl World {
             records: Vec::with_capacity(64 * 1024),
             ..Page::default()
         };
-        let mut trees = BTreeMap::new();
         // Each chunk packs its own layers. Count the same physical pieces
         // as a close view while drawing only the coarse height field.
         let mut shores: [crate::shore_layers::Builder; (PAGE_CHUNKS * PAGE_CHUNKS) as usize] =
@@ -282,15 +295,15 @@ impl World {
                     continue;
                 }
                 let Some(f) = col.feature else { continue };
-                let [a, b] = f.offset;
-                let at = |[px, py, pz]: [i32; 3]| [u + a + px, y + py, v + b + pz];
                 if f.id.starts_with("tall-") && self.edit(plot).is_none() {
-                    let tree = trees.entry(f.id).or_insert_with(|| tiers(f.parts));
-                    for t in tree {
+                    for t in self.tree_tiers(f) {
                         let extent = std::array::from_fn(|i| t.max[i] - t.min[i]);
-                        page.push(0, at(t.min), extent, linear(t.color), false)?;
+                        let [x, h, z] = t.min;
+                        page.push(0, [u + x, y + h, v + z], extent, linear(t.color), false)?;
                     }
                 } else {
+                    let [a, b] = f.offset;
+                    let at = |[px, py, pz]: [i32; 3]| [u + a + px, y + py, v + b + pz];
                     // Houses, paving and authored templates form solid runs.
                     // Sparse seeded plants are cheaper as shared instances.
                     let merge =
@@ -407,10 +420,26 @@ mod tests {
         // The last 2×2 trunk brick shares a tier with equal-sized pine fans.
         let world = sample_world(201, crate::GENERATOR_VERSION);
         let pack = world.pack();
-        let pine = tiers(pack.resolve("tall-pine").unwrap());
+        let pine = world.tree_tiers(pack.feature("tall-pine").unwrap());
         let color = |id| design(pack.resolve(id).unwrap()[0].brick_id).color;
         assert_eq!(pine[0].color, color("timber"));
         assert_eq!(pine[1].color, color("pine-fan"));
+    }
+
+    #[test]
+    fn distant_snow_fir_uses_the_authored_mantle_after_merging_fans() {
+        let mut world = sample_world(201, crate::GENERATOR_VERSION);
+        world.edit_terrain([0, 0], 12).unwrap();
+        world.place_structure([0, 0], "tall-snow-fir").unwrap();
+        let tree = world.column([0, 0]).unwrap().feature.unwrap();
+        let pack = world.pack();
+        assert!(tree.parts.len() < pack.resolve(tree.id).unwrap().len());
+        let cached = world.tree_tiers(tree);
+        let mantle = design(pack.resolve("snow-fir-mantle").unwrap()[0].brick_id);
+        assert_eq!(cached[1].color, mantle.color);
+        assert_eq!(cached[1].min, [0, 20, 0]);
+        assert_eq!(cached[1].max, [8, 32, 8]);
+        assert!(std::ptr::eq(cached, world.clone().tree_tiers(tree)));
     }
 
     #[test]

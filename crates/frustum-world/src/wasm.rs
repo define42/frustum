@@ -140,7 +140,7 @@ pub extern "C" fn read_meshed_brick_page(cx: i32, cz: i32) -> *const u8 {
 type Layer = (String, i32, i32, i32, bool);
 
 #[derive(Serialize)]
-struct Tile {
+struct Tile<'a> {
     #[serde(flatten)]
     surface: crate::Surface,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -154,6 +154,8 @@ struct Tile {
     #[serde(skip_serializing_if = "Option::is_none")]
     layers: Option<Vec<Layer>>,
     feature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tiers: Option<&'a [crate::brick_page::Tier]>,
     count: usize,
     parts: Vec<(String, i32, i32, i32)>,
 }
@@ -181,10 +183,14 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
         for (plot, col, tone) in layout.columns {
             let [dx, dz] = plot.map(|p| p.rem_euclid(PLOTS));
             let mut parts = Vec::new();
+            let mut tiers = None;
             if let Some(feature) = col
                 .feature
                 .filter(|f| !compact || f.id.starts_with("building.") || seen.insert(f.id))
             {
+                if compact && feature.id.starts_with("tall-") {
+                    tiers = Some(world.tree_tiers(feature));
+                }
                 let [ox, oz] = feature.offset;
                 let [u, y, v] = if compact {
                     [0; 3]
@@ -233,6 +239,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                     .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
                     .collect(),
                 feature: col.feature_id(plot),
+                tiers,
                 count: col.count(owned),
                 layers,
                 parts,

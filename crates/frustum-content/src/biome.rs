@@ -5,7 +5,7 @@ use crate::{Asset, Assets, Placement, Resolved, MAX_PARTS};
 use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
 use std::collections::{btree_map::Entry, BTreeMap};
 
-const TILE: i32 = 8;
+pub(crate) const TILE: i32 = 8;
 
 fn brick(p: &Placement) -> Result<frustum_brick::Brick, String> {
     BrickId::try_from(p.brick_id)

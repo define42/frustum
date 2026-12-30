@@ -33,10 +33,13 @@ pub use terrain::Surface;
 pub use water::{Basin, Shore};
 
 use frustum_brick::{id::BrickId, Height};
-use frustum_content::{Feature, Pack, Placement};
+use frustum_content::{merge_bricks, Feature, Pack, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 /// Newly seeded worlds use regional climates. Existing saves pin their generator.
 pub const GENERATOR_VERSION: u32 = 2;
@@ -171,6 +174,14 @@ pub struct Chunk {
     pub parts: Vec<Placement>,
 }
 
+// Keep a second placement list only when bricks combined. Distant tree
+// colours depend on the original brick sizes and are cached separately.
+#[derive(Debug, Default)]
+struct CachedTemplate {
+    merged: OnceLock<Option<Box<[Placement]>>>,
+    tree: OnceLock<Box<[brick_page::Tier]>>,
+}
+
 /// A read-only base world with a sparse list of plot overrides in coordinate order.
 /// Clones share the immutable pack and lot geometry. Edits replace only the
 /// affected lots, allowing a server to validate a transaction on a copy.
@@ -178,6 +189,7 @@ pub struct Chunk {
 pub struct World {
     generator: terrain::Generator,
     pack: Arc<Pack>,
+    templates: Arc<BTreeMap<String, CachedTemplate>>,
     changes: Changes,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
     sites: Arc<homestead::Sites>,
@@ -218,9 +230,16 @@ impl World {
             edits: Vec::new(),
             buildings: Vec::new(),
         };
+        let templates = pack
+            .index()
+            .iter()
+            .filter(|(_, meta)| meta.kind == "template")
+            .map(|(id, _)| (id.clone(), CachedTemplate::default()))
+            .collect();
         Ok(Self {
             generator: terrain::Generator::new(seed, version),
             pack: Arc::new(pack),
+            templates: Arc::new(templates),
             changes,
             lots: BTreeMap::new(),
             sites: Arc::default(),
@@ -390,6 +409,19 @@ impl World {
             column.feature = Some(lot.feature());
         } else if let Some(house) = home {
             column.feature = Some(house.feature(coord));
+        } else if let Some(feature) = &mut column.feature {
+            // Landscape sampling uses ground() directly, so it retains the
+            // original tree paints and never pays for a local brick merge.
+            if let Some(cache) = self.templates.get(feature.id) {
+                let merged = cache.merged.get_or_init(|| {
+                    let mut parts = feature.parts.to_vec();
+                    merge_bricks(&mut parts, feature.offset.map(|v| -v), |_| false);
+                    (parts.len() < feature.parts.len()).then(|| parts.into_boxed_slice())
+                });
+                if let Some(parts) = merged {
+                    feature.parts = parts;
+                }
+            }
         }
         // Preserve the level supports of buildings, paving, natural features,
         // reefs and existing saves. A waterfall also needs its entire pool.

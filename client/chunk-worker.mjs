@@ -4,10 +4,10 @@ let api, finishes, meshes;
 const byDetail = [new Map(), new Map(), new Map()];
 const decoder = new TextDecoder();
 
-function geometry(info, detail = 0) {
+function geometry({meshId}, detail = 0) {
   const lookup = byDetail[detail];
-  if (!lookup.has(info.id)) lookup.set(info.id, meshes.push([info.id, detail]));
-  return lookup.get(info.id);
+  if (!lookup.has(meshId)) lookup.set(meshId, meshes.push([meshId, detail]));
+  return lookup.get(meshId);
 }
 
 self.onmessage = ({data:{init, generation, jobs}}) => {

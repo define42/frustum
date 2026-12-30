@@ -5,7 +5,7 @@ use frustum_brick::{
     id::{BrickId, Parameters},
     Shape,
 };
-use frustum_content::Placement;
+use frustum_content::{merge_bricks, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +118,7 @@ struct Builder {
     roof: u32,
     trim: u32,
     parts: Vec<Placement>,
+    door_leaves: Vec<[i32; 3]>,
 }
 
 impl Builder {
@@ -219,11 +220,13 @@ impl Builder {
                 _ => OAK,
             };
             for x in [c - 3, c] {
-                if open {
-                    self.block(if x == c { c + 3 } else { c - 4 }, h, d - 5, 1, 3, color);
+                let (x, z, width, depth) = if open {
+                    (if x == c { c + 3 } else { c - 4 }, d - 5, 1, 3)
                 } else {
-                    self.block(x, h, d - 2, 3, 1, color);
-                }
+                    (x, d - 2, 3, 1)
+                };
+                self.door_leaves.push([x, h, z]);
+                self.block(x, h, z, width, depth, color);
             }
         }
     }
@@ -415,12 +418,7 @@ impl Plan {
     }
 }
 
-/// Generate a building on a flat pad. Rotation is about the full footprint.
-/// Keys refer to the unrotated local brick corner, independent of direction.
-pub fn generate(plan: &Plan) -> Result<Building, String> {
-    if plan.direction > 3 {
-        return Err("Building direction must be 0–3".into());
-    }
+fn unrotated(plan: &Plan) -> Builder {
     let [width, depth] = plan.kind.dimensions();
     let [wall, post, roof, trim] = plan.colors();
     let mut b = Builder {
@@ -431,6 +429,7 @@ pub fn generate(plan: &Plan) -> Result<Building, String> {
         roof,
         trim,
         parts: Vec::new(),
+        door_leaves: Vec::with_capacity(10),
     };
     b.block(0, 0, 0, width, depth, STONE);
     b.storey(4, Some(plan.open));
@@ -445,8 +444,21 @@ pub fn generate(plan: &Plan) -> Result<Building, String> {
         Kind::Shop => b.shop(),
         Kind::Tower => b.tower(),
     }
-    let mut size = [width, depth];
-    let mut door = [width / 2, depth - 1];
+    b
+}
+
+/// Generate a building on a flat pad. Rotation is about the full footprint.
+/// Keys refer to the unrotated local brick corner, independent of direction.
+pub fn generate(plan: &Plan) -> Result<Building, String> {
+    if plan.direction > 3 {
+        return Err("Building direction must be 0–3".into());
+    }
+    let mut b = unrotated(plan);
+    // Both leaves must swing independently, even where they meet matching
+    // timber on the jambs. Merge the fixed masonry before turning the plan.
+    merge_bricks(&mut b.parts, [0, 0], |p| b.door_leaves.contains(&p.at));
+    let mut size = [b.width, b.depth];
+    let mut door = [b.width / 2, b.depth - 1];
     for _ in 0..plan.direction {
         for p in &mut b.parts {
             let mut id = BrickId::try_from(p.brick_id)

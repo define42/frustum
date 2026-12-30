@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod biome;
+mod merge;
 mod pack;
 mod resolve;
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,6 +16,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use biome::{Feature, Sample};
+pub use merge::merge_bricks;
 pub use pack::{Metadata, Pack};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::Store;
