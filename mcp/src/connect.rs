@@ -1,9 +1,8 @@
 //! Query the same rotated grid and contact surfaces used by validation.
 
-use crate::blueprint::{Model, Part};
-use crate::editor::{footprint, in_grid, resize, unique_ids, Body, Kind};
-use crate::validate::{cells, layers, Cell};
-use frustum_brick::Brick;
+use crate::blueprint::{FigureSpec, Model};
+use crate::editor::{figures::make_brick, in_grid, unique_ids, Body, Kind};
+use crate::validate::{cells, Cell};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,9 +29,13 @@ pub struct Available {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Find {
-    /// World footprint [width, depth] after rotation, 1–32 cells per side.
+    /// World footprint [width, depth] after rotation. Required except for a minifigure.
     #[schemars(inner(range(min = 1, max = 32)))]
-    size: [u8; 2],
+    size: Option<[u8; 2]>,
+    /// Optional pose and colour settings for a minifigure.
+    #[serde(default, deserialize_with = "crate::blueprint::optional_figure")]
+    #[schemars(with = "FigureSpec")]
+    figure: Option<FigureSpec>,
     /// Defaults to brick.
     shape: Option<Kind>,
     /// Full (four layers, default) or quad (one layer).
@@ -79,7 +82,7 @@ fn page(
 // Keep lists of owners because the editor permits temporary overlaps.
 #[derive(Default)]
 struct Grid {
-    occupied: HashSet<At>,
+    occupied: HashMap<At, Vec<u64>>,
     studs: HashMap<At, Vec<u64>>,
     pockets: HashMap<At, Vec<u64>>,
     blocks_stud: HashSet<At>,
@@ -91,19 +94,20 @@ impl Grid {
         for part in &model.parts {
             let id = part.instance_id.ok_or("Missing instanceId")?;
             let [x, y, z] = part.pos;
-            let top = y + layers(part.brick);
             for c in cells(part.brick)? {
+                let top = y + c.top;
+                let bottom = y + c.bottom;
                 let (u, v) = (x + c.dx, z + c.dz);
-                for layer in y..top {
-                    grid.occupied.insert([u, layer, v]);
+                for layer in bottom..top {
+                    grid.occupied.entry([u, layer, v]).or_default().push(id);
                 }
                 if c.stud {
                     grid.studs.entry([u, top, v]).or_default().push(id);
                 }
                 if c.pocket {
-                    grid.pockets.entry([u, y, v]).or_default().push(id);
+                    grid.pockets.entry([u, bottom, v]).or_default().push(id);
                 } else if c.blocks_stud {
-                    grid.blocks_stud.insert([u, y, v]);
+                    grid.blocks_stud.insert([u, bottom, v]);
                 }
             }
         }
@@ -134,7 +138,7 @@ impl Grid {
         for (&at, owners) in &self.studs {
             if layer.is_some_and(|y| y != at[1])
                 || target.is_some_and(|p| p != at)
-                || self.occupied.contains(&at)
+                || self.occupied.contains_key(&at)
             {
                 continue;
             }
@@ -150,21 +154,21 @@ impl Grid {
 
     // Test every layer of the body and both mating faces. No volume is
     // reserved for a stud that clears an inverted incline.
-    fn score(&self, [x, y, z]: At, layout: &[Cell], height: i32) -> Option<(usize, usize)> {
+    fn score(&self, [x, y, z]: At, layout: &[Cell]) -> Option<(usize, usize)> {
         let (mut below, mut above) = (0, 0);
         for c in layout {
             let (u, v) = (x + c.dx, z + c.dz);
-            if (y..y + height).any(|l| self.occupied.contains(&[u, l, v])) {
+            if (y + c.bottom..y + c.top).any(|l| self.occupied.contains_key(&[u, l, v])) {
                 return None;
             }
-            if self.studs.contains_key(&[u, y, v]) {
+            if self.studs.contains_key(&[u, y + c.bottom, v]) {
                 if c.blocks_stud {
                     return None;
                 }
                 below += usize::from(c.pocket);
             }
             if c.stud {
-                let tip = [u, y + height, v];
+                let tip = [u, y + c.top, v];
                 if self.blocks_stud.contains(&tip) {
                     return None;
                 }
@@ -216,13 +220,13 @@ pub fn find(model: &Model, args: Find) -> Result<Value, String> {
     if !(1..=100).contains(&limit) {
         return Err("Use a limit of 1–100".into());
     }
-    let mut b = Brick {
-        shape: args.shape.unwrap_or(Kind::Brick).into(),
-        height: args.height.unwrap_or(Body::Full).into(),
-        direction: args.direction.unwrap_or(0),
-        ..Brick::default()
-    };
-    resize(&mut b, args.size);
+    let b = make_brick(
+        args.shape,
+        args.size,
+        args.height,
+        args.direction,
+        args.figure,
+    )?;
     let layout = cells(b)?;
     let pockets: Vec<_> = layout.iter().filter(|c| c.pocket).collect();
     let grid = Grid::new(model)?;
@@ -250,7 +254,7 @@ pub fn find(model: &Model, args: Find) -> Result<Value, String> {
                 break 'search;
             }
             budget -= layout.len();
-            if let Some((below, above)) = grid.score(at, &layout, layers(b)) {
+            if let Some((below, above)) = grid.score(at, &layout) {
                 matches.push((Reverse(below), Reverse(above), y, at[0], at[2]));
             }
         }
@@ -270,22 +274,6 @@ pub fn find(model: &Model, args: Find) -> Result<Value, String> {
     }))
 }
 
-// Adjacent grid boxes share a vertical face. They have no mechanical link.
-fn adjacent(a: &Part, b: &Part) -> bool {
-    let bounds = |p: &Part| {
-        let [x, y, z] = p.pos;
-        let [w, d] = footprint(p.brick).map(i32::from);
-        [(x, x + w), (y, y + layers(p.brick)), (z, z + d)]
-    };
-    let (a, b) = (bounds(a), bounds(b));
-    let [x, y, z] = std::array::from_fn(|i| {
-        let (p, q) = a[i];
-        let (r, s) = b[i];
-        q.min(s) - p.max(r)
-    });
-    y > 0 && ((x == 0 && z > 0) || (x > 0 && z == 0))
-}
-
 pub fn neighbors(model: &Model, args: Neighbors) -> Result<Value, String> {
     let id = args.instance_id;
     let part = model
@@ -296,31 +284,34 @@ pub fn neighbors(model: &Model, args: Neighbors) -> Result<Value, String> {
     let grid = Grid::new(model)?;
     let mut above = BTreeMap::new();
     let mut below = BTreeMap::new();
+    let mut side = HashSet::new();
     let [x, y, z] = part.pos;
     for c in cells(part.brick)? {
         let (u, v) = (x + c.dx, z + c.dz);
+        for layer in y + c.bottom..y + c.top {
+            for at in [
+                [u + 1, layer, v],
+                [u - 1, layer, v],
+                [u, layer, v + 1],
+                [u, layer, v - 1],
+            ] {
+                if let Some(owners) = grid.occupied.get(&at) {
+                    side.extend(owners.iter().copied().filter(|&other| other != id));
+                }
+            }
+        }
         if c.stud {
-            for &other in grid
-                .pockets
-                .get(&[u, y + layers(part.brick), v])
-                .into_iter()
-                .flatten()
-            {
+            for &other in grid.pockets.get(&[u, y + c.top, v]).into_iter().flatten() {
                 *above.entry(other).or_insert(0) += 1;
             }
         }
         if c.pocket {
-            for &other in grid.studs.get(&[u, y, v]).into_iter().flatten() {
+            for &other in grid.studs.get(&[u, y + c.bottom, v]).into_iter().flatten() {
                 *below.entry(other).or_insert(0) += 1;
             }
         }
     }
-    let mut side: Vec<_> = model
-        .parts
-        .iter()
-        .filter(|p| adjacent(part, p))
-        .filter_map(|p| p.instance_id)
-        .collect();
+    let mut side: Vec<_> = side.into_iter().collect();
     side.sort_unstable();
     let total = above.len() + below.len() + side.len();
     let (start, end) = page(total, args.offset, args.limit)?;
@@ -345,9 +336,10 @@ pub fn neighbors(model: &Model, args: Neighbors) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blueprint::Part;
     use crate::editor::{Create, Editor};
     use crate::validate::validate;
-    use frustum_brick::{Height, Shape};
+    use frustum_brick::{Brick, Height, Shape};
     use serde_json::from_value;
 
     fn model(parts: &[(Brick, At)]) -> Model {

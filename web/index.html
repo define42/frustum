@@ -95,6 +95,7 @@
             <button data-shape="2" aria-pressed="false" title="Shape 2 · Inner Corner">Inner Corner</button>
             <button data-shape="4" aria-pressed="false" title="Shape 4 · Convex Corner">Convex Corner</button>
             <button data-shape="6" aria-pressed="false" title="Shape 6 · Convex Inverted Slope">Convex Inverted Slope</button>
+            <button data-shape="42" aria-pressed="false" title="Shape 42 · Pose a Minifigure"><i data-icon="standing"></i>Minifigure</button>
           </div>
           <small id="shapeName" hidden>Rectangular</small>
           <small id="shapeNote" role="status" hidden></small>
@@ -106,8 +107,9 @@
             <button id="cornerExample" title="Load the blue 2 × 2 Full Inner Corner example">2 × 2 Corner</button>
             <button id="convexExample" title="Load the dark grey 2 × 2 Full Convex Corner example">2 × 2 Convex</button>
             <button id="convexInvertedExample" title="Load the white 2 × 2 Full Convex Inverted Slope example">2 × 2 Convex Inverted</button>
+            <button id="figureExample" title="Load the red 2 × 1 Full Minifigure example">Waving figure</button>
           </div>
-          <div class="pair">
+          <div class="pair" id="footprint">
             <label for="x">Width <small>(X)</small>
               <span class="stepper"><button data-step="-1" aria-label="Decrease width"><i data-icon="minus"></i></button>
               <input id="x" type="number" value="2" min="1" max="32" aria-label="Width in grid cells">
@@ -119,7 +121,7 @@
               <button data-step="1" aria-label="Increase length"><i data-icon="plus"></i></button></span>
             </label>
           </div>
-          <div class="heightRow"><span>Height</span>
+          <div class="heightRow" id="heightControls"><span>Height</span>
             <div class="segment" role="group" aria-label="Height">
               <button data-height="full" aria-pressed="true"><i data-icon="full"></i>Full</button>
               <button data-height="quad" aria-pressed="false"><i data-icon="quad"></i>Quad</button>
@@ -142,12 +144,46 @@
           </details>
           <div class="error" id="geoError" role="alert" hidden></div>
         </section>
+        <section id="figurePanel" hidden>
+          <div class="heightRow">
+            <h2><i data-icon="waving"></i>Pose</h2>
+            <small id="poseName"></small>
+          </div>
+          <div id="poses" role="group" aria-label="Pose presets">
+            <button data-pose="standing"><i data-icon="standing"></i>Standing</button>
+            <button data-pose="waving"><i data-icon="waving"></i>Waving</button>
+            <button data-pose="walking"><i data-icon="walking"></i>Walking</button>
+            <button data-pose="sitting"><i data-icon="sitting"></i>Sitting</button>
+            <button data-pose="cheering"><i data-icon="cheering"></i>Cheering</button>
+          </div>
+          <div id="joints"></div>
+          <div id="hairControls">
+            <label for="hairStyle">Hair</label>
+            <select id="hairStyle" aria-label="Hair style"></select>
+            <label class="color" for="hairColor" title="Hair colors snap to the nearest of 32 ID colors">
+              <input type="color" id="hairColor" aria-label="Hair color" list="hairPalette">
+              <span id="hairValue"></span>
+            </label>
+            <datalist id="hairPalette"></datalist>
+          </div>
+          <div class="heightRow">
+            <span>Colors</span>
+            <label class="check"><input type="checkbox" id="matchArms" checked>Match arms to torso</label>
+          </div>
+          <div id="figureColors" role="group" aria-label="Figure colors">
+            <label><input type="color" id="torsoColor">Torso</label>
+            <label><input type="color" id="headColor">Head</label>
+            <label><input type="color" id="armColor">Arms</label>
+            <label><input type="color" id="handColor">Hands</label>
+            <label><input type="color" id="legColor">Legs</label>
+          </div>
+        </section>
         <section>
           <h2><i data-icon="layers"></i>Material</h2>
           <div id="presets" role="group" aria-label="Material presets"></div>
           <div class="pair materials">
             <div>
-              <label for="hex">Color</label>
+              <label for="hex" id="colorLabel">Color</label>
               <div class="color" title="Colors round to the nearest RGB666 value"><input type="color" aria-label="Pick color" id="picker" value="#ffd700"><input maxlength="7" id="hex" value="#FFD700" spellcheck="false" autocomplete="off" aria-describedby="rgb666"></div>
             </div>
             <label for="iorCode">IOR preset<select id="iorCode" title="Refractive indices by 64-bit ID code"></select></label>

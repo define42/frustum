@@ -131,11 +131,14 @@ function prepare(bytes, expected) {
     const {attributes, material} = model.meshes[node.mesh].primitives[0];
     const [r,g,b] = model.materials[material].pbrMetallicRoughness.baseColorFactor;
     const p = attribute(attributes.POSITION), n = attribute(attributes.NORMAL);
+    const colors = attributes.COLOR_0 === undefined ? null : attribute(attributes.COLOR_0);
     const [x,y,z] = node.translation.map((v,i)=>v-center[i]);
     for (let i=0; i<p.length; i+=3) {
       data[at++]=(p[i]+x)/radius; data[at++]=(p[i+1]+y)/radius; data[at++]=(p[i+2]+z)/radius;
       data[at++]=n[i]; data[at++]=n[i+1]; data[at++]=n[i+2];
-      data[at++]=r; data[at++]=g; data[at++]=b;
+      data[at++]=r*(colors?.[i] ?? 1);
+      data[at++]=g*(colors?.[i+1] ?? 1);
+      data[at++]=b*(colors?.[i+2] ?? 1);
     }
     if (layers.at(-1)?.y !== y) layers.push({y, count:0});
     layers.at(-1).vertices = at/9;

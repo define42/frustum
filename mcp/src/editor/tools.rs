@@ -205,7 +205,8 @@ impl Editor {
                     .ok_or("Region exceeds grid")?;
                 bricks.push(NewBrick {
                     at,
-                    size: [bw.min(w - x) as u8, bd.min(d - z) as u8],
+                    size: Some([bw.min(w - x) as u8, bd.min(d - z) as u8]),
+                    figure: None,
                     height: args.height,
                     color: args.color.clone(),
                     shape: None,

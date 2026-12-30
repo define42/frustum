@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Frustum blueprint",
-  "description": "Supply either editable groups of bricks and crowns or a resolved list of placed brick IDs.",
+  "description": "Supply either editable groups of bricks, minifigures and crowns or a resolved list of placements.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "name", "palette"],
@@ -49,12 +49,21 @@
     "brick": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["shape", "at", "size", "color"],
+      "required": ["shape", "at", "color"],
+      "if": {"properties": {"shape": {"const": "minifigure"}}},
+      "then": {
+        "properties": {"height": {"const": "full"}},
+        "if": {"required": ["direction"], "properties": {"direction": {"enum": [1, 3]}}},
+        "then": {"properties": {"size": {"const": [1, 2]}}},
+        "else": {"properties": {"size": {"const": [2, 1]}}}
+      },
+      "else": {"required": ["size"], "properties": {"figure": false}},
       "properties": {
-        "shape": {"enum": ["brick", "slope", "innerCorner", "tile", "convexCorner", "invertedSlope", "convexInvertedSlope"]},
+        "shape": {"enum": ["brick", "slope", "innerCorner", "tile", "convexCorner", "invertedSlope", "convexInvertedSlope", "minifigure"]},
+        "figure": {"$ref": "#/$defs/figure"},
         "at": {"$ref": "#/$defs/at"},
         "size": {
-          "description": "Footprint [width, depth] in grid cells.",
+          "description": "Footprint [width, depth] in grid cells. Inferred for minifigures when omitted.",
           "type": "array", "minItems": 2, "maxItems": 2,
           "items": {"type": "integer", "minimum": 1, "maximum": 32}
         },
@@ -69,6 +78,43 @@
         "direction": {
           "description": "Clockwise quarter turns viewed from above.",
           "type": "integer", "minimum": 0, "maximum": 3, "default": 0
+        }
+      }
+    },
+    "figure": {
+      "description": "Colours and pose of a type 42 minifigure. In a resolved placement, hair and sitting must agree with the ID.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hairStyle": {
+          "description": "Defaults to none for a new figure or the style in a resolved ID.",
+          "enum": ["short", "none", "swept", "bob", "bun"]
+        },
+        "hairColor": {
+          "$ref": "#/$defs/rgb",
+          "description": "Snapped to the nearest of 32 hair colours. Defaults to #211C1A for a new figure or the shade in a resolved ID."
+        },
+        "headColor": {"$ref": "#/$defs/rgb", "default": "#FFBD45"},
+        "armColor": {"oneOf": [{"$ref": "#/$defs/rgb"}, {"const": "torso"}], "default": "torso"},
+        "handColor": {"$ref": "#/$defs/rgb", "default": "#FFBD45"},
+        "legColor": {"$ref": "#/$defs/rgb", "default": "#234875"},
+        "pose": {
+          "description": "Defaults to standing, or sitting if the resolved ID sets the sitting bit.",
+          "oneOf": [
+            {"enum": ["standing", "waving", "walking", "sitting", "cheering"]},
+            {
+              "description": "Joint angles in whole degrees. Positive limb angles swing forward.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "head": {"type": "integer", "minimum": -90, "maximum": 90},
+                "leftArm": {"type": "integer", "minimum": -90, "maximum": 180},
+                "rightArm": {"type": "integer", "minimum": -90, "maximum": 180},
+                "leftLeg": {"type": "integer", "minimum": -60, "maximum": 90},
+                "rightLeg": {"type": "integer", "minimum": -60, "maximum": 90}
+              }
+            }
+          ]
         }
       }
     },
@@ -91,9 +137,14 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["brickId", "at"],
+      "$comment": "Shape 42 uses bits 10, 9–5 and 4–0 for sitting, hair colour and hair style (0–4). Bit 11 is reserved.",
+      "if": {"properties": {"brickId": {"pattern": "^0x[0-9A-Fa-f]{6}[Aa][89AaBb]"}}},
+      "then": {"properties": {"brickId": {"pattern": "[0-7][02468AaCcEe][0-4]$"}}},
+      "else": {"properties": {"figure": false}},
       "properties": {
         "instanceId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Unique placement identifier assigned by the MCP editor."},
         "brickId": {"type": "string", "pattern": "^0x[0-9A-Fa-f]{16}$", "maxLength": 18},
+        "figure": {"$ref": "#/$defs/figure"},
         "at": {
           "description": "Minimum corner [x, y, z] in grid cells and Quad layers.",
           "type": "array", "minItems": 3, "maxItems": 3,

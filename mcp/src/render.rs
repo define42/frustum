@@ -140,7 +140,7 @@ fn triangles(model: &Model) -> Result<Vec<Triangle>, String> {
                 part: part_index as u32,
                 points: p.map(|v| std::array::from_fn(|k| v[k] + center[k])),
                 normal: mesh.normals[i * 3],
-                rgb,
+                rgb: mesh.colors.get(i).copied().flatten().unwrap_or(rgb),
             });
         }
     }

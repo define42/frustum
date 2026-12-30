@@ -18,7 +18,7 @@ mod validate;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use blueprint::Model;
-use editor::{groups, tools, Add, Create, Editor, Inspect, Remove, Update};
+use editor::{figures, groups, tools, Add, Create, Editor, Inspect, Remove, Update};
 use export::Export;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -115,6 +115,47 @@ impl Frustum {
     )]
     async fn add_bricks(&self, Parameters(args): Parameters<Add>) -> CallToolResult {
         self.json(move |e| e.add(args)).await
+    }
+
+    #[tool(
+        description = "Add one articulated minifigure (shape 42). Each straight leg accepts a standard stud. Use list_poses for presets and validate_model after placement.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn add_minifigure(
+        &self,
+        Parameters(args): Parameters<figures::AddFigure>,
+    ) -> CallToolResult {
+        self.json(move |e| e.add_minifigure(args)).await
+    }
+
+    #[tool(
+        description = "Inspect the base brickId, attachment position, colours, pose and joint angles of a minifigure.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_minifigure(
+        &self,
+        Parameters(args): Parameters<figures::GetFigure>,
+    ) -> CallToolResult {
+        self.json(move |e| e.get_minifigure(args.instance_id)).await
+    }
+
+    #[tool(
+        description = "Set a named minifigure pose or adjust individual joints in degrees. The instanceId stays fixed. Sitting changes the brickId. Use update_bricks for colours and hair.",
+        annotations(open_world_hint = false)
+    )]
+    async fn pose_minifigure(
+        &self,
+        Parameters(args): Parameters<figures::PoseFigure>,
+    ) -> CallToolResult {
+        self.json(move |e| e.pose_minifigure(args)).await
+    }
+
+    #[tool(
+        description = "List minifigure poses, joint angles, attachable feet, hair styles and the hair colour palette.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_poses(&self) -> CallToolResult {
+        self.json(|_| Ok(figures::poses())).await
     }
 
     #[tool(

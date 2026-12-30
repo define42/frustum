@@ -36,6 +36,15 @@ fn normal(a: Point, b: Point, c: Point) -> Point {
     point(x * scale, y * scale, z * scale)
 }
 
+pub(super) fn face_normal([a, b, c]: [[f64; 3]; 3], direction: u8) -> [f32; 3] {
+    let p = |[x, y, z]: [f64; 3]| point(x, y, z);
+    normal(p(a), p(b), p(c)).turned(direction)
+}
+
+pub(super) fn turned([x, y, z]: [f64; 3], direction: u8) -> [f32; 3] {
+    point(x, y, z).turned(direction)
+}
+
 type Quad = [Point; 4];
 
 fn corners(x0: f64, x1: f64, z0: f64, z1: f64, y: f64) -> Quad {
@@ -141,7 +150,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     let corner = usize::from(x.count > 1 && z.count > 1);
     let (stud_count, seats) = match brick.shape {
         Brick => (grid, grid),
-        Tile => (0, grid),
+        Tile | Minifigure => (0, grid),
         Slope => (row, grid),
         InnerCorner => (grid - (x.count - 1).max(1) * (z.count - 1).max(1), grid),
         ConvexCorner => (corner, grid),
@@ -163,6 +172,10 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
             || d.stud_height as f32 >= height as f32)
     {
         return Err(Error::PocketFit);
+    }
+
+    if brick.shape == Minifigure {
+        return crate::figure::generate(brick, inset);
     }
 
     let slope = if matches!(brick.shape, Brick | Tile) {
@@ -195,6 +208,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         positions: Vec::with_capacity(capacity),
         normals: Vec::with_capacity(capacity),
         uvs: Vec::with_capacity(capacity),
+        colors: Vec::new(),
         stud_count,
         pocket_count,
         slope,

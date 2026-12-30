@@ -5,7 +5,7 @@ import {
   CONVEX_CORNER, CONVEX_INVERTED_SLOPE, encodeBrickId, INVERTED_SLOPE, IOR_VALUES, ROUGHNESS_VALUES, TILE,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, createBrickMesh } from '../src/brick-mesh.mjs';
-import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
+import { createFrustumBrickGeometry, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
 
 test('roughness and IOR use stable lookup tables with finer steps for polished surfaces', () => {
   assert.ok(Object.isFrozen(ROUGHNESS_VALUES));
@@ -151,7 +151,8 @@ test('the 2×2 Inverted Slope and Convex Inverted Slope IDs select the local mes
 });
 
 test('unassigned shape types support materials but cannot silently generate rectangular meshes', () => {
-  for (let shapeType = 7; shapeType <= 63; shapeType++) {
+  for (let shapeType = 0; shapeType <= 63; shapeType++) {
+    if (SUPPORTED_SHAPES.includes(shapeType)) continue;
     const height = shapeType % 2 ? 'full' : 'quad';
     const id = encodeBrickId(2, 4, height, '#D92323', { shapeType, metalness: 1 });
     const material = createBrickMaterial(id);

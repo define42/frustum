@@ -117,6 +117,7 @@ fn initialize(server: &mut Server) {
         names.join(" "),
         [
             "add_bricks",
+            "add_minifigure",
             "analyze_support",
             "create_group",
             "create_model",
@@ -126,15 +127,18 @@ fn initialize(server: &mut Server) {
             "find_placements",
             "get_available_studs",
             "get_inventory",
+            "get_minifigure",
             "get_model",
             "get_neighbors",
             "get_statistics",
             "highlight_bricks",
             "insert_prefab",
+            "list_poses",
             "measure",
             "mirror_group",
             "optimize_bricks",
             "pick_brick",
+            "pose_minifigure",
             "preview_edits",
             "remove_bricks",
             "render_layers",
@@ -490,4 +494,182 @@ fn settling_a_floating_stack_is_read_only_until_applied() {
         )["isError"],
         true
     );
+}
+
+#[test]
+fn minifigure_mounts_on_two_studs_and_keeps_its_design_when_waving() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let list = s.run("list_poses", json!({}));
+    let poses = list["poses"].as_array().unwrap();
+    assert_eq!(poses.len(), 5);
+    for (pose, feet) in poses.iter().zip([2, 2, 1, 0, 2]) {
+        assert_eq!(pose["attachableFeet"], feet);
+    }
+    s.run(
+        "add_bricks",
+        json!({"bricks":[{"at":[0,0,0],"size":[2,1],"color":"#CCCCCC"}]}),
+    );
+    let choices = s.run(
+        "find_placements",
+        json!({"at":[0,4,0],"shape":"minifigure"}),
+    );
+    assert_eq!(choices["placements"][0]["supportCount"], 2);
+    let placed = s.run(
+        "add_minifigure",
+        json!({
+            "at":choices["placements"][0]["at"], "color":"#D92323", "headColor":"#FED278",
+            "armColor":"#FAF3DF", "legColor":"#324973", "handColor":"#BA7652"
+        }),
+    );
+    assert_eq!(placed["size"], json!([2, 1]));
+    assert_eq!(placed["figure"]["pose"], "standing");
+    assert_eq!(placed["brickId"], "0x173000AB6249B001");
+    let id = &placed["instanceId"];
+    let stats = s.run("get_statistics", json!({}));
+    assert_eq!(stats["byShape"]["minifigure"], 1);
+    // Four body heights above a Full brick, with both studs recessed.
+    assert_eq!(stats["dimensionsMm"][1], 66.667);
+    assert_eq!(
+        s.run("get_neighbors", json!({"instanceId":id}))["below"][0]["studCount"],
+        2
+    );
+    assert_eq!(s.run("get_available_studs", json!({}))["total"], 0);
+    assert_eq!(s.run("validate_model", json!({}))["valid"], true);
+    assert_eq!(s.run("analyze_support", json!({}))["supportedCount"], 2);
+    assert_eq!(s.run("simulate_gravity", json!({}))["moveCount"], 0);
+
+    let waving = s.run("pose_minifigure", json!({"instanceId":id,"pose":"waving"}));
+    let custom = s.run(
+        "pose_minifigure",
+        json!({"instanceId":id,"pose":{"head":-22,"leftArm":55}}),
+    );
+    assert_eq!(custom["angles"]["head"], -22);
+    assert_eq!(custom["angles"]["leftArm"], 55);
+    assert_eq!(custom["angles"]["rightArm"], waving["angles"]["rightArm"]);
+    assert_eq!(custom["brickId"], placed["brickId"]);
+    assert_eq!(custom["figure"]["handColor"], "#BA7652");
+    assert_eq!(s.run("get_minifigure", json!({"instanceId":id})), custom);
+    let original = s.run("get_model", json!({"details":true}));
+    let parts = &original["blueprint"]["parts"];
+    assert_eq!(parts[1]["figure"], custom["figure"]);
+    assert_eq!(original["details"][1]["figure"], custom["figure"]);
+    assert!(parts[0].get("figure").is_none());
+    check_outputs(&mut s, parts);
+    let save = |s: &mut Server| {
+        let saved = s.run("export_model", json!({"format":"glb","name":"wave"}));
+        fs::read(saved["path"].as_str().unwrap()).unwrap()
+    };
+    let glb = save(&mut s);
+    s.run("create_model", json!({"blueprint":original["blueprint"]}));
+    assert_eq!(save(&mut s), glb);
+    assert_eq!(
+        s.run("get_minifigure", json!({"instanceId":id}))["figure"],
+        custom["figure"]
+    );
+}
+
+#[test]
+fn figure_batch_edits_mirror_limbs_and_reject_invalid_settings_atomically() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    s.run("add_bricks", json!({"bricks":[
+        {"shape":"minifigure","direction":1,"at":[-5,0,0],"color":"#185BC9","figure":{"pose":"walking"}},
+        {"at":[-8,0,0],"size":[1,1],"color":"#999999"}
+    ]}));
+    let figure = s.run("get_minifigure", json!({"instanceId":1}));
+    assert_eq!(figure["size"], json!([1, 2]));
+    let before = s.run("get_model", json!({}));
+    for pose in [
+        json!("unknown"),
+        json!({"head":91}),
+        json!({"rightArm":181}),
+        json!({"leftLeg":-61}),
+    ] {
+        assert_eq!(
+            s.call("pose_minifigure", json!({"instanceId":1,"pose":pose}))["isError"],
+            true
+        );
+    }
+    for change in [
+        json!({"instanceId":1,"size":[2,1]}),
+        json!({"instanceId":1,"height":"quad"}),
+        json!({"instanceId":1,"figure":{"headColor":"#XYZ"}}),
+        json!({"instanceId":1,"figure":{"hairStyle":"unknown"}}),
+        json!({"instanceId":2,"figure":{"pose":"sitting"}}),
+    ] {
+        assert_eq!(
+            s.call("update_bricks", json!({"changes":[change]}))["isError"],
+            true
+        );
+    }
+    assert_eq!(s.run("get_model", json!({})), before);
+    s.run("create_group", json!({"name":"first","instanceIds":[1]}));
+    let reflected = s.run(
+        "mirror_group",
+        json!({"name":"second","group":"first","axis":"x","plane":0}),
+    );
+    let mirror = s.run(
+        "get_minifigure",
+        json!({"instanceId":reflected["instanceIds"][0]}),
+    );
+    assert_eq!(mirror["direction"], 3);
+    assert_eq!(mirror["angles"]["head"], 8);
+    assert_eq!(mirror["angles"]["leftArm"], figure["angles"]["rightArm"]);
+    assert_eq!(mirror["angles"]["rightLeg"], figure["angles"]["leftLeg"]);
+    s.run(
+        "update_bricks",
+        json!({"changes":[
+            {"instanceId":1,"figure":{"armColor":"#E04915"}},
+            {"instanceId":2,"shape":"minifigure","figure":{"pose":"cheering"}}
+        ]}),
+    );
+    let recolored = s.run("get_minifigure", json!({"instanceId":1}));
+    assert_eq!(recolored["brickId"], figure["brickId"]);
+    assert_eq!(recolored["figure"]["armColor"], "#E04915");
+    assert_eq!(recolored["figure"]["pose"], "walking");
+    assert_eq!(
+        s.run("get_minifigure", json!({"instanceId":2}))["figure"]["pose"],
+        "cheering"
+    );
+    s.run("undo", json!({}));
+    assert_eq!(
+        s.run("get_minifigure", json!({"instanceId":1}))["figure"],
+        figure["figure"]
+    );
+    assert_eq!(
+        s.call("get_minifigure", json!({"instanceId":2}))["isError"],
+        true
+    );
+}
+
+#[test]
+fn figure_hair_and_posture_round_trip_in_the_id_alone() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let list = s.run("list_poses", json!({}));
+    assert_eq!(list["hairStyles"][2], "swept");
+    assert_eq!(list["hairColors"].as_array().unwrap().len(), 32);
+    let standing = s.run(
+        "add_minifigure",
+        json!({
+            "at":[0,0,0], "color":"#D92323", "hairStyle":"swept", "hairColor":"#663D29"
+        }),
+    );
+    assert_eq!(standing["figure"]["hairColor"], "#663D2A");
+    assert_eq!(standing["brickId"], "0x173000AB6249B062");
+    let seated = s.run("pose_minifigure", json!({"instanceId":1,"pose":"sitting"}));
+    assert_eq!(seated["brickId"], "0x173000AB6249B462");
+    let mut bp = s.run("get_model", json!({}))["blueprint"].clone();
+    bp["parts"][0].as_object_mut().unwrap().remove("figure");
+    s.run("create_model", json!({"blueprint":bp}));
+    let restored = s.run("get_minifigure", json!({"instanceId":1}));
+    assert_eq!(restored["figure"], seated["figure"]);
+    assert_eq!(restored["size"], json!([2, 1]));
+    let moved = s.run(
+        "pose_minifigure",
+        json!({"instanceId":1,"pose":{"leftLeg":89}}),
+    );
+    assert_eq!(moved["brickId"], standing["brickId"]);
+    assert_eq!(moved["angles"]["rightLeg"], 90);
 }

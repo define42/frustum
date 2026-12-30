@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BRICK_ID_VERSION, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, TILE,
+  BRICK_ID_VERSION, MINIFIGURE, HAIR_COLORS, HAIR_STYLES, hairColorIndex, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, TILE,
   decodeBrickId, encodeBrickId, formatBrickId, packRGB666, parseBrickId, unpackRGB666,
 } from '../src/brick-id.mjs';
 
@@ -62,12 +62,14 @@ test('all 262,144 RGB666 codes survive expansion and repacking', () => {
 test('all 64 shape types occupy bits 39–34 independently of RGB666', () => {
   for (let shapeType = 0; shapeType < 64; shapeType++) {
     for (const [color, bits] of [[0, 0n], [0x0082ff, 0x083f0000n], [0xffffff, 0x3ffff0000n]]) {
-      const id = encodeBrickId(2, 4, 'quad', color, { shapeType });
-      assert.equal(id, 0x1730000000008461n | (BigInt(shapeType) << 34n) | bits);
+      const shape = shapeType === MINIFIGURE
+        ? { studsX: 2, studsZ: 1, height: 'full', figure: { hairStyle: 'none', hairColor: HAIR_COLORS[0], pose: 'standing' } }
+        : { studsX: 2, studsZ: 4, height: 'quad' };
+      const id = encodeBrickId(shape.studsX, shape.studsZ, shape.height, color, { shapeType });
+      const base = shapeType === MINIFIGURE ? 0x1730000000008001n : 0x1730000000008461n;
+      assert.equal(id, base | (BigInt(shapeType) << 34n) | bits);
       const part = decodeBrickId(parseBrickId(formatBrickId(id)));
-      assert.deepEqual(part, {
-        studsX: 2, studsZ: 4, height: 'quad', shapeType, direction: 0, color, ...defaults,
-      });
+      assert.deepEqual(part, { ...shape, shapeType, direction: 0, color, ...defaults });
     }
   }
 });
@@ -275,4 +277,26 @@ test('text IDs have exactly sixteen hex digits and numeric IDs require unsigned 
   for (const text of ['0x61', '0x10000000000000000', '0x100000000000000G', '17600703FFFF2061', 0x17600703FFFF2061n]) {
     assert.throws(() => parseBrickId(text), TypeError);
   }
+});
+
+test('shape 42 repurposes only the low 11 bits while preserving its mounting dimensions', () => {
+  for (let bits = 0; bits < 2048; bits++) {
+    const id = 0x173000AB62498000n | BigInt(bits);
+    const { studsX, studsZ, height, color, figure, ...fields } = decodeBrickId(id);
+    assert.deepEqual([studsX, studsZ, height], [2, 1, 'full']);
+    assert.equal(figure.hairStyle, HAIR_STYLES[bits & 31] ?? (bits & 31));
+    assert.equal(figure.hairColor, HAIR_COLORS[(bits >> 5) & 31]);
+    assert.equal(figure.pose, (bits & 1024) ? 'sitting' : 'standing');
+    assert.equal(encodeBrickId(studsX, studsZ, height, color, { ...fields, figure }), id);
+  }
+  assert.equal(hairColorIndex('#653D2A'), 3);
+  const design = figure => encodeBrickId(2, 1, 'full', '#D92323', { shapeType: MINIFIGURE, figure });
+  const appearance = { hairStyle: 'swept', hairColor: '#663D2A' };
+  const walk = design({ ...appearance, pose: 'walking' });
+  assert.equal(walk, 0x173000AB62498062n);
+  assert.equal(design({ ...appearance, pose: 'sitting' }), walk | 0x400n);
+  assert.equal(design({ ...appearance, pose: { leftLeg: 90, rightLeg: 90, leftArm: 45 } }), walk | 0x400n);
+  assert.throws(() => design({ hairStyle: 'bad' }), RangeError);
+  assert.throws(() => design({ hairColor: 'bad' }), RangeError);
+  assert.throws(() => encodeBrickId(2, 1, 'full', 0, { figure: appearance }), TypeError);
 });

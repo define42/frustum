@@ -1,10 +1,10 @@
 # Frustum 64-bit brick ID
 
-A Frustum ID is an **unsigned 64-bit integer** describing a brick. It stores the shape type, footprint, body height, direction, 18-bit sRGB color and six independent material properties. Readers accept only format **`0x1`**.
+A Frustum ID is an **unsigned 64-bit integer** describing a brick. It stores the shape type, footprint, body height, direction, 18-bit sRGB color and six independent material properties. The [Minifigure](#minifigure-ids) uses the footprint and height bits for hair and posture. Readers accept only format **`0x1`**.
 
 **`0x17600703FFFF2061`** describes a **2 × 4 Full** brick in **crystal glass**. Its roughness is 0.02 and its refractive index is 1.65. Both transmission and opacity are 1. The surface keeps its reflections while letting light through.
 
-[Bit layout](#bit-layout) · [Shape](#shape) · [Direction](#direction) · [Color](#color) · [Material properties](#material-properties) · [Encoding](#encoding) · [Decoding](#decoding-and-validation) · [Storage](#storage-and-interchange) · [Test vectors](#test-vectors)
+[Bit layout](#bit-layout) · [Shape](#shape) · [Minifigure IDs](#minifigure-ids) · [Direction](#direction) · [Color](#color) · [Material properties](#material-properties) · [Encoding](#encoding) · [Decoding](#decoding-and-validation) · [Storage](#storage-and-interchange) · [Test vectors](#test-vectors)
 
 ![Four 16-bit rows showing the fields of the 2 × 4 Full crystal glass brick](brick-id-layout.svg)
 
@@ -62,15 +62,15 @@ Bit 63 is the most significant bit. Bit 0 is the least significant bit. Both end
 | 21–16 | 6 | Blue | `0x00000000003F0000` | 16 | 0–63 |
 | 15–12 | 4 | Roughness | `0x000000000000F000` | 12 | 0–15 |
 | 11 | 1 | Reserved for future use | `0x0000000000000800` | 11 | 0 |
-| 10 | 1 | Body height | `0x0000000000000400` | 10 | 0 = Full, 1 = Quad |
-| 9–5 | 5 | Grid cells along Z minus one | `0x00000000000003E0` | 5 | 0–31 |
-| 4–0 | 5 | Grid cells along X minus one | `0x000000000000001F` | 0 | 0–31 |
+| 10 | 1 | Body height or [posture](#minifigure-ids) | `0x0000000000000400` | 10 | 0 = Full, 1 = Quad |
+| 9–5 | 5 | Grid cells along Z minus one or hair shade | `0x00000000000003E0` | 5 | 0–31 |
+| 4–0 | 5 | Grid cells along X minus one or hairstyle | `0x000000000000001F` | 0 | 0–31 |
 
 Six bits are reserved for future use (59, 55, 51, 47, 43 and 11). Writers must clear them all. Readers must reject any ID where `(id & 0x0888880000000800) != 0`.
 
 ## Shape
 
-The six-bit `shapeType` field is independent of the footprint, height and material. The encoder defaults to 0. The decoder returns every code from 0 to 63 unchanged.
+Read the six-bit `shapeType` field before interpreting bits 10–0. The encoder defaults to 0. The decoder returns every code from 0 to 63 unchanged.
 
 | Type | Geometry | Three.js behavior |
 | --- | --- | --- |
@@ -81,18 +81,19 @@ The six-bit `shapeType` field is independent of the footprint, height and materi
 | 4 (`CONVEX_CORNER`) | [Convex Corner](../SPEC.md#convex-corner), two faces meeting along a diagonal ridge | `createBrickMesh` builds the corner. |
 | 5 (`INVERTED_SLOPE`) | [Inverted Slope](../SPEC.md#inverted-slope), sloping underside and solid studs on a flat top | `createBrickMesh` builds the inverted slope. |
 | 6 (`CONVEX_INVERTED_SLOPE`) | [Convex Inverted Slope](../SPEC.md#convex-inverted-slope), two sloping underside faces and a fully studded top | `createBrickMesh` builds the convex inverted slope. |
-| 7–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
+| 42 (`MINIFIGURE`) | [Minifigure](../SPEC.md#minifigure), local 2 × 1 Full foot grid | `createBrickMesh(id, figure)` accepts optional pose and colour settings. |
+| 7–41, 43–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
 
-Brick Studio renders and exports all seven shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
+Brick Studio renders and exports all eight shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
 
-The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells without studs. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. All seven shapes support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
+The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells without studs. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. Shapes 0–6 support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
 
 | Height | Bit 10 | Body at high end | Overall with studs | Overall without studs |
 | --- | ---: | ---: | ---: | ---: |
 | Full | 0 | 40/3 mm | ≈ 15.53 mm | 40/3 mm |
 | Quad | 1 | 10/3 mm | ≈ 5.53 mm | 10/3 mm |
 
-On the [10 mm grid](../SPEC.md#grid-and-placement), the width is `10 × studsX − 0.20` mm and the length is `10 × studsZ − 0.20` mm. Standard shapes 0–4 have a pocket beneath each cell. A Slope with at least two rows has `studsX` studs on the level rear row at +Z. With `studsZ = 1` the slope occupies the whole top, so the Slope has no studs.
+For shapes 0–6 on the [10 mm grid](../SPEC.md#grid-and-placement), the width is `10 × studsX − 0.20` mm and the length is `10 × studsZ − 0.20` mm. Standard shapes 0–4 have a pocket beneath each cell. A Slope with at least two rows has `studsX` studs on the level rear row at +Z. With `studsZ = 1` the slope occupies the whole top, so the Slope has no studs.
 
 The red **4 × 3 Full Slope** (`0x1730000762498043`) has a 25° slope, four rear studs and twelve pockets. Its Quad counterpart (`0x1730000762498443`) has a shallower slope to clear the pockets. The [Slope profile](../SPEC.md#slope) follows from the size and height.
 
@@ -107,6 +108,25 @@ The red **2 × 2 Full Inverted Slope** (`0x1730001762498021`) has four solid stu
 The white **2 × 2 Full Convex Inverted Slope** (`0x1730001BFFFF8021`) has four solid studs and one pocket at (+X, +Z). Its Quad ID is `0x1730001BFFFF8421`. The [Convex Inverted Slope](../SPEC.md#convex-inverted-slope) has a solid stud in every cell. If either axis spans one cell, there is no pocket.
 
 Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID. X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Store quantity, position, additional scene transforms and individual copy identity separately.
+
+## Minifigure IDs
+
+[Shape 42](../SPEC.md#minifigure) has a fixed local 2 × 1 Full mounting grid. Always pass these dimensions to the encoder. Readers infer them regardless of the lowest eleven bits. The shirt uses the normal RGB666 field. Direction, finish, format and reserved bits are unchanged.
+
+| Bits | Field | Interpretation |
+| --- | --- | --- |
+| 10 | Posture | 0 standing, 1 sitting. Set when both legs are at 90°. |
+| 9–5 | Hair colour | Index 0–31 into `HAIR_COLORS`, default 0 (`#211C1A`). |
+| 4–0 | Hairstyle | 0 short, 1 none (default), 2 swept, 3 bob, 4 bun. Codes 5–31 are unassigned. |
+
+ID decoders preserve unknown style codes. Generating geometry requires a supported style. The palette uses the nearest colour by squared distance in 8-bit sRGB, with ties going to the lower index. The shade survives removing and restoring hair. The [JavaScript](../src/figure-settings.mjs) and [Rust](../rust/id.rs) tables use the same order.
+
+| Red plastic shirt, direction 0, roughness 8 | Standing | Sitting |
+| --- | --- | --- |
+| No hair, shade 0 | `0x173000AB62498001` | `0x173000AB62498401` |
+| Swept hair, shade 3 (`#663D2A`) | `0x173000AB62498062` | `0x173000AB62498462` |
+
+An ID alone restores the standing or sitting preset. Keep `figure` in the settings or blueprint JSON for the exact joint angles and the colours of the head, sleeves, hands and trousers. For example, a waving figure and a standing one with the same shirt and hair share an ID.
 
 ## Direction
 
@@ -221,7 +241,10 @@ Use unsigned 64-bit operands before shifting. Validate the original values befor
 4. Combine the fields with bitwise OR, leaving all six reserved bits clear.
 
 ```text
-size = (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
+if shapeType == 42
+    size = (sitting << 10) | (hairColorIndex << 5) | hairStyleCode
+else
+    size = (isQuad << 10) | ((studsZ - 1) << 5) | (studsX - 1)
 id   = (1 << 60) | (opacity << 56) | (iorCode << 52) | (emission << 48)
        | (direction << 45) | (metalness << 44) | (transmission << 40)
        | (shapeType << 34) | (rgb666 << 16) | (roughness << 12) | size
@@ -247,12 +270,17 @@ transmission = (id >> 40) & 0x7
 shapeType    = (id >> 34) & 0x3F
 rgb666       = (id >> 16) & 0x3FFFF
 roughness    = (id >> 12) & 0xF
-isQuad       = (id >> 10) & 1
-studsZ       = ((id >> 5) & 31) + 1
-studsX       = (id & 31) + 1
+color        = unpackRGB666(rgb666)
 
-color = unpackRGB666(rgb666)
-height = "quad" if isQuad == 1 else "full"
+if shapeType == 42
+    studsX, studsZ, height = 2, 1, "full"
+    sitting        = (id >> 10) & 1
+    hairColorIndex = (id >> 5) & 31
+    hairStyleCode  = id & 31
+else
+    height = "quad" if (id >> 10) & 1 else "full"
+    studsZ = ((id >> 5) & 31) + 1
+    studsX = (id & 31) + 1
 ```
 
 Return `studsX`, `studsZ`, `height`, `shapeType`, `direction`, the numeric `color` and all six material codes. Both count fields always decode to valid counts. Reject every format tag other than `0x1`.
@@ -276,7 +304,7 @@ Run this ES module from the repository root. The [ID module](../src/brick-id.mjs
 ```js
 import {
   IOR_VALUES, ROUGHNESS_VALUES, SLOPE, INNER_CORNER, TILE,
-  CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, MINIFIGURE,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId, packRGB666, unpackRGB666,
 } from './src/brick-id.mjs';
 
@@ -316,11 +344,16 @@ formatBrickId(redInverted); // '0x1730001762498021'
 const whiteConvexInverted = encodeBrickId(2, 2, 'full', '#FFFFFF', { shapeType: CONVEX_INVERTED_SLOPE });
 formatBrickId(whiteConvexInverted); // '0x1730001BFFFF8021'
 
+const seated = encodeBrickId(2, 1, 'full', '#D92323', {
+  shapeType: MINIFIGURE, figure: { hairStyle: 'swept', hairColor: '#663D2A', pose: 'sitting' },
+});
+formatBrickId(seated); // '0x173000AB62498462'
+
 const packed = packRGB666('#C0C0C0'); // 0x2FBEF
 const expanded = unpackRGB666(packed); // 0xBEBEBE
 ```
 
-The fourth argument is required. Pass an integer from `0` through `0xFFFFFF` or a six-digit `'#RRGGBB'` string. The encoder rejects missing, `undefined` and `null` colors. The fifth argument accepts `shapeType`, `direction` and the six material keys shown above.
+The fourth argument is required. Pass an integer from `0` through `0xFFFFFF` or a six-digit `'#RRGGBB'` string. The encoder rejects missing, `undefined` and `null` colors. The fifth argument accepts `shapeType`, `direction` and the six material keys shown above. Shape 42 also accepts `figure`.
 
 ## Test vectors
 

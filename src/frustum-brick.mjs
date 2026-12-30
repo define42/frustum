@@ -1,10 +1,11 @@
 import * as THREE from 'three';
+import { createFigureGeometry } from './minifigure.mjs';
 import {
-  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, MINIFIGURE,
 } from './brick-id.mjs';
 
 export const SUPPORTED_SHAPES = Object.freeze([
-  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, MINIFIGURE,
 ]);
 
 export function hasPocketRow(shapeType, studsZ, studsX) {
@@ -37,6 +38,8 @@ export class PocketFitError extends RangeError {}
  * rises toward −Z, leaving only the rear row for pockets at lengths ≥ 2.
  * The Convex Inverted Slope (shapeType 6) also rises toward −X underneath,
  * leaving one pocket at +X,+Z when both dimensions exceed one cell.
+ * Minifigure (shapeType 42) requires local 2 × 1, Full height. The figure
+ * option sets secondary colors and pose. Color sets the primary torso color.
  * Level faces allow T-junctions by default. For a print mesh
  * whose triangles share complete edges, set allowTJunctions to false.
  */
@@ -68,7 +71,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   const slopedRows = shapeType === SLOPE || inverted || corner ? Math.max(studsZ - 1, 1) : 0;
   const slopedColumns = corner ? Math.max(studsX - 1, 1) : studsX;
   let studCount = studsX * studsZ;
-  if (tile) studCount = 0;
+  if (tile || shapeType === MINIFIGURE) studCount = 0;
   else if (shapeType === CONVEX_CORNER) studCount = (studsX - slopedColumns) * (studsZ - slopedRows);
   else if (!inverted) studCount -= slopedColumns * slopedRows;
   if (![pitch, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
@@ -102,6 +105,20 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   if (pockets && (!Number.isFinite(pocketBaseSize) || !fits(pocketBaseSize, pocketTopSize) ||
       Math.fround(studHeight) >= Math.fround(height))) {
     throw new PocketFitError('Leave a rim around each pocket and a flat ceiling below the top face.');
+  }
+
+  if (shapeType === MINIFIGURE) {
+    if (studsX !== 2 || studsZ !== 1 || height !== fullHeight) {
+      throw new RangeError('Use local 2 × 1 Full dimensions for a minifigure.');
+    }
+    const scale = pitch / 10;
+    const foot = Math.min(4.9, (pitch - clearance) / (2 * scale));
+    if (foot < 3.6 || (pockets && (pocketBaseSize / scale >= foot * 1.65 || studHeight / scale >= 3.5))) {
+      throw new PocketFitError('Leave a rim and a ceiling around the boot pockets.');
+    }
+    return createFigureGeometry(options.figure, options.color, scale, foot, pockets ? {
+      base: pocketBaseSize / (2 * scale), top: pocketTopSize / (2 * scale), depth: studHeight / scale,
+    } : null);
   }
 
   const positions = [], normals = [], uvs = [];

@@ -6,7 +6,7 @@ const positionedVertex = '#include <begin_vertex>\npartPosition = mat3(modelMatr
 // Frustum emits three consecutive vertices per triangle. Interpolate their
 // barycentric coordinates so every edge, including a flat diagonal, is drawn
 // on its own surface without a second mesh or depth bias.
-function showTriangleEdges(shader, triangleScale) {
+export function showTriangleEdges(shader, triangleScale) {
   shader.uniforms.triangleScale = triangleScale;
   shader.vertexShader = 'varying vec3 barycentric;\n' + shader.vertexShader.replace(
     '#include <begin_vertex>', `

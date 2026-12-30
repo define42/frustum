@@ -1,11 +1,37 @@
 //! Frustum v1 IDs. The six-bit shape field preserves unassigned codes until
 //! [`BrickId::brick`] is asked to construct a supported shape.
 
-use crate::{Brick, Error, Height, Shape};
+use crate::{Brick, Error, Figure, Height, Pose, Shape};
 use std::{fmt, str::FromStr};
 
 const VERSION: u64 = 1;
 const RESERVED: u64 = 0x0888_8800_0000_0800;
+
+/// Hair palette for shape 42, in order of the five-bit code in bits 9–5.
+/// Entries are 24-bit sRGB, matching the Studio palette.
+pub const HAIR_COLORS: [u32; 32] = [
+    0x211c1a, 0x38241e, 0x462e25, 0x663d2a, 0x805133, 0xa46e45, 0xc28b5b, 0xe9b880, 0x582228,
+    0x812d22, 0xab4126, 0xd4672f, 0xe49d37, 0xf3c559, 0xf8da8e, 0xffebbd, 0x101927, 0x384353,
+    0x636270, 0x908780, 0xb4bdc9, 0xdedbd5, 0xfff5e3, 0xffffff, 0xb73660, 0xf17caa, 0x693987,
+    0xa486da, 0x3157ad, 0x41b5cd, 0x137368, 0x68a33a,
+];
+
+/// Nearest hair shade by squared sRGB distance, preferring the lower index on ties.
+pub fn hair_color_index(rgb: u32) -> u8 {
+    (0..32)
+        .min_by_key(|&i| {
+            let color = HAIR_COLORS[i as usize];
+            [16, 8, 0]
+                .into_iter()
+                .map(|shift| {
+                    ((rgb >> shift) & 255u32)
+                        .abs_diff((color >> shift) & 255u32)
+                        .pow(2)
+                })
+                .sum::<u32>()
+        })
+        .unwrap()
+}
 
 /// A validated 64-bit ID. Its text form is `0x` followed by 16 hex digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,6 +60,9 @@ pub struct Parameters {
     pub height: Height,
     /// Shape code, 0–63.
     pub shape_type: u8,
+    /// For type 42 the ID stores the hair codes and whether both legs are at 90°.
+    /// Other joint angles and secondary colours are per-instance settings.
+    pub figure: Figure,
     /// Clockwise quarter turns viewed from above, 0–3.
     pub direction: u8,
     /// 24-bit sRGB (`0xRRGGBB`). The ID stores six bits per channel.
@@ -61,6 +90,7 @@ impl Parameters {
             studs_z,
             height: Height::Full,
             shape_type: Shape::Brick as u8,
+            figure: Figure::default(),
             direction: 0,
             color,
             roughness: 8,
@@ -87,15 +117,24 @@ impl BrickId {
         if p.color > 0xff_ffff {
             return Err(IdError("expected a 24-bit sRGB color"));
         }
+        let lower = if p.shape_type == Shape::Minifigure as u8 {
+            if (p.studs_x, p.studs_z, p.height) != (2, 1, Height::Full) {
+                return Err(IdError("a minifigure uses a 2×1 Full mounting grid"));
+            }
+            let f = p.figure;
+            f.validate_id()
+                .map_err(|_| IdError("invalid minifigure settings"))?;
+            let sitting = f.pose.left_leg == 90 && f.pose.right_leg == 90;
+            (u64::from(sitting) << 10) | (u64::from(f.hair_color) << 5) | u64::from(f.hair_style)
+        } else {
+            (u64::from(p.height == Height::Quad) << 10)
+                | (u64::from(p.studs_z - 1) << 5)
+                | u64::from(p.studs_x - 1)
+        };
         // Adding half the divisor gives the same rounding as Math.round in JS.
         let channel = |shift: u32| (u64::from((p.color >> shift) & 255) * 63 + 127) / 255;
-        let mut raw = (VERSION << 60)
-            | (channel(16) << 28)
-            | (channel(8) << 22)
-            | (channel(0) << 16)
-            | (u64::from(p.height == Height::Quad) << 10)
-            | (u64::from(p.studs_z - 1) << 5)
-            | u64::from(p.studs_x - 1);
+        let mut raw =
+            (VERSION << 60) | (channel(16) << 28) | (channel(8) << 22) | (channel(0) << 16) | lower;
         for (code, max, shift, message) in [
             (p.opacity, 7, 56, "opacity must be 0–7"),
             (p.ior_code, 7, 52, "ior_code must be 0–7"),
@@ -118,15 +157,29 @@ impl BrickId {
     pub fn decode(self) -> Parameters {
         let field = |shift: u32, mask: u64| ((self.0 >> shift) & mask) as u8;
         let channel = |shift| (u32::from(field(shift, 63)) * 255 + 31) / 63;
-        Parameters {
-            studs_x: field(0, 31) + 1,
-            studs_z: field(5, 31) + 1,
-            height: if field(10, 1) == 0 {
+        let shape_type = field(34, 63);
+        let mut figure = Figure::default();
+        let (studs_x, studs_z, height) = if shape_type == Shape::Minifigure as u8 {
+            figure.hair_style = field(0, 31);
+            figure.hair_color = field(5, 31);
+            if field(10, 1) != 0 {
+                figure.pose = Pose::named("sitting").expect("built-in pose");
+            }
+            (2, 1, Height::Full)
+        } else {
+            let height = if field(10, 1) == 0 {
                 Height::Full
             } else {
                 Height::Quad
-            },
-            shape_type: field(34, 63),
+            };
+            (field(0, 31) + 1, field(5, 31) + 1, height)
+        };
+        Parameters {
+            studs_x,
+            studs_z,
+            height,
+            shape_type,
+            figure,
             direction: field(45, 3),
             color: (channel(28) << 16) | (channel(22) << 8) | channel(16),
             roughness: field(12, 15),
@@ -142,8 +195,13 @@ impl BrickId {
     /// Use [`Self::decode`] for color and material codes.
     pub fn brick(self) -> Result<Brick, Error> {
         let p = self.decode();
+        let shape = Shape::try_from(p.shape_type)?;
+        if shape == Shape::Minifigure {
+            p.figure.validate()?;
+        }
         Ok(Brick {
-            shape: Shape::try_from(p.shape_type)?,
+            shape,
+            figure: p.figure,
             height: p.height,
             direction: p.direction,
             ..Brick::new(p.studs_x, p.studs_z)

@@ -1,5 +1,5 @@
 import { Mesh, MeshPhysicalMaterial } from 'three';
-import { decodeBrickId, IOR_VALUES, ROUGHNESS_VALUES } from './brick-id.mjs';
+import { decodeBrickId, IOR_VALUES, ROUGHNESS_VALUES, MINIFIGURE } from './brick-id.mjs';
 import { createFrustumBrickGeometry } from './frustum-brick.mjs';
 
 // These values drive both the renderer and the Studio controls.
@@ -17,7 +17,8 @@ function materialFor(part) {
   const { color, roughness, metalness, transmission, opacity, iorCode, emission } = part;
   const alpha = MATERIAL_VALUES.opacity[opacity];
   return new MeshPhysicalMaterial({
-    color,
+    color: part.shapeType === MINIFIGURE ? 0xffffff : color,
+    vertexColors: part.shapeType === MINIFIGURE,
     roughness: ROUGHNESS_VALUES[roughness],
     metalness: MATERIAL_VALUES.metalness[metalness],
     transmission: MATERIAL_VALUES.transmission[transmission],
@@ -42,9 +43,12 @@ export function directionYaw(direction) {
 }
 
 /** Build standard geometry in millimetres with the ID's six optical properties. */
-export function createBrickMesh(id) {
+export function createBrickMesh(id, figure) {
   const part = decodeBrickId(id);
-  const geometry = createFrustumBrickGeometry(part.studsX, part.studsZ, { height: part.height, shapeType: part.shapeType });
+  const geometry = createFrustumBrickGeometry(part.studsX, part.studsZ, {
+    height: part.height, shapeType: part.shapeType, color: part.color,
+    figure: part.figure ? { ...part.figure, ...figure } : figure,
+  });
   const mesh = new Mesh(geometry, materialFor(part));
   mesh.rotation.y = directionYaw(part.direction);
   return mesh;

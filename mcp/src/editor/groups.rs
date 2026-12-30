@@ -106,6 +106,13 @@ fn reflect(part: &mut Part, axis: Axis, plane: i16) {
     let turns = match part.brick.shape {
         Shape::Brick | Shape::Tile => return,
         Shape::Slope | Shape::InvertedSlope => 0,
+        Shape::Minifigure => {
+            let pose = &mut part.brick.figure.pose;
+            pose.head = -pose.head;
+            std::mem::swap(&mut pose.left_arm, &mut pose.right_arm);
+            std::mem::swap(&mut pose.left_leg, &mut pose.right_leg);
+            0
+        }
         Shape::InnerCorner | Shape::ConvexCorner | Shape::ConvexInvertedSlope => 1,
     };
     let base = match axis {

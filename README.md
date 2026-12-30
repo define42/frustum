@@ -1,10 +1,10 @@
 # Frustum
 
-Frustum has seven shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)** and **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
+Frustum has seven resizable shapes and an articulated **[Minifigure](#minifigures)** on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)** and **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
 
 ## Rust library
 
-The [`frustum-brick` crate](rust/README.md) generates all seven shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
+The [`frustum-brick` crate](rust/README.md) generates all eight shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
 
 From a Rust project alongside this checkout, run `cargo add frustum-brick --path ../frustum`. The library returns positions, normals and UVs in triangle order.
 
@@ -76,7 +76,7 @@ Drag to orbit the camera, scroll or pinch to zoom, and right-drag or use two fin
 
 The triangle count beside the dimensions updates as you edit the mesh and matches the GLB export. STL exports can have more triangles because they use fully matched edges for printing. Click the count, use the triangle button beside the grid, or press **T** to toggle triangle edges on the shaded brick. Choose **Top** to inspect the studs or **Underside** to see the pockets. PNG snapshots include the overlay when it’s on. Toggling the overlay leaves GLB, STL and settings files unchanged. Placeholder shapes have no count or overlay.
 
-Choose a shape, set the width and length in grid cells, then choose Full or Quad. Switching shapes keeps your size and material. Use an example button to load the complete design.
+Choose a shape, set the width and length in grid cells, then choose Full or Quad. Studio remembers separate settings for resizable shapes and the fixed-size Minifigure. Use an example button to load the complete design.
 
 | Type | Shape | Example button | Height | Finish | ID |
 | ---: | --- | --- | --- | --- | --- |
@@ -87,10 +87,11 @@ Choose a shape, set the width and length in grid cells, then choose Full or Quad
 | 4 | Convex Corner | **2 × 2 Convex** | Full | Dark grey plastic | `0x17300011861A8021` |
 | 5 | Inverted Slope | **2 × 2 Inverted** | Full | Red plastic | `0x1730001762498021` |
 | 6 | Convex Inverted Slope | **2 × 2 Convex Inverted** | Full | White plastic | `0x1730001BFFFF8021` |
+| 42 | Minifigure | **Waving figure** | Standing | Red plastic, swept hair | `0x173000AB62498062` |
 
 - Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper or pocket opening. Stud height sets pocket depth. Clear the pocket checkbox to remove pockets. On a Tile, expand **Tile & pocket geometry** to adjust pocket depth directly. The last valid model stays visible during an invalid edit.
 - Choose **Direction** to turn the brick clockwise in 90° steps. The ID and settings file record this angle. Orbiting the camera leaves it unchanged. At 90° or 270°, a local 2 × 4 spans 4 × 2 cells in the preview grid.
-- Shape codes 7–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
+- Shape codes 7–41 and 43–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
 - Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. Metalness has two choices, **Non-metal** (0) and **Metal** (1). For a crystal glass 2 × 4 Full brick, paste `0x17600703FFFF2061`. Try increasing roughness to frost the glass.
 - Enter a six-digit sRGB color, such as `#000000` for black. Studio displays the nearest [RGB666 color](docs/brick-id.md#color) stored by the ID.
 - Use **IOR preset** beside Color to select one of eight refractive indices stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
@@ -175,13 +176,29 @@ The white [Full Convex Inverted Slope](SPEC.md#convex-inverted-slope) spans 19.8
 
 Choose **2 × 2 Convex Inverted** in Studio, then **Underside** to see the pocket. Clear **Base pocket** to fill it. If either dimension is one cell, the part has no pocket.
 
+## Minifigures
+
+![Five figures, from left to right, standing, waving, walking, sitting and cheering](docs/minifigures.png)
+
+Select **Minifigure** in Studio or open `/#minifigure` to try the waving example. A standing figure measures **53.33 mm** from sole to bare crown, the height of four Full brick bodies. With swept hair the figure reaches **57.17 mm**. Each foot has a standard pocket. The feet sit one stud apart on a 2 × 1 grid. Allow room for the shoulders and any extended limbs.
+
+Choose **Standing**, **Waving**, **Walking**, **Sitting** or **Cheering**, then adjust the head, shoulders and hips independently. Choose a hairstyle and one of 32 hair colours. The [brick ID](docs/brick-id.md#minifigure-ids) records the shirt colour, material, direction, hairstyle, hair colour and whether the figure is sitting. Export **Settings** as JSON to keep the exact angles and other colours. GLB keeps the colours and posed mesh. STL contains the posed shells without colours or movable joints.
+
+Try all five poses in one [example model](examples/tree/minifigures.json) using the Rust demo.
+
+```sh
+cargo run --example tree -- --input examples/tree/minifigures.json --out target/minifigures.glb
+```
+
+Open `target/minifigures.html` for the offline viewer. See the [joint limits](SPEC.md#minifigure), [Rust API](rust/README.md#minifigures) and [MCP tools](mcp/README.md#pose-a-minifigure).
+
 ## Generate a brick
 
 After running `npm ci`, use the [geometry generator](src/frustum-brick.mjs) in an ES module from the repository root. Its units are millimetres with Y up.
 
 ```js
 import {
-  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, MINIFIGURE,
 } from './src/brick-id.mjs';
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
@@ -202,9 +219,13 @@ inverted.userData.slope.pocketCount; // 2
 const convexInverted = createFrustumBrickGeometry(2, 2, { shapeType: CONVEX_INVERTED_SLOPE });
 convexInverted.userData.slope.studCount; // 4
 convexInverted.userData.slope.pocketCount; // 1
+const figure = createFrustumBrickGeometry(2, 1, {
+  shapeType: MINIFIGURE, color: '#D92323',
+  figure: { pose: 'waving', hairStyle: 'swept', hairColor: '#663D2A', armColor: '#FFF6DF', legColor: '#254260' },
+}); // Use a white material with vertexColors enabled.
 ```
 
-Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
+Use `height: 'full'` (the default) or, for resizable shapes, `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
 
 All shapes allow [T-junctions](SPEC.md#brick-and-tile-triangulation) by default. Set `allowTJunctions: false` for the same fully matched edges as Studio’s STL export.
 
@@ -212,7 +233,7 @@ All shapes allow [T-junctions](SPEC.md#brick-and-tile-triangulation) by default.
 
 **[Complete ID format reference](docs/brick-id.md)** · [Bit diagram](docs/brick-id-layout.svg) · [Test vectors](docs/brick-id.md#test-vectors)
 
-Format `0x1` stores a six-bit [shape type](docs/brick-id.md#shape), the local X and Z grid counts (1–32 each), height, two-bit [direction](docs/brick-id.md#direction), 18-bit sRGB color and six material properties. Opacity, transmission, emission and refractive index each use three bits, with codes from 0 to 7. Roughness uses four bits and metalness uses one. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
+Format `0x1` stores a six-bit [shape type](docs/brick-id.md#shape), the local X and Z grid counts (1–32 each), height, two-bit [direction](docs/brick-id.md#direction), 18-bit sRGB color and six material properties. Minifigures reuse the size and height bits for hair and sitting posture. Opacity, transmission, emission and refractive index each use three bits, with codes from 0 to 7. Roughness uses four bits and metalness uses one. The [material table](docs/brick-id.md#material-properties) maps the codes to Three.js values. Material names are shortcuts for combinations of values.
 
 | 2 × 4 Full | Decoded sRGB | Roughness | Metalness | Transmission | IOR | ID |
 | --- | --- | ---: | ---: | ---: | ---: | --- |

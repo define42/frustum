@@ -1,10 +1,11 @@
 import {
   BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, packRGB666,
+  CONVEX_INVERTED_SLOPE, MINIFIGURE, HAIR_STYLES, HAIR_COLORS, packRGB666,
 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { StudFitError, PocketFitError, hasPocketRow } from '../src/frustum-brick.mjs';
-import { defaults, standard, shapeNames, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, build } from './parameters.mjs';
+import { POSES } from '../src/minifigure.mjs';
+import { defaults, standard, minifigure, shapeNames, profiles, properties, materialFields, presets, preset, readID, fromFile, withCode, withPhysical, studioColor, hexColor, build } from './parameters.mjs';
 import { viewport } from './viewport.mjs';
 import { downloadBrick } from './export.mjs';
 import { mountIcons } from './icons.mjs';
@@ -48,8 +49,22 @@ for (const name of Object.keys(presets)) {
 const metalButtons = all('[data-metalness]');
 const directionButtons = all('[data-direction]');
 const shapeButtons = all('[data-shape]');
+// Keep the last editable brick dimensions when leaving the fixed footprint.
+let brickDraft = part, figureDraft = minifigure();
+function revealPoseControls() {
+  if (matchMedia('(max-width:780px) and (min-height:501px)').matches) {
+    $('figurePanel').scrollIntoView({block:'start'});
+  }
+}
+function chooseShape(shapeType, source) {
+  const next = shapeType === MINIFIGURE ? figureDraft : brickDraft;
+  const switching = (shapeType === MINIFIGURE) !== (part.shapeType === MINIFIGURE);
+  return apply({ ...(switching ? next : part), shapeType, direction: part.direction }, source);
+}
 for (const button of shapeButtons) {
-  button.onclick = () => apply({ ...part, shapeType: Number(button.dataset.shape) });
+  button.onclick = () => {
+    if (chooseShape(Number(button.dataset.shape)) && current.figure) revealPoseControls();
+  };
 }
 const examples = {
   brickExample: standard(),
@@ -59,10 +74,12 @@ const examples = {
   cornerExample: { ...standard(), ...preset('Plastic'), color: studioColor('#0055BF'), shapeType: INNER_CORNER, studsZ: 2 },
   convexExample: { ...standard(), ...preset('Plastic'), color: studioColor('#60636A'), shapeType: CONVEX_CORNER, studsZ: 2 },
   convexInvertedExample: { ...standard(), ...preset('Plastic'), color: '#FFFFFF', shapeType: CONVEX_INVERTED_SLOPE, studsZ: 2 },
+  figureExample: minifigure('waving', { hairStyle: 'swept', hairColor: '#663D2A' }),
 };
 for (const [id, example] of Object.entries(examples)) listen(id,'click',()=>{
   apply(example);
   chooseView('Perspective');
+  if (example.figure) revealPoseControls();
 });
 const headings = ['−Z', '+X', '+Z', '−X'];
 const corners = ['−X −Z', '+X −Z', '+X +Z', '−X +Z'];
@@ -73,21 +90,73 @@ for (const button of metalButtons) {
   const code = Number(button.dataset.metalness);
   button.onclick = () => apply(withCode(part, 'metalness', code));
 }
-const sliders = Object.entries(materialFields).filter(([field]) => field !== 'iorCode' && field !== 'metalness');
-for (const [field, key] of sliders) {
+function level(container, field, title, min, max, change) {
   const row = document.createElement('div');
   row.className = 'level';
   const label = document.createElement('label');
-  label.textContent = properties[key][0];
+  label.textContent = title;
   const input = document.createElement('input');
-  Object.assign(input, { id: field+'Code', type: 'range', min: 0, max: MATERIAL_VALUES[key].length - 1, step: 1 });
+  Object.assign(input, { id: container==='levels' ? field+'Code' : field, type: 'range', min, max, step: 1 });
   label.htmlFor = input.id;
   const output = document.createElement('output');
   output.id = field+'Value';
   output.htmlFor.add(input.id);
-  input.oninput = () => apply(withCode(part, field, input.valueAsNumber), input);
+  input.oninput = () => apply(change(input.valueAsNumber), input);
   row.append(label, input, output);
-  $('levels').append(row);
+  $(container).append(row);
+}
+const sliders = Object.entries(materialFields).filter(([field]) => field !== 'iorCode' && field !== 'metalness');
+for (const [field, key] of sliders) {
+  level('levels',field,properties[key][0],0,MATERIAL_VALUES[key].length-1,value=>withCode(part,field,value));
+}
+const joints = {
+  head:['Head',-90,90], leftArm:['Left arm',-90,180], rightArm:['Right arm',-90,180],
+  leftLeg:['Left leg',-60,90], rightLeg:['Right leg',-60,90],
+};
+const withFigure = fields => ({ ...part, figure: { ...part.figure, ...fields } });
+for (const [key, [title,min,max]] of Object.entries(joints)) {
+  level('joints', key, title, min, max, value=>withFigure({pose:{...part.figure.pose,[key]:value}}));
+}
+const poseButtons = all('[data-pose]');
+for (const button of poseButtons) {
+  button.onclick = () => apply(withFigure({pose:POSES[button.dataset.pose]}));
+}
+for (const style of HAIR_STYLES) $('hairStyle').add(new Option(style[0].toUpperCase()+style.slice(1),style));
+for (const color of HAIR_COLORS) $('hairPalette').append(new Option('',hexColor(color)));
+listen('hairStyle','change',()=>apply(withFigure({hairStyle:$('hairStyle').value})));
+listen('hairColor','input',()=>apply(withFigure({hairColor:$('hairColor').value})));
+const figureColors = all('#figureColors input');
+for (const input of figureColors) {
+  input.oninput = () => apply(input.id==='torsoColor'
+    ? { ...part, color:studioColor(input.value) } : withFigure({[input.id]:input.value}));
+}
+listen('matchArms','change',()=>apply(withFigure({armColor:$('matchArms').checked ? 'torso' : part.color})));
+
+function showFigure(figure) {
+  let poseName='Custom';
+  for (const button of poseButtons) {
+    const pose=POSES[button.dataset.pose];
+    const active=Object.keys(joints).every(k=>pose[k]===figure.pose[k]);
+    pressed(button,active);
+    if (active) poseName=button.textContent;
+  }
+  $('poseName').textContent=poseName;
+  $('hairStyle').value=figure.hairStyle;
+  $('hairColor').disabled=figure.hairStyle==='none';
+  $('hairColor').value=figure.hairColor;
+  $('hairValue').textContent=figure.hairColor;
+  for (const key of Object.keys(joints)) {
+    const input=$(key), value=figure.pose[key]+'°';
+    input.value=figure.pose[key];
+    input.setAttribute('aria-valuetext',value);
+    track(input);
+    $(key+'Value').value=value;
+  }
+  $('matchArms').checked=!figure.armColor;
+  for (const input of figureColors) {
+    input.value=figure[input.id] ?? part.color;
+    input.title=input.value.toUpperCase();
+  }
 }
 
 function property(key, title, step, unit, container, min, max) {
@@ -176,11 +245,17 @@ function apply(next, source, error = 'geoError') {
     setText(error,e.message);
     return false;
   }
-  const changedShape = current ? part.shapeType !== next.shapeType : !!model.slope;
-  part = next;
+  const figure = !!model.figure;
+  const changedShape = current ? part.shapeType !== next.shapeType : !!model.slope || figure;
+  if (current && changedShape) {
+    if (current.figure) figureDraft=part;
+    else brickDraft=part;
+  }
+  part = figure ? { ...next, figure:model.figure } : next;
   current = model;
   viewer?.update(model, part);
-  if (changedShape && $('camera').querySelector('span').textContent === 'Perspective') viewer?.fit('Perspective');
+  if (changedShape && figure) chooseView('Perspective');
+  else if (changedShape && $('camera').querySelector('span').textContent === 'Perspective') viewer?.fit('Perspective');
   const write = (id, value) => {
     const field = $(id);
     if (source !== field && field.value !== String(value)) field.value=value;
@@ -193,6 +268,11 @@ function apply(next, source, error = 'geoError') {
   const corner = model.slope?.gradeX !== undefined;
   const tile = part.shapeType === TILE;
   const shapeName = shapeNames[part.shapeType];
+  $('figurePanel').hidden=!figure;
+  $('footprint').hidden=$('heightControls').hidden=document.querySelector('.examples').hidden=figure;
+  $('x').disabled=$('z').disabled=figure;
+  $('colorLabel').textContent=figure?'Torso color':'Color';
+  if (figure) showFigure(model.figure);
   $('shapeName').textContent=model.placeholder ? 'Unassigned' : shapeName ?? 'Rectangular';
   setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or choose a listed shape to export a model.' : '');
   setText('placeholder',model.placeholder ? 'Type '+part.shapeType+' · Rectangular placeholder' : '');
@@ -201,10 +281,17 @@ function apply(next, source, error = 'geoError') {
   }
   for (const el of all('[data-step]')) {
     const field=el.parentElement.querySelector('input');
-    el.disabled=+el.dataset.step===1 ? field.valueAsNumber>=+field.max : field.valueAsNumber<=+field.min;
+    el.disabled=field.disabled || (+el.dataset.step===1 ? field.valueAsNumber>=+field.max : field.valueAsNumber<=+field.min);
   }
-  for(const el of all('[data-height]')) pressed(el,part.height===el.dataset.height);
-  for (const button of directionButtons) pressed(button, part.direction === Number(button.dataset.direction));
+  for (const el of all('[data-height]')) {
+    el.disabled=figure;
+    pressed(el,part.height===el.dataset.height);
+  }
+  const facing = direction => figure ? headings[(direction+2)%4] : (corner ? corners : headings)[direction];
+  for (const button of directionButtons) {
+    button.title='Face '+facing(+button.dataset.direction);
+    pressed(button, part.direction === Number(button.dataset.direction));
+  }
   for (const button of metalButtons) pressed(button, part.metalness === Number(button.dataset.metalness));
   for(const el of all('[data-preset]')) {
     const p=preset(el.dataset.preset);
@@ -254,8 +341,8 @@ function apply(next, source, error = 'geoError') {
   const editingPocket = source === $('pocketBaseSize') || source === $('pocketBaseSizeRange');
   showPockets(hasBase || editingPocket);
   $('pockets').checked=g.includeBottomPockets;
-  $('pocketLabel').textContent=inverted ? (corner ? 'Base pocket' : 'Base pockets') : 'Bottom pockets';
-  $('geometryTitle').textContent=!hasBase ? 'Stud geometry' : tile ? 'Tile & pocket geometry' : studless ? 'Pocket geometry' : 'Stud & pocket geometry';
+  $('pocketLabel').textContent=figure ? 'Foot pockets' : inverted ? (corner ? 'Base pocket' : 'Base pockets') : 'Bottom pockets';
+  $('geometryTitle').textContent=figure ? 'Foot pocket geometry' : !hasBase ? 'Stud geometry' : tile ? 'Tile & pocket geometry' : studless ? 'Pocket geometry' : 'Stud & pocket geometry';
   $('baseSize').closest('.property').hidden=studless && source !== $('baseSize') && source !== $('baseSizeRange');
   const depthLabel=studless ? 'Pocket depth' : profiles.studHeight[0];
   document.querySelector('label[for="studHeight"]').textContent=depthLabel;
@@ -280,12 +367,13 @@ function apply(next, source, error = 'geoError') {
     const count = part.studsX * part.studsZ;
     detail = 'Smooth top · '+(g.includeBottomPockets ? count+' pocket'+(count===1?'':'s') : 'Flat bottom');
   }
+  if (figure) detail=$('poseName').textContent+' pose · '+(pockets ? '2 foot pockets' : 'Flat soles');
   setText('shapeInfo',detail);
-  $('name').parentElement.classList.toggle('long-name',corner || inverted);
+  $('name').parentElement.classList.toggle('long-name',corner || inverted || figure);
   $('degrees').textContent=part.direction*90+'°';
-  $('facing').textContent=' · '+(corner?corners:headings)[part.direction];
+  $('facing').textContent=' · '+facing(part.direction);
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
-  $('dimensions').title='Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
+  $('dimensions').title=figure ? 'Posed width × depth × height.' : 'Placed X × Z × overall height. Body height '+model.body.toFixed(2)+' mm.';
   $('triangles').hidden=model.placeholder;
   actionButton('triangles').disabled=model.placeholder || !viewer;
   $('triangles').disabled=!viewer;
@@ -293,17 +381,20 @@ function apply(next, source, error = 'geoError') {
   write('id',model.id??'');
   $('id').placeholder='Paste a standard ID';
   $('copy').disabled=!model.id;
-  $('custom').hidden=$('customNote').hidden=!!model.id;
+  $('custom').hidden=!!model.id;
+  setText('customNote', !model.id ? 'Use JSON to keep custom values. Loading an ID restores defaults.' :
+    figure ? 'ID saves hair and sitting. JSON saves all settings.' : '');
   if(viewer) setText('notice',model.material.opacity===0?'Invisible at opacity 0':'');
   return true;
 }
 
 for(const [id,key] of [['x','studsX'],['z','studsZ'],['shapeType','shapeType']]) {
   const field=$(id);
-  field.addEventListener('input',()=>apply({...part,[key]:field.valueAsNumber},field));
+  const edit=(value,source)=>key==='shapeType' ? chooseShape(value,source) : apply({...part,[key]:value},source);
+  field.addEventListener('input',()=>edit(field.valueAsNumber,field));
   field.addEventListener('blur',()=>{field.value=part[key];setText('geoError','');});
   for (const button of field.parentElement.querySelectorAll('button')) {
-    button.onclick=()=>apply({...part,[key]:part[key]+Number(button.dataset.step)});
+    button.onclick=()=>edit(part[key]+Number(button.dataset.step));
   }
 }
 for (const el of all('[data-height]')) el.onclick=()=>apply({...part,height:el.dataset.height});
@@ -457,6 +548,8 @@ for(const name of ['ev','turn','backdrop']) listen(name,'input',lighting);
 listen('reset','click',()=>{
   closeMenus();
   apply(standard());
+  brickDraft=part;
+  figureDraft=minifigure();
   $('ev').value=1;$('turn').value=0;$('backdrop').value='Slate';lighting();
   action('grid',true);action('triangles',false);chooseView('Perspective');
   $('controls').scrollTop=0;
@@ -506,7 +599,10 @@ const initialID = new URLSearchParams(location.search).get('id');
 if (initialID) {
   try { part = readID(initialID); }
   catch { notify('Invalid brick ID. Showing the default brick.'); }
-}
+} else if (location.hash === '#minifigure') part = examples.figureExample;
+window.addEventListener('hashchange',()=>{
+  if (location.hash === '#minifigure') $('figureExample').click();
+});
 apply(part);
 labelView('Perspective');
 lighting();

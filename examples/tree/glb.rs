@@ -1,8 +1,8 @@
 //! Small glTF 2.0 writer for layer-ordered Frustum parts.
 
-use super::blueprint::Part;
-use frustum_brick::Error;
-use std::collections::HashMap;
+use super::blueprint::{FigureSpec, Part};
+use frustum_brick::{Error, Shape};
+use std::collections::{hash_map::Entry, HashMap};
 
 #[derive(Default)]
 struct Buffers {
@@ -36,18 +36,30 @@ impl Buffers {
         ));
         index
     }
+
+    fn push_colors(&mut self, colors: &[Option<u32>], torso: u32) -> usize {
+        let vertices: Vec<_> = colors
+            .iter()
+            .flat_map(|c| [linear(c.unwrap_or(torso)).map(|v| v as f32); 3])
+            .collect();
+        self.push(&vertices, 1.)
+    }
 }
 
-fn material((name, rgb): &(String, u32)) -> String {
-    let name = serde_json::to_string(name).expect("strings are JSON serializable");
-    let [r, g, b] = [16, 8, 0].map(|shift| {
+fn linear(rgb: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| {
         let c = ((rgb >> shift) & 255) as f64 / 255.0;
         if c <= 0.04045 {
             c / 12.92
         } else {
             ((c + 0.055) / 1.055).powf(2.4)
         }
-    });
+    })
+}
+
+fn material((name, rgb): &(String, u32)) -> String {
+    let name = serde_json::to_string(name).expect("strings are JSON serializable");
+    let [r, g, b] = linear(*rgb);
     format!(
         r#"{{"name":{name},"pbrMetallicRoughness":{{"baseColorFactor":[{r},{g},{b},1],"metallicFactor":0,"roughnessFactor":0.4}}}}"#
     )
@@ -55,6 +67,7 @@ fn material((name, rgb): &(String, u32)) -> String {
 
 pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u8>, usize), Error> {
     let mut buffers = Buffers::default();
+    let mut materials = palette.iter().map(material).collect::<Vec<_>>();
     let mut geometry = HashMap::new();
     let mut painted = HashMap::new();
     let mut meshes = Vec::new();
@@ -62,7 +75,8 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
     let mut triangles = 0;
 
     for part in parts {
-        // Direction is baked into the geometry. A colour change only needs a new primitive.
+        // Direction, articulation and secondary colours are baked into the mesh.
+        // Different torso colours can still share positions and normals.
         let b = part.brick;
         let key = (
             b.shape as u8,
@@ -70,26 +84,34 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
             b.studs_z,
             b.height as u8,
             b.direction,
+            b.figure,
         );
-        let (position, normal, count) = if let Some(&cached) = geometry.get(&key) {
-            cached
-        } else {
-            let mesh = b.mesh()?;
-            let position = buffers.push(&mesh.positions, 0.001);
-            let normal = buffers.push(&mesh.normals, 1.0);
-            let entry = (position, normal, mesh.triangle_count());
-            geometry.insert(key, entry);
-            entry
+        let (position, normal, count, colors) = match geometry.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let mesh = b.mesh()?;
+                let position = buffers.push(&mesh.positions, 0.001);
+                let normal = buffers.push(&mesh.normals, 1.);
+                entry.insert((position, normal, mesh.triangle_count(), mesh.colors))
+            }
         };
-        triangles += count;
-        let color = part.color;
-        let mesh = painted.entry((position, color)).or_insert_with(|| {
+        triangles += *count;
+        let mesh = painted.entry((*position, part.color)).or_insert_with(|| {
+            let (color, attribute) = if colors.is_empty() {
+                (part.color, String::new())
+            } else {
+                // glTF multiplies vertex colours by the base material in linear space.
+                if materials.len() == palette.len() {
+                    materials.push(material(&("Minifigure".into(), 0xffffff)));
+                }
+                let index = buffers.push_colors(colors, palette[part.color].1);
+                (palette.len(), format!(r#","COLOR_0":{index}"#))
+            };
             meshes.push(format!(
-                r#"{{"primitives":[{{"attributes":{{"POSITION":{position},"NORMAL":{normal}}},"material":{color}}}]}}"#
+                r#"{{"primitives":[{{"attributes":{{"POSITION":{position},"NORMAL":{normal}{attribute}}},"material":{color}}}]}}"#
             ));
             meshes.len() - 1
         });
-
         let id = part.id(palette);
 
         // The layout specifies a corner in cells and Quad layers. glTF uses metres.
@@ -108,8 +130,15 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
             .instance_id
             .map(|n| format!(r#","instanceId":{n}"#))
             .unwrap_or_default();
+        let figure = if b.shape == Shape::Minifigure {
+            let value =
+                serde_json::to_string(&FigureSpec::from(b.figure)).expect("figure is serializable");
+            format!(r#","figure":{value}"#)
+        } else {
+            String::new()
+        };
         nodes.push(format!(
-            r#"{{"mesh":{mesh},"translation":{translation:?},"extras":{{"brickId":"{id}"{instance}}}}}"#
+            r#"{{"mesh":{mesh},"translation":{translation:?},"extras":{{"brickId":"{id}"{instance}{figure}}}}}"#
         ));
     }
 
@@ -120,7 +149,7 @@ pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u
         "buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
         nodes.join(","),
         meshes.join(","),
-        palette.iter().map(material).collect::<Vec<_>>().join(","),
+        materials.join(","),
         buffers.bytes.len(),
         buffers.views.join(","),
         buffers.accessors.join(",")

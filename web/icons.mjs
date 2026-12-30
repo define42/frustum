@@ -22,6 +22,11 @@ const paths = {
   copy: 'M8 10q0-2 2-2h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2Z M4.5 16Q3 16 3 14V5q0-2 2-2h9q2 0 2 1.5',
   check: 'M4 12.5 9.5 18 20 6',
   pause: 'M8 5v14M16 5v14',
+  standing: 'M14 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M7 14V9l3-1h4l3 1v5 M10 10v12m4 0V10 M10 15h4',
+  waving: 'M14 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M3 3l2 5h9l3 1v5 M10 10v12m4 0V10 M10 15h4',
+  walking: 'M16 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M5 13l2-4 6-1 3 4h4 M13 8l-2 6 5 3 1 5 M11 14l-3 5-5 2',
+  sitting: 'M12 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M9 8v7h8v6h3 M10 8l3 4h5 M4 10v8h9 M6 18v4',
+  cheering: 'M14 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M3 3l5 6h8l5-6 M10 9v6l-3 7m10 0-3-7V9 M10 15h4',
 };
 
 export function mountIcons(root = document) {

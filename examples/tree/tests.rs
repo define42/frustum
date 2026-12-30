@@ -1,10 +1,220 @@
-use super::blueprint::{Model, Part};
+use super::blueprint::{FigureSpec, Model, Part};
 use super::{glb, viewer, MAPLE};
-use frustum_brick::{Brick, Height, Shape};
+use frustum_brick::{id::HAIR_COLORS, Brick, Figure, Height, Pose, Shape, HAIR_STYLES, POSES};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const SAPLING: &str = include_str!("sapling.json");
+const FIGURES: &str = include_str!("minifigures.json");
+
+#[test]
+fn figure_updates_merge_angles_and_preserve_secondary_colours() {
+    let patch = |v| serde_json::from_value::<FigureSpec>(v).unwrap();
+    let waving = patch(json!({
+        "pose":"waving","armColor":"#235072","legColor":"#345678",
+        "hairStyle":"swept","hairColor":"#663D29"
+    }))
+    .apply(Figure::default())
+    .unwrap();
+    let posed = patch(json!({"pose":{"head":-25,"leftLeg":35},"handColor":"#000000"}))
+        .apply(waving)
+        .unwrap();
+    assert_eq!(
+        posed.pose,
+        Pose {
+            head: -25,
+            left_leg: 35,
+            ..waving.pose
+        }
+    );
+    assert_eq!(posed.arm_color, Some(0x235072));
+    assert_eq!(posed.leg_color, 0x345678);
+    assert_eq!(posed.hand_color, 0);
+    let custom = serde_json::to_value(FigureSpec::from(posed)).unwrap();
+    assert_eq!(custom["hairStyle"], "swept");
+    assert_eq!(custom["hairColor"], "#663D2A");
+    assert_eq!(custom["pose"]["head"], -25);
+    assert_eq!(patch(custom).apply(Figure::default()).unwrap(), posed);
+    let reset = patch(json!({"armColor":"torso","pose":"standing"}))
+        .apply(posed)
+        .unwrap();
+    assert_eq!(reset.arm_color, None);
+    assert_eq!(reset.pose, Pose::default());
+    assert_eq!(reset.hand_color, 0);
+}
+
+#[test]
+fn minifigures_infer_the_turned_footprint_and_reject_invalid_settings() {
+    let mut source: Value = serde_json::from_str(FIGURES).unwrap();
+    source["groups"][1]["parts"][0] =
+        json!({"shape":"minifigure","direction":3,"at":[1,2,3],"color":"Teal"});
+    let read = |v: &Value| Model::from_json(&v.to_string(), None, None);
+    let model = read(&source).unwrap();
+    let part = model.parts.iter().find(|p| p.pos == [1, 2, 3]).unwrap();
+    assert_eq!(
+        part.brick,
+        Brick {
+            shape: Shape::Minifigure,
+            direction: 3,
+            ..Brick::new(2, 1)
+        }
+    );
+    source["groups"][1]["parts"][0]["size"] = json!([1, 2]);
+    assert_eq!(read(&source).unwrap(), model);
+    for (field, invalid) in [
+        ("size", json!([2, 1])),
+        ("height", json!("quad")),
+        ("figure", Value::Null),
+        ("figure", json!([])),
+        ("figure", json!({"pose":[32]})),
+        ("figure", json!({"hairStyle":"unknown"})),
+        ("figure", json!({"hairColor":"red"})),
+        ("figure", json!({"hairColor":null})),
+        ("figure", json!({"headColor":"#abc"})),
+        ("figure", json!({"torsoColor":"#000000"})),
+        ("figure", json!({"armColor":null})),
+        ("figure", json!({"pose":"flying"})),
+        ("figure", json!({"pose":{"leftLeg":91}})),
+        ("figure", json!({"pose":{"head":-91}})),
+        ("figure", json!({"pose":{"leftArm":181}})),
+        ("figure", json!({"pose":{"rightArm":42.2}})),
+        ("figure", json!({"pose":{"wrist":30}})),
+        ("figure", json!({"pose":{"head":null}})),
+    ] {
+        let mut bad = source.clone();
+        bad["groups"][1]["parts"][0][field] = invalid.clone();
+        assert!(read(&bad).is_err(), "accepted {field}: {invalid}");
+    }
+    source["groups"][0]["parts"][0]["figure"] = json!({});
+    assert!(read(&source).is_err());
+    let mut resolved = serde_json::to_value(model.resolved()).unwrap();
+    resolved["parts"][0]["figure"] = json!({});
+    assert!(read(&resolved).is_err());
+}
+
+#[test]
+fn five_poses_survive_export_with_one_id_per_placement() {
+    let model = Model::from_json(FIGURES, None, None).unwrap();
+    let figures: Vec<_> = model
+        .parts
+        .iter()
+        .filter(|p| p.brick.shape == Shape::Minifigure)
+        .collect();
+    assert_eq!(figures.len(), POSES.len());
+    let styles = ["none", "swept", "short", "bob", "bun"];
+    for ((part, name), style) in figures.iter().zip(POSES).zip(styles) {
+        let id = part.id(&model.palette);
+        assert_eq!(id.decode().shape_type, 42);
+        assert_eq!(id.decode().color, model.palette[part.color].1);
+        assert_eq!(part.brick.figure.pose, Pose::named(name).unwrap());
+        let figure = part.brick.figure;
+        assert_eq!(HAIR_STYLES[figure.hair_style as usize], style);
+        if style != "none" {
+            let hair = HAIR_COLORS[figure.hair_color as usize];
+            assert!(part.brick.mesh().unwrap().colors.contains(&Some(hair)));
+        }
+    }
+    let data = model.resolved_json().unwrap();
+    let rebuilt = Model::from_json(&data, None, None).unwrap();
+    assert_eq!(model, rebuilt);
+    let glb = glb::encode(&model.parts, &model.palette).unwrap().0;
+    assert_eq!(
+        glb,
+        glb::encode(&rebuilt.parts, &rebuilt.palette).unwrap().0
+    );
+    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let scene: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+    let data: Value = serde_json::from_str(&data).unwrap();
+    for (i, p) in model.parts.iter().enumerate() {
+        let node = &scene["nodes"][i];
+        let primitive = &scene["meshes"][node["mesh"].as_u64().unwrap() as usize]["primitives"][0];
+        let attrs = &primitive["attributes"];
+        if p.brick.shape != Shape::Minifigure {
+            assert!(attrs.get("COLOR_0").is_none());
+            assert!(node["extras"].get("figure").is_none());
+            continue;
+        }
+        assert_eq!(node["extras"]["figure"], data["parts"][i]["figure"]);
+        let colors = &scene["accessors"][attrs["COLOR_0"].as_u64().unwrap() as usize];
+        let positions = &scene["accessors"][attrs["POSITION"].as_u64().unwrap() as usize];
+        assert_eq!(colors["count"], positions["count"]);
+        assert_ne!(colors["min"], colors["max"]);
+        let material = &scene["materials"][primitive["material"].as_u64().unwrap() as usize];
+        assert_eq!(
+            material["pbrMetallicRoughness"]["baseColorFactor"],
+            json!([1, 1, 1, 1])
+        );
+    }
+}
+
+#[test]
+fn resolved_ids_restore_hair_and_sitting_and_reject_contradictory_settings() {
+    let model = Model::from_json(FIGURES, None, None).unwrap();
+    let mut resolved = serde_json::to_value(model.resolved()).unwrap();
+    let read = |data: &Value| Model::from_json(&data.to_string(), None, None);
+    for p in resolved["parts"].as_array_mut().unwrap() {
+        p.as_object_mut().unwrap().remove("figure");
+    }
+    let bare = read(&resolved).unwrap();
+    for (original, restored) in model.parts.iter().zip(&bare.parts) {
+        let a = original.brick.figure;
+        let b = restored.brick.figure;
+        assert_eq!((a.hair_style, a.hair_color), (b.hair_style, b.hair_color));
+        assert_eq!(
+            b.pose,
+            if a.pose == Pose::named("sitting").unwrap() {
+                a.pose
+            } else {
+                Pose::default()
+            }
+        );
+    }
+    let seated = model
+        .parts
+        .iter()
+        .position(|p| p.brick.figure.pose == Pose::named("sitting").unwrap())
+        .unwrap();
+    resolved["parts"][seated]["figure"] = json!({"pose":{"head":20}});
+    let pose = read(&resolved).unwrap().parts[seated].brick.figure.pose;
+    assert_eq!((pose.head, pose.left_leg, pose.right_leg), (20, 90, 90));
+    for mismatch in [
+        json!({"hairStyle":"none"}),
+        json!({"hairColor":"#FFFFFF"}),
+        json!({"pose":"walking"}),
+        json!({"pose":{"leftLeg":89}}),
+    ] {
+        resolved["parts"][seated]["figure"] = mismatch;
+        assert!(read(&resolved).unwrap_err().contains("brickId"));
+    }
+}
+
+#[test]
+fn same_design_can_have_different_poses_and_colours() {
+    let model = Model::from_json(FIGURES, None, None).unwrap();
+    let standing = model
+        .parts
+        .iter()
+        .find(|p| p.brick.shape == Shape::Minifigure)
+        .unwrap()
+        .clone();
+    let mut turned = standing.clone();
+    turned.brick.figure.pose.head = 45;
+    let mut painted = turned.clone();
+    painted.brick.figure.hand_color = 0x0363FF;
+    let parts = [standing, turned.clone(), painted, turned];
+    assert!(parts
+        .iter()
+        .all(|p| p.id(&model.palette) == parts[0].id(&model.palette)));
+    let glb = glb::encode(&parts, &model.palette).unwrap().0;
+    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let scene: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+    let nodes = scene["nodes"].as_array().unwrap();
+    assert_ne!(nodes[0]["mesh"], nodes[1]["mesh"]);
+    assert_ne!(nodes[1]["mesh"], nodes[2]["mesh"]);
+    assert_eq!(nodes[1]["mesh"], nodes[3]["mesh"]);
+    assert_eq!(nodes[1]["extras"]["figure"]["pose"]["head"], 45);
+    assert_eq!(nodes[2]["extras"]["figure"]["handColor"], "#0363FF");
+}
 
 fn tree(seed: u32) -> Vec<Part> {
     Model::from_json(MAPLE, Some(seed), None).unwrap().parts
@@ -50,7 +260,7 @@ fn resolved_parts_recreate_the_original_glb() {
 }
 
 #[test]
-fn editable_json_controls_all_seven_shapes_and_the_grid() {
+fn editable_json_controls_the_seven_brick_shapes_and_the_grid() {
     for (code, shape) in [
         "brick",
         "slope",
@@ -210,6 +420,7 @@ fn trees_form_one_connected_assembly_without_collisions() {
                     let side = w > 1 && x == w - 1;
                     let (stud, seat) = match b.shape {
                         Shape::Brick => (true, true),
+                        Shape::Minifigure => panic!("unexpected minifigure in the maple"),
                         Shape::Tile => (false, true),
                         Shape::Slope => (rear, true),
                         Shape::InnerCorner => (rear || side, true),

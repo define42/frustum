@@ -13,9 +13,9 @@ export async function encodeBrick(kind, mesh, settings, canvas) {
 
   if (kind === 'stl') {
     // Print the same part with fully matched edges at stud and pocket rims.
-    const { studsX, studsZ, height, shapeType, geometry } = settings;
+    const { studsX, studsZ, height, shapeType, geometry, figure, color } = settings;
     const solid = createFrustumBrickGeometry(studsX, studsZ, {
-      ...geometry, height, shapeType, allowTJunctions: false,
+      ...geometry, height, shapeType, allowTJunctions: false, ...(figure && { figure, color }),
     });
     // STL has no node transform. Bake the turn before converting Y up to Z up.
     solid.applyQuaternion(mesh.quaternion).rotateX(Math.PI / 2);

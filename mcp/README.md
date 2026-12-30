@@ -46,7 +46,7 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 
 ## Tool reference
 
-[Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+[Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
 
 | Tool | Example arguments |
 | --- | --- |
@@ -84,9 +84,30 @@ To make a two-piece stack, first call `create_model` with `{"name":"Stack"}`, th
 
 - `at` is the minimum corner `[x,y,z]`. Each coordinate ranges from −32800 to 32800. X and Z count 10 mm cells. Y counts Quad layers of 10/3 mm. A `full` body adds four layers and a `quad` adds one.
 - `size` is the world footprint after rotation, 1–32 cells on each axis. `direction` counts clockwise quarter-turns from above, 0–3. A turn alone keeps the local dimensions and the minimum corner.
-- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope` and `convexInvertedSlope`. New parts default to `brick`, `full` and direction 0.
+- `shape` accepts `brick`, `slope`, `innerCorner`, `tile`, `convexCorner`, `invertedSlope`, `convexInvertedSlope` and `minifigure`. New parts default to `brick`, `full` and direction 0.
 - `color` accepts a palette name or a six-digit sRGB value such as `#2461DB`. The ID stores the nearest RGB666 colour. The server uses the blueprint format's standard nonmetallic finish.
 - A batch either succeeds completely or leaves the model and undo history unchanged. Each success advances the revision. The last 32 edits are undoable. The editor supports up to 10,000 parts and 1,000,000 display triangles.
+
+### Pose a minifigure
+
+Start with an empty model. Call `add_bricks` with `{"bricks":[{"at":[0,0,0],"size":[2,1],"color":"#304861"}]}` for a base. The following example assumes the figure receives instance 2. Use the actual `instanceId` returned by `add_minifigure`.
+
+| Tool | Example arguments |
+| --- | --- |
+| `list_poses` | `{}` |
+| `find_placements` | `{"shape":"minifigure","at":[0,4,0],"figure":{"pose":"waving"}}` |
+| `add_minifigure` | `{"at":[0,4,0],"color":"#DE4932","armColor":"#FFF6DF","legColor":"#254260","hairStyle":"swept","hairColor":"#663D2A","pose":"waving"}` |
+| `get_minifigure` | `{"instanceId":2}` |
+| `pose_minifigure` | `{"instanceId":2,"pose":{"head":-18,"leftArm":32}}` |
+| `update_bricks` | `{"changes":[{"instanceId":2,"figure":{"armColor":"torso","handColor":"#FFBD45"}}]}` |
+
+Shape 42 uses a fixed local 2 × 1 Full foot grid. Omit `size` to infer the world footprint. The figure faces +Z at direction 0. Its bareheaded standing height is 16 Quad layers (53.33 mm). The `at` coordinate anchors the foot grid. Arms can extend outside it.
+
+`standing`, `waving` and `cheering` accept two studs. `walking` plants the right foot. `sitting` has no planted feet, so use a smooth tile and expect the figure to be reported as disconnected. Calling `pose_minifigure` with a name sets all five joints. An object changes just the supplied angles, in whole degrees. Use −90 to 90 for `head`, −90 to 180 for `leftArm` and `rightArm`, and −60 to 90 for `leftLeg` and `rightLeg`. Positive limb angles swing forward. `mirror_group` swaps left and right limbs and reverses the head turn.
+
+The torso uses `color`. Optional `headColor`, `armColor`, `handColor` and `legColor` take exact `#RRGGBB` colours. The sleeves follow the torso by default. Use `"torso"` to restore this after an override. Pass these fields and `pose` directly to `add_minifigure`, or nest them in `figure` for `add_bricks`, `update_bricks` and `find_placements`. The 64-bit `brickId` stores the shirt colour, hairstyle, hair shade and sitting state. Both legs at 90° set the sitting bit. Changing these fields preserves the `instanceId`. JSON records the complete pose and other colours.
+
+Use `hairStyle` with `short`, `none`, `swept`, `bob` or `bun`. The server snaps `hairColor` to the closest shade in the 32-colour palette. `list_poses` returns the full palette and style names. `get_minifigure` returns the chosen shade.
 
 ### Pick a brick and inspect a connection
 
@@ -157,15 +178,15 @@ Group names and checkpoints live in the current process. The v1 model export ret
 
 `render_model` returns PNG image content in the tool response. Yaw starts at +Z and turns towards +X. Pitch runs from −90° underneath to 90° overhead. Each image dimension accepts 64–1600 pixels. The server frames the entire model automatically.
 
-`get_statistics` reports counts by shape, unique designs, dimensions in millimetres including studs, and display triangles. `validate_model` checks occupied cells, stud clearance and connected components. Overlapping and disconnected pieces can be edited. The report lists up to 32 collision pairs and 64 placements outside the largest component. Full cell bounds can flag overlapping slope envelopes even when the surfaces clear. Validation does not predict strength, balance or print tolerances.
+`get_statistics` reports counts by shape, unique designs, dimensions in millimetres including studs, and display triangles. `validate_model` checks occupied cells, stud clearance and connected components. Overlapping and disconnected pieces can be edited. The report lists up to 32 collision pairs and 64 placements outside the largest component. Clearance checks use full cells for slopes and conservative vertical bounds per grid cell for posed figures. Both can report intersections between surfaces that narrowly clear each other. Validation does not predict strength, balance or print tolerances.
 
 `export_model` always writes a fresh file in the configured directory and returns its path. An optional `name` is a file stem of 1–100 ASCII letters, digits, hyphens or underscores. Existing names receive a numeric suffix. With `embed: true`, the result also includes an MCP resource containing the file.
 
 | Format | Contents |
 | --- | --- |
 | `json` | Resolved v1 placements, palette, instance IDs and brick IDs, ready for `--input` or `create_model`. |
-| `glb` | Y-up scene in metres with one node per placement. The node's `extras` include both IDs. |
-| `stl` | Z-up binary STL in millimetres. Each brick contributes its own closed print mesh at its assembly position. Shells remain separate, with no colours or IDs. |
+| `glb` | Y-up scene in metres with one node per placement. The node's `extras` include both IDs. Figures also carry vertex colours and `extras.figure`. |
+| `stl` | Z-up binary STL in millimetres. Each brick contributes its own closed print mesh at its assembly position. Shells remain separate, with no colours or IDs. Posed limbs overlap at the joints and do not move in the print. |
 
 ## Development
 

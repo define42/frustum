@@ -1,6 +1,6 @@
 # Frustum brick specification
 
-The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)** and **[Convex Inverted Slope](#convex-inverted-slope)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick.
+The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)** and **[Convex Inverted Slope](#convex-inverted-slope)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick. The [Minifigure](#minifigure) uses the same stud spacing.
 
 All dimensions are nominal and in millimetres. Use the exact fractions in models and round only for display. Manufacturing tolerances and pull-off force remain open.
 
@@ -287,9 +287,27 @@ undersideY = max(0, gradeX × (ridgeX − x), grade × (ridgeZ − z))
 
 The generator stores the [Inverted Slope fields](#underside-calculation) in `geometry.userData.slope`, plus `convex: true`, `runX`, `ridgeX`, `gradeX` and `angleXDegrees`. The fields `run`, `grade` and `angleDegrees` describe the Z incline. Lengthening either run makes the corresponding incline gentler.
 
+## Minifigure
+
+The **Minifigure** (shape type 42) without hair stands `16 × pitch / 3` tall, measured from the soles to the crown. At 10 mm pitch this is **53⅓ mm**, equal to 16 Quad layers. The generator uses a fixed local **2 × 1 Full** foot grid for every hairstyle and pose. The grid determines the placement origin. The body and limbs can extend past its edges. At direction 0 the figure faces +Z, with the figure’s left at +X.
+
+The soles have [standard tapered square pockets](#stud-and-pocket-profiles) at X = ±5 mm, Z = 0. Each opening is 6.75 mm across and 2.20 mm deep at the standard pitch. There are no top studs. Each leg turns with its whole boot and pocket. Only a leg at 0° accepts a stud from below. Standing, waving and cheering have two attachment points. Walking has one and sitting has none.
+
+| Joint | Setting | Range in whole degrees | Positive motion |
+| --- | --- | --- | --- |
+| Head | `head` | −90 to 90 | Clockwise from above |
+| Shoulders | `leftArm`, `rightArm` | −90 to 180 | Forward and up |
+| Hips | `leftLeg`, `rightLeg` | −60 to 90 | Forward |
+
+Set `figure.pose` to `standing`, `waving`, `walking`, `sitting`, `cheering` or an object with joint angles. A new figure defaults to zero at every joint. Apply the pose before rotating the whole figure. The lowest posed point rests at Y = 0.
+
+The [shape 42 ID](docs/brick-id.md#minifigure-ids) stores the shirt colour, hair style, hair colour and whether both legs are at 90°. The five styles are `short`, `none` (default), `swept`, `bob` and `bun`. Hair moves with the head. Set `figure.hairStyle` and `figure.hairColor` to choose a style and the nearest of 32 shades.
+
+The ID colour applies to the torso. The optional `figure` object accepts 24-bit sRGB `headColor`, `armColor`, `handColor` and `legColor` as `#RRGGBB` strings. The head and hands default to `#FFBD45` and the legs to `#234875`. Omit `armColor` or use `"torso"` to match the sleeves to the torso. Mesh exports capture the chosen pose. The limbs and decorative details consist of overlapping closed shells.
+
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. The seven defined shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5) and Convex Inverted Slope (6). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per shape. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. The seven resizable shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5) and Convex Inverted Slope (6). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per resizable shape. The Minifigure (42) uses only 2 × 1 Full. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -319,6 +337,8 @@ The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/
 | 9–5 | 5 | Length along Z | `studsZ − 1` |
 | 4–0 | 5 | Width along X | `studsX − 1` |
 
+For **shape 42 only**, bit 10 selects standing (0) or sitting (1), bits 9–5 index the hair colour and bits 4–0 index the hairstyle. The physical foot grid is constant.
+
 Writers must clear all six reserved bits (59, 55, 51, 47, 43 and 11). Reject any ID with a reserved bit set or a format tag other than `0x1`. Historical layouts that used `0x1` are unsupported. The tag alone cannot distinguish them from this layout.
 
 ### Direction
@@ -329,7 +349,7 @@ A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measu
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–6. Codes 7–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–6 and 42. Codes 7–41 and 43–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 

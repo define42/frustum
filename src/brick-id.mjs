@@ -1,8 +1,11 @@
+import { HAIR_STYLES, HAIR_COLORS, normalizeFigure, rgb } from './figure-settings.mjs';
+export { HAIR_STYLES, HAIR_COLORS, hairColorIndex } from './figure-settings.mjs';
+
 // This layout is the version 1 baseline. Keep IDs as unsigned 64-bit values or BigInt.
 export const BRICK_ID_VERSION = 1n;
 const RESERVED_BITS = 0x0888_8800_0000_0800n;
 const DIRECTION_SHIFT = 45n;
-const QUAD = 1n << 10n;
+const BIT_10 = 1n << 10n;
 const RGB_MASK = 0x3ffffn << 16n;
 const SHAPE_SHIFT = 34n;
 const SIDE_MASK = 31n;
@@ -13,6 +16,8 @@ export const TILE = 3;
 export const CONVEX_CORNER = 4;
 export const INVERTED_SLOPE = 5;
 export const CONVEX_INVERTED_SLOPE = 6;
+export const MINIFIGURE = 42;
+
 const MATERIAL_FIELDS = Object.freeze({
   opacity:      { shift: 56n, mask: 7n },
   iorCode:      { shift: 52n, mask: 7n },
@@ -38,18 +43,10 @@ export const ROUGHNESS_VALUES = Object.freeze([
   0.25, 0.30, 0.35, 0.40, 0.50, 0.65, 0.80, 1,
 ]);
 
-function rgbValue(color) {
-  if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) {
-    return parseInt(color.slice(1), 16);
-  }
-  if (Number.isInteger(color) && color >= 0 && color <= 0xffffff) return color;
-  throw new RangeError('Color must be #RRGGBB or an integer from 0 to 0xFFFFFF.');
-}
-
 /** Quantize 8-bit sRGB channels independently, then concatenate R6, G6, B6. */
 export function packRGB666(color) {
-  const rgb = rgbValue(color);
-  const channel = shift => Math.round(((rgb >> shift) & 255) * 63 / 255);
+  const value = rgb(color);
+  const channel = shift => Math.round(((value >> shift) & 255) * 63 / 255);
   return (channel(16) << 12) | (channel(8) << 6) | channel(0);
 }
 
@@ -62,6 +59,15 @@ export function unpackRGB666(packed) {
   return (channel(12) << 16) | (channel(6) << 8) | channel(0);
 }
 
+function figureBits(figure) {
+  // Preserve unassigned style codes on a decode/encode round trip. Geometry
+  // still requires a named style, just as a mesh requires a known shape.
+  const { hairStyle, hairColor, pose } = normalizeFigure(figure, { allowReservedStyles: true });
+  const style = Number.isInteger(hairStyle) ? hairStyle : HAIR_STYLES.indexOf(hairStyle);
+  const sitting = pose.leftLeg === 90 && pose.rightLeg === 90;
+  return (sitting ? BIT_10 : 0n) | (BigInt(HAIR_COLORS.indexOf(hairColor)) << 5n) | BigInt(style);
+}
+
 /** Direction counts clockwise quarter-turns from above. Stud counts stay local. */
 export function encodeBrickId(studsX, studsZ, height = 'full', color, options = {}) {
   if (![studsX, studsZ].every(n => Number.isInteger(n) && n >= 1 && n <= 32)) {
@@ -71,8 +77,9 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
     throw new RangeError("Height must be 'full' or 'quad'.");
   }
   if (!options || typeof options !== 'object' || Array.isArray(options) ||
-      Object.keys(options).some(name => name !== 'shapeType' && name !== 'direction' && !Object.hasOwn(MATERIAL_FIELDS, name))) {
-    throw new TypeError('Expected an options object with only shapeType, direction, ' + fields.join(', ') + '.');
+      Object.keys(options).some(name => name !== 'shapeType' && name !== 'direction' &&
+        !(name === 'figure' && options.shapeType === MINIFIGURE) && !Object.hasOwn(MATERIAL_FIELDS, name))) {
+    throw new TypeError('Expected an options object with only shapeType, direction, figure (type 42), ' + fields.join(', ') + '.');
   }
   const { shapeType = RECTANGULAR, direction = 0 } = options;
   if (!Number.isInteger(shapeType) || shapeType < 0 || shapeType > 63) {
@@ -81,10 +88,14 @@ export function encodeBrickId(studsX, studsZ, height = 'full', color, options = 
   if (!Number.isInteger(direction) || direction < 0 || direction > 3) {
     throw new RangeError('Direction must be an integer from 0 to 3.');
   }
-  const dimensions = (height === 'quad' ? QUAD : 0n) | (BigInt(studsZ - 1) << 5n) | BigInt(studsX - 1);
+  if (shapeType === MINIFIGURE && (studsX !== 2 || studsZ !== 1 || height !== 'full')) {
+    throw new RangeError('A minifigure requires a 2 × 1 Full footprint.');
+  }
+  const lower = shapeType === MINIFIGURE ? figureBits(options.figure) :
+    (height === 'quad' ? BIT_10 : 0n) | (BigInt(studsZ - 1) << 5n) | BigInt(studsX - 1);
   const colorBits = BigInt(packRGB666(color)) << 16n;
   let id = (BRICK_ID_VERSION << 60n) | (BigInt(direction) << DIRECTION_SHIFT) |
-    (BigInt(shapeType) << SHAPE_SHIFT) | colorBits | dimensions;
+    (BigInt(shapeType) << SHAPE_SHIFT) | colorBits | lower;
   for (const field of fields) {
     const value = options[field] === undefined ? MATERIAL_DEFAULTS[field] : options[field];
     const { shift, mask } = MATERIAL_FIELDS[field];
@@ -108,14 +119,21 @@ function validateId(id) {
 
 export function decodeBrickId(id) {
   validateId(id);
+  const shapeType = Number((id >> SHAPE_SHIFT) & 63n);
+  const x = Number(id & SIDE_MASK), z = Number((id >> 5n) & SIDE_MASK);
+  const bit10 = (id & BIT_10) !== 0n;
+  const figure = shapeType === MINIFIGURE;
   const part = {
-    studsX: Number(id & SIDE_MASK) + 1,
-    studsZ: Number((id >> 5n) & SIDE_MASK) + 1,
-    height: (id & QUAD) === 0n ? 'full' : 'quad',
-    shapeType: Number((id >> SHAPE_SHIFT) & 63n),
+    studsX: figure ? 2 : x + 1,
+    studsZ: figure ? 1 : z + 1,
+    height: !figure && bit10 ? 'quad' : 'full',
+    shapeType,
     direction: Number((id >> DIRECTION_SHIFT) & 3n),
     color: unpackRGB666(Number((id & RGB_MASK) >> 16n)),
   };
+  if (figure) {
+    part.figure = { hairStyle: HAIR_STYLES[x] ?? x, hairColor: HAIR_COLORS[z], pose: bit10 ? 'sitting' : 'standing' };
+  }
   for (const field of fields) {
     const { shift, mask } = MATERIAL_FIELDS[field];
     part[field] = Number((id >> shift) & mask);

@@ -33,7 +33,7 @@ impl Builder {
         shape: Shape,
         direction: u8,
         color: usize,
-    ) {
+    ) -> &mut Brick {
         let [w, d] = size;
         let (x, z) = if direction % 2 == 0 { (w, d) } else { (d, w) };
         let brick = Brick {
@@ -48,6 +48,7 @@ impl Builder {
             color,
             instance_id: None,
         });
+        &mut self.parts.last_mut().unwrap().brick
     }
 
     fn block(&mut self, pos: [i32; 3], size: [u8; 2], color: usize) {

@@ -1,4 +1,4 @@
-import { lightReflective, lightPlastic } from "./studio-material.mjs";
+import { lightReflective, lightPlastic, showTriangleEdges } from "./studio-material.mjs";
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
@@ -193,6 +193,9 @@ export function viewport(canvas, axes, onManual) {
       else preset = state.slope.gradeX !== undefined ? [-.22,1.04,-1] : [-.87,.88,-1];
     }
     const direction = view ? new T.Vector3(...preset) : camera.position.clone().sub(controls.target);
+    if (view === 'Perspective' && state.figure) {
+      direction.set(.35,.22,1).applyAxisAngle(camera.up, state.yaw);
+    }
     direction.normalize();
     controls.enableDamping = false;
     controls.update();
@@ -204,7 +207,8 @@ export function viewport(canvas, axes, onManual) {
     const aspect = width/height;
     const ratio = Math.tan(camera.fov*Math.PI/360);
     const spanX = ratio*aspect*(width<600?.83:.70);
-    const spanY = ratio * (1 - 2 * marginY / height);
+    const margin = state.figure && height > 560 ? Math.max(123, height * .14) : marginY;
+    const spanY = ratio * (1 - 2 * margin / height);
     let fitDistance = 0;
     for(const x of [-w/2,w/2]) for(const y of [-h/2,h/2]) for(const z of [-l/2,l/2]) {
       const corner = new T.Vector3(x,y,z);
@@ -235,7 +239,8 @@ export function viewport(canvas, axes, onManual) {
   }
   function positionKey() {
     // A lower light casts short, directional shadows across the plastic deck.
-    if (plastic) sun.position.set(-1.1,1.05,-1.48);
+    if (state?.figure) sun.position.set(-1.1,1.4,1.55).applyAxisAngle(camera.up, state.yaw);
+    else if (plastic) sun.position.set(-1.1,1.05,-1.48);
     else sun.position.set(-1,1.9,-1.15);
     sun.position.applyAxisAngle(camera.up,angle).multiplyScalar(u.scale.value);
   }
@@ -251,28 +256,34 @@ export function viewport(canvas, axes, onManual) {
   }
   function update(next, part) {
     const reshape=next.geometry!==brick.geometry;
+    const resized = !ready || next.size.some((length,i) => length !== state.size[i]);
+    state=next;
     if (reshape) {
       brick.geometry.dispose();
       brick.geometry=next.geometry;
       if (edge) {
-        brick.remove(edge);edge.geometry.dispose();edge.material.dispose();
+        brick.remove(edge);edge.geometry.dispose();edge.material.dispose();edge=null;
       }
-      edge = new T.LineSegments(highlightEdges(next), new T.LineBasicMaterial({
-        transparent:true, depthWrite:false, color:0xffffff,
-      }));
-      brick.add(edge);
+      if (!next.figure) {
+        edge = new T.LineSegments(highlightEdges(next), new T.LineBasicMaterial({
+          transparent:true, depthWrite:false, color:0xffffff,
+        }));
+        brick.add(edge);
+      }
     }
     brick.material.dispose();
     brick.material=next.material;
     const m=brick.material;
     plastic = m.metalness === 0 && m.transmission === 0;
-    const lightSurface = plastic ? lightPlastic : lightReflective;
-    lightSurface(m,next,part.geometry,rotation,triangleScale);
+    // The articulated mesh has its own normals and vertex colours. Only the
+    // triangle overlay is shared with the brick-specific shading.
+    if (next.figure) m.onBeforeCompile = shader => showTriangleEdges(shader,triangleScale);
+    else (plastic ? lightPlastic : lightReflective)(m,next,part.geometry,rotation,triangleScale);
     const [w,l,h]=next.size;
     const extent=Math.max(w,l,h);
     brick.rotation.y=next.yaw;
-    brick.position.y=-h*.5;
-    shadow.position.y=brick.position.y-extent*.0002;
+    brick.position.set(0,-h*.5,0);
+    shadow.position.y=-h*.5-extent*.0002;
     shadow.scale.setScalar(extent*10);
     // Centre the contact shadow on the flat base, leaving the grid in place.
     const underside = next.slope?.inverted ? next.slope : null;
@@ -280,11 +291,29 @@ export function viewport(canvas, axes, onManual) {
     const cos = Math.cos(next.yaw), sin = Math.sin(next.yaw);
     const center = u.baseCenter.value.set(dx * cos + dz * sin, dz * cos - dx * sin);
     u.halfSize.value.set(w/2 - Math.abs(center.x), l/2 - Math.abs(center.y));
+    if (next.figure) {
+      // Centre the posed silhouette for orbiting, but cast the contact shadow
+      // only under the lowest part of the figure, including seated poses.
+      const { boundingBox, attributes: { position } } = next.geometry;
+      boundingBox.getCenter(brick.position).applyQuaternion(brick.quaternion).negate();
+      const floor = new T.Box3(), point = new T.Vector3();
+      for (let i=0; i<position.count; i++) {
+        if (position.getY(i) <= boundingBox.min.y + part.geometry.pitch * .16) {
+          floor.expandByPoint(point.fromBufferAttribute(position,i).applyQuaternion(brick.quaternion).add(brick.position));
+        }
+      }
+      floor.getCenter(point);
+      center.set(point.x,point.z);
+      floor.getSize(point);
+      u.halfSize.value.set(point.x/2,point.z/2);
+    }
     u.scale.value=extent;
     u.pitch.value=part.geometry.pitch;
     u.alpha.value=m.opacity*(1-.63*m.transmission);
-    edge.material.opacity=m.opacity*(.128+.40*m.transmission);
-    edge.visible=m.visible && !plastic;
+    if (edge) {
+      edge.material.opacity=m.opacity*(.128+.40*m.transmission);
+      edge.visible=m.visible && !plastic;
+    }
     // Supersample narrow plastic highlights on standard-density displays.
     const ratio = plastic ? Math.max(pixelRatio, 1.5) : pixelRatio;
     if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
@@ -301,8 +330,6 @@ export function viewport(canvas, axes, onManual) {
     sun.shadow.radius=plastic ? Math.min(4, 15*part.geometry.pitch/extent) : 1;
     sun.shadow.normalBias=extent*.001;
     sun.shadow.camera.updateProjectionMatrix();
-    const resized = !ready || next.size.some((length,i) => length !== state.size[i]);
-    state=next;
     if (resized) fit();
     ready=true;
     request();

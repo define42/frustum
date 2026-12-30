@@ -1,10 +1,12 @@
 #![doc = include_str!("README.md")]
 #![forbid(unsafe_code)]
 
+mod figure;
 mod geometry;
 pub mod id;
 mod stl;
 
+pub use figure::{Figure, Pose, HAIR_STYLES, POSES};
 use std::fmt;
 
 /// Shape codes match version 1 of the Frustum brick ID.
@@ -26,6 +28,8 @@ pub enum Shape {
     InvertedSlope = 5,
     /// Full stud grid above a diagonal ridge and at most one pocket.
     ConvexInvertedSlope = 6,
+    /// A posed toy figure with two boot pockets, facing local +Z.
+    Minifigure = 42,
 }
 
 impl TryFrom<u8> for Shape {
@@ -40,6 +44,7 @@ impl TryFrom<u8> for Shape {
             4 => Ok(Self::ConvexCorner),
             5 => Ok(Self::InvertedSlope),
             6 => Ok(Self::ConvexInvertedSlope),
+            42 => Ok(Self::Minifigure),
             _ => Err(Error::UnsupportedShape(code)),
         }
     }
@@ -103,6 +108,8 @@ pub struct Brick {
     pub direction: u8,
     /// Grid, clearance, stud and pocket settings.
     pub dimensions: Dimensions,
+    /// Articulation and secondary colors for shape 42.
+    pub figure: Figure,
 }
 
 impl Default for Brick {
@@ -121,6 +128,7 @@ impl Brick {
             height: Height::Full,
             direction: 0,
             dimensions: Dimensions::default(),
+            figure: Figure::default(),
         }
     }
 
@@ -177,6 +185,9 @@ pub struct Mesh {
     pub normals: Vec<[f32; 3]>,
     /// Texture coordinates at each vertex.
     pub uvs: Vec<[f32; 2]>,
+    /// Figure sRGB overrides per triangle. None uses the primary color.
+    /// Uniform parts leave this vector empty.
+    pub colors: Vec<Option<u32>>,
     /// Number of raised studs.
     pub stud_count: usize,
     /// Number of recessed pockets.
@@ -207,11 +218,14 @@ pub enum Error {
     StudFit,
     /// A pocket would collapse or intersect the top or side.
     PocketFit,
+    /// A figure requires a 2×1 Full body and valid colors and joint angles.
+    InvalidFigure,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::InvalidFigure => "use a 2×1 Full minifigure with valid colors and joint angles",
             Self::InvalidSize => "each side must be between 1 and 32 studs",
             Self::InvalidDirection => "direction must be between 0 and 3",
             Self::UnsupportedShape(code) => return write!(f, "no geometry for shape {code}"),

@@ -1,6 +1,6 @@
 # Frustum for Rust
 
-Generate a triangle mesh for any of the seven Frustum shapes in pure Rust.
+Generate a triangle mesh for any of the eight Frustum shapes in pure Rust.
 No renderer, JavaScript runtime or external crates are required.
 
 ```rust
@@ -24,6 +24,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+## Minifigures
+
+```rust
+use frustum_brick::{Brick, Figure, Pose, Shape};
+
+let actor = Brick {
+    shape: Shape::Minifigure,
+    figure: Figure {
+        pose: Pose::named("waving").unwrap(),
+        hair_style: 2, // swept
+        hair_color: frustum_brick::id::hair_color_index(0x663d2a),
+        arm_color: Some(0xfff6df),
+        leg_color: 0x254260,
+        ..Figure::default()
+    },
+    ..Brick::new(2, 1)
+};
+let mesh = actor.mesh().unwrap();
+assert_eq!(mesh.pocket_count, 2);
+assert_eq!(mesh.colors.len(), mesh.triangle_count());
+```
+
+Shape 42 requires a local 2 × 1 Full grid. The standing height without hair is 53⅓ mm.
+Choose a name from `POSES` or set individual angles on `Pose` in degrees.
+At zero degrees each foot mates with one standard stud. Only a planted foot
+can connect, even though a raised boot still has a pocket.
+
+The ID stores the shirt colour, indices into `HAIR_STYLES` and
+`id::HAIR_COLORS`, and whether both legs are at 90°. Pass the figure in
+`id::Parameters::figure` when encoding. Save `Brick::figure` separately for
+the exact joint angles and remaining colours. For figures, `Mesh::colors` contains one optional
+24-bit sRGB colour per triangle. Use the torso colour for `None`. Other shapes
+leave this vector empty. STL captures the pose as overlapping closed shells
+without colours or working hinges.
 
 ## Tree demo
 

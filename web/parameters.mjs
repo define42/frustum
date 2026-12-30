@@ -1,15 +1,17 @@
 import {
   BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, packRGB666, unpackRGB666,
+  CONVEX_INVERTED_SLOPE, MINIFIGURE, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry, hasPocketRow, PocketFitError, SUPPORTED_SHAPES } from '../src/frustum-brick.mjs';
+import { normalizeFigure } from '../src/minifigure.mjs';
 
 // The rectangular brick has no suffix in the preview title or export filename.
 export const shapeNames = Object.freeze({
   [SLOPE]: 'Slope', [INNER_CORNER]: 'Inner Corner', [TILE]: 'Tile', [CONVEX_CORNER]: 'Convex Corner',
   [INVERTED_SLOPE]: 'Inverted Slope', [CONVEX_INVERTED_SLOPE]: 'Convex Inverted Slope',
+  [MINIFIGURE]: 'Minifigure',
 });
 
 export const defaults = Object.freeze({
@@ -37,7 +39,7 @@ export const properties = {
   specularIntensity: ['Specular intensity', 0, 1],
 };
 
-const hexColor = color => '#' + color.toString(16).padStart(6, '0').toUpperCase();
+export const hexColor = color => '#' + color.toString(16).padStart(6, '0').toUpperCase();
 
 // Keep the picker, saved JSON, preset matching and rendered appearance in sync.
 export function studioColor(color) {
@@ -94,8 +96,27 @@ export const standard = () => ({
   studsX: 2, studsZ: 4, height: 'full', shapeType: RECTANGULAR, direction: 0, geometry: { ...defaults }, ...preset('Gold'),
 });
 
+// The ID carries torso colour, finish, hair and seated posture. JSON also
+// keeps each individual joint and colour. Omitted arms follow the torso.
+function figureSettings({ studsX, studsZ, height, figure }) {
+  if (studsX !== 2 || studsZ !== 1 || height !== 'full') {
+    throw new RangeError('A Minifigure requires a 2 × 1 Full footprint.');
+  }
+  const { headColor, armColor, handColor, legColor, hairStyle, hairColor, pose } = normalizeFigure(figure);
+  return {
+    headColor: hexColor(headColor), ...(armColor == null ? {} : { armColor: hexColor(armColor) }),
+    handColor: hexColor(handColor), legColor: hexColor(legColor), hairStyle, hairColor: hexColor(hairColor), pose,
+  };
+}
+
+export function minifigure(pose = 'standing', appearance = {}) {
+  const part = { ...standard(), ...preset('Plastic'), shapeType: MINIFIGURE, studsZ: 1 };
+  return { ...part, figure: figureSettings({ ...part, figure: { ...appearance, pose } }) };
+}
+
 export function readID(text) {
   const part = decodeBrickId(parseBrickId(text.trim()));
+  if (part.shapeType === MINIFIGURE) part.figure = figureSettings(part);
   return { ...part, color: hexColor(part.color), geometry: { ...defaults }, overrides: {} };
 }
 
@@ -112,15 +133,18 @@ export function fromFile(data) {
     throw new Error('Choose a Frustum v' + BRICK_ID_VERSION + ' settings file with an explicit color.');
   }
   const codes = codesFor(data);
-  encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codes });
   let part = { studsX, studsZ, height, shapeType, direction, color: studioColor(color), ...codes, geometry, overrides: {} };
+  if (shapeType === MINIFIGURE) part.figure = figureSettings(data);
+  else if (Object.hasOwn(data, 'figure')) throw new Error('Figure settings require shape 42.');
+  encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codes, ...(part.figure && { figure: part.figure }) });
   for (const [key, value] of Object.entries(overrides)) part = withPhysical(part, key, value);
   return part;
 }
 
 export function build(part, previous) {
   const { studsX, studsZ, height, shapeType = RECTANGULAR, direction = 0, color, geometry: g, overrides } = part;
-  const encoded = encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codesFor(part) });
+  const figure = shapeType === MINIFIGURE ? figureSettings(part) : null;
+  const encoded = encodeBrickId(studsX, studsZ, height, color, { shapeType, direction, ...codesFor(part), ...(figure && { figure }) });
   for (const [k, value] of Object.entries(overrides)) {
     if (k === 'metalness') throw new RangeError('Set metalness directly to 0 or 1.');
     if (!Object.hasOwn(properties, k)) throw new Error('Unknown material override.');
@@ -144,9 +168,10 @@ export function build(part, previous) {
   // Unassigned shapes retain their own code but use a rectangular preview.
   const placeholder = !SUPPORTED_SHAPES.includes(shapeType);
   const renderedType = placeholder ? RECTANGULAR : shapeType;
-  const key = JSON.stringify([renderedType, studsX, studsZ, height, g]);
+  const appearance = figure ? { figure, color: studioColor(color) } : {};
+  const key = JSON.stringify([renderedType, studsX, studsZ, height, g, appearance]);
   const geometry = key === previous?.key ? previous.geometry :
-    createFrustumBrickGeometry(studsX, studsZ, { ...g, height, shapeType: renderedType });
+    createFrustumBrickGeometry(studsX, studsZ, { ...g, height, shapeType: renderedType, ...appearance });
   const triangleCount = placeholder ? null : (geometry.index ?? geometry.attributes.position).count / 3;
   const slope = geometry.userData.slope;
   const hasStuds = geometry.userData.studCount > 0;
@@ -162,6 +187,13 @@ export function build(part, previous) {
   const id = custom ? null : formatBrickId(encoded);
   // Keep the mesh in local coordinates and fit the camera to its placed footprint.
   const [x, z] = direction % 2 ? [studsZ, studsX] : [studsX, studsZ];
-  const size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + (hasStuds ? g.studHeight : 0)];
-  return { key, id, placeholder, material, base, geometry, triangleCount, slope, hasStuds, tip, ceiling, body, size, yaw: directionYaw(direction) };
+  let size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + (hasStuds ? g.studHeight : 0)];
+  if (figure) {
+    // Posed hands and feet can reach well beyond the design footprint.
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    const { min, max } = geometry.boundingBox;
+    const width = max.x - min.x, depth = max.z - min.z;
+    size = [...(direction % 2 ? [depth, width] : [width, depth]), max.y - min.y];
+  }
+  return { key, id, placeholder, material, base, geometry, triangleCount, slope, hasStuds, tip, ceiling, body, size, figure, yaw: directionYaw(direction) };
 }

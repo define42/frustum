@@ -1,9 +1,6 @@
 //! Vertical settling on the Quad grid, without changing the model.
 
-use crate::{
-    blueprint::Model,
-    validate::{cells, layers},
-};
+use crate::{blueprint::Model, validate::ordered_cells};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -34,28 +31,26 @@ pub fn simulate(model: &Model, args: Gravity) -> Result<Value, String> {
     // An edge j -> i requires drop[i] <= drop[j] + gap.
     let mut columns = HashMap::<_, (usize, i32, bool)>::new();
     let mut edges = vec![Vec::new(); parts.len()];
-    for &i in &order {
+    for (i, cell) in ordered_cells(model)? {
         let p = &parts[i];
         let id = p.instance_id.ok_or("Missing instanceId")?;
         let [x, y, z] = p.pos;
-        let top = y + layers(p.brick);
-        for cell in cells(p.brick)? {
-            let at = (x + cell.dx, z + cell.dz);
-            let Some((j, below, stud)) = columns.insert(at, (i, top, cell.stud)) else {
-                continue;
-            };
-            let gap = y - below - i32::from(stud && cell.blocks_stud);
-            if gap < 0 {
-                return Err(format!(
-                    "Instances {} and {id} intersect. Resolve collisions before simulating gravity.",
-                    parts[j].instance_id.unwrap()
-                ));
-            }
-            edges[j].push((i, gap));
-            if gap == 0 && stud && cell.pocket {
-                // A seated pair moves together, including hanging parts.
-                edges[i].push((j, 0));
-            }
+        let top = y + cell.top;
+        let at = (x + cell.dx, z + cell.dz);
+        let Some((j, below, stud)) = columns.insert(at, (i, top, cell.stud)) else {
+            continue;
+        };
+        let gap = y + cell.bottom - below - i32::from(stud && cell.blocks_stud);
+        if gap < 0 {
+            return Err(format!(
+                "Instances {} and {id} intersect. Resolve collisions before simulating gravity.",
+                parts[j].instance_id.unwrap()
+            ));
+        }
+        edges[j].push((i, gap));
+        if gap == 0 && stud && cell.pocket {
+            // A seated pair moves together, including hanging parts.
+            edges[i].push((j, 0));
         }
     }
 

@@ -1,6 +1,6 @@
 //! A tool call edits a draft. Only a completely checked draft replaces the
 //! active model, its statistics and the preview's cached GLB.
-use crate::blueprint::{Model, Part};
+use crate::blueprint::{FigureSpec, Model, Part};
 use crate::glb;
 use axum::body::Bytes;
 use frustum_brick::{
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
+pub mod figures;
 pub mod groups;
 pub mod tools;
 
@@ -89,6 +90,7 @@ pub(crate) enum Kind {
     ConvexCorner,
     InvertedSlope,
     ConvexInvertedSlope,
+    Minifigure,
 }
 
 impl From<Kind> for Shape {
@@ -101,6 +103,7 @@ impl From<Kind> for Shape {
             Kind::ConvexCorner => Shape::ConvexCorner,
             Kind::InvertedSlope => Shape::InvertedSlope,
             Kind::ConvexInvertedSlope => Shape::ConvexInvertedSlope,
+            Kind::Minifigure => Shape::Minifigure,
         }
     }
 }
@@ -134,13 +137,17 @@ struct NewBrick {
     /// Minimum corner [x, y, z]. X/Z count studs and Y counts Quad layers.
     #[schemars(inner(range(min = -32800, max = 32800)))]
     at: [i32; 3],
-    /// World footprint [width, depth] after rotation, 1–32 cells per side.
+    /// World footprint [width, depth] after rotation. Required except for a minifigure.
     #[schemars(inner(range(min = 1, max = 32)))]
-    size: [u8; 2],
+    size: Option<[u8; 2]>,
     /// Use #RRGGBB or a name in the current palette.
     color: String,
     /// Defaults to brick.
     shape: Option<Kind>,
+    /// Per-instance pose and colours for a minifigure.
+    #[serde(default, deserialize_with = "crate::blueprint::optional_figure")]
+    #[schemars(with = "FigureSpec")]
+    figure: Option<FigureSpec>,
     /// Defaults to full (4 layers). A quad is one layer.
     height: Option<Body>,
     /// Clockwise quarter turns from above (0–3).
@@ -167,6 +174,10 @@ struct Change {
     /// Use #RRGGBB or palette name.
     color: Option<String>,
     shape: Option<Kind>,
+    /// Per-instance pose and colours for a minifigure.
+    #[serde(default, deserialize_with = "crate::blueprint::optional_figure")]
+    #[schemars(with = "FigureSpec")]
+    figure: Option<FigureSpec>,
     height: Option<Body>,
     /// 0–3 clockwise turns. Turning without resizing preserves the local part.
     #[schemars(range(min = 0, max = 3))]
@@ -257,7 +268,7 @@ fn stats(model: &Model) -> Result<Value, String> {
     }
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    let mut shapes = BTreeMap::new();
+    let mut by_shape = BTreeMap::new();
     let mut designs = HashSet::new();
     let mut cache = HashMap::new();
     let mut triangles = 0;
@@ -269,6 +280,8 @@ fn stats(model: &Model) -> Result<Value, String> {
             b.studs_x,
             b.studs_z,
             b.direction,
+            b.figure.hair_style,
+            b.figure.pose,
         );
         let (count, min, max) = if let Some(&v) = cache.get(&key) {
             v
@@ -287,9 +300,8 @@ fn stats(model: &Model) -> Result<Value, String> {
             hi[i] = hi[i].max(base[i] + max[i]);
         }
         designs.insert(p.id(&model.palette));
-        *shapes.entry(b.shape as usize).or_insert(0usize) += 1;
+        *by_shape.entry(shape_name(b.shape)).or_insert(0usize) += 1;
     }
-    let by_shape: BTreeMap<_, _> = shapes.into_iter().map(|(i, n)| (SHAPES[i], n)).collect();
     let dimensions = (!model.parts.is_empty())
         .then(|| [0, 1, 2].map(|i| ((hi[i] - lo[i]) * 1000.).round() / 1000.));
     Ok(
@@ -298,15 +310,18 @@ fn stats(model: &Model) -> Result<Value, String> {
     )
 }
 
-const SHAPES: [&str; 7] = [
-    "brick",
-    "slope",
-    "innerCorner",
-    "tile",
-    "convexCorner",
-    "invertedSlope",
-    "convexInvertedSlope",
-];
+fn shape_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Brick => "brick",
+        Shape::Slope => "slope",
+        Shape::InnerCorner => "innerCorner",
+        Shape::Tile => "tile",
+        Shape::ConvexCorner => "convexCorner",
+        Shape::InvertedSlope => "invertedSlope",
+        Shape::ConvexInvertedSlope => "convexInvertedSlope",
+        Shape::Minifigure => "minifigure",
+    }
+}
 
 pub struct Editor {
     pub model: Model,
@@ -388,15 +403,19 @@ impl Editor {
                     .iter()
                     .map(|p| {
                         let b = p.brick;
-                        json!({
+                        let mut detail = json!({
                             "instanceId": p.instance_id,
-                            "shape": SHAPES[b.shape as usize],
+                            "shape": shape_name(b.shape),
                             "size": footprint(b),
                             "direction": b.direction,
                             "at": p.pos,
                             "height": if b.height==Height::Full {"full"} else {"quad"},
                             "color": format!("#{:06X}",model.palette[p.color].1),
-                        })
+                        });
+                        if b.shape == Shape::Minifigure {
+                            detail["figure"] = json!(FigureSpec::from(b.figure));
+                        }
+                        detail
                     })
                     .collect(),
             );
@@ -448,13 +467,13 @@ impl Editor {
         let mut draft = self.model.clone();
         let mut ids = Vec::new();
         for spec in request.bricks {
-            let mut brick = Brick {
-                shape: spec.shape.unwrap_or(Kind::Brick).into(),
-                direction: spec.direction.unwrap_or(0),
-                height: spec.height.unwrap_or(Body::Full).into(),
-                ..Brick::default()
-            };
-            resize(&mut brick, spec.size);
+            let brick = figures::make_brick(
+                spec.shape,
+                spec.size,
+                spec.height,
+                spec.direction,
+                spec.figure,
+            )?;
             let color = color_index(&mut draft.palette, &spec.color)?;
             let id = self.next_id + ids.len() as u64;
             ids.push(id);
@@ -501,7 +520,17 @@ impl Editor {
             }
             if let Some(v) = c.shape {
                 p.brick.shape = v.into();
+                if p.brick.shape == Shape::Minifigure {
+                    if c.size.is_none() {
+                        p.brick.studs_x = 2;
+                        p.brick.studs_z = 1;
+                    }
+                    if c.height.is_none() {
+                        p.brick.height = Height::Full;
+                    }
+                }
             }
+            figures::configure(&mut p.brick, c.figure)?;
             if let Some(color) = c.color {
                 p.color = color_index(&mut draft.palette, &color)?;
             }

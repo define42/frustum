@@ -89,7 +89,7 @@ input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{appearance:non
 .geometry-heading label{margin-left:auto;color:var(--muted)}
 .geometry-heading .stepper{width:92px;margin-top:0}
 .geometry-heading .stepper button{width:31px}
-.examples{display:grid;grid-template-columns:1fr 1fr;gap:2px}
+.examples{display:grid;grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);gap:2px}
 .examples button{justify-content:flex-start;gap:6px;color:var(--light);font-size:.77rem;padding:4px 8px;white-space:nowrap}
 .examples button::before{content:"";height:8px;width:8px;border-radius:50%;background:#ef4949}
 #brickExample::before{background:#ffd700}
@@ -97,9 +97,10 @@ input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{appearance:non
 #tileExample::before{background:#a2a6aa}
 #convexExample::before{background:#616169;box-shadow:inset 0 0 0 1px #ffffff38}
 #convexInvertedExample::before{background:#fff}
-.examples button:last-child:nth-child(odd),.shape-row button:last-child:nth-child(odd){grid-column:1/-1}
-.segment.shape-row{width:100%;height:auto;display:grid;grid-template-columns:1fr 1fr;gap:2px}
+#figureExample::before{background:linear-gradient(#ffbd45 33%,#db2424 33% 66%,#4682c7 66%)}
+.segment.shape-row{width:100%;height:auto;display:grid;grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);gap:2px}
 .segment.shape-row button{height:calc(var(--height) - 8px);white-space:nowrap}
+.segment.shape-row [data-shape="6"]{font-size:.8125rem;white-space:normal;line-height:1.04}
 #shapeNote{color:#b4c5ff;line-height:1.45}
 #rgb666{font-variant-numeric:tabular-nums}
 .segment{display:flex;align-items:stretch;padding:3px;border:1px solid #31343d;border-radius:9px;background:#101217;height:var(--height);width:71%}
@@ -152,6 +153,24 @@ input[type=checkbox]{accent-color:var(--brand);width:16px;height:16px}
 .level output{color:#dfe4f1;font-size:.84rem;text-align:center;font-variant-numeric:tabular-nums}
 .level output.changed{color:var(--light)}
 .level output.changed::before{content:'· '}
+#poses,#figureColors{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+#poses button,#figureColors label{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:.715rem;color:#c5ccda;cursor:pointer}
+#poses button{border:1px solid var(--line);border-radius:8px;padding:8px 0 6px}
+#poses svg{width:23px;height:23px}
+#poses button[aria-pressed=true]{color:#a7beff;background:#6587ff1c;border-color:#688bff99}
+#joints .level{grid-template-columns:78px minmax(0,1fr) 40px}
+#joints input{height:32px}
+#joints output{text-align:right}
+#hairControls{display:grid;grid-template-columns:78px minmax(0,1fr) minmax(116px,1fr);align-items:center;gap:10px}
+#hairControls .color,#hairStyle{margin:0;height:min(36px,var(--height))}
+#hairControls .color{cursor:pointer;gap:7px;padding:0 7px;font-size:.81rem}
+#hairControls .color:has(:disabled){opacity:.5;cursor:default}
+#hairControls input:disabled{opacity:1;cursor:default}
+#figurePanel .check{margin:0;gap:7px;color:var(--muted);font-size:.8125rem}
+#figureColors input{padding:0;width:100%;height:28px;background:none;border:0;cursor:pointer}
+#figureColors input::-webkit-color-swatch-wrapper{padding:0}
+#figureColors input::-webkit-color-swatch{border:1px solid #ffffff30;border-radius:6px}
+#figureColors input::-moz-color-swatch{border:1px solid #ffffff30;border-radius:6px}
 #identity label small{margin-left:3px}
 input[type=range]{appearance:none;display:block;width:100%;height:24px;cursor:pointer;background:linear-gradient(to right,#7694ff var(--track,100%),#3a3f4a var(--track,100%)) center/100% 4px no-repeat}
 input[type=range]::-webkit-slider-thumb{appearance:none;width:15px;height:15px;border-radius:100%;background:#89a5ff;box-shadow:0 1px 5px #0005}
@@ -184,6 +203,10 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   #presets button{gap:4px}
   #identity{padding-block:9px}
   #levels{row-gap:3px}
+  #figurePanel{gap:6px}
+  #joints input{height:27px}
+  #poses button{padding-block:5px}
+  #hairControls .color,#hairStyle{height:31px}
 }
 @media(min-width:981px) and (max-width:1110px){
   .long-name{font-size:1.16rem}
@@ -210,8 +233,9 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .actions button{height:36px}
   .primary{padding:0 12px}
   #reset span,.subtitle{display:none}
-  main{display:block}
-  .stage{position:sticky;top:0;z-index:3;height:clamp(275px,45dvh,520px);border-bottom:1px solid var(--line)}
+  main{display:block;--stage-height:clamp(275px,45dvh,520px)}
+  .stage{position:sticky;top:0;z-index:3;height:var(--stage-height);border-bottom:1px solid var(--line)}
+  #figurePanel{scroll-margin-top:var(--stage-height);gap:12px;padding-block:16px}
   .focus .stage{height:100dvh}
   h1{font-size:1.125rem;margin-right:74px}
   #heading{font-size:.75rem;padding-left:9px;margin-left:9px}
@@ -231,6 +255,8 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .materials{gap:10px}
   #levels{row-gap:5px}
   #levels input{height:36px}
+  #joints input{height:36px}
+  #figureColors input{height:34px}
   .level .segment{height:38px}
   .property{grid-template-columns:minmax(104px,1.4fr) minmax(44px,1fr) 83px;gap:8px}
   .stepper button{width:34px}
@@ -247,7 +273,9 @@ input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;background:#
   .long-name{font-size:.94rem}
   .geometry-heading h2{font-size:.95rem;gap:6px}
   .examples{gap:3px}
-  .examples button{font-size:.72rem}
+  .examples button{font-size:.72rem;padding-inline:4px;gap:4px}
+  #poses button{font-size:.65rem}
+  #hairControls{grid-template-columns:48px minmax(0,1fr) 116px}
   .segment.shape-row button{font-size:.81rem}
   .id-head{gap:4px}
   #rgb666{font-size:.75rem}

@@ -2,9 +2,12 @@
 //! Both paths produce the same layer-ordered parts for GLB and the viewer.
 
 use super::builder::Builder;
-use frustum_brick::id::{BrickId, Parameters};
-use frustum_brick::{Brick, Height, Shape};
-use serde::{Deserialize, Deserializer, Serialize};
+use frustum_brick::id::{hair_color_index, BrickId, Parameters, HAIR_COLORS};
+use frustum_brick::{Brick, Figure, Height, Pose, Shape, HAIR_STYLES, POSES};
+use serde::{
+    de::{value::MapAccessDeserializer, MapAccess, Visitor},
+    Deserialize, Deserializer, Serialize,
+};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +26,7 @@ impl Part {
             shape_type: b.shape as u8,
             height: b.height,
             direction: b.direction,
+            figure: b.figure,
             roughness: 11, // 0.4, as in the GLB
             ..Parameters::new(b.studs_x, b.studs_z, palette[self.color].1)
         })
@@ -83,14 +87,209 @@ struct Paint {
     spring: Option<String>,
 }
 
+fn parse_rgb(text: &str) -> Result<u32, String> {
+    let digits = text
+        .strip_prefix('#')
+        .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("expected #RRGGBB, got {text:?}"))?;
+    Ok(u32::from_str_radix(digits, 16).unwrap())
+}
+
+// Serde structs also accept positional arrays. Joint patches and figure settings
+// require named fields so an array cannot silently patch the wrong joint.
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Object(std::marker::PhantomData))
+}
+
+pub fn optional_figure<'de, D: Deserializer<'de>>(d: D) -> Result<Option<FigureSpec>, D::Error> {
+    object(d).map(Some)
+}
+
+/// Per-placement colours, hairstyle and joint angles. The ID also records hair and sitting.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FigureSpec {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hair_style: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hair_color: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub head_color: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub arm_color: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hand_color: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub leg_color: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pose: Option<PoseSpec>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum PoseSpec {
+    Named(String),
+    Angles(#[serde(deserialize_with = "object")] Angles),
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Angles {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub head: Option<i16>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub left_arm: Option<i16>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub right_arm: Option<i16>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub left_leg: Option<i16>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub right_leg: Option<i16>,
+}
+
+impl FigureSpec {
+    /// Apply only the supplied fields. A named pose replaces all five angles.
+    pub fn apply(self, mut current: Figure) -> Result<Figure, String> {
+        if let Some(name) = self.hair_style {
+            current.hair_style = HAIR_STYLES.iter().position(|&s| s == name).ok_or_else(|| {
+                format!(
+                    "unknown hair style {name:?}, choose from {}",
+                    HAIR_STYLES.join(", ")
+                )
+            })? as u8;
+        }
+        if let Some(text) = self.hair_color {
+            current.hair_color = hair_color_index(parse_rgb(&text)?);
+        }
+        if let Some(text) = self.head_color {
+            current.head_color = parse_rgb(&text)?;
+        }
+        if let Some(text) = self.arm_color {
+            current.arm_color = if text == "torso" {
+                None
+            } else {
+                Some(parse_rgb(&text)?)
+            };
+        }
+        if let Some(text) = self.hand_color {
+            current.hand_color = parse_rgb(&text)?;
+        }
+        if let Some(text) = self.leg_color {
+            current.leg_color = parse_rgb(&text)?;
+        }
+        if let Some(pose) = self.pose {
+            let p = current.pose;
+            current.pose = match pose {
+                PoseSpec::Named(name) => Pose::named(&name).ok_or_else(|| {
+                    format!("unknown pose {name:?}, choose from {}", POSES.join(", "))
+                })?,
+                PoseSpec::Angles(a) => Pose {
+                    head: a.head.unwrap_or(p.head),
+                    left_arm: a.left_arm.unwrap_or(p.left_arm),
+                    right_arm: a.right_arm.unwrap_or(p.right_arm),
+                    left_leg: a.left_leg.unwrap_or(p.left_leg),
+                    right_leg: a.right_leg.unwrap_or(p.right_leg),
+                },
+            };
+        }
+        current.validate().map_err(|e| e.to_string())?;
+        Ok(current)
+    }
+}
+
+impl From<Figure> for FigureSpec {
+    fn from(figure: Figure) -> Self {
+        let color = |rgb: u32| format!("#{rgb:06X}");
+        let p = figure.pose;
+        let pose = match POSES.iter().find(|name| Pose::named(name) == Some(p)) {
+            Some(name) => PoseSpec::Named((*name).into()),
+            None => PoseSpec::Angles(Angles {
+                head: Some(p.head),
+                left_arm: Some(p.left_arm),
+                right_arm: Some(p.right_arm),
+                left_leg: Some(p.left_leg),
+                right_leg: Some(p.right_leg),
+            }),
+        };
+        Self {
+            hair_style: Some(HAIR_STYLES[figure.hair_style as usize].into()),
+            hair_color: Some(color(HAIR_COLORS[figure.hair_color as usize])),
+            head_color: Some(color(figure.head_color)),
+            arm_color: Some(
+                figure
+                    .arm_color
+                    .map(color)
+                    .unwrap_or_else(|| "torso".into()),
+            ),
+            hand_color: Some(color(figure.hand_color)),
+            leg_color: Some(color(figure.leg_color)),
+            pose: Some(pose),
+        }
+    }
+}
+
 impl Paint {
     fn resolve(&self, season: Option<&str>) -> Result<u32, String> {
         let parse = |text: &str| {
-            let digits = text
-                .strip_prefix('#')
-                .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                .ok_or_else(|| format!("{}: expected #RRGGBB, got {text:?}", self.name))?;
-            let rgb = u32::from_str_radix(digits, 16).unwrap();
+            let rgb = parse_rgb(text).map_err(|e| format!("{}: {e}", self.name))?;
             // The GLB and the IDs must use the same canonical RGB666 colour.
             Ok::<_, String>(
                 BrickId::encode(Parameters::new(1, 1, rgb))
@@ -121,6 +320,12 @@ struct Placement {
     )]
     instance_id: Option<u64>,
     at: [i32; 3],
+    #[serde(
+        default,
+        deserialize_with = "optional_figure",
+        skip_serializing_if = "Option::is_none"
+    )]
+    figure: Option<FigureSpec>,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +345,7 @@ enum Instruction {
     ConvexCorner(Piece),
     InvertedSlope(Piece),
     ConvexInvertedSlope(Piece),
+    Minifigure(Piece),
     Crown {
         at: [i16; 3],
         radius: u8,
@@ -151,7 +357,10 @@ enum Instruction {
 #[serde(deny_unknown_fields)]
 struct Piece {
     at: [i16; 3],
-    size: [u8; 2],
+    #[serde(default, deserialize_with = "present")]
+    size: Option<[u8; 2]>,
+    #[serde(default, deserialize_with = "optional_figure")]
+    figure: Option<FigureSpec>,
     #[serde(default, with = "BodyHeight")]
     height: Height,
     #[serde(default)]
@@ -189,6 +398,7 @@ impl Instruction {
             Self::ConvexCorner(p) => (Shape::ConvexCorner, p),
             Self::InvertedSlope(p) => (Shape::InvertedSlope, p),
             Self::ConvexInvertedSlope(p) => (Shape::ConvexInvertedSlope, p),
+            Self::Minifigure(p) => (Shape::Minifigure, p),
             Self::Crown { at, radius, colors } => {
                 // Three rows above a 5 × 5 underside, at most 31 studs across.
                 if !(3..=15).contains(&radius) {
@@ -202,11 +412,22 @@ impl Instruction {
                 return Ok(());
             }
         };
-        if !p.size.iter().all(|n| (1..=32).contains(n)) {
-            return Err("size must be 1–32 cells on each axis".into());
-        }
         if p.direction > 3 {
             return Err("direction must be 0–3 quarter-turns".into());
+        }
+        let size = if shape == Shape::Minifigure {
+            let footprint = if p.direction % 2 == 0 { [2, 1] } else { [1, 2] };
+            if p.height != Height::Full || p.size.is_some_and(|s| s != footprint) {
+                return Err(format!(
+                    "a minifigure needs Full height and size {footprint:?} for this direction"
+                ));
+            }
+            footprint
+        } else {
+            p.size.ok_or("missing size")?
+        };
+        if !size.iter().all(|n| (1..=32).contains(n)) {
+            return Err("size must be 1–32 cells on each axis".into());
         }
         let color = match p.color {
             Color::Fixed(name) => index(&name)?,
@@ -222,16 +443,26 @@ impl Instruction {
                 shades[builder.pick(shades.len() as u32)]
             }
         };
-        builder.put(
+        let brick = builder.put(
             p.at.map(i32::from),
-            p.size,
+            size,
             p.height,
             shape,
             p.direction,
             color,
         );
-        Ok(())
+        set_figure(brick, p.figure)
     }
+}
+
+fn set_figure(brick: &mut Brick, spec: Option<FigureSpec>) -> Result<(), String> {
+    if let Some(spec) = spec {
+        if brick.shape != Shape::Minifigure {
+            return Err("only a minifigure can have a figure object".into());
+        }
+        brick.figure = spec.apply(brick.figure)?;
+    }
+    Ok(())
 }
 
 impl Model {
@@ -299,7 +530,8 @@ impl Model {
                         .brick_id
                         .parse::<BrickId>()
                         .map_err(|e| format!("part {}: {e}", i + 1))?;
-                    let brick = id.brick().map_err(|e| format!("part {}: {e}", i + 1))?;
+                    let mut brick = id.brick().map_err(|e| format!("part {}: {e}", i + 1))?;
+                    set_figure(&mut brick, p.figure).map_err(|e| format!("part {}: {e}", i + 1))?;
                     let color = *by_rgb
                         .get(&id.decode().color)
                         .ok_or_else(|| format!("part {}: missing colour for {id}", i + 1))?;
@@ -313,6 +545,12 @@ impl Model {
                         return Err(format!("part {}: placement outside grid", i + 1));
                     }
                     if part.id(&palette) != id {
+                        if brick.shape == Shape::Minifigure {
+                            return Err(format!(
+                                "part {}: brickId {id} must match the hair, sitting state and standard nonmetallic finish",
+                                i + 1
+                            ));
+                        }
                         return Err(format!(
                             "part {}: expected the demo's nonmetallic finish with roughness 0.4",
                             i + 1
@@ -374,6 +612,8 @@ impl Model {
                         brick_id: part.id(&self.palette).to_string(),
                         instance_id: part.instance_id,
                         at: part.pos,
+                        figure: (part.brick.shape == Shape::Minifigure)
+                            .then(|| part.brick.figure.into()),
                     })
                     .collect(),
             ),
