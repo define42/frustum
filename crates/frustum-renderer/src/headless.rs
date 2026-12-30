@@ -163,6 +163,20 @@ impl Renderer {
         scene: impl ExactSizeIterator<Item = Triangle>,
         deadline: Instant,
     ) -> Result<Vec<u8>, String> {
+        self.render_with_landscape(view, scene, &[], [0.; 2], 0., deadline)
+    }
+
+    /// Draw the same packed horizon mesh as the browser. The offset is
+    /// the landscape origin relative to the detailed scene, in chunks.
+    pub fn render_with_landscape(
+        &mut self,
+        view: View,
+        scene: impl ExactSizeIterator<Item = Triangle>,
+        landscape: &[u8],
+        offset: [f32; 2],
+        brick_reach: f32,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, String> {
         let device = &self.device;
         if self.failed.load(Ordering::Relaxed) {
             return Err("Headless wgpu device failed".into());
@@ -175,7 +189,23 @@ impl Renderer {
         {
             return Err("Invalid live scene size".into());
         }
-        let frame = Frame::new(&view)?;
+        let mut frame = Frame::new(&view)?;
+        if !landscape.len().is_multiple_of(48)
+            || landscape.len() as u64 > device.limits().max_buffer_size
+            || (!landscape.is_empty() && view.vertical_fov.is_none())
+        {
+            return Err("Invalid live landscape".into());
+        }
+        let horizon = (!landscape.is_empty()).then(|| {
+            frame.landscape = [offset[0], 0., offset[1], crate::HORIZON];
+            // Use the browser's walking haze rather than the short-range fog.
+            frame.brick_origin[3] = brick_reach;
+            device.create_buffer_init(&w::util::BufferInitDescriptor {
+                label: Some("Live landscape"),
+                contents: landscape,
+                usage: w::BufferUsages::VERTEX,
+            })
+        });
         let data = geometry::vertices(scene, deadline)?;
         let count = data.len() as u32;
         let vertices = device.create_buffer_init(&w::util::BufferInitDescriptor {
@@ -252,6 +282,12 @@ impl Renderer {
                 ..Default::default()
             });
             draw(&mut pass, &pipes.solid);
+            if let Some(buffer) = &horizon {
+                pass.set_pipeline(&pipes.landscape.pipeline);
+                pass.set_bind_group(0, &pipes.landscape.group, &[]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..(landscape.len() / 16) as u32, 0..1);
+            }
             if view.vertical_fov.is_some() {
                 pass.set_pipeline(&pipes.sky.pipeline);
                 pass.set_bind_group(0, &pipes.sky.group, &[]);

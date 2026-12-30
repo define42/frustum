@@ -2,7 +2,7 @@
 #[cfg(target_arch = "wasm32")]
 use super::{
     avatar,
-    scene::{Instance, Vertex, LANDSCAPE_STRIDE},
+    scene::{Instance, Vertex},
 };
 use wgpu as w;
 
@@ -165,7 +165,6 @@ pub struct Pipelines {
     pub pages: Pass,
     #[cfg(target_arch = "wasm32")]
     pub faces: Pass,
-    #[cfg(target_arch = "wasm32")]
     pub landscape: Pass,
     #[cfg(target_arch = "wasm32")]
     pub people: Pass,
@@ -226,9 +225,9 @@ impl Pipelines {
             step_mode: w::VertexStepMode::Instance,
             attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Uint16x2, 2 => Unorm8x4],
         }];
-        #[cfg(target_arch = "wasm32")]
+        // The world landscape mesh uses packed 16-byte vertices on both targets.
         let terrain = [w::VertexBufferLayout {
-            array_stride: LANDSCAPE_STRIDE as u64,
+            array_stride: 16,
             step_mode: w::VertexStepMode::Vertex,
             attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Snorm8x4, 2 => Unorm8x4],
         }];
@@ -351,7 +350,6 @@ impl Pipelines {
                 true,
                 None,
             )),
-            #[cfg(target_arch = "wasm32")]
             landscape: simple(create("terrain", Some("landscape"), &terrain, true, None)),
             #[cfg(target_arch = "wasm32")]
             people: shaded(create("figure", Some("shade"), &figures, true, None)),

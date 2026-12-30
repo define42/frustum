@@ -6,13 +6,19 @@ use serde_json::Value;
 use std::{
     env,
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
+struct CachedLandscape {
+    world: Arc<frustum_world::World>,
+    chunk: [i32; 2],
+    bytes: Vec<u8>,
+}
+
 enum Device {
     Uninitialized,
-    Wgpu(Box<Renderer>),
+    Wgpu(Box<Renderer>, Option<CachedLandscape>),
     Cpu,
 }
 
@@ -30,14 +36,14 @@ impl Device {
         };
         let renderer = tokio::runtime::Handle::current().block_on(Renderer::new(software))?;
         eprintln!("Live screenshots using wgpu on {}", renderer.adapter_name());
-        Ok(Self::Wgpu(Box::new(renderer)))
+        Ok(Self::Wgpu(Box::new(renderer), None))
     }
 
     fn draw(&mut self, frame: Frame<'_>, deadline: Instant) -> Result<Option<Vec<u8>>, String> {
         if matches!(self, Self::Uninitialized) {
             *self = Self::open()?;
         }
-        let Self::Wgpu(renderer) = self else {
+        let Self::Wgpu(renderer, cached) = self else {
             return Ok(None);
         };
         let scene = frame.scene.iter().map(|t| Triangle {
@@ -54,7 +60,33 @@ impl Device {
             vertical_fov: frame.vertical_fov,
             pixels_per_stud: frame.pixels_per_stud,
         };
-        renderer.render(view, scene, deadline).map(Some)
+        if let Some(horizon) = frame.landscape {
+            if cached.as_ref().is_none_or(|c| {
+                !Arc::ptr_eq(&c.world, &horizon.world) || c.chunk != horizon.chunk
+            }) {
+                let bytes = horizon.world.landscape().mesh_until(horizon.chunk, || {
+                    Instant::now() >= deadline
+                })?;
+                *cached = Some(CachedLandscape {
+                    world: horizon.world,
+                    chunk: horizon.chunk,
+                    bytes,
+                });
+            }
+            let bytes = &cached.as_ref().expect("landscape cached").bytes;
+            renderer
+                .render_with_landscape(
+                    view,
+                    scene,
+                    bytes,
+                    horizon.offset,
+                    frustum_world::LOCAL_REACH as f32,
+                    deadline,
+                )
+                .map(Some)
+        } else {
+            renderer.render(view, scene, deadline).map(Some)
+        }
     }
 }
 

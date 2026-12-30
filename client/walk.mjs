@@ -220,7 +220,10 @@ function advancePlayer(elapsed, time, right, down) {
 function followPlayer(cx,cz,aspect) {
   const args = [firstPerson,view.yaw*rad,view.pitch*rad,armLength];
   const {frame,door} = read(online ? api.camera_at(...player.position,...args) : api.camera_frame(...args));
-  online?.look(frame.eye,frame.target);
+  const fov = (aspect < 1 ? 82 : 68) * (firstPerson ? lens : 1) * Math.PI / 180;
+  online?.look(frame.eye,frame.target,{
+    verticalFov:fov, aspect, landscapeReady:Boolean(canvas.dataset.landscape)
+  });
   $('door').hidden = door === null;
   if (door !== null) $('door').querySelector('span').textContent = door ? 'Close door' : 'Open door';
   const local = ([x,y,z]) => [x - cx*64, y, z - cz*64];
@@ -232,7 +235,7 @@ function followPlayer(cx,cz,aspect) {
   return {
     eye: local(frame.eye),
     target: local(frame.target),
-    fov: (aspect < 1 ? 82 : 68) * (firstPerson ? lens : 1) * Math.PI / 180,
+    fov,
     shift: frame.showAvatar ? .24 : 0,
     foot,
   };

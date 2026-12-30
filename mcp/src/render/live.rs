@@ -208,6 +208,7 @@ pub(crate) fn draw(
         target: camera.target,
         vertical_fov: perspective.map(|p| p.2),
         pixels_per_stud: view.scale,
+        landscape: None,
     }) {
         if expired() {
             return Err(TIMEOUT.into());

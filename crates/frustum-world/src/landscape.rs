@@ -60,12 +60,25 @@ impl Landscape {
     /// normalized byte normal and a double-width flag, then sRGB and a water code.
     /// X and Z are studs and Y is Quad layers, just like local placements.
     pub fn mesh(&mut self, center: [i32; 2]) -> Result<Vec<u8>, String> {
+        self.mesh_until(center, || false)
+    }
+
+    /// Build the same horizon with a cooperative cancellation check per tile.
+    /// The caller can discard a cancelled snapshot without blocking gameplay.
+    pub fn mesh_until(
+        &mut self,
+        center: [i32; 2],
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<u8>, String> {
         origin(center)?;
         let radius = REACH + LANDSCAPE_DRIFT + 2;
         let mut next = BTreeMap::new();
         let mut count = 0;
         for dz in -radius..=radius {
             for dx in -radius..=radius {
+                if cancelled() {
+                    return Err("Landscape render timed out".into());
+                }
                 let chunk = [center[0] + dx, center[1] + dz];
                 let Some(size) = step(center, chunk) else {
                     continue;
@@ -85,6 +98,9 @@ impl Landscape {
         self.chunks = next;
         let mut bytes = Vec::with_capacity(count * 16);
         for (([cx, cz], _), mesh) in &self.chunks {
+            if cancelled() {
+                return Err("Landscape render timed out".into());
+            }
             let (dx, dz) = (cx - center[0], cz - center[1]);
             for v in &mesh.0 {
                 let [x, y, z] = v.point.map(i32::from);

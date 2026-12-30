@@ -33,6 +33,14 @@ pub struct Frame<'a> {
     pub target: [f32; 3],
     pub pixels_per_stud: f32,
     pub vertical_fov: Option<f32>,
+    pub landscape: Option<LandscapeFrame>,
+}
+
+/// The immutable world and chunk origin needed for the browser horizon mesh.
+pub struct LandscapeFrame {
+    pub world: Arc<World>,
+    pub chunk: [i32; 2],
+    pub offset: [f32; 2],
 }
 
 // Project the four corners of the camera cone onto the XZ plane. As long as
@@ -72,6 +80,7 @@ pub struct Figure {
     /// Body heading, independent of the player's gaze. Zero faces -Z.
     pub yaw: f64,
     pub gaze: (f64, f64),
+    pub camera_settings: Option<frustum_world::live::CameraSettings>,
 }
 
 pub struct Snapshot {
@@ -90,12 +99,13 @@ impl Snapshot {
     ) -> Result<Value, String> {
         let start = Instant::now();
         let (width, height) = self.request.dimensions()?;
-        let (center, radius, frame, viewer) = match self.request {
+        let (center, radius, frame, viewer, settings) = match self.request {
             Render::Region(args) => {
                 let center = origin(args.chunk)?.map(|p| p + PLOTS / 2);
                 (
                     center,
                     PLOTS / 2 + i32::from(args.radius) * PLOTS,
+                    None,
                     None,
                     None,
                 )
@@ -108,7 +118,7 @@ impl Snapshot {
                 let center = [x, z].map(|p| (p / f64::from(PLOT_STUDS)).floor() as i32);
                 let (yaw, pitch) = player.gaze;
                 let frame = camera::first_person(player.state.position, yaw, pitch);
-                (center, REACH, Some(frame), Some(player.id))
+                (center, REACH, Some(frame), Some(player.id), player.camera_settings)
             }
         };
         // Subtract in f64 before converting to f32, including at the signed
@@ -118,7 +128,10 @@ impl Snapshot {
         let local = |p: [f64; 3]| std::array::from_fn(|i| (p[i] - offset[i]) as f32);
         let absolute =
             |p: [f32; 3]| -> [f64; 3] { std::array::from_fn(|i| f64::from(p[i]) + offset[i]) };
-        let fov: f32 = if width < height { 82. } else { 68. };
+        let fov: f32 = settings.map_or(if width < height { 82. } else { 68. }, |s| {
+            s.vertical_fov.to_degrees()
+        });
+        let wants_landscape = viewer.is_some() && settings.is_none_or(|s| s.landscape_ready);
         let perspective = frame.map(|f| (local(f.eye), local(f.target), fov.to_radians()));
         let wedge = perspective.and_then(|p| Wedge::new(p, width as f32 / height as f32));
         let mut scene = Scene::new(deadline, frame.is_some_and(|f| f.eye[1] < 0.));
@@ -160,8 +173,18 @@ impl Snapshot {
             height,
             perspective,
             deadline,
-            |frame| {
-                let pixels = accelerated(frame)?;
+            |mut render_frame| {
+                if wants_landscape {
+                    let chunk = center.map(|p| p.div_euclid(PLOTS));
+                    render_frame.landscape = Some(LandscapeFrame {
+                        world: Arc::clone(&self.world),
+                        chunk,
+                        offset: std::array::from_fn(|i| {
+                            (chunk[i] * PLOTS - center[i]) as f32 / PLOTS as f32
+                        }),
+                    });
+                }
+                let pixels = accelerated(render_frame)?;
                 backend = "wgpu";
                 Some(pixels)
             },
@@ -177,6 +200,14 @@ impl Snapshot {
         if let Some(id) = viewer {
             result["playerId"] = json!(id);
             result["verticalFovDegrees"] = json!(fov);
+            result["clientAspect"] = json!(settings.map(|s| s.aspect));
+            result["clientLandscapeReady"] = json!(settings.map(|s| s.landscape_ready));
+            result["detailRadiusStuds"] = json!(REACH * PLOT_STUDS);
+            result["landscapeReachStuds"] = json!(if backend == "wgpu" && wants_landscape {
+                frustum_world::LANDSCAPE_REACH
+            } else {
+                0
+            });
         }
         result["png"] = Value::String(STANDARD.encode(png));
         if Instant::now() >= deadline {
