@@ -122,7 +122,7 @@ def check_water(renderer, wall):
     def sample(time, height):
         renderer.evaluate("""(r, [time, height]) => {
           r.waterTime(time);
-          r.walk([0,height,5], [0,-3,0], 1, 1.5, 0, [0,-100,0]);
+          r.walk([0,height,5], [0,height < 0 ? 2 : -3,0], 1, 1.5, 0, [0,-100,0]);
           if (!r.render() || !r.waterVisible) throw Error('Missing water surface');
         }""", [time, height])
         return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
@@ -133,8 +133,10 @@ def check_water(renderer, wall):
     assert red > blue, (red, blue)
     waves = ImageChops.difference(above, sample(1, 4))
     assert max(ImageStat.Stat(waves).mean) > 0.2, "Surface stayed still"
-    below = sample(1, -2)
-    assert max(ImageStat.Stat(ImageChops.difference(above, below)).mean) > 5
+    # Aim above the horizon so neither the reef nor the animated light on
+    # the bed can mask a missing back face. Only the water moves here.
+    underside = ImageChops.difference(sample(0, -2), sample(1, -2))
+    assert max(ImageStat.Stat(underside).mean) > 0.2, "Missing animated underside"
     print("Verified animated water, visible coral and a submerged camera", flush=True)
 
 

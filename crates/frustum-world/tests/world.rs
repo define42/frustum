@@ -278,6 +278,36 @@ fn authored_climate_changes_land_biomes_without_moving_the_terrain() {
 }
 
 #[test]
+fn placing_a_template_on_a_beach_preserves_the_sand_after_reload() {
+    let mut world = World::new(42, pack()).unwrap();
+    let shore = [42, -99];
+    let sand = world.plot(shore).unwrap();
+    assert!(sand.beach && sand.feature.is_none());
+    assert_eq!(sand.surface.biome, "forest");
+    world.place_structure(shore, "flowers").unwrap();
+    let planted = world.plot(shore).unwrap();
+    assert!(planted.beach);
+    assert_eq!(planted.feature.as_deref(), Some("flowers"));
+    assert!(planted.parts.starts_with(&sand.parts));
+    let restored = World::restore(world.changes().clone(), pack()).unwrap();
+    assert_eq!(restored.plot(shore).unwrap(), planted);
+}
+
+#[test]
+fn a_spring_needs_clear_space_only_at_the_bank_lip() {
+    let world = World::new(42, pack()).unwrap();
+    let bank = world.plot([79, -47]).unwrap();
+    assert_eq!(bank.feature.as_deref(), Some("hazel-bush"));
+    let river = world.plot([80, -47]).unwrap();
+    assert_eq!(river.surface.water, Some("river"));
+    assert_eq!(river.basin.unwrap().spring, None);
+    // A tree farther back from the lip leaves room for the spring.
+    assert!(world.plot([18, -15]).unwrap().feature.is_some());
+    let clear = world.plot([19, -15]).unwrap();
+    assert_eq!(clear.basin.unwrap().spring, Some([-1, 11, 0]));
+}
+
+#[test]
 fn reefs_rest_on_the_bed_and_springs_respect_edited_banks() {
     let mut world = World::new(42, pack()).unwrap();
     for (pos, name) in [

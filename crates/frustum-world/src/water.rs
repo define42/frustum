@@ -2,6 +2,7 @@
 //! All heights here are Quad layers relative to the surface at zero.
 use crate::{terrain, World};
 use frustum_brick::{
+    architecture::Piece,
     id::{BrickId, Parameters},
     Height,
 };
@@ -39,6 +40,24 @@ impl World {
             return None;
         }
         let bank = terrain::sample(self.seed(), source, &self.pack);
+        if let Some(feature) = self.ground(source, bank).ok()?.feature {
+            // The three-stud spring enters from the river-facing edge of
+            // the bank. Its centred width touches stud cells 2 through 5.
+            let [(left, right), (front, back)] = [dx, dz].map(|dir| match dir {
+                1 => (0, 3),
+                -1 => (5, 8),
+                _ => (2, 6),
+            });
+            let [ox, oz] = feature.offset;
+            for part in feature.parts.iter().filter(|p| p.at[1] == 0) {
+                let brick = BrickId::try_from(part.brick_id).ok()?.brick().ok()?;
+                let [w, d] = Piece::new(part.at, brick).footprint();
+                let (u, v) = (ox + part.at[0], oz + part.at[2]);
+                if u < right && u + w > left && v < back && v + d > front {
+                    return None;
+                }
+            }
+        }
         (bank.elevation >= 6).then_some([dx, bank.elevation, dz])
     }
 }

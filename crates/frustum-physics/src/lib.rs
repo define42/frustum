@@ -351,11 +351,17 @@ struct Immersion {
     deep: bool,
 }
 
-// Use the foot center so merely brushing a bank doesn't start a swim.
+// Match floor-based plot lookup at shared edges, regardless of collider order.
+// The bed and waterline themselves still count as immersed.
 fn immersion(scene: &[Collider], p: [f64; 3]) -> Option<Immersion> {
     scene
         .iter()
-        .find(|c| c.water && c.gap(p, 0) == 0. && c.gap(p, 2) == 0. && c.gap(p, 1) <= EPS)
+        .find(|c| {
+            c.water
+                && (c.min[0]..c.max[0]).contains(&p[0])
+                && (c.min[2]..c.max[2]).contains(&p[2])
+                && c.gap(p, 1) <= EPS
+        })
         .map(|c| Immersion {
             surface: c.max[1],
             deep: c.max[1] - c.min[1] > FLOAT_DEPTH + EPS,

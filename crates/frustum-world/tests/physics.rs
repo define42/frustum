@@ -226,6 +226,36 @@ fn signed_grid_edges_block_sprints_and_reject_invalid_spawns() {
 }
 
 #[test]
+fn wading_at_a_plot_edge_uses_the_shallow_side_for_jumping() {
+    let w = world(42);
+    // At X = -240 the foot center belongs to plot -30. Its western
+    // neighbour is deep enough to swim and is visited first.
+    let mut p = Player::spawn(&w, [-240., 1. / 3., -332.]).unwrap();
+    for (dz, ticks) in [(-1., 68), (0., 42)] {
+        for _ in 0..ticks {
+            p.step(
+                &w,
+                Input {
+                    movement: [0., dz],
+                    ..Input::default()
+                },
+            );
+        }
+    }
+    let [x, y, z] = p.state().position;
+    assert_eq!([x, y, (z / 8.).floor()], [-240., -2. / 3., -43.]);
+    assert!(p.state().grounded);
+    p.step(
+        &w,
+        Input {
+            jump: true,
+            ..Input::default()
+        },
+    );
+    assert!(p.state().velocity[1] > 0.);
+}
+
+#[test]
 fn walk_into_the_reef_dive_surface_and_get_back_to_dry_land() {
     let w = world(42);
     let mut p = w.spawn_player([28., -60.]).unwrap();

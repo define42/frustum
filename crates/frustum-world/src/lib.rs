@@ -355,19 +355,24 @@ impl World {
     // geometry lazy so a terrain query never needs to construct a house.
     fn ground(&self, coord: [i32; 2], surface: Surface) -> Result<Column<'_>, String> {
         let sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
-        let mut ground = sample.ground;
-        let mut beach = false;
-        let feature = if let Some(edit) = self.edit(coord) {
+        let edit = self.edit(coord);
+        // A template replaces scenery only. A height override replaces the bank.
+        let beach = surface.water.is_none()
+            && surface.elevation <= 4
+            && edit.is_none_or(|e| e.elevation.is_none())
+            && terrain::beach(self.seed(), coord);
+        let ground = if beach {
+            self.pack.sample_plot("desert", self.seed(), coord)?.ground
+        } else {
+            sample.ground
+        };
+        let feature = if let Some(edit) = edit {
             edit.template
                 .as_deref()
                 .map(|id| self.pack.feature(id))
                 .transpose()?
                 .or_else(|| edit.paving.map(Paving::feature))
-        } else if surface.water.is_some() {
-            None
-        } else if surface.elevation <= 4 && terrain::beach(self.seed(), coord) {
-            beach = true;
-            ground = self.pack.sample_plot("desert", self.seed(), coord)?.ground;
+        } else if surface.water.is_some() || beach {
             None
         } else {
             sample.feature

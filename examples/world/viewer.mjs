@@ -229,9 +229,13 @@ function stream(cx, cz, radius, lod) {
         if (t.basin) {
           const kind = { ocean:4, lake:5, river:6 }[t.water];
           instance(0, color, u, floor/3, v, 8, -floor/3, 8, kind);
-          if (t.basin.spring) {
+          // A bank outside this window may have edits we haven't received.
+          // Draw the spring only when its source is loaded with the river.
+          const spring = t.basin.spring;
+          if (spring && Math.max(Math.abs(u + 4 + spring[0]*8 - 32),
+              Math.abs(v + 4 + spring[2]*8 - 32)) < radius*64 + 32) {
             // A short spring crosses the bank lip and meets the falling sheet.
-            const [dx, height, dz] = t.basin.spring;
+            const [dx, height, dz] = spring;
             const x = u+4+dx*3.86, z = v+4+dz*3.86, h = height/3+.21;
             const w = dx ? .2 : 3, d = dz ? .2 : 3;
             instance(0, color, x-w/2, 0, z-d/2, w, h, d, 7);

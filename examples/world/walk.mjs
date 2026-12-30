@@ -230,8 +230,13 @@ function advancePlayer(elapsed, time, right, down) {
       view.yaw += angle*(1-Math.exp(-7*ticks*dt))/rad;
     }
   }
-  // Limit redraws for an idle head turn. Stepping continues at the same rate.
-  dirty ||= moving || !player.grounded || !next.grounded || (!firstPerson && time-lastPose >= 200);
+  // Buoyancy settles asymptotically. A floating player is never grounded,
+  // but a stationary first-person camera can still idle between wave frames.
+  const floating = !next.grounded && next.position[1] < 0 &&
+    Math.abs(next.position[1]-player.position[1]) < 1e-6;
+  const poseInterval = floating && !reducedMotion.matches ? 1000/24 : 200;
+  dirty ||= moving || player.grounded !== next.grounded || (!next.grounded && !floating) ||
+    (!firstPerson && time-lastPose >= poseInterval);
   player = next;
   view.x = next.position[0];
   view.z = next.position[2];
