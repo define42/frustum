@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+
+const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
+const source = [script('walk'), script('landscape'), script('viewer').split('function openWorld(')[0]].join('\n');
+const initial = {seed:42, generatorVersion:2, contentChecksum:9, edits:[]};
+
+function viewer() {
+  const moves = [], saves = [];
+  const worker = {
+    reset(seed,content,save) { saves.push(JSON.parse(new TextDecoder().decode(save))); },
+    move(...args) { moves.push(args); },
+  };
+  // Echo the save through the Wasm buffer. Door actions update the plan
+  // list directly, without calling init_world and losing the player.
+  const memory = new WebAssembly.Memory({initial:1});
+  let length;
+  const wasm = {
+    memory, reserve_input(size) { length = size; return 8; },
+    init_world() { return 8; }, output_len() { return length; },
+    toggle_door:()=>reply({id:'house'}), saved_buildings:()=>reply(wasm.plans),
+  };
+  function reply(value) {
+    const bytes = new TextEncoder().encode(JSON.stringify(value));
+    new Uint8Array(memory.buffer,8).set(bytes);
+    length = bytes.length;
+    return 8;
+  }
+  const document = {getElementById:()=>({addEventListener(){},focus(){}})};
+  const state = runInNewContext(source + `
+    api = wasm;
+    player = {};
+    pack = new Uint8Array();
+    landscape = worker;
+    function populate() {
+      for (let x=-2; x<=2; x++) for (let z=-2; z<=2; z++) cache.set(x+','+z,{});
+      templates.set('tree',{});
+      dirty = false;
+      return anchor = {cx:0, cz:0, lod:3, marker:'0,0,0'};
+    }
+    ({cache, templates, populate, useDoor, anchor:()=>anchor, dirty:()=>dirty,
+      load:changes=>loadRegion(changes.seed,changes)})
+  `, {wasm, worker, document, online:null, TextEncoder, TextDecoder});
+  state.load(initial);
+  return {...state, wasm, moves, saves};
+}
+
+test('distant snapshots refresh the worker without dropping the close scene', () => {
+  const v = viewer(), anchor = v.populate(), chunk = v.cache.get('0,0');
+  v.load({...initial, edits:[{plot:[80,0], elevation:12}]});
+  v.load(initial);
+  assert.equal(v.anchor(),anchor);
+  assert.equal(v.cache.size,25);
+  assert.equal(v.cache.get('0,0'),chunk);
+  assert.equal(v.templates.size,1);
+  assert.deepEqual(v.moves,[[0,0,true],[0,0,true]]);
+});
+
+test('a moved edit invalidates both footprints and the river across the signed boundary', () => {
+  const v = viewer();
+  v.load({...initial, edits:[{plot:[-1,4], elevation:8}]});
+  v.populate();
+  v.load({...initial, edits:[{plot:[12,12], elevation:8}]});
+  assert.ok(v.anchor().stale);
+  assert.ok(v.dirty());
+  assert.equal(v.cache.size,22);
+  for (const key of ['-1,0','0,0','1,1']) assert.ok(!v.cache.has(key));
+  assert.equal(v.templates.size,1);
+});
+
+test('offline door changes and plan removal refresh all four chunks of a house', () => {
+  const v = viewer();
+  for (const open of [true,false,undefined]) {
+    const anchor = v.populate();
+    v.wasm.plans = open === undefined ? [] : [{id:'house',plot:[-1,-1],plan:{open}}];
+    v.useDoor();
+    assert.equal(v.anchor(),anchor);
+    assert.ok(anchor.stale);
+    assert.equal(v.cache.size,21);
+    for (const key of ['-1,-1','0,-1','-1,0','0,0']) assert.ok(!v.cache.has(key));
+    assert.deepEqual(v.saves.at(-1).buildings,v.wasm.plans);
+  }
+});
+
+test('a different seed, generator or content pack clears every chunk and template', () => {
+  for (const key of ['seed','generatorVersion','contentChecksum']) {
+    const v = viewer();
+    v.populate();
+    v.load({...initial, [key]:initial[key]+1});
+    assert.equal(v.anchor(),null);
+    assert.equal(v.cache.size,0);
+    assert.equal(v.templates.size,0);
+  }
+});

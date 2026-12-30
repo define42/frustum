@@ -59,7 +59,7 @@ impl Instance {
     };
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
     pub min: Vec3,
     pub max: Vec3,
@@ -79,6 +79,13 @@ impl Bounds {
             bounds.max = bounds.max.max(p);
         }
         bounds
+    }
+
+    pub fn translated(self, offset: Vec3) -> Self {
+        Self {
+            min: self.min + offset,
+            max: self.max + offset,
+        }
     }
 
     pub(crate) fn extend(&mut self, mesh: Self, instance: Instance) {
@@ -173,24 +180,67 @@ pub struct Batch {
     pub bounds: Bounds,
 }
 
+impl Batch {
+    fn new(mesh: usize, bounds: Bounds, range: Range<u32>) -> Self {
+        Self {
+            mesh,
+            start: u64::from(range.start) * size_of::<Instance>() as u64,
+            count: range.end - range.start,
+            bounds,
+        }
+    }
+}
+
+/// One mesh and spatial cell. Ranges index the same uploaded buffer for
+/// every detail level, and the culling bounds enclose all variants.
+struct Variants {
+    mesh: usize,
+    bounds: Bounds,
+    runs: Vec<(u32, Range<u32>)>,
+}
+
 #[derive(Default)]
 pub struct Scene {
     pub batches: Vec<Batch>,
     pub water: Vec<Batch>,
     pub instances: Vec<Instance>,
-    columns: Vec<Bounds>,
+    pub columns: Vec<Bounds>,
+    static_count: usize,
+    variants: Vec<Variants>,
 }
 
-impl Scene {
+type Groups = BTreeMap<(bool, usize, i32, i32), Vec<(u32, Instance)>>;
+
+/// The original water sheets survive changes to neighbouring banks. Foam
+/// and packed corner depths are calculated only after the window is known.
+pub struct Prepared {
+    groups: Groups,
+    pub columns: Vec<Bounds>,
+}
+
+impl Prepared {
     /// Each packed record contains the design index and one Instance. Group by
     /// mesh and spatial cell so walking past a wall doesn't draw every stud.
     /// A negative index selects the unit cube under a separate terrain cap.
     /// Its magnitude gives the physical stack height, excluding the skirt
     /// down to bedrock but including the cap.
-    pub fn build(records: &[f32], meshes: &[Bounds], walking: bool) -> Self {
-        let mut groups = BTreeMap::<_, Vec<Instance>>::new();
-        let mut scene = Self::default();
-        for row in records.as_chunks::<11>().0 {
+    pub fn new(records: &[f32], meshes: &[Bounds], walking: bool) -> Self {
+        Self::with_selectors(records, meshes, walking, &[])
+    }
+
+    /// Selectors pack plot, required flags and excluded flags in successive
+    /// bytes, low to high. An empty slice describes a static scene.
+    pub fn with_selectors(
+        records: &[f32],
+        meshes: &[Bounds],
+        walking: bool,
+        selectors: &[u32],
+    ) -> Self {
+        let mut groups = Groups::new();
+        let mut columns = Vec::new();
+        for (i, row) in records.as_chunks::<11>().0.iter().enumerate() {
+            let selector = selectors.get(i).copied().unwrap_or_default();
+            let [_, required, excluded, _] = selector.to_le_bytes();
             let layers = (-row[0]).max(0.);
             let mesh = row[0].max(0.) as usize;
             let mut instance = *bytemuck::from_bytes::<Instance>(bytemuck::cast_slice(&row[1..]));
@@ -213,9 +263,13 @@ impl Scene {
             // original sampled columns solely for picking and bank depth.
             let sample = row[0] == 0. && instance.material == 8.;
             if sample || layers > 0. || instance.material == 1. || instance.material == 2. || pool {
-                let mut bounds = Bounds::EMPTY;
-                bounds.extend(meshes[0], instance);
-                scene.columns.push(bounds);
+                // Every variant covers the same physical surface. Keep only
+                // the one present at level zero for picking and shoreline depth.
+                if required == 0 {
+                    let mut bounds = Bounds::EMPTY;
+                    bounds.extend(meshes[0], instance);
+                    columns.push(bounds);
+                }
                 if sample {
                     continue;
                 }
@@ -236,17 +290,46 @@ impl Scene {
                     }
                 }
             }
-            groups.entry(key).or_default().push(instance);
+            let selector = if required | excluded == 0 {
+                0
+            } else {
+                selector
+            };
+            groups.entry(key).or_default().push((selector, instance));
         }
-        let shore = if groups.keys().any(|key| key.0) {
-            shore::Shore::from_columns(&scene.columns)
+        if !selectors.is_empty() {
+            // Sort by flag combination first, then plot. Adjacent plots
+            // sharing a detail level can use one draw even for the cube mesh.
+            for group in groups.values_mut() {
+                group.sort_by_key(|&(selector, _)| selector);
+            }
+        }
+        Self { groups, columns }
+    }
+
+    pub fn has_water(&self) -> bool {
+        // Water is the first sort key and follows all opaque batches.
+        self.groups.last_key_value().is_some_and(|(key, _)| key.0)
+    }
+
+    /// The halo contains neighbouring columns in local coordinates, including
+    /// the four diagonals. Only the chunk's own columns can be drawn or picked.
+    /// Call Scene::select to activate the desired variants before drawing.
+    pub fn finish(&self, meshes: &[Bounds], halo: &[Bounds]) -> Scene {
+        let shore = if self.has_water() {
+            shore::Shore::from_columns(self.columns.iter().chain(halo))
         } else {
             shore::Shore::default()
         };
-        for ((water, mesh, _, _), instances) in groups {
+        let mut scene = Scene {
+            columns: self.columns.clone(),
+            instances: Vec::with_capacity(self.groups.values().map(Vec::len).sum()),
+            ..Scene::default()
+        };
+        for (&(water, mesh, _, _), instances) in &self.groups {
             let mut bounds = Bounds::EMPTY;
-            let start = scene.instances.len();
-            for instance in instances {
+            let start = scene.instances.len() as u32;
+            for &(_, instance) in instances {
                 let mut visible = instance;
                 if water && instance.material != 7. {
                     // Pick the volume, but cull and draw just its top plane.
@@ -260,31 +343,78 @@ impl Scene {
                     scene.instances.push(instance);
                 }
             }
-            let batches = if water {
-                &mut scene.water
+            let range = start..scene.instances.len() as u32;
+            if water {
+                scene.water.push(Batch::new(mesh, bounds, range));
+            } else if instances.last().is_some_and(|&(selector, _)| selector != 0) {
+                let mut end = start;
+                let runs = instances
+                    .chunk_by(|a, b| a.0 == b.0)
+                    .map(|run| {
+                        let begin = end;
+                        end += run.len() as u32;
+                        (run[0].0, begin..end)
+                    })
+                    .collect();
+                scene.variants.push(Variants { mesh, bounds, runs });
             } else {
-                &mut scene.batches
-            };
-            batches.push(Batch {
-                mesh,
-                start: (start * size_of::<Instance>()) as u64,
-                count: (scene.instances.len() - start) as u32,
-                bounds,
-            });
+                scene.batches.push(Batch::new(mesh, bounds, range));
+            }
         }
+        scene.static_count = scene.batches.len();
         scene
     }
+}
 
-    pub fn pick(&self, view_proj: Mat4, x: f32, y: f32) -> Option<[i32; 2]> {
-        let inverse = view_proj.inverse();
-        let origin = inverse.project_point3(Vec3::new(x, y, 0.));
-        let ray = (inverse.project_point3(Vec3::new(x, y, 1.)) - origin).normalize();
-        self.columns
-            .iter()
-            .filter_map(|column| column.hit(origin, ray).map(|d| (column.min, d)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(p, _)| [(p.x as i32).div_euclid(8), (p.z as i32).div_euclid(8)])
+impl Scene {
+    pub fn build(records: &[f32], meshes: &[Bounds], walking: bool) -> Self {
+        Prepared::new(records, meshes, walking).finish(meshes, &[])
     }
+
+    /// Change the opaque draw list even after the instances have moved to
+    /// the GPU. Static groups, water sheets and physical columns stay intact.
+    pub fn select(&mut self, levels: &[u8]) {
+        self.batches.truncate(self.static_count);
+        for group in &self.variants {
+            let visible = group.runs.iter().filter_map(|(selector, range)| {
+                let [plot, required, excluded, _] = selector.to_le_bytes();
+                let level = levels.get(plot as usize).copied().unwrap_or_default();
+                (level & required == required && level & excluded == 0)
+                    .then(|| (group.mesh, range.clone()))
+            });
+            self.batches.extend(
+                page::merged(visible).map(|(mesh, range)| Batch::new(mesh, group.bounds, range)),
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pick(&self, view_proj: Mat4, x: f32, y: f32) -> Option<[i32; 2]> {
+        pick_chunks(std::iter::once((self, Vec3::ZERO)), view_proj, x, y)
+    }
+}
+
+/// Return the closest plot relative to the camera's central chunk. Translate
+/// the ray once per chunk instead of moving every local column.
+pub fn pick_chunks<'a>(
+    chunks: impl Iterator<Item = (&'a Scene, Vec3)>,
+    view_proj: Mat4,
+    x: f32,
+    y: f32,
+) -> Option<[i32; 2]> {
+    let inverse = view_proj.inverse();
+    let origin = inverse.project_point3(Vec3::new(x, y, 0.));
+    let ray = (inverse.project_point3(Vec3::new(x, y, 1.)) - origin).normalize();
+    chunks
+        .flat_map(|(scene, offset)| {
+            let eye = origin - offset;
+            scene
+                .columns
+                .iter()
+                .filter_map(move |column| column.hit(eye, ray).map(|d| (column.min + offset, d)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(p, _)| [(p.x as i32).div_euclid(8), (p.z as i32).div_euclid(8)])
 }
 
 pub fn explorer(focus: Vec3, yaw: f32, pitch: f32, w: f32, h: f32) -> (Mat4, Vec3) {
@@ -327,6 +457,182 @@ mod tests {
         assert_eq!(scene.pick(vp, 0., 0.), Some([-1, 0]));
         assert_eq!(scene.pick(vp, 0.5, 0.), Some([0, 0]));
         assert_eq!(scene.pick(vp, -0.5, 0.), None);
+    }
+
+    #[test]
+    fn changing_detail_merges_visible_runs_after_the_instances_are_uploaded() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let records =
+            [1., 2., 3., 4., 5., 6., 7., 64.].map(|x| [0., x, 0., 0., 1., 1., 1., 1., 1., 1., 0.]);
+        let near = 1 << 8;
+        let far = 1 << 16;
+        // Interleave variants per plot. The final two cubes are static,
+        // one in the same cell and one in a separate culling batch.
+        let selectors = [
+            far | 1,
+            near | 1,
+            far | 2,
+            near | 2,
+            far | 63,
+            near | 63,
+            0,
+            0,
+        ];
+        let mut scene = Prepared::with_selectors(records.as_flattened(), &meshes, true, &selectors)
+            .finish(&meshes, &[]);
+        let upload = std::mem::take(&mut scene.instances);
+        assert_eq!(upload.len(), 8);
+        let mut check = |levels: &[u8], draws, expected: &[u8]| {
+            scene.select(levels);
+            assert!(scene.instances.is_empty());
+            assert_eq!(scene.batches.len(), draws);
+            let mut shown = Vec::new();
+            for batch in &scene.batches {
+                let i = batch.start as usize / size_of::<Instance>();
+                for cube in &upload[i..i + batch.count as usize] {
+                    shown.push(cube.offset[0] as u8);
+                }
+            }
+            shown.sort();
+            assert_eq!(shown, expected);
+        };
+        check(&[1; 64], 2, &[2, 4, 6, 7, 64]);
+        let mut levels = [1; 64];
+        levels[2] = 0;
+        check(&levels, 4, &[2, 3, 6, 7, 64]);
+        check(&[0; 64], 3, &[1, 3, 5, 7, 64]);
+        check(&[1; 64], 2, &[2, 4, 6, 7, 64]);
+    }
+
+    #[test]
+    fn a_variant_requires_all_requested_bits_and_no_excluded_bits() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let selector = u32::from_le_bytes([5, 0x81, 0x42, 0]);
+        let mut scene = Prepared::with_selectors(
+            &[0., 0., 0., 0., 1., 1., 1., 1., 1., 1., 0.],
+            &meshes,
+            true,
+            &[selector],
+        )
+        .finish(&meshes, &[]);
+        for level in 0..=u8::MAX {
+            let mut levels = [0; 64];
+            levels[5] = level;
+            scene.select(&levels);
+            assert_eq!(scene.batches.len(), usize::from(level & 0xc3 == 0x81));
+        }
+    }
+
+    #[test]
+    fn terrain_variants_share_a_single_column_for_picking_and_shore_depth() {
+        let meshes = [Bounds::from_vertices(&cube()); 2];
+        let rows = [
+            [0., 8., -6., 0., 8., 12., 8., 1., 1., 1., 1.],
+            [-12., 8., -6., 0., 8., 12., 8., 1., 1., 1., -1.25],
+            [1., 8., 5., 0., 8., 1., 8., 1., 1., 1., 0.],
+            [0., 0., -6., 0., 8., 6., 8., 0., 0., 1., 5.],
+        ];
+        let selectors = [(1 << 16) | 1, (1 << 8) | 1, (1 << 8) | 1, 0];
+        let mut scene = Prepared::with_selectors(rows.as_flattened(), &meshes, true, &selectors)
+            .finish(&meshes, &[]);
+        let upload = std::mem::take(&mut scene.instances);
+        assert_eq!(upload.len(), 4);
+        let (vp, _) = explorer(Vec3::new(12., 6., 4.), 0., 1.4, 32., 32.);
+        for level in [0, 1, 0] {
+            scene.select(&[0, level]);
+            assert_eq!(scene.columns.len(), 2);
+            assert_eq!(scene.pick(vp, 0., 0.), Some([1, 0]));
+            assert_eq!(scene.batches.len(), 1 + level as usize);
+            let base = upload[scene.batches[0].start as usize / size_of::<Instance>()];
+            if level == 0 {
+                assert_eq!(base.scale[1], 12.);
+            } else {
+                assert_eq!(base.scale[1], 12. - 4. / 3.);
+                assert_eq!(base.material, crate::stack_material(8., -1.25));
+                assert_eq!(scene.batches[1].mesh, 1);
+            }
+            assert_eq!(scene.water.len(), 1);
+            let sheet = upload[scene.water[0].start as usize / size_of::<Instance>()];
+            assert_eq!(sheet.material, 5. + 16.);
+            // The six-stud lake and dry bank contribute equal areas.
+            let packed = (-sheet.offset[1] - 64.) as u32;
+            assert_eq!((packed >> 6) & 63, 9);
+        }
+    }
+
+    #[test]
+    fn pick_chunks_returns_the_nearest_translated_plot() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let block = |z| Scene::build(&[0., 56., 0., z, 8., 4., 8., 1., 1., 1., 1.], &meshes, true);
+        let (north, south) = (block(56.), block(0.));
+        let far = (&north, Vec3::new(-64., 0., -64.));
+        let near = (&south, Vec3::new(-64., 0., 0.));
+        let eye = Vec3::new(-4., 2., 32.);
+        let vp = perspective(eye, eye - Vec3::Z, 1., 1., 0.);
+        let pick = |chunks: &[(&Scene, Vec3)]| pick_chunks(chunks.iter().copied(), vp, 0., 0.);
+        assert_eq!(pick(&[far, near]), Some([-1, 0]));
+        assert_eq!(pick(&[near, far]), Some([-1, 0]));
+        assert_eq!(pick(&[far]), Some([-1, -1]));
+        assert_eq!(pick(&[]), None);
+    }
+
+    #[test]
+    fn four_separate_chunks_agree_on_their_shared_depth() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let chunks =
+            [(56., 56., 1.), (0., 56., 3.), (56., 0., 5.), (0., 0., 7.)].map(|(x, z, h)| {
+                let water = [0., x, -h, z, 8., h, 8., 0., 0., 1., 5.];
+                let at = Vec3::new(
+                    if x > 0. { -64. } else { 0. },
+                    0.,
+                    if z > 0. { -64. } else { 0. },
+                );
+                (Prepared::new(&water, &meshes, true), at)
+            });
+        for (i, (chunk, at)) in chunks.iter().enumerate() {
+            let halo: Vec<_> = chunks
+                .iter()
+                .filter(|(_, other)| other != at)
+                .map(|(neighbour, other)| neighbour.columns[0].translated(*other - *at))
+                .collect();
+            let scene = chunk.finish(&meshes, &halo);
+            assert_eq!(scene.columns, chunk.columns);
+            assert_eq!(scene.instances.len(), 1);
+            let packed = (-scene.instances[0].offset[1] - 64.) as u32;
+            assert_eq!((packed >> (6 * (3 - i))) & 63, 12);
+        }
+    }
+
+    #[test]
+    fn adding_and_evicting_a_partial_bank_rebuilds_only_local_water() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let lake = Prepared::new(
+            &[0., 0., -6., 0., 8., 6., 8., 0., 0., 1., 5.],
+            &meshes,
+            true,
+        );
+        let bank = Prepared::new(
+            &[0., 62., -6., 2., 2., 7., 4., 1., 1., 1., 8.],
+            &meshes,
+            true,
+        );
+        assert!(lake.has_water());
+        assert!(!bank.has_water());
+        let open = lake.finish(&meshes, &[]);
+        let halo = [bank.columns[0].translated(-64. * Vec3::X)];
+        let closed = lake.finish(&meshes, &halo);
+        assert_eq!(closed.columns, lake.columns);
+        assert_eq!(closed.instances.len(), 16);
+        assert_ne!(open.instances[0].offset[1], closed.instances[0].offset[1]);
+        for tile in &closed.instances {
+            let [x, _, z] = tile.offset;
+            let west = x == 0. && (z == 2. || z == 4.);
+            assert_eq!(tile.material, if west { 5. + 8. } else { 5. });
+        }
+        let reopened = lake.finish(&meshes, &[]);
+        assert_eq!(reopened.instances.len(), 1);
+        assert_eq!(reopened.instances[0].material, 5.);
+        assert_eq!(reopened.instances[0].offset, open.instances[0].offset);
     }
 
     #[test]

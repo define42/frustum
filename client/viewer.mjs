@@ -8,7 +8,7 @@ const view = { x: 4, z: 4, yaw: 25, pitch: 42, span: 215 };
 const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
 const decoder = new TextDecoder();
-let api, pack, finishes, renderer, landscape, lighting, anchor, current, previousView, message;
+let api, pack, finishes, renderer, landscape, lighting, anchor, current, chunkEdits, previousView, message;
 let width, height, dirty = true, stopped = false;
 
 function notify(text, transient = true) {
@@ -60,12 +60,33 @@ function loadRegion(seed, changes, content = pack) {
   const bytes = new Uint8Array(api.memory.buffer, ptr, content.length + save.length);
   bytes.set(content);
   bytes.set(save, content.length);
-  current = read(api.init_world(seed, content.length));
+  refreshRegion(read(api.init_world(seed, content.length)), content, save);
+}
+
+function refreshRegion(next, content, save) {
+  // Snapshots replace the previous set of overrides. Comparing both sets
+  // catches removed plans and the old footprint of a moved building.
+  const edits = pageEdits(next, 1, 1);
+  if (!current || current.seed !== next.seed || current.generatorVersion !== next.generatorVersion ||
+      current.contentChecksum !== next.contentChecksum) {
+    cache.clear();
+    templates.clear();
+    anchor = null;
+  } else {
+    for (const key of cache.keys()) {
+      if (chunkEdits.get(key) === edits.get(key)) continue;
+      cache.delete(key);
+      // A local edit should refill the affected chunks without moving the
+      // window when the walker is inside its boundary margin.
+      if (anchor) anchor.stale = true;
+    }
+  }
+  chunkEdits = edits;
+  current = next;
   $('generator').textContent = current.generatorVersion;
   landscape.reset(current.seed, content, save);
-  cache.clear();
-  templates.clear();
-  anchor = null;
+  // A distant edit can require new pages even when stream() won't run.
+  if (anchor && !anchor.stale) landscape.move(anchor.cx, anchor.cz, anchor.lod === 3);
   dirty = true;
 }
 
@@ -206,131 +227,210 @@ function sceneChunk(x, z) {
   return {x, z, tiles};
 }
 
-// Keep only the rectangle around the camera. Rebase coordinates at every chunk
-// boundary so a far-away world still uses small, precise float32 translations.
-function stream(cx, cz, radius, lod) {
-  const start = performance.now();
-  const records = [], live = new Set();
-  const bottom = api.bedrock();
+// Keep the walking window still when the player straddles a boundary.
+// This also works across zero, where a short diagonal can cross both axes.
+function windowAxis(value, previous) {
+  if (previous !== undefined && value >= previous*64-walkMargin &&
+      value < (previous+1)*64+walkMargin) return previous;
+  return Math.floor(value/64);
+}
+
+const full = 1, studs = 2, medium = 4, farTree = 8, springVisible = 16, layers = 32;
+
+// Measure from the actual eye, independent of the window's current origin.
+// Use a four-stud margin on either side of each change in detail.
+function near(distance, reach, previous) {
+  return distance < reach + (previous === undefined ? 0 : previous ? 4 : -4);
+}
+
+function updateDetail(chunk, cx, cz, radius, lod, eye) {
+  const {tiles} = chunk;
+  const dx = (chunk.x-cx)*64, dz = (chunk.z-cz)*64;
+  const x = dx-eye[0], z = dz-eye[2];
   const mediumReach = lod === 3 ? 135 : lod ? 205 : 145;
-  let bricks = 0;
-  // Mesh 0 is the reusable unit cube. The ten remaining floats match
-  // frustum-renderer's Instance. Upload once per region or detail change.
-  const instance = (mesh, color, x, y, z, w = 1, h = 1, d = 1, material = 0) => {
-    records.push(mesh,x,y,z,w,h,d,...color,material);
-  };
-  // A negative mesh index tells Rust how many Quad layers the stack
-  // has. Its support stays closed to bedrock across chunk boundaries.
-  const terrain = ([hex, ox, oz], u, v, top, base, exact, cap, covered = false) => {
+  const reset = chunk.lod !== lod;
+  if (!chunk.levels) {
+    chunk.levels = new Uint8Array(tiles.length);
+    chunk.bricks = tiles.reduce((count, t) => count + t.count, 0);
+    chunk.shore = tiles.some(t => t.shore);
+  }
+  // Shore bricks can span plots. Keep their supporting layers together.
+  const layered = chunk.shore && lod > 0 &&
+    near(Math.hypot(x+32,z+32),155+Math.SQRT2*32,reset ? undefined : chunk.layered);
+  let changed = reset || chunk.layered !== layered;
+  chunk.rebuild = reset || lod !== 3;
+  chunk.lod = lod;
+  chunk.layered = layered;
+  for (let i=0; i<tiles.length; i++) {
+    const t = tiles[i], previous = chunk.levels[i];
+    const u = (i%8)*8+4, v = Math.floor(i/8)*8+4;
+    const distance = Math.hypot(x+u,z+v);
+    let level = t.shore && layered ? layers : 0;
+    if (lod >= 2 && near(distance,84,reset ? undefined : previous & full)) level |= full;
+    if (lod > 0 && (!t.water || t.shore) && near(distance,155,reset ? undefined : previous & studs)) level |= studs;
+    if (t.parts?.length && near(distance,mediumReach,reset ? undefined : previous & medium)) level |= medium;
+    if (t.distant && !near(distance,lod ? 195 : 115,reset ? undefined : !(previous & farTree))) level |= farTree;
+    const spring = t.basin?.spring;
+    if (spring && Math.max(Math.abs(dx+u+spring[0]*8-32),
+        Math.abs(dz+v+spring[2]*8-32)) < radius*64+32) level |= springVisible;
+    if (level !== previous) {
+      if ((level ^ previous) & springVisible) chunk.rebuild = true;
+      chunk.levels[i] = level;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Walking keeps all detail levels resident. Each selector identifies a plot
+// and the flags it needs on and off. Explorer can cover 225 chunks, so only
+// pack its selected geometry. Both paths use the same placement rules.
+function chunkRecords({tiles, levels}, selectors) {
+  const records = [];
+  const bottom = api.bedrock();
+  let plot, level;
+  // Mesh 0 is the reusable unit cube. Other designs resolve lazily so map
+  // views do not have to build every detailed mesh.
+  function instance(required, excluded, mesh, color, x, y, z, w, h, d, material = 0, detail = 0) {
+    if (selectors) {
+      selectors.push(required || excluded ? plot | required<<8 | excluded<<16 : 0);
+    } else if ((level & required) !== required || (level & excluded)) return;
+    const id = typeof mesh === 'number' ? mesh : geometry(mesh,detail);
+    records.push(id,x,y,z,w,h,d,...color,material);
+  }
+  // The plain and capped supports have identical physical bounds. A negative
+  // mesh index encodes the stack height including the separately drawn cap.
+  function terrain([hex, ox, oz], u, v, top, base, cap, covered) {
     const brick = design(hex);
     const [w,h,d] = brick.size;
     const x = u+ox, z = v+oz;
-    instance(cap ? base-top : 0,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,cap ? brick.material : 1);
-    if (!cap) return;
-    // A building or paving hides the studs, but the sides of its
-    // foundation can still be visible on a slope.
-    if (covered) instance(0,brick.color,x,top/3-h,z,w,h,d,brick.material);
-    else if (exact) instance(geometry(brick),brick.color,x,top/3-h,z,1,1,1,brick.material);
-    else instance(0,brick.color,x,top/3-h,z,w,h,d,3);
-  };
-  for (let dz = -radius; dz <= radius; dz++) {
-    for (let dx = -radius; dx <= radius; dx++) {
-      const x = cx + dx, z = cz + dz;
-      if (x < -268435456 || z < -268435456 || x > 268435455 || z > 268435455) continue;
-      const key = x + ',' + z;
-      live.add(key);
-      if (!cache.has(key)) cache.set(key, sceneChunk(x, z));
-      const { tiles } = cache.get(key);
-      // A piece may span multiple plots. Switch the entire chunk together
-      // when any part of it can reach the 155-stud detail range.
-      const layered = lod > 0 && Math.hypot(dx*64,dz*64) < 155 + Math.SQRT2*32;
-      for (let i = 0; i < tiles.length; i++) {
-        const t = tiles[i];
-        bricks += t.count;
-        const u = dx*64 + (i%8)*8, v = dz*64 + Math.floor(i/8)*8;
-        const distance = Math.hypot(u + 4 - 32, v + 4 - 32);
-        const exact = lod >= 2 && distance < 84;
-        if (t.shore) {
-          const { kind, water, heights } = t.shore;
-          const tint = [16,8,0].map(bit => linear((water >> bit) & 255) * waterTint[kind]);
-          // Water keeps its 2×2 depth samples even when one brick spans
-          // several cells. Each rectangle starts at its minimum corner.
-          for (let j = 0; j < heights.length; j++) {
-            const h = heights[j];
-            if (h < 0) instance(0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
-          }
-          for (const [hex, ox, oz] of t.plates) {
-            const top = heights[oz*2 + ox/2], sample = design(hex);
-            // Material 8 keeps the height for picking and foam only.
-            instance(0,sample.color,u+ox,bottom/3,v+oz,sample.size[0],(top-bottom)/3,sample.size[2],layered ? 8 : 1);
-          }
-          if (layered) {
-            const foundation = t.layers[0];
-            const skirt = foundation[2] - bottom;
-            if (skirt > 0) instance(0,design(foundation[0]).color,u,bottom/3,v,8,skirt/3,8);
-            for (const [hex, ox, y, oz, exposed] of t.layers) {
-              const brick = design(hex);
-              if (exposed && exact) {
-                instance(geometry(brick),brick.color,u+ox,y/3,v+oz,1,1,1,brick.material);
-              } else {
-                const studs = exposed && distance < 155 && y/3 + brick.size[1] > 0;
-                instance(0,brick.color,u+ox,y/3,v+oz,...brick.size,studs ? 3 : brick.material);
-              }
-            }
-          }
-          continue;
-        }
-        const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
-        const cap = t.water ? exact : lod > 0 && distance < 155;
-        const floor = t.basin ? -t.basin.depth : t.elevation;
-        if (t.basin) {
-          const color = topColor(t);
-          const kind = waterMaterial[t.water];
-          instance(0, color, u, floor/3, v, 8, -floor/3, 8, kind);
-          // A bank outside this window may have edits we haven't received.
-          // Draw the spring only when its source is loaded with the river.
-          const spring = t.basin.spring;
-          if (spring && Math.max(Math.abs(u + 4 + spring[0]*8 - 32),
-              Math.abs(v + 4 + spring[2]*8 - 32)) < radius*64 + 32) {
-            // A short spring crosses the bank lip and meets the falling sheet.
-            const [dx, height, dz] = spring;
-            const x = u+4+dx*3.86, z = v+4+dz*3.86, h = height/3+.21;
-            const w = dx ? .2 : 3, d = dz ? .2 : 3;
-            instance(0, color, x-w/2, 0, z-d/2, w, h, d, 7);
-            instance(0, color, x+(dx-1)*1.5, h-.2, z+(dz-1)*1.5, 3, .2, 3, 6);
-          }
-        }
-        terrain(t.plates[0],u,v,floor,t.base,exact,cap,covered);
-        if (t.distant && distance > (lod ? 195 : 115)) {
-          for (const b of t.distant) {
-            instance(0, b.color, u+b.x, t.elevation/3+b.y, v+b.z, b.right-b.x, b.top-b.y, b.back-b.z);
-          }
-          continue;
-        }
-        // The scene's zoom level sets the ranges. Brick LOD 0 is full
-        // geometry, 1 removes connectors, and 2 reduces curved outlines.
-        const detail = exact ? 0 : distance < mediumReach ? 1 : 2;
-        for (const [hex, px, py, pz] of t.parts) {
-          const info = design(hex);
-          const y = (floor + py)/3;
-          // Rectangular bricks and tiles can share the scaled cube. Keep
-          // the actual silhouettes of roofs, arches and figures at any range.
-          const box = info.shape === 0 || info.shape === 3;
-          if ((!exact && box) || (covered && info.shape === 3)) {
-            instance(0, info.color, u+px, y, v+pz, ...info.size, info.material);
-          } else {
-            instance(geometry(info, detail), info.color, u+px, y, v+pz, 1,1,1, info.material);
-          }
-        }
+    instance(0,cap,0,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,1);
+    instance(cap,0,base-top,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,brick.material);
+    if (covered) {
+      instance(cap,0,0,brick.color,x,top/3-h,z,w,h,d,brick.material);
+    } else {
+      instance(cap|full,0,brick,brick.color,x,top/3-h,z,1,1,1,brick.material);
+      if (cap !== full) instance(cap,full,0,brick.color,x,top/3-h,z,w,h,d,3);
+    }
+  }
+  for (plot=0; plot<tiles.length; plot++) {
+    const t = tiles[plot];
+    level = levels[plot];
+    const u = (plot%8)*8, v = Math.floor(plot/8)*8;
+    if (t.shore) {
+      const { kind, water, heights } = t.shore;
+      const tint = [16,8,0].map(bit => linear((water >> bit) & 255) * waterTint[kind]);
+      // Water keeps its 2×2 depth samples even when one brick spans several cells.
+      for (let j = 0; j < heights.length; j++) {
+        const h = heights[j];
+        if (h < 0) instance(0,0,0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
+      }
+      for (const [hex, ox, oz] of t.plates) {
+        const top = heights[oz*2 + ox/2], sample = design(hex);
+        // The dry column supplies picking bounds and water depth even when
+        // hidden by physical layers. Static views use bounds-only material 8.
+        const boundsOnly = !selectors && (level & layers);
+        instance(0,boundsOnly ? 0 : layers,0,sample.color,u+ox,bottom/3,v+oz,
+          sample.size[0],(top-bottom)/3,sample.size[2],boundsOnly ? 8 : 1);
+      }
+      if (!selectors && !(level & layers)) continue;
+      const foundation = t.layers[0];
+      const skirt = foundation[2] - bottom;
+      if (skirt > 0) instance(layers,0,0,design(foundation[0]).color,u,bottom/3,v,8,skirt/3,8);
+      for (const [hex, ox, y, oz, exposed] of t.layers) {
+        const brick = design(hex);
+        const exact = exposed ? full : 0;
+        const relief = exposed && y/3 + brick.size[1] > 0 ? studs : 0;
+        if (exact) instance(layers|full,0,brick,brick.color,u+ox,y/3,v+oz,1,1,1,brick.material);
+        if (relief) instance(layers|studs,full,0,brick.color,u+ox,y/3,v+oz,...brick.size,3);
+        instance(layers,exact|relief,0,brick.color,u+ox,y/3,v+oz,...brick.size,brick.material);
+      }
+      continue;
+    }
+    const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
+    const floor = t.basin ? -t.basin.depth : t.elevation;
+    if (t.basin) {
+      const color = topColor(t);
+      const kind = waterMaterial[t.water];
+      instance(0,0,0,color,u,floor/3,v,8,-floor/3,8,kind);
+      // A bank outside this window may have edits we haven't received.
+      if (level & springVisible) {
+        const [dx, height, dz] = t.basin.spring;
+        const x = u+4+dx*3.86, z = v+4+dz*3.86, h = height/3+.21;
+        const w = dx ? .2 : 3, d = dz ? .2 : 3;
+        instance(0,0,0,color,x-w/2,0,z-d/2,w,h,d,7);
+        instance(0,0,0,color,x+(dx-1)*1.5,h-.2,z+(dz-1)*1.5,3,.2,3,6);
+      }
+    }
+    terrain(t.plates[0],u,v,floor,t.base,t.water ? full : studs,covered);
+    if (t.distant) {
+      for (const b of t.distant) {
+        instance(farTree,0,0,b.color,u+b.x,t.elevation/3+b.y,v+b.z,b.right-b.x,b.top-b.y,b.back-b.z);
+      }
+      if (!selectors && (level & farTree)) continue;
+    }
+    // Boxes can share one scaled cube at medium and low detail. Keep
+    // the silhouettes of roofs, arches and figures at any range.
+    const tree = t.distant ? farTree : 0;
+    for (const [hex, px, py, pz] of t.parts) {
+      const info = design(hex);
+      const x = u+px, y = (floor+py)/3, z = v+pz;
+      const flat = covered && info.shape === 3;
+      if (!flat) instance(full,tree,info,info.color,x,y,z,1,1,1,info.material);
+      if (info.shape === 0 || info.shape === 3) {
+        instance(0,tree|(flat ? 0 : full),0,info.color,x,y,z,...info.size,info.material);
+      } else {
+        instance(medium,tree|full,info,info.color,x,y,z,1,1,1,info.material,1);
+        instance(0,tree|full|medium,info,info.color,x,y,z,1,1,1,info.material,2);
       }
     }
   }
-  for (const key of cache.keys()) if (!live.has(key)) cache.delete(key);
-  renderer.scene(new Float32Array(records),lod);
-  anchor = { cx, cz, radius, lod, bricks, instances:records.length/11 };
-  landscape.move(cx, cz, lod === 3);
+  return new Float32Array(records);
+}
+
+function stream(cx, cz, radius, lod, eye) {
+  const moved = !anchor || anchor.stale || cx !== anchor.cx || cz !== anchor.cz ||
+    radius !== anchor.radius || lod !== anchor.lod;
+  if (!moved && Math.hypot(eye[0]-anchor.x,eye[2]-anchor.z) < 2) return;
+  const start = performance.now();
+  if (moved) {
+    for (const [key, {x,z}] of cache) {
+      if (Math.max(Math.abs(x-cx),Math.abs(z-cz)) > radius) cache.delete(key);
+    }
+    for (let z=cz-radius; z<=cz+radius; z++) {
+      for (let x=cx-radius; x<=cx+radius; x++) {
+        if (x < -268435456 || z < -268435456 || x > 268435455 || z > 268435455) continue;
+        const key = x + ',' + z;
+        if (!cache.has(key)) cache.set(key, sceneChunk(x,z));
+      }
+    }
+    anchor = {cx, cz, radius, lod};
+    landscape.move(cx,cz,lod === 3);
+  }
+  anchor.x = eye[0];
+  anchor.z = eye[2];
+  let bricks = 0, instances = 0, upload = moved;
+  for (const chunk of cache.values()) {
+    if (updateDetail(chunk,cx,cz,radius,lod,eye)) {
+      if (chunk.rebuild) {
+        const selectors = lod === 3 ? [] : null;
+        const records = chunkRecords(chunk,selectors);
+        renderer.sceneChunk(chunk.x,chunk.z,records,lod === 3,new Uint32Array(selectors),chunk.levels);
+        chunk.instances = records.length/11;
+        upload = true;
+      } else {
+        renderer.sceneDetail(chunk.x,chunk.z,chunk.levels);
+      }
+    }
+    bricks += chunk.bricks;
+    instances += chunk.instances;
+  }
+  if (!upload) return;
+  renderer.sceneWindow(cx,cz,radius,lod);
+  anchor.bricks = bricks;
+  anchor.instances = instances;
   online?.reports?.scene(performance.now()-start);
-  $('stats').textContent = bricks.toLocaleString('en-US') + ' bricks · ' + cache.size + ' chunks';
+  if (moved) $('stats').textContent = bricks.toLocaleString('en-US') + ' bricks · ' + cache.size + ' chunks';
 }
 
 function location(x, z, yaw) {
@@ -370,7 +470,8 @@ function location(x, z, yaw) {
   const ctx = $('radar').getContext('2d');
   ctx.fillStyle = '#283b3d';
   ctx.fillRect(0,0,216,216);
-  const scale = 216 / Math.min(37, 16*anchor.radius+1);
+  const margin = player ? walkMargin/8 : 0;
+  const scale = 216 / Math.min(37, 16*anchor.radius+1-2*margin);
   ctx.save();
   ctx.translate(108,108);
   ctx.scale(scale,scale);
@@ -407,22 +508,20 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let lastDraw = 0;
 reducedMotion.onchange = () => { dirty = true; };
 
-function draw() {
+function draw(cx,cz) {
   const aspect = innerWidth / innerHeight;
   width = view.span * Math.min(aspect,1);
   height = width / aspect;
   const yaw = view.yaw*rad, pitch = view.pitch*rad;
-  const cx = Math.floor(view.x/64), cz = Math.floor(view.z/64);
   const reach = player ? 0 : Math.hypot(width/2, height/(2*Math.sin(pitch))+48/Math.tan(pitch));
   const radius = player ? 2 : clamp(Math.ceil(reach/64 + .5), 1, 7);
   const lod = player ? 3 : view.span < 93 ? 2 : view.span < 280 ? 1 : 0;
   online?.view(player ? null : [cx,cz], radius);
-  if (!anchor || cx !== anchor.cx || cz !== anchor.cz || radius !== anchor.radius || lod !== anchor.lod) {
-    stream(cx,cz,radius,lod);
-  }
+  const camera = player && followPlayer(cx,cz,aspect);
+  stream(cx,cz,radius,lod,camera?.eye ?? [view.x-cx*64,0,view.z-cz*64]);
   const x = Math.floor(view.x/8), z = Math.floor(view.z/8);
   if (player) {
-    const {eye,target,fov,shift,foot} = followPlayer(cx,cz,aspect);
+    const {eye,target,fov,shift,foot} = camera;
     renderer.walk(eye,target,fov,aspect,shift,foot);
   } else {
     renderer.explore([view.x - cx*64, Math.max(0,bedAt(tile(x,z),view.x,view.z))/3, view.z - cz*64],yaw,pitch,width,height);
@@ -736,9 +835,11 @@ function advance(time) {
     const speed = view.span * Math.min(.09,elapsed) * .55;
     pan(right*speed,down*speed);
   }
-  if (online?.crowd.draw(Math.floor(view.x/64),Math.floor(view.z/64),time)) dirty = true;
+  const previous = player && anchor?.lod === 3 ? anchor : null;
+  const cx = windowAxis(view.x,previous?.cx), cz = windowAxis(view.z,previous?.cz);
+  if (online?.crowd.draw(cx,cz,time)) dirty = true;
   if (!reducedMotion.matches && renderer.waterVisible && time-lastDraw >= 1000/24) dirty = true;
-  return dirty && current && draw();
+  return dirty && current && draw(cx,cz);
 }
 
 try {

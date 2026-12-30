@@ -148,16 +148,9 @@ function useDoor() {
     return;
   }
   try {
-    const building = read(api.toggle_door());
-    current.buildings = read(api.saved_buildings());
-    landscape.reset(current.seed, pack, new TextEncoder().encode(JSON.stringify(current)));
-    // Refresh all visible chunks the building occupies, including any
-    // adjoining chunk on the other side of a door.
-    for (const [key,chunk] of cache) {
-      if (chunk.tiles.some(t => t.feature === 'building.' + building.id)) cache.delete(key);
-    }
-    anchor = null;
-    dirty = true;
+    read(api.toggle_door());
+    const next = {...current, buildings:read(api.saved_buildings())};
+    refreshRegion(next, pack, new TextEncoder().encode(JSON.stringify(next)));
   } catch (e) { notify(e.message); }
   canvas.focus();
 }

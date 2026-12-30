@@ -4,7 +4,7 @@ use crate::{
     lighting::{Lighting, DAY},
     page,
     pipeline::{self, Frame, Pipelines, Targets},
-    scene::{self, Bounds, Instance, Scene, Vertex},
+    scene::{self, Bounds, Instance, Prepared, Scene, Vertex},
 };
 use bytemuck::{bytes_of, cast_slice, Zeroable};
 use glam::{IVec2, Mat4, Vec3};
@@ -43,8 +43,7 @@ fn vertex_buffer(device: &w::Device, label: &str, data: &[u8]) -> w::Buffer {
     })
 }
 
-// Reuse the avatar and label buffers as players move. Lighting updates
-// leave static meshes and instance buffers intact.
+// Reuse chunk, avatar and label buffers as players move.
 struct Stream(w::Buffer);
 
 impl Stream {
@@ -68,6 +67,50 @@ impl Stream {
     }
 }
 
+// Keep CPU culling and picking bounds local. GPU positions use the same
+// wrapped coordinates as distant pages, so moving the origin costs one uniform.
+struct Chunk {
+    scene: Scene,
+    instances: Stream,
+    prepared: Option<Prepared>,
+    levels: [u8; 64],
+    dirty: bool,
+}
+
+impl Chunk {
+    fn new(device: &w::Device) -> Self {
+        Self {
+            scene: Scene::default(),
+            instances: Stream::new(device, 4),
+            prepared: None,
+            levels: [0; 64],
+            dirty: false,
+        }
+    }
+
+    fn columns(&self) -> &[Bounds] {
+        self.prepared
+            .as_ref()
+            .map_or(&self.scene.columns, |p| &p.columns)
+    }
+
+    fn upload(&mut self, device: &w::Device, queue: &w::Queue, mut scene: Scene, origin: Vec3) {
+        scene.select(&self.levels);
+        let mut instances = std::mem::take(&mut scene.instances);
+        for instance in &mut instances {
+            instance.offset[0] += origin.x;
+            instance.offset[2] += origin.z;
+        }
+        self.instances.upload(device, queue, cast_slice(&instances));
+        self.scene = scene;
+        self.dirty = false;
+    }
+}
+
+fn chunk_offset(delta: IVec2) -> Vec3 {
+    Vec3::new(delta.x as f32, 0., delta.y as f32) * 64.
+}
+
 #[wasm_bindgen]
 pub struct Renderer {
     backend: String,
@@ -84,8 +127,8 @@ pub struct Renderer {
     uniform: w::Buffer,
     meshes: Vec<Mesh>,
     bounds: Vec<Bounds>,
-    scene: Scene,
-    instances: w::Buffer,
+    chunks: HashMap<IVec2, Chunk>,
+    chunked: bool,
     landscape: Option<(w::Buffer, scene::Landscape)>,
     brick_center: IVec2,
     pages: HashMap<IVec2, (w::Buffer, page::Page)>,
@@ -173,7 +216,6 @@ impl Renderer {
         let lost = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&lost);
         device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
-        let instances = vertex_buffer(&device, "Empty region", &[0; 4]);
         let mut renderer = Self {
             backend: backend.into(),
             triangles: 0,
@@ -187,8 +229,8 @@ impl Renderer {
             frame: Frame::zeroed(),
             meshes: Vec::new(),
             bounds: Vec::new(),
-            scene: Scene::default(),
-            instances,
+            chunks: HashMap::new(),
+            chunked: false,
             landscape: None,
             brick_center: IVec2::ZERO,
             pages: HashMap::new(),
@@ -366,21 +408,123 @@ impl Renderer {
     pub fn brick_center(&mut self, cx: i32, cz: i32) {
         self.brick_center = IVec2::new(cx, cz);
         self.frame.brick_origin = page::origin(self.brick_center).extend(page::REACH).into();
+        self.frame.brick_origin[1] = f32::from(self.chunked);
     }
 
+    /// Single, camera-relative scene for callers supplying their own geometry.
     pub fn scene(&mut self, records: &[f32], lod: u32) {
-        self.scene = Scene::build(records, &self.bounds, lod == 3);
-        self.instances = vertex_buffer(
+        self.chunks.clear();
+        let mut chunk = Chunk::new(&self.device);
+        chunk.upload(
             &self.device,
-            "World instances",
-            cast_slice(&self.scene.instances),
+            &self.queue,
+            Scene::build(records, &self.bounds, lod == 3),
+            Vec3::ZERO,
         );
-        self.shadow_extent = match lod {
-            0 => 320.,
-            1 => 220.,
-            _ => 110.,
-        };
-        self.shadow_dirty = true;
+        self.chunks.insert(IVec2::ZERO, chunk);
+        self.chunked = false;
+        self.frame.brick_origin[1] = 0.;
+        self.scene_lod(lod);
+    }
+
+    /// Stage only new or changed chunks. Wait for the complete set of banks
+    /// before deriving shoreline foam and depth for this update.
+    #[wasm_bindgen(js_name = sceneChunk)]
+    pub fn scene_chunk(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        records: &[f32],
+        walking: bool,
+        selectors: &[u32],
+        levels: &[u8],
+    ) {
+        if !self.chunked {
+            self.chunks.clear();
+            self.chunked = true;
+        }
+        let chunk = self
+            .chunks
+            .entry(IVec2::new(cx, cz))
+            .or_insert_with(|| Chunk::new(&self.device));
+        chunk.levels = levels.try_into().unwrap_or([0; 64]);
+        chunk.prepared = Some(Prepared::with_selectors(
+            records,
+            &self.bounds,
+            walking,
+            selectors,
+        ));
+        chunk.dirty = true;
+    }
+
+    /// Change which ranges will draw. No geometry crosses the GPU boundary.
+    #[wasm_bindgen(js_name = sceneDetail)]
+    pub fn scene_detail(&mut self, cx: i32, cz: i32, levels: &[u8]) {
+        if let Some(chunk) = self.chunks.get_mut(&IVec2::new(cx, cz)) {
+            chunk.levels = levels.try_into().unwrap_or([0; 64]);
+            chunk.scene.select(&chunk.levels);
+            self.shadow_dirty = true;
+        }
+    }
+
+    #[wasm_bindgen(js_name = sceneWindow)]
+    pub fn scene_window(&mut self, cx: i32, cz: i32, radius: i32, lod: u32) {
+        self.brick_center(cx, cz);
+        let mut changed = Vec::new();
+        self.chunks.retain(|&key, chunk| {
+            let keep = (key - self.brick_center).abs().max_element() <= radius;
+            if !keep || (chunk.dirty && chunk.columns() != chunk.scene.columns) {
+                changed.push(key);
+            }
+            keep
+        });
+        let mut uploads = Vec::new();
+        for (&key, chunk) in &self.chunks {
+            if let Some(prepared) = &chunk.prepared {
+                if chunk.dirty || changed.iter().any(|&p| (p - key).abs().max_element() <= 1) {
+                    uploads.push((key, prepared.has_water()));
+                }
+            }
+        }
+        let mut halo = Vec::new();
+        for (key, water) in uploads {
+            halo.clear();
+            if water {
+                // A corner can sample all four plots, including a diagonal
+                // neighbour. Only the outermost plot on each side contributes.
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        let delta = IVec2::new(dx, dz);
+                        if delta == IVec2::ZERO {
+                            continue;
+                        }
+                        if let Some(other) = self.chunks.get(&(key + delta)) {
+                            let offset = chunk_offset(delta);
+                            halo.extend(
+                                other
+                                    .columns()
+                                    .iter()
+                                    .map(|b| b.translated(offset))
+                                    .filter(|b| {
+                                        b.max.x > -8.
+                                            && b.min.x < 72.
+                                            && b.max.z > -8.
+                                            && b.min.z < 72.
+                                    }),
+                            );
+                        }
+                    }
+                }
+            }
+            let chunk = self.chunks.get_mut(&key).unwrap();
+            let scene = chunk.prepared.as_ref().unwrap().finish(&self.bounds, &halo);
+            chunk.upload(&self.device, &self.queue, scene, page::origin(key));
+            // Only water needs to be re-emitted when a neighbour changes.
+            if !water {
+                chunk.prepared = None;
+            }
+        }
+        self.scene_lod(lod);
     }
 
     pub fn explore(&mut self, focus: &[f32], yaw: f32, pitch: f32, width: f32, height: f32) {
@@ -404,8 +548,10 @@ impl Renderer {
 
     pub fn pick(&self, x: f32, y: f32) -> Vec<i32> {
         let matrix = Mat4::from_cols_array_2d(&self.frame.view_proj);
-        self.scene
-            .pick(matrix, x, y)
+        let chunks = self
+            .local_chunks()
+            .map(|(chunk, offset)| (&chunk.scene, offset));
+        scene::pick_chunks(chunks, matrix, x, y)
             .map(Vec::from)
             .unwrap_or_default()
     }
@@ -593,6 +739,26 @@ impl Renderer {
 }
 
 impl Renderer {
+    fn local_chunks(&self) -> impl Iterator<Item = (&Chunk, Vec3)> {
+        self.chunks.iter().map(|(&key, chunk)| {
+            let offset = if self.chunked {
+                chunk_offset(key - self.brick_center)
+            } else {
+                Vec3::ZERO
+            };
+            (chunk, offset)
+        })
+    }
+
+    fn scene_lod(&mut self, lod: u32) {
+        self.shadow_extent = match lod {
+            0 => 320.,
+            1 => 220.,
+            _ => 110.,
+        };
+        self.shadow_dirty = true;
+    }
+
     fn update_lighting(&mut self) {
         let light = Lighting::new(self.solar_tick, self.sun_shadows, self.cloud_shadows);
         self.shadow_dirty |= self.frame.lighting.sun != light.sun;
@@ -631,27 +797,29 @@ impl Renderer {
         pass.set_bind_group(0, &shader.group, &[]);
         let mut last = None;
         let mut triangles = 0;
-        let batches = if water {
-            &self.scene.water
-        } else {
-            &self.scene.batches
-        };
-        for batch in batches {
-            if !batch.bounds.visible(&planes) {
-                continue;
+        for (chunk, offset) in self.local_chunks() {
+            let batches = if water {
+                &chunk.scene.water
+            } else {
+                &chunk.scene.batches
+            };
+            for batch in batches {
+                if !batch.bounds.translated(offset).visible(&planes) {
+                    continue;
+                }
+                let mesh = &self.meshes[batch.mesh];
+                if last != Some(batch.mesh) {
+                    pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+                    last = Some(batch.mesh);
+                }
+                // WebGL 2 cannot draw with a non-zero first instance. Rebase
+                // the start of the buffer instead, without a second upload.
+                pass.set_vertex_buffer(1, chunk.instances.0.slice(batch.start..));
+                // A two-sided sheet uses only the first quad of the shared cube.
+                let vertices = if water { 6 } else { mesh.vertices };
+                pass.draw(0..vertices, 0..batch.count);
+                triangles += u64::from(vertices / 3) * u64::from(batch.count);
             }
-            let mesh = &self.meshes[batch.mesh];
-            if last != Some(batch.mesh) {
-                pass.set_vertex_buffer(0, mesh.buffer.slice(..));
-                last = Some(batch.mesh);
-            }
-            // WebGL 2 cannot draw with a non-zero first instance. Rebase
-            // the start of the buffer instead, without a second upload.
-            pass.set_vertex_buffer(1, self.instances.slice(batch.start..));
-            // A two-sided sheet uses only the first quad of the shared cube.
-            let vertices = if water { 6 } else { mesh.vertices };
-            pass.draw(0..vertices, 0..batch.count);
-            triangles += u64::from(vertices / 3) * u64::from(batch.count);
         }
         triangles
     }
@@ -719,8 +887,19 @@ impl Renderer {
         // The extra colour pass only runs when a water sheet is in view.
         // Recreate its texture and bindings lazily after each resize.
         let planes = scene::planes(Mat4::from_cols_array_2d(&self.frame.view_proj));
-        let sheets = self.scene.water.iter().any(|b| b.bounds.visible(&planes));
-        self.water_visible = sheets || (!self.scene.water.is_empty() && self.frame.eye[1] < 0.);
+        let sheets = self.local_chunks().any(|(chunk, offset)| {
+            chunk
+                .scene
+                .water
+                .iter()
+                .any(|b| b.bounds.translated(offset).visible(&planes))
+        });
+        self.water_visible = sheets
+            || (self.frame.eye[1] < 0.
+                && self
+                    .chunks
+                    .values()
+                    .any(|chunk| !chunk.scene.water.is_empty()));
         if sheets && self.targets.water.is_none() {
             self.targets.water = Some(pipeline::WaterTargets::new(
                 &self.device,
@@ -740,10 +919,14 @@ impl Renderer {
         let refresh_shadow =
             self.shadow_dirty && self.sun_shadows && self.frame.lighting.cycle[3] > 0.;
         if refresh_shadow {
-            self.frame.light = self
-                .frame
-                .lighting
-                .projection(Vec3::new(32., 0., 32.), self.shadow_extent);
+            // The same world eye gets the same shadow projection on either
+            // side of a rebase. Snap in units that divide a chunk evenly.
+            let center = if self.chunked && self.frame.eye[3] > 0. {
+                (Vec3::new(self.frame.eye[0], 0., self.frame.eye[2]) / 8.).round() * 8.
+            } else {
+                Vec3::new(32., 0., 32.)
+            };
+            self.frame.light = self.frame.lighting.projection(center, self.shadow_extent);
         }
         self.queue
             .write_buffer(&self.uniform, 0, bytes_of(&self.frame));

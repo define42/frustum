@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+
+const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
+const source = [script('landscape'), script('viewer').split('function location(')[0]].join('\n');
+const grass = {elevation:18, base:-1, plates:[['grass',0,0]], parts:[], count:5};
+const river = {...grass, water:'river', tone:'water', elevation:0, base:-4, basin:{depth:3}};
+const brick = {size:[8,1/3,8],color:[.2,.6,.1], material:-1,shape:0};
+const designs = {
+  grass:brick, water:{...brick,color:[.1,.5,.7]}, sand:{...brick,size:[4,1/3,8]},
+  trunk:{...brick,size:[2,4,2]}, foliage:{...brick,shape:5}, tile:{...brick,shape:3},
+};
+
+// Keep the viewer's detail selection and record packing. Track geometry
+// uploads separately from updates to the active detail flags.
+function viewer(plot = () => grass) {
+  const reads = [], uploads = [], moves = [], windows = [], details = [];
+  const pages = {move(...args) { moves.push(args); }};
+  const gpu = {
+    sceneChunk(x,z,rows,walking,selectors,levels) {
+      assert.equal(selectors.constructor.name,'Uint32Array');
+      assert.equal(selectors.length,walking ? rows.length/11 : 0);
+      assert.equal(levels.length,64);
+      for (let i=0; i<rows.length; i+=11) {
+        assert.ok(rows[i+1] >= 0 && rows[i+1] < 64);
+        assert.ok(rows[i+3] >= 0 && rows[i+3] < 64);
+      }
+      uploads.push(x+','+z);
+    },
+    sceneDetail(x,z,levels) {
+      assert.equal(levels.length,64);
+      details.push(x+','+z);
+    },
+    sceneWindow(...args) { windows.push(args); },
+  };
+  function generate(x,z) {
+    reads.push(x+','+z);
+    return {x,z,tiles:Array.from({length:64},(_,i)=>plot(x,z,i))};
+  }
+  const document = {getElementById:()=>({addEventListener(){}})};
+  const state = runInNewContext(source + `
+    api = {bedrock:()=>-55};
+    renderer = gpu;
+    landscape = pages;
+    sceneChunk = generate;
+    design = id => fixtures[id];
+    geometry = (info,level=0) => 17 + 3*info.shape + level;
+    ({cache, windowAxis, stream, updateDetail, chunkRecords, anchor:()=>anchor})
+  `, {document, TextDecoder, performance, gpu, pages, generate, fixtures:designs, online:null});
+  function walk(x,z) {
+    const cx = state.windowAxis(x,state.anchor()?.cx);
+    const cz = state.windowAxis(z,state.anchor()?.cz);
+    state.stream(cx,cz,2,3,[x-cx*64,10,z-cz*64]);
+  }
+  return {...state, walk, moves, windows, uploads, reads, details};
+}
+
+test('a short walk across both signed axes and back keeps the walking window', () => {
+  const v = viewer();
+  v.walk(2.8,-5);
+  const origin = v.cache.get('0,0');
+  assert.equal(v.uploads.length,25);
+  assert.equal(v.windows.length,1);
+  v.uploads.length = v.windows.length = v.details.length = 0;
+  for (let i=1; i<=32; i++) {
+    const t = 1-Math.abs(16-i)/16;
+    v.walk(2.8-3.1*t,-5+16*t);
+  }
+  assert.ok(v.details.length);
+  assert.equal(v.uploads.length,0);
+  assert.equal(v.windows.length,0);
+  assert.deepEqual(v.moves,[[0,-1,true]]);
+  assert.equal(v.reads.length,25);
+  assert.equal(v.cache.get('0,0'),origin);
+  assert.equal(v.anchor().bricks,25*64*grass.count);
+  assert.equal(v.windowAxis(-16,0),0);
+  assert.equal(v.windowAxis(-16.1,0),-1);
+  assert.equal(v.windowAxis(15.9,-1),-1);
+  assert.equal(v.windowAxis(16,-1),0);
+});
+
+test('a local edit inside the margin refills only the missing chunk', () => {
+  const v = viewer();
+  v.walk(2,-5);
+  v.walk(-.3,11);
+  v.reads.length = v.uploads.length = 0;
+  v.cache.delete('-1,0');
+  v.anchor().stale = true;
+  v.walk(-.3,11);
+  assert.deepEqual(v.reads,['-1,0']);
+  assert.deepEqual(v.uploads,v.reads);
+  assert.deepEqual(v.moves.at(-1),[0,-1,true]);
+});
+
+test('rebasing the same world eye uploads only the entering row or diagonal', () => {
+  const v = viewer();
+  // Hold the eye at (-7.8, 10.65, 64) while moving the origin.
+  for (const [cx,cz,count] of [[-1,0,25],[-1,1,5],[0,0,9]]) {
+    v.reads.length = v.uploads.length = 0;
+    v.stream(cx,cz,2,3,[-7.8-cx*64,10.65,64-cz*64]);
+    assert.equal(v.cache.size,25);
+    assert.equal(v.reads.length,count);
+    assert.deepEqual(v.uploads,v.reads);
+    assert.deepEqual(v.windows.at(-1),[cx,cz,2,3]);
+  }
+  v.stream(0,0,2,3,[-7.8,10.65,64]);
+  assert.equal(v.windows.length,3);
+  assert.equal(v.uploads.length,9);
+});
+
+test('a rebased river reloads its spring only when the bank enters or leaves the window', () => {
+  const spring = {...river,basin:{depth:3,spring:[1,8,0]}};
+  const v = viewer((x,z,i)=>x === 2 && z === 0 && i === 7 ? spring : grass);
+  for (const cx of [0,1,0]) {
+    v.reads.length = v.uploads.length = 0;
+    v.stream(cx,0,2,3,[64-cx*64,10,4]);
+    const retained = v.uploads.filter(key=>!v.reads.includes(key));
+    assert.deepEqual(retained,v.windows.length === 1 ? [] : ['2,0']);
+    const rows = v.chunkRecords(v.cache.get('2,0'));
+    assert.equal(rows.some((n,i)=>i%11 === 10 && n === 7),cx === 1);
+  }
+});
+
+test('moving the eye within one window changes detail without replacing geometry', () => {
+  const v = viewer();
+  v.walk(39,4);
+  // The first plot in (2,0) is centered at (132,4), 93 studs away.
+  const chunk = v.cache.get('2,0');
+  assert.equal(v.chunkRecords(chunk)[11],0);
+  v.uploads.length = v.details.length = 0;
+  v.walk(55,4);
+  assert.equal(v.chunkRecords(chunk)[11],17);
+  assert.ok(v.details.includes('2,0'));
+  assert.ok(!v.details.includes('0,0'));
+  assert.equal(v.uploads.length,0);
+  assert.equal(v.windows.length,1);
+  assert.equal(v.reads.length,25);
+  assert.equal(v.moves.length,1);
+});
+
+test('preloaded walking variants select the same grass, trees, water and shore at every distance', () => {
+  const v = viewer();
+  const tree = {...grass, feature:'tall-tree', parts:[['trunk',3,0,3],['foliage',0,12,0]],
+    distant:[{x:1,y:4,z:1,right:7,top:9,back:7,color:[.2,.5,.1]}]};
+  const paving = {...grass,feature:'paving.road',parts:[['tile',0,0,0]]};
+  const shore = {...river, shore:{kind:'river', water:0x4267a4,
+    heights:Array.from({length:16},(_,i)=>i%4<2 ? -2 : 2)},
+    plates:[['sand',0,0],['sand',4,0]],
+    layers:[['grass',0,-4,0,false],['sand',0,-3,0,true],['sand',4,-3,0,false],['sand',4,1,0,true]]};
+  const row = [grass,tree,shore,paving,river,shore,tree,grass];
+  const chunk = {x:0,z:0,tiles:Array.from({length:64},(_,i)=>row[i%8])};
+  const look = x => v.updateDetail(chunk,0,0,2,3,[x,10,4]);
+  look(4);
+  const selectors = [], records = v.chunkRecords(chunk,selectors);
+  assert.equal(records.length,selectors.length*11);
+  for (const x of [4,-45,-85,-115,-150,-183,-230,-125,4]) {
+    look(x);
+    const selected = [];
+    for (const [i,selector] of selectors.entries()) {
+      const flags = chunk.levels[selector & 255];
+      const required = (selector >>> 8) & 255, excluded = (selector >>> 16) & 255;
+      if ((flags & required) === required && !(flags & excluded)) {
+        selected.push(...records.subarray(i*11,i*11+11));
+      }
+    }
+    // Material 8 contributes picking bounds only. Walking gets those
+    // bounds from the distant column already present in the buffer.
+    const rows = v.chunkRecords(chunk), visible = [];
+    for (let i=0; i<rows.length; i+=11) {
+      if (rows[i+10] !== 8) visible.push(...rows.subarray(i,i+11));
+    }
+    assert.deepEqual(selected,visible,'eye X = '+x);
+  }
+});
+
+test('switching between explorer and walking replaces the selected and resident geometry', () => {
+  const v = viewer();
+  for (const lod of [3,1,3]) {
+    v.uploads.length = 0;
+    v.stream(0,0,2,lod,[4,10,4]);
+    assert.equal(v.uploads.length,25);
+    assert.equal(v.reads.length,25);
+    assert.deepEqual(v.windows.at(-1),[0,0,2,lod]);
+  }
+});
+
+test('the actual eye controls terrain detail without toggling near the threshold', () => {
+  const v = viewer();
+  const chunk = {x:1,z:0,tiles:[grass]};
+  // The plot center is (68,4). The full mesh has index 17, shader studs
+  // use the unit cube with material 3. Oscillate around the 84-stud cutoff.
+  function check(distance,changed,exact) {
+    assert.equal(v.updateDetail(chunk,0,0,2,3,[68-distance,10,4]),changed);
+    const rows = v.chunkRecords(chunk);
+    assert.equal(rows.length,22);
+    assert.equal(rows[11],exact ? 17 : 0);
+    assert.equal(rows[21],exact ? -1 : 3);
+  }
+  check(89,true,false);
+  check(83,false,false);
+  check(86,false,false);
+  check(79,true,true);
+  check(86,false,true);
+  check(83,false,true);
+  check(89,true,false);
+});
+
+test('the walking window clips at the signed plot limits', () => {
+  const v = viewer();
+  const lo = -(2**28), hi = 2**28-1;
+  v.stream(lo,hi,2,3,[0,10,63]);
+  assert.equal(v.cache.size,9);
+  assert.equal(v.reads.length,9);
+  for (const {x,z} of v.cache.values()) {
+    assert.ok(x >= lo && x <= lo+2);
+    assert.ok(z >= hi-2 && z <= hi);
+  }
+});

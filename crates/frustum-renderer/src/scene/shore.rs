@@ -52,7 +52,7 @@ fn footprint(at: [f32; 3], size: [f32; 3], dry: bool) -> Option<([i32; 2], u16)>
 }
 
 impl Shore {
-    pub fn from_columns(columns: &[Bounds]) -> Self {
+    pub fn from_columns<'a>(columns: impl IntoIterator<Item = &'a Bounds>) -> Self {
         let mut shore = Self::default();
         for b in columns {
             // The solid under a water instance is already represented by

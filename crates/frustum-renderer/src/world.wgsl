@@ -7,7 +7,7 @@ struct Frame {
     foot: vec4f,    // w selects explicit sRGB encoding
     viewport: vec4f, // width, height, water phase, dry / water / resolved water
     landscape: vec4f, // xyz are chunk offsets, w is fog reach (zero until ready)
-    brick_origin: vec4f, // xyz are wrapped studs, w is the brick radius
+    brick_origin: vec4f, // xz are wrapped studs, y enables chunk offsets, w is the brick radius
     sun: vec4f,   // active light direction, geometry shadows
     orbit: vec4f, // solar direction, cloud occlusion
     cycle: vec4f, // day, twilight, night, direct strength
@@ -44,8 +44,13 @@ fn encode(c: vec3f) -> vec3f {
     return select(12.92*c, 1.055*pow(max(c, vec3f(0.0)), vec3f(1.0/2.4))-0.055, c > vec3f(0.0031308));
 }
 
+fn brick_position(offset: vec3f) -> vec3f {
+    if frame.brick_origin.y == 0.0 { return offset; }
+    return page_position(offset);
+}
+
 @vertex fn shadow_vertex(v: Brick) -> @builtin(position) vec4f {
-    return frame.light * vec4f(v.position * v.scale + v.offset, 1.0);
+    return frame.light * vec4f(v.position * v.scale + brick_position(v.offset), 1.0);
 }
 
 // Box instances are the fast path for pavers, distant bricks and terrain.
@@ -85,7 +90,7 @@ fn material(code: f32) -> vec3f {
 }
 
 @vertex fn brick(v: Brick) -> Surface {
-    let point = v.position * v.scale + v.offset;
+    let point = v.position * v.scale + brick_position(v.offset);
     let rims = select(64.0 * v.edges, box_rims(v), all(v.edges == vec4f(-1.0)));
     return Surface(frame.view_proj * vec4f(point, 1.0), point,
         normalize(v.normal / v.scale), v.paint, material(v.material), rims);
@@ -535,7 +540,8 @@ fn water_depth(v: Water) -> f32 {
         local = select(vec3f(uv,0.5),vec3f(0.5,uv.y,uv.x),v.scale.x < v.scale.z);
         edges = vec4f(uv,1.0-uv)*vec2f(max(v.scale.x,v.scale.z),v.scale.y).xyxy;
     }
-    var point = v.offset + v.scale * local;
+    let offset = brick_position(v.offset);
+    var point = offset + v.scale * local;
     var bed = vec4f(v.scale.y);
     var plot_uv = uv;
     if kind != 7.0 && v.offset.y <= -64.0 {
@@ -544,7 +550,7 @@ fn water_depth(v: Water) -> f32 {
         // same coordinate frame as the rest of their eight-stud plot.
         let packed = u32(-v.offset.y-64.0);
         bed = vec4f((vec4u(packed) >> vec4u(0,6,12,18)) & vec4u(63)) / 3.0;
-        plot_uv = point.xz/8.0 - floor(v.offset.xz/8.0);
+        plot_uv = point.xz/8.0 - floor(offset.xz/8.0);
         point.y = 0.0;
     }
     return Water(frame.view_proj * vec4f(point,1.0),point,v.paint,edges,vec2f(kind,v.scale.y),bed,plot_uv);

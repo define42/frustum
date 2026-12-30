@@ -39,10 +39,13 @@ function landscapeWorker() {
   };
 }
 
+const walkMargin = 16;
+
 // A page remains resident until its bounding rectangle leaves the camera's
-// range. Include every eye position in the player chunk plus the chase arm.
+// range. Include every eye position in the buffered window plus the chase arm.
 function walkingPages(cx, cz, width, reach) {
-  const radius = Math.ceil((reach + 32)/64);
+  const limit = reach + 32 + Math.SQRT2*walkMargin;
+  const radius = Math.ceil(limit/64);
   const start = c => Math.floor((c-radius)/width)*width;
   const gap = (p,c) => Math.max(p-c-1,c-p-width,0);
   const pages = [];
@@ -50,21 +53,21 @@ function walkingPages(cx, cz, width, reach) {
     for (let x=start(cx); x<=cx+radius; x+=width) {
       if (x < -(2**28) || z < -(2**28) || x >= 2**28 || z >= 2**28) continue;
       const distance = Math.hypot(gap(x,cx),gap(z,cz))*64;
-      if (distance <= reach+32) pages.push({key:x+','+z, cx:x, cz:z, distance});
+      if (distance <= limit) pages.push({key:x+','+z, cx:x, cz:z, distance});
     }
   }
   return pages.sort((a,b) => a.distance - b.distance);
 }
 
-// Identify pages affected by sparse changes. A building spans at most
-// three plots on either axis and can cross up to four page boundaries.
-function pageEdits(changes, width) {
+// A building spans at most three plots on either axis. The close scene
+// also needs the adjacent banks when deciding whether to show a spring.
+function pageEdits(changes, width, border = 0) {
   const edits = new Map();
+  const floor = p => Math.floor(p/(8*width))*width;
   for (const item of [...changes.edits, ...(changes.buildings ?? [])]) {
     const [x,z] = item.plot, extent = item.plan ? 2 : 0;
-    const floor = p => Math.floor(p/(8*width))*width;
-    for (let v=floor(z); v<=floor(z+extent); v+=width) {
-      for (let u=floor(x); u<=floor(x+extent); u+=width) {
+    for (let v=floor(z-border); v<=floor(z+extent+border); v+=width) {
+      for (let u=floor(x-border); u<=floor(x+extent+border); u+=width) {
         const key = u+','+v;
         if (!edits.has(key)) edits.set(key,[]);
         edits.get(key).push(item);
