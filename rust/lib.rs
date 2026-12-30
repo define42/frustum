@@ -30,6 +30,8 @@ pub enum Shape {
     InvertedInnerCorner = 7,
     /// Two studless roof faces meeting along a centred ridge parallel to X.
     RidgeTile = 8,
+    /// Circular or elliptical body with square connectors inside the rim.
+    RoundBrick = 9,
 }
 
 impl TryFrom<u8> for Shape {
@@ -46,6 +48,7 @@ impl TryFrom<u8> for Shape {
             6 => Ok(Self::ConvexInvertedSlope),
             7 => Ok(Self::InvertedInnerCorner),
             8 => Ok(Self::RidgeTile),
+            9 => Ok(Self::RoundBrick),
             _ => Err(Error::UnsupportedShape(code)),
         }
     }

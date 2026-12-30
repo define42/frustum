@@ -87,6 +87,7 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
         (Shape::ConvexInvertedSlope, 8, 1, 138, 162),
         (Shape::InvertedInnerCorner, 8, 5, 188, 226),
         (Shape::RidgeTile, 0, 8, 120, 144),
+        (Shape::RoundBrick, 4, 4, 396, 396),
     ] {
         for height in [Height::Full, Height::Quad] {
             let brick = Brick {
@@ -96,6 +97,57 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
             };
             check_modes(&brick, studs, pockets, compact, print);
         }
+    }
+}
+
+#[test]
+fn round_brick_keeps_complete_square_profiles_inside_the_rim() {
+    let mut part = Brick {
+        shape: Shape::RoundBrick,
+        ..Brick::new(3, 3)
+    };
+    for x in 0..3 {
+        for z in 0..3 {
+            assert_eq!(part.round_connector(x, z), x == 1 || z == 1);
+        }
+    }
+    assert!(!part.round_connector(3, 1));
+    check_modes(&part, 5, 5, 444, 444);
+    let mesh = part.mesh().unwrap();
+    assert!(mesh.slope.is_none());
+    assert_eq!(mesh.positions, part.print_mesh().unwrap().positions);
+    part.dimensions.include_bottom_pockets = false;
+    check_modes(&part, 5, 0, 366, 366);
+
+    // On a single cell, widening just the pocket can exclude both features.
+    let mut single = Brick {
+        shape: Shape::RoundBrick,
+        ..Brick::new(1, 1)
+    };
+    check_modes(&single, 1, 1, 284, 284);
+    single.dimensions.pocket_base_size = 7.0;
+    assert!(!single.round_connector(0, 0));
+    check_modes(&single, 0, 0, 256, 256);
+    single.dimensions.include_bottom_pockets = false;
+    assert!(single.round_connector(0, 0));
+    check_modes(&single, 1, 0, 270, 270);
+}
+
+#[test]
+fn round_brick_handles_empty_grids_and_ellipses() {
+    for (x, z, count, triangles) in [
+        (1, 2, 0, 256),
+        (2, 1, 0, 256),
+        (2, 2, 0, 256),
+        (1, 32, 22, 1292),
+        (32, 1, 22, 956),
+        (32, 32, 764, 25196),
+    ] {
+        let part = Brick {
+            shape: Shape::RoundBrick,
+            ..Brick::new(x, z)
+        };
+        check_modes(&part, count, count, triangles, triangles);
     }
 }
 

@@ -1,8 +1,8 @@
-import { lightReflective, lightPlastic } from "./studio-material.mjs";
+import { ellipseDistance, lightReflective, lightPlastic } from "./studio-material.mjs";
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-function highlightEdges({ geometry }) {
+function highlightEdges({ geometry, round, body }) {
   // The walls and inclines trace every rim. Including flat strips would make
   // EdgesGeometry highlight their unmatched T-junctions as well.
   const { position, normal } = geometry.attributes;
@@ -12,7 +12,18 @@ function highlightEdges({ geometry }) {
     if (normal.getX(i) || normal.getZ(i)) indices.push(i, i + 1, i + 2);
   }
   walls.setIndex(indices);
-  return new T.EdgesGeometry(walls, 8);
+  const edges = new T.EdgesGeometry(walls, 8);
+  if (round) {
+    // At the narrow ends of an ellipse adjacent facets can exceed 8°.
+    // Keep the rim highlights without drawing seams down the curved wall.
+    const lines = edges.attributes.position, visible = [];
+    for (let i = 0; i < lines.count; i += 2) {
+      const a = lines.getY(i), b = lines.getY(i+1);
+      if (Math.min(a,b) !== 0 || Math.max(a,b) !== Math.fround(body)) visible.push(i,i+1);
+    }
+    edges.setIndex(visible);
+  }
+  return edges;
 }
 
 // A small HDR studio, built locally so reflections also work without a network.
@@ -69,7 +80,7 @@ function workplane() {
     transparent: true, depthWrite: false,
     uniforms: {
       halfSize: { value: new T.Vector2() }, scale: { value: 1 }, pitch: { value: 10 },
-      baseCenter: { value: new T.Vector2() }, innerBase: { value: false },
+      baseCenter: { value: new T.Vector2() }, innerBase: { value: false }, roundBase: { value: false },
       grid: { value: 1 }, alpha: { value: 1 }, light: { value: 0 }, fade: { value: 1 },
     },
     vertexShader: `
@@ -82,9 +93,11 @@ function workplane() {
     fragmentShader: `
       varying vec2 floorPos;
       uniform vec2 halfSize, baseCenter;
-      uniform bool innerBase;
+      uniform bool innerBase, roundBase;
       uniform float scale, pitch, grid, alpha, light, fade;
+      ${ellipseDistance}
       float baseDistance(vec2 p) {
+        if (roundBase) return max(ellipseDistance(p, halfSize), 0.);
         vec2 corner = max(abs(p - baseCenter) - halfSize, vec2(0.));
         if (!innerBase) return length(corner);
         // Each arm of the L extends the flat corner across one full axis.
@@ -284,6 +297,7 @@ export function viewport(canvas, axes, onManual) {
     shadow.scale.setScalar(extent*10);
     // Centre the contact shadow on the flat base, leaving the grid in place.
     const underside = next.slope?.inverted ? next.slope : null;
+    u.roundBase.value = !!next.round;
     u.innerBase.value = underside?.runX !== undefined && !underside.convex;
     const dx = (underside?.runX ?? 0) / 2, dz = (underside?.run ?? 0) / 2;
     const cos = Math.cos(next.yaw), sin = Math.sin(next.yaw);

@@ -68,6 +68,21 @@ fn checks_features_only_where_they_exist() {
 }
 
 #[test]
+fn round_brick_validates_profiles_even_when_no_cell_fits() {
+    let mut part = Brick {
+        shape: Shape::RoundBrick,
+        ..Brick::new(2, 2)
+    };
+    part.dimensions.base_size = 10.0;
+    rejects(part, Error::StudFit);
+    part.dimensions.base_size = 6.8;
+    part.dimensions.pocket_base_size = 10.0;
+    rejects(part, Error::PocketFit);
+    part.dimensions.include_bottom_pockets = false;
+    assert!(part.print_mesh().is_ok());
+}
+
+#[test]
 fn slope_preserves_reference_angle_and_clears_deep_pockets() {
     let mut part = Brick {
         shape: Shape::Slope,

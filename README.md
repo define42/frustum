@@ -1,10 +1,10 @@
 # Frustum
 
-Frustum has nine shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)**, **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)**, **[Inverted Inner Corner](SPEC.md#inverted-inner-corner)** and **[Ridge Tile](SPEC.md#ridge-tile)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
+Frustum has ten shapes on a **10 mm grid**. The rectangular **Brick**, **[Slope](SPEC.md#slope)**, **[Inner Corner](SPEC.md#inner-corner)**, **[Tile](SPEC.md#tile)**, **[Convex Corner](SPEC.md#convex-corner)**, **[Inverted Slope](SPEC.md#inverted-slope)**, **[Convex Inverted Slope](SPEC.md#convex-inverted-slope)**, **[Inverted Inner Corner](SPEC.md#inverted-inner-corner)**, **[Ridge Tile](SPEC.md#ridge-tile)** and **[Round Brick](SPEC.md#round-brick)** support footprints from 1 × 1 through 32 × 32. The **Full** body height is 4/3 of the grid spacing. The **Quad** is one quarter as tall. Four fully seated Quad Bricks match one Full Brick at both the top face and the stud tips.
 
 ## Rust library
 
-The [`frustum-brick` crate](rust/README.md) generates all nine shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
+The [`frustum-brick` crate](rust/README.md) generates all ten shapes in pure Rust with no external dependencies. It supports the same dimensions, directions and [64-bit IDs](docs/brick-id.md) as Brick Studio. You can use it without installing Node.js.
 
 From a Rust project alongside this checkout, run `cargo add frustum-brick --path ../frustum`. The library returns positions, normals and UVs in triangle order.
 
@@ -89,10 +89,11 @@ Choose a shape, set the width and length in grid cells, then choose Full or Quad
 | 6 | Convex Inverted Slope | **2 × 2 Convex Inverted** | Full | White plastic | `0x1730001BFFFF8021` |
 | 7 | Inverted Inner Corner | **2 × 2 Inverted Inner** | Full | Green plastic | `0x1730001C08D38021` |
 | 8 | Ridge Tile | **3 × 3 Ridge Tile** | Full | Terracotta plastic | `0x17300023058A8042` |
+| 9 | Round Brick | **3 × 3 Round Brick** | Full | Blue plastic | `0x1730002497708042` |
 
 - Expand **Stud & pocket geometry** to adjust pitch, clearance, stud height, base width, taper or pocket opening. Stud height sets pocket depth. Clear the pocket checkbox to remove pockets. On a Tile or Ridge Tile, expand **Tile & pocket geometry** to adjust pocket depth directly. The last valid model stays visible during an invalid edit.
 - Choose **Direction** to turn the brick clockwise in 90° steps. The ID and settings file record this angle. Orbiting the camera leaves it unchanged. At 90° or 270°, a local 2 × 4 spans 4 × 2 cells in the preview grid.
-- Shape codes 9–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
+- Shape codes 10–63 are unassigned. Studio shows a labelled rectangular placeholder and disables GLB, STL and PNG export for those codes. You can still copy the ID and save settings as JSON.
 - Choose a material sample or set **roughness**, **metalness**, **transmission**, **refractive index**, **opacity** and **emission** directly. Metalness has two choices, **Non-metal** (0) and **Metal** (1). For a crystal glass 2 × 4 Full brick, paste `0x17600703FFFF2061`. Try increasing roughness to frost the glass.
 - Enter a six-digit sRGB color, such as `#000000` for black. Studio displays the nearest [RGB666 color](docs/brick-id.md#color) stored by the ID.
 - Use **IOR preset** beside Color to select one of eight refractive indices stored in the ID. The **Refractive index** slider and number field below it also accept custom values. Choosing a listed value restores the IOR code.
@@ -129,6 +130,7 @@ The [inclined faces](SPEC.md#slope-and-corner-triangulation) span the full run o
 | 2 × 2 Convex Inverted Slope | 90 | 98 |
 | 2 × 2 Inverted Inner Corner | 116 | 130 |
 | 3 × 3 Ridge Tile | 136 | 160 |
+| 3 × 3 Round Brick | 444 | 444 |
 
 ## Reference 4 × 3 Slope
 
@@ -195,13 +197,21 @@ The terracotta [Full Ridge Tile](SPEC.md#ridge-tile) spans 29.80 × 29.80 mm. Tw
 
 Choose **3 × 3 Ridge Tile** in Studio. At direction 0, increasing the width extends the ridge along X. Increasing the length gives both faces a gentler slope. Turn the tile 90° to run the ridge along Z.
 
+## Reference 3 × 3 Round Brick
+
+The blue [Full Round Brick](SPEC.md#round-brick) has a 29.80 mm diameter. Five studs and five matching pockets form a cross on the 10 mm grid. Stack two of these bricks to make a column.
+
+[GLB model](models/round-brick-3x3.glb) · [STL print model](models/round-brick-3x3.stl) · [Dimensions and connector placement](SPEC.md#round-brick)
+
+Choose **3 × 3 Round Brick** in Studio. Change one dimension to make an ellipse. Studio leaves both faces smooth when no complete connector fits, as on a standard 2 × 2.
+
 ## Generate a brick
 
 After running `npm ci`, use the [geometry generator](src/frustum-brick.mjs) in an ES module from the repository root. Its units are millimetres with Y up.
 
 ```js
 import {
-  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE,
+  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK,
 } from './src/brick-id.mjs';
 import { createFrustumBrickGeometry } from './src/frustum-brick.mjs';
 
@@ -228,11 +238,14 @@ invertedInner.userData.slope.pocketCount; // 3
 const ridge = createFrustumBrickGeometry(3, 3, { shapeType: RIDGE_TILE });
 ridge.userData.slope.angleDegrees; // approximately 31.91
 ridge.userData.slope.pocketCount; // 9
+const round = createFrustumBrickGeometry(3, 3, { shapeType: ROUND_BRICK });
+round.userData.studCount; // 5
+round.userData.round.pocketCount; // 5
 ```
 
 Use `height: 'full'` (the default) or `height: 'quad'`. The generator also accepts the exact numeric body heights `4 * pitch / 3` and `pitch / 3`. Other heights throw a `RangeError`.
 
-All shapes allow [T-junctions](SPEC.md#brick-and-tile-triangulation) by default. Set `allowTJunctions: false` for the same fully matched edges as Studio’s STL export.
+The default preview allows [T-junctions](SPEC.md#brick-and-tile-triangulation). The Round Brick always uses fully matched edges. Set `allowTJunctions: false` for the same fully matched edges as Studio’s STL export.
 
 ## 64-bit brick IDs
 
@@ -253,7 +266,7 @@ The [encoder and decoder](src/brick-id.mjs) use JavaScript `BigInt` to preserve 
 
 ```js
 import {
-  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE,
+  SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK,
   encodeBrickId, formatBrickId, parseBrickId,
 } from './src/brick-id.mjs';
 import { createBrickMesh } from './src/brick-mesh.mjs';
@@ -289,6 +302,10 @@ const invertedInnerMesh = createBrickMesh(greenInvertedInner);
 const terracottaRidge = encodeBrickId(3, 3, 'full', '#C45A2A', { shapeType: RIDGE_TILE });
 formatBrickId(terracottaRidge); // '0x17300023058A8042'
 const ridgeMesh = createBrickMesh(terracottaRidge);
+
+const blueRound = encodeBrickId(3, 3, 'full', '#2576C2', { shapeType: ROUND_BRICK });
+formatBrickId(blueRound); // '0x1730002497708042'
+const roundMesh = createBrickMesh(blueRound);
 
 const crystal = encodeBrickId(2, 4, 'full', '#FFFFFF', {
   shapeType: 0,     // Rectangular brick

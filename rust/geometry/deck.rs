@@ -2,7 +2,7 @@ use super::{corners, Builder, Point, Quad};
 
 impl Builder {
     /// Emit the tapered walls and cap. The base is the hole to leave in the deck.
-    fn feature(&mut self, ix: usize, iz: usize, pocket: bool) -> Quad {
+    pub(super) fn feature(&mut self, ix: usize, iz: usize, pocket: bool) -> Quad {
         let (x, z) = (self.x.center(ix), self.z.center(iz));
         let y = if pocket { 0.0 } else { self.height };
         let width = if pocket {
@@ -26,13 +26,13 @@ impl Builder {
         base
     }
 
-    fn patch(&mut self, down: bool, [a, b, c, d]: Quad) {
+    pub(super) fn patch(&mut self, down: bool, [a, b, c, d]: Quad) {
         self.surface(down, a, b, c);
         self.surface(down, a, c, d);
     }
 
     // One uninterrupted outer edge with a fan to the feature perimeter.
-    fn border(&mut self, down: bool, a: Point, b: Point, inner: &[Point]) {
+    pub(super) fn border(&mut self, down: bool, a: Point, b: Point, inner: &[Point]) {
         let mid = inner.len() / 2;
         self.surface(down, a, b, inner[mid]);
         for (i, pair) in inner.windows(2).enumerate() {

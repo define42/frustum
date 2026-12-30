@@ -1,6 +1,6 @@
 import {
   BRICK_ID_VERSION, IOR_VALUES, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, packRGB666,
+  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, packRGB666,
 } from '../src/brick-id.mjs';
 import { MATERIAL_VALUES } from '../src/brick-mesh.mjs';
 import { StudFitError, PocketFitError, hasPocketRow } from '../src/frustum-brick.mjs';
@@ -61,6 +61,7 @@ const examples = {
   convexExample: { ...standard(), ...preset('Plastic'), color: studioColor('#60636A'), shapeType: CONVEX_CORNER, studsZ: 2 },
   convexInvertedExample: { ...standard(), ...preset('Plastic'), color: '#FFFFFF', shapeType: CONVEX_INVERTED_SLOPE, studsZ: 2 },
   ridgeTileExample: { ...standard(), ...preset('Plastic'), color: studioColor('#C45A2A'), shapeType: RIDGE_TILE, studsX: 3, studsZ: 3 },
+  roundBrickExample: { ...standard(), ...preset('Plastic'), color: studioColor('#2576C2'), shapeType: ROUND_BRICK, studsX: 3, studsZ: 3 },
 };
 for (const [id, example] of Object.entries(examples)) listen(id,'click',()=>{
   apply(example);
@@ -198,7 +199,9 @@ function apply(next, source, error = 'geoError') {
   const tile = part.shapeType === TILE || ridgeTile;
   const shapeName = shapeNames[part.shapeType];
   $('shapeName').textContent=model.placeholder ? 'Unassigned' : shapeName ?? 'Rectangular';
-  setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or choose a listed shape to export a model.' : '');
+  const noFit = model.round && !model.hasStuds;
+  setText('shapeNote',model.placeholder ? 'This type has no geometry yet. Save settings as JSON or choose a listed shape to export a model.' :
+    noFit ? 'No studs or pockets fit inside this outline. Try a 3 × 3 footprint or reduce the stud and pocket widths.' : '');
   setText('placeholder',model.placeholder ? 'Type '+part.shapeType+' · Rectangular placeholder' : '');
   for (const button of all('[data-export]:not([data-export=json])')) {
     button.disabled=!viewer || model.placeholder;
@@ -249,7 +252,8 @@ function apply(next, source, error = 'geoError') {
     input.setAttribute('aria-valuetext',display+' · '+input.title);
   }
   const g=part.geometry;
-  const studless = !model.hasStuds;
+  // Both widths still control the fit when the round outline excludes all cells.
+  const studless = !model.hasStuds && !model.round;
   const inverted = !!model.slope?.inverted;
   const hasBase = hasPocketRow(part.shapeType, part.studsZ, part.studsX);
   const pockets = hasBase && g.includeBottomPockets;
@@ -270,23 +274,26 @@ function apply(next, source, error = 'geoError') {
   document.querySelector('label[for="studHeight"]').textContent=depthLabel;
   $('studHeightRange').setAttribute('aria-label',depthLabel+' slider');
   pocketControls(studless,pockets || editingPocket);
-  $('tips').textContent=(studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+
+  $('tips').textContent=noFit ? 'No top studs · Flat bottom' : (studless?'No top studs':'Stud top '+model.tip.toFixed(2)+' mm')+
     (pockets ? ' · Pocket ceiling '+model.ceiling.toFixed(2)+' mm' : inverted ? ' · No pockets' : ' · Flat bottom');
   $('name').textContent=part.studsX+' × '+part.studsZ+(part.height==='quad'?' Quad':' Full')+(shapeName?' '+shapeName:'');
   let detail = tile ? 'Smooth top' : '';
   if (model.slope) {
-    const { angleDegrees, angleXDegrees, studCount } = model.slope;
+    const { angleDegrees, angleXDegrees } = model.slope;
     const degrees = value => +value.toFixed(2)+'°';
-    const angles = corner && angleDegrees !== angleXDegrees ?
+    detail = corner && angleDegrees !== angleXDegrees ?
       'X '+degrees(angleXDegrees)+' · Z '+degrees(angleDegrees) : degrees(angleDegrees)+(corner || ridgeTile ? ' faces' : ' slope');
-    detail = angles+' · '+(studless ? 'No top studs' : studCount+' top stud'+(studCount===1?'':'s'));
   }
-  if (inverted || tile) {
-    const count = model.slope?.pocketCount ?? part.studsX * part.studsZ;
-    detail += ' · '+(tile && !pockets ? 'Flat bottom' : count+' pocket'+(count===1?'':'s'));
+  if (model.round) detail = part.studsX === part.studsZ ? 'Circular' : 'Elliptical';
+  if (model.slope || model.round) {
+    detail += ' · '+(model.hasStuds ? model.studCount+' top stud'+(model.studCount===1?'':'s') : 'No top studs');
+  }
+  if (inverted || tile || model.round) {
+    const count = model.round?.pocketCount ?? model.slope?.pocketCount ?? part.studsX * part.studsZ;
+    detail += ' · '+(!inverted && (!pockets || !count) ? 'Flat bottom' : count+' pocket'+(count===1?'':'s'));
   }
   setText('shapeInfo',detail);
-  $('name').parentElement.classList.toggle('long-name',corner || inverted || ridgeTile);
+  $('name').parentElement.classList.toggle('long-name',corner || inverted || ridgeTile || !!model.round);
   $('degrees').textContent=part.direction*90+'°';
   $('facing').textContent=' · '+(ridgeTile ? ridgeAxis(part.direction)+' ridge' : (corner?corners:headings)[part.direction]);
   $('dimensions').textContent=model.size.map(n=>n.toFixed(2)).join(' × ')+' mm';
@@ -317,7 +324,7 @@ function editGeometry() {
   geometry.includeBottomPockets=$('pockets').checked;
   if(!geometry.includeBottomPockets) {
     geometry.pocketBaseSize=part.geometry.pocketBaseSize;
-    if (!current.hasStuds) {
+    if (!current.hasStuds && !current.round) {
       geometry.studHeight=part.geometry.studHeight;
       geometry.angleDegrees=part.geometry.angleDegrees;
     }

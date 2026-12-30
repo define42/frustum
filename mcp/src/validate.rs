@@ -21,6 +21,10 @@ fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
     let side = b.studs_x > 1 && x == i32::from(b.studs_x) - 1;
     let (stud, seat) = match b.shape {
         Shape::Brick => (true, true),
+        Shape::RoundBrick => {
+            let fits = b.round_connector(x as u8, z as u8);
+            (fits, fits)
+        }
         Shape::Tile | Shape::RidgeTile => (false, true),
         Shape::Slope => (rear, true),
         Shape::InnerCorner => (rear || side, true),
@@ -30,6 +34,17 @@ fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
         Shape::InvertedInnerCorner => (true, rear || side),
     };
     (stud, seat && b.dimensions.include_bottom_pockets)
+}
+
+// Check the closest point of a cell or square stud base to the ellipse centre.
+// Doubling both lengths lets us divide by the diameter on each local axis.
+fn round_intersects(b: Brick, x: i32, z: i32, side: f64) -> bool {
+    let d = b.dimensions;
+    let distance = |i: i32, count: u8| {
+        let offset = f64::from((2 * i + 1 - i32::from(count)).abs()) * d.pitch;
+        (offset - side).max(0.0) / (f64::from(count) * d.pitch - d.clearance)
+    };
+    distance(x, b.studs_x).powi(2) + distance(z, b.studs_z).powi(2) <= 1.0
 }
 
 // With standard studs and slopes, the closest point on the stud is its
@@ -83,6 +98,9 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
     let mut result = Vec::with_capacity((w * l) as usize);
     for x in 0..w {
         for z in 0..l {
+            if b.shape == Shape::RoundBrick && !round_intersects(b, x, z, b.dimensions.pitch) {
+                continue;
+            }
             let (dx, dz) = match b.direction {
                 0 => (x, z),
                 1 => (l - 1 - z, x),
@@ -90,7 +108,11 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
                 _ => (z, w - 1 - x),
             };
             let (stud, pocket) = connectors(b, x, z);
-            let blocks_stud = !pocket && !clears_stud(b, underside, x, z);
+            let blocks_stud = !pocket
+                && match b.shape {
+                    Shape::RoundBrick => round_intersects(b, x, z, b.dimensions.base_size),
+                    _ => !clears_stud(b, underside, x, z),
+                };
             result.push(Cell {
                 dx,
                 dz,
@@ -207,7 +229,7 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
         "separated": &separated[..separated.len().min(MAX_SEPARATED)],
         "separatedCount": separated.len(),
         "separatedTruncated": separated.len() > MAX_SEPARATED,
-        "limitations": "Uses full grid boxes even for inclined bodies. Only seated studs connect parts. Does not assess load, balance or print tolerances."
+        "limitations": "Uses full cells for inclined bodies and partially covered round edges. Only seated studs connect parts. Does not assess load, balance or print tolerances."
     }))
 }
 
@@ -333,6 +355,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn round_edges_distinguish_occupied_cells_from_stud_interference() {
+        let round = |n| Brick {
+            shape: Shape::RoundBrick,
+            ..Brick::new(n, n)
+        };
+        let mut stack = model(vec![
+            part([0, 0, 0], Brick::new(1, 1)),
+            part([0, 4, 0], round(6)),
+        ]);
+        // The 6 × 6 disc reaches into the corner cell but misses the stud.
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["connectedComponents"], 2);
+        assert_eq!(report["collisions"], json!([]));
+        stack.parts[0].pos[0] = 1;
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"][0]["kind"], "studInterference");
+        stack.parts[0].pos = [0, 4, 0];
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"][0]["kind"], "bodyOverlap");
+        // A 7 × 7 disc leaves that entire corner cell free.
+        stack.parts[1].brick = round(7);
+        assert_eq!(validate(&stack, &[1, 2]).unwrap()["collisions"], json!([]));
     }
 
     #[test]

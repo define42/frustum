@@ -1,12 +1,13 @@
 import * as THREE from 'three';
+import { addRoundBrick } from './round-brick.mjs';
 import {
   RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
-  INVERTED_INNER_CORNER, RIDGE_TILE,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK,
 } from './brick-id.mjs';
 
 export const SUPPORTED_SHAPES = Object.freeze([
   RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
-  INVERTED_INNER_CORNER, RIDGE_TILE,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK,
 ]);
 
 export function hasPocketRow(shapeType, studsZ, studsX) {
@@ -44,6 +45,8 @@ export class PocketFitError extends RangeError {}
  * corner, leaving pockets on the +X column and +Z row where present.
  * The Ridge Tile (shapeType 8) has two studless faces meeting at Z = 0.
  * Its crest runs parallel to X above a complete grid of optional pockets.
+ * The Round Brick (shapeType 9) has a circular or elliptical footprint.
+ * Only complete stud and pocket profiles fit on the curved deck.
  * Level faces allow T-junctions by default. For a print mesh
  * whose triangles share complete edges, set allowTJunctions to false.
  */
@@ -339,6 +342,26 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     border(triangle, rearLeft, left, [rear[0][3], rear[0][0]]);
   }
 
+  function finish(userData) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.userData = userData;
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
+
+  if (shapeType === ROUND_BRICK) {
+    // Both faces use the same cells, even with custom pocket openings.
+    const half = (pockets ? Math.max(baseSize, pocketBaseSize) : baseSize) / 2;
+    return finish(addRoundBrick(
+      { studsX, studsZ, pitch, height, xMax, zMax, half, pockets },
+      { addFeature, addQuad, border, surfaceTriangle },
+    ));
+  }
+
   const deck = corners(xMin, xMax, zMin, zMax, height);
   const bottom = corners(xMin, xMax, zMin, zMax, 0);
   const bends = []; // Wall order follows corners() around −Z, +X, +Z, −X.
@@ -425,15 +448,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     addFlatDeck(true);
   }
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.userData.studCount = studCount;
-  if (slope) geometry.userData.slope = slope;
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
-  return geometry;
+  return finish(slope ? { studCount, slope } : { studCount });
 }
 
 // const brick = new THREE.Mesh(createFrustumBrickGeometry(),

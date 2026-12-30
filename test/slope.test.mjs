@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Box3, Mesh, Raycaster, Vector3 } from 'three';
 import {
   CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER, INVERTED_SLOPE,
-  RECTANGULAR, RIDGE_TILE, SLOPE, TILE, encodeBrickId,
+  RECTANGULAR, RIDGE_TILE, ROUND_BRICK, SLOPE, TILE, encodeBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMesh } from '../src/brick-mesh.mjs';
 import { createFrustumBrickGeometry } from '../src/frustum-brick.mjs';
@@ -17,6 +17,7 @@ const convexInverted = (x, z, options = {}) => createFrustumBrickGeometry(x, z, 
 const invertedInner = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: INVERTED_INNER_CORNER });
 const tile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: TILE });
 const ridgeTile = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: RIDGE_TILE });
+const roundBrick = (x, z, options = {}) => createFrustumBrickGeometry(x, z, { ...options, shapeType: ROUND_BRICK });
 
 function close(actual, expected, tolerance = 0.00005) {
   assert.ok(Math.abs(actual - expected) < tolerance, `${actual} ≠ ${expected}`);
@@ -846,5 +847,62 @@ test('Tile accepts custom pocket depth and pitch or a completely flat underside'
   const { position } = flat.attributes;
   for (let i = 0; i < position.count; i++) {
     assert.ok(position.getY(i) === 0 || position.getY(i) === 4);
+  }
+});
+
+test('3×3 Round Brick has a circular wall and five matching connectors on the original grid', () => {
+  for (const height of ['full', 'quad']) {
+    const geometry = roundBrick(3, 3, { height });
+    checkSolid(geometry);
+    const { round, studCount } = geometry.userData;
+    assert.equal(studCount, 5);
+    assert.equal(round.pocketCount, 5);
+    assert.equal(round.segments, 72);
+    const { position } = geometry.attributes;
+    assert.equal(position.count / 3, 444);
+    for (let i = position.count - 6 * round.segments; i < position.count; i++) {
+      close(Math.hypot(position.getX(i), position.getZ(i)), 14.9);
+    }
+    const mesh = new Mesh(geometry);
+    const h = height === 'full' ? 40 / 3 : 10 / 3;
+    for (const x of [-10, 0, 10]) for (const z of [-10, 0, 10]) {
+      const feature = x === 0 || z === 0 ? 2.2 : 0;
+      close(probe(mesh, x, z).point.y, h + feature);
+      close(probe(mesh, x, z, true).point.y, feature);
+    }
+    const outside = new Raycaster(new Vector3(12, 100, 12), new Vector3(0, -1, 0));
+    assert.equal(outside.intersectObject(mesh).length, 0);
+  }
+});
+
+test('Round Brick fits whole squares to the rim, including custom pockets and narrow sizes', () => {
+  for (const [x, z, count] of [[1, 1, 1], [1, 2, 0], [2, 1, 0], [2, 2, 0], [2, 4, 4], [32, 32, 764]]) {
+    const geometry = roundBrick(x, z, { allowTJunctions: false });
+    checkSolid(geometry);
+    assert.equal(geometry.userData.studCount, count);
+    assert.equal(geometry.userData.round.pocketCount, count);
+    close(geometry.boundingBox.max.y, 40 / 3 + (count ? 2.2 : 0));
+  }
+  const sizes = { baseSize: 3.8, pocketBaseSize: 3.75 };
+  const small = roundBrick(2, 2, sizes);
+  checkSolid(small);
+  assert.equal(small.userData.round.pocketCount, 4);
+  assert.equal(roundBrick(2, 2, { baseSize: 3.8 }).userData.studCount, 0);
+  const flat = roundBrick(2, 2, { baseSize: 3.8, includeBottomPockets: false });
+  checkSolid(flat);
+  assert.equal(flat.userData.studCount, 4);
+  assert.equal(flat.userData.round.pocketCount, 0);
+  close(probe(new Mesh(flat), 5, 5, true).point.y, 0);
+});
+
+test('Round Brick rotates the elliptical wall and its connector grid together', () => {
+  for (let direction = 0; direction < 4; direction++) {
+    const mesh = createBrickMesh(encodeBrickId(2, 4, 'full', '#2576C2', { shapeType: ROUND_BRICK, direction }));
+    const { max } = new Box3().setFromObject(mesh);
+    close(max.x, direction % 2 ? 19.9 : 9.9);
+    close(max.z, direction % 2 ? 9.9 : 19.9);
+    close(probe(mesh, 5, 5).point.y, 40 / 3 + 2.2);
+    const [x, z] = direction % 2 ? [15, 0] : [0, 15];
+    close(probe(mesh, x, z).point.y, 40 / 3);
   }
 });

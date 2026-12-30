@@ -142,6 +142,7 @@ enum Instruction {
     ConvexInvertedSlope(Piece),
     InvertedInnerCorner(Piece),
     RidgeTile(Piece),
+    RoundBrick(Piece),
     Crown {
         at: [i16; 3],
         radius: u8,
@@ -193,6 +194,7 @@ impl Instruction {
             Self::ConvexInvertedSlope(p) => (Shape::ConvexInvertedSlope, p),
             Self::InvertedInnerCorner(p) => (Shape::InvertedInnerCorner, p),
             Self::RidgeTile(p) => (Shape::RidgeTile, p),
+            Self::RoundBrick(p) => (Shape::RoundBrick, p),
             Self::Crown { at, radius, colors } => {
                 // Three rows above a 5 × 5 underside, at most 31 studs across.
                 if !(3..=15).contains(&radius) {

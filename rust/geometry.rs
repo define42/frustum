@@ -1,7 +1,8 @@
-//! Build in local coordinates at f64 precision. Round to f32 only when
-//! writing the final vertex buffers, just like the Studio generator.
+//! Build in local coordinates at f64 precision. Match Studio's f32 vertex
+//! buffers, including rounding the Round Brick rim before computing normals.
 
 mod deck;
+mod round;
 
 use crate::{Brick, Dimensions, Error, Height, Incline, Mesh, Shape, Slope};
 
@@ -146,7 +147,8 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     let corner = usize::from(x.count > 1 && z.count > 1);
     let arms = grid - (x.count - 1).max(1) * (z.count - 1).max(1);
     let (stud_count, seats) = match brick.shape {
-        Brick => (grid, grid),
+        // Validate the requested square profiles before clipping them to a round rim.
+        Brick | RoundBrick => (grid, grid),
         Tile | RidgeTile => (0, grid),
         Slope => (row, grid),
         InnerCorner => (arms, grid),
@@ -172,7 +174,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         return Err(Error::PocketFit);
     }
 
-    let slope = if matches!(brick.shape, Brick | Tile) {
+    let slope = if matches!(brick.shape, Brick | Tile | RoundBrick) {
         None
     } else {
         let inverted = matches!(
@@ -201,7 +203,15 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     };
 
     // Each feature has ten triangles plus the surrounding flat area.
-    let capacity = 3 * (20 + 16 * (stud_count + pocket_count));
+    let round = (brick.shape == RoundBrick).then(|| round::Profile::new(brick, x, z));
+    let (stud_count, pocket_count, shell) = if let Some(profile) = &round {
+        let n = profile.connector_count();
+        let pockets = if d.include_bottom_pockets { n } else { 0 };
+        (n, pockets, 4 * profile.rim_len())
+    } else {
+        (stud_count, pocket_count, 20)
+    };
+    let capacity = 3 * (shell + 16 * (stud_count + pocket_count));
     let mesh = Mesh {
         positions: Vec::with_capacity(capacity),
         normals: Vec::with_capacity(capacity),
@@ -221,7 +231,11 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         compact,
         mesh,
     };
-    builder.body();
+    if let Some(profile) = round {
+        builder.round_body(&profile);
+    } else {
+        builder.body();
+    }
     Ok(builder.mesh)
 }
 

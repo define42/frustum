@@ -223,7 +223,16 @@ mod tests {
         let id = BrickId::encode(p).unwrap();
         assert_eq!(id.raw(), 0x1730_0023_058a_8042);
         assert_eq!(id.brick().unwrap().shape, Shape::RidgeTile);
-        assert_eq!(Shape::try_from(9), Err(Error::UnsupportedShape(9)));
+    }
+
+    #[test]
+    fn round_brick_id() {
+        let mut p = Parameters::new(3, 3, 0x2576c2);
+        p.shape_type = Shape::RoundBrick as u8;
+        let id = BrickId::encode(p).unwrap();
+        assert_eq!(id.raw(), 0x1730_0024_9770_8042);
+        assert_eq!(id.brick().unwrap().shape, Shape::RoundBrick);
+        assert_eq!(Shape::try_from(10), Err(Error::UnsupportedShape(10)));
     }
 
     #[test]

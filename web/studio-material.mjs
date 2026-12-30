@@ -1,7 +1,33 @@
-import { Vector3, Vector4 } from 'three';
+import { Vector2, Vector3, Vector4 } from 'three';
 
 // Lighting and the stud grid use the oriented bounds, without preview translation.
 const positionedVertex = '#include <begin_vertex>\npartPosition = mat3(modelMatrix) * position;';
+
+// Use the same square and ellipse as the generator for contact shading.
+// The grid is already rotated into the placed footprint by partPosition.
+function roundCell(model, geometry) {
+  const { baseSize, includeBottomPockets, pocketBaseSize } = geometry;
+  const width = Math.max(baseSize, includeBottomPockets ? pocketBaseSize : 0);
+  return new Vector2(width / 2, model.round?.radiusLimit ?? 0);
+}
+
+const cellMask = `
+  uniform vec2 roundCell;
+  bool hasConnector(vec2 center, vec2 halfSpan) {
+    if (roundCell.y == 0.) return true;
+    vec2 corner = (abs(center) + roundCell.x) / halfSpan;
+    return dot(corner,corner) < roundCell.y * roundCell.y;
+  }
+`;
+
+// Approximate signed distance near the rim, exact for circular footprints.
+export const ellipseDistance = `
+  float ellipseDistance(vec2 p, vec2 radii) {
+    vec2 uv = p / radii;
+    float r = length(uv);
+    return r * (r - 1.) / max(length(uv / radii), 1e-8);
+  }
+`;
 
 // Frustum emits three consecutive vertices per triangle. Interpolate their
 // barycentric coordinates so every edge, including a flat diagonal, is drawn
@@ -41,18 +67,31 @@ export function lightReflective(material, model, geometry, rotation, triangleSca
       bodySize: { value: new Vector3(model.size[0],model.body,model.size[1]) },
       studPitch: { value: geometry.pitch },
       studWidth: { value: model.hasStuds ? geometry.baseSize : 0 },
+      roundCell: { value: roundCell(model, geometry) },
       studRise: { value: geometry.studHeight },
       studioTurn: rotation,
       lightTransmission: { value: material.transmission },
     });
     shader.vertexShader = 'varying vec3 partPosition;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>', positionedVertex);
-    shader.fragmentShader = `
+    shader.fragmentShader = cellMask + `
       varying vec3 partPosition;
       uniform vec3 bodySize;
       uniform float studPitch, studWidth, studRise, studioTurn, lightTransmission;
       float bell(float q){ return exp(-q*q); }
-    ` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+    ` + shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+      #include <normal_fragment_maps>
+      if (roundCell.y > 0.) {
+        vec2 uv = partPosition.xz / (.5 * bodySize.xz);
+        vec3 n = inverseTransformDirection(normal,viewMatrix);
+        // Smooth only the outer wall, keeping square connector walls flat.
+        if (abs(n.y) < .01 && length(uv) >= roundCell.y) {
+          vec2 side = normalize(uv / bodySize.xz);
+          normal = normalize(mat3(viewMatrix) * vec3(side.x,0.,side.y)) * sign(dot(n.xz,side));
+          nonPerturbedNormal = normal;
+        }
+      }
+    `).replace('#include <opaque_fragment>', `
       {
       vec3 p = partPosition;
       vec3 n = inverseTransformDirection(normal,viewMatrix);
@@ -63,11 +102,13 @@ export function lightReflective(material, model, geometry, rotation, triangleSca
       float elevation = clamp(p.y/bodySize.y,0.,1.);
       float rise = studWidth > 0. ? clamp(y/studRise,0.,1.) : 0.;
       vec2 gridOrigin = ceil(2.*halfSpan/studPitch-.000001)*(.5*studPitch);
-      vec2 d = abs(mod(p.xz+gridOrigin,studPitch)-studPitch*.5);
-      float contact = length(max(d-vec2(studWidth*.5),0.));
+      vec2 cell = mod(p.xz+gridOrigin,studPitch)-studPitch*.5;
+      float contact = length(max(abs(cell)-vec2(studWidth*.5),0.));
       float ao = 1.;
       if(studWidth>0. && abs(y)<.00015*studPitch && abs(n.y)>.99){
-        ao = 1.-.55*bell(contact/(.07*studPitch))-.15*bell(contact/(.15*studPitch));
+        if(hasConnector(p.xz-cell,halfSpan)){
+          ao = 1.-.55*bell(contact/(.07*studPitch))-.15*bell(contact/(.15*studPitch));
+        }
       }else if(studWidth>0. && y>0.){
         ao = .51+.49*sqrt(rise);
       }else if(abs(n.y)<.01){
@@ -136,11 +177,12 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
       studRise: { value: studHeight },
       studHalf: { value: model.hasStuds ? baseSize / 2 : 0 },
       socketHalf: { value: includeBottomPockets ? pocketBaseSize / 2 : 0 },
+      roundCell: { value: roundCell(model, geometry) },
       slope: { value: new Vector3(Math.cos(angle),Math.sin(angle),Math.tan(angle)) }
     });
     shader.vertexShader = 'centroid varying vec3 partPosition;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>', positionedVertex);
-    shader.fragmentShader = `
+    shader.fragmentShader = cellMask + ellipseDistance + `
       centroid varying vec3 partPosition;
       uniform vec3 bodySize, slope;
       uniform vec4 roofPlane, crossPlane;
@@ -150,6 +192,7 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
         float body = bodySize.y;
         vec2 halfSpan = bodySize.xz * .5;
         vec2 cell = mod(p.xz + halfSpan + trim, studPitch) - .5 * studPitch;
+        bool activeCell = hasConnector(p.xz-cell, halfSpan);
         vec2 d = abs(cell);
         // Combine the nearest face normals within about 0.2 mm on the standard grid.
         float radius = .021 * studPitch;
@@ -160,7 +203,7 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
         bool overhang = roofPlane.y < 0. &&
           (convexCorner || crossPlane.y == 0. ? max(along, across) : min(along, across)) > 0.;
         bool stud = studHalf > 0. && p.y > body + eps;
-        bool pocket = !overhang && socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
+        bool pocket = activeCell && !overhang && socketHalf > 0. && p.y > eps && p.y <= studRise + eps && max(d.x,d.y) < socketHalf + eps;
         if (stud || pocket) {
           float h = stud ? p.y - body : p.y;
           float span = (stud ? studHalf : socketHalf) - h * slope.z;
@@ -174,6 +217,11 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
         }
         vec3 q = p - vec3(0., body * .5, 0.);
         vec3 face = max(1. - (.5 * bodySize - abs(q)) / radius, 0.) * sign(q);
+        if (roundCell.y > 0.) {
+          vec2 gradient = p.xz / (halfSpan * halfSpan);
+          float blend = abs(fallback.y) < .01 ? 1. : saturate(1. + ellipseDistance(p.xz, halfSpan) / radius);
+          face.xz = gradient * (blend / max(length(gradient), 1e-8));
+        }
         occlusion = 1. - .68 * exp(-p.y / (.39 * studPitch));
         if (roofPlane.y != 0.) {
           float distanceToRoof = -dot(roofPlane, vec4(p, 1.));
@@ -195,7 +243,7 @@ export function lightPlastic(material, model, geometry, rotation, triangleScale)
         if (p.y > body - eps || p.y < eps) {
           // Blend the deck into the foot of a stud or the lip of a socket.
           bool deck = p.y > body - eps;
-          float width = deck ? studHalf : socketHalf;
+          float width = activeCell ? (deck ? studHalf : socketHalf) : 0.;
           float gap = length(max(d - width, 0.));
           occlusion = deck && width > 0. ? 1. - .6 * exp(-gap / (.048 * studPitch)) : 1.;
           if (width > 0. && gap < .58 * radius) {

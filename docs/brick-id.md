@@ -83,11 +83,12 @@ The six-bit `shapeType` field is independent of the footprint, height and materi
 | 6 (`CONVEX_INVERTED_SLOPE`) | [Convex Inverted Slope](../SPEC.md#convex-inverted-slope), two sloping underside faces and a fully studded top | `createBrickMesh` builds the convex inverted slope. |
 | 7 (`INVERTED_INNER_CORNER`) | [Inverted Inner Corner](../SPEC.md#inverted-inner-corner), a fully studded top and an L-shaped base | `createBrickMesh` builds the inverted inner corner. |
 | 8 (`RIDGE_TILE`) | [Ridge Tile](../SPEC.md#ridge-tile), two studless faces meeting at a centred crest | `createBrickMesh` builds the ridge tile. |
-| 9–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
+| 9 (`ROUND_BRICK`) | [Round Brick](../SPEC.md#round-brick), circular or elliptical with square connectors | `createBrickMesh` builds the round brick. |
+| 10–63 | Unassigned for future shapes | `createBrickMesh` throws `RangeError`. |
 
-Brick Studio renders and exports all nine shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
+Brick Studio renders and exports all ten shapes in all four directions. For unassigned types, Studio shows a rectangular placeholder and disables GLB, STL and PNG export. You can still copy the ID and save or reload settings as JSON. `createBrickMaterial` works for every type.
 
-The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells without studs. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. All nine shapes support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
+The fields `studsX` and `studsZ` count **grid cells** across the footprint, including cells without studs. Each axis accepts 1–32 whole cells. Subtracting one lets five bits encode all 32 counts. A stored 0 means one cell and a stored 31 means 32. All ten shapes support both heights at every footprint from 1 × 1 through 32 × 32, for **2,048 size and height combinations per shape**.
 
 | Height | Bit 10 | Body at high end | Overall with studs | Overall without studs |
 | --- | ---: | ---: | ---: | ---: |
@@ -112,6 +113,8 @@ The green **2 × 2 Full Inverted Inner Corner** (`0x1730001C08D38021`) has four 
 
 The terracotta **3 × 3 Full Ridge Tile** (`0x17300023058A8042`) has two smooth roof faces, no studs and nine underside pockets. The Quad ID is `0x17300023058A8442`. Both versions of the [Ridge Tile](../SPEC.md#ridge-tile) place the crest halfway between the two eaves.
 
+The blue **3 × 3 Full Round Brick** (`0x1730002497708042`) has five studs and five pockets in a cross. Its Quad ID is `0x1730002497708442`. Both counts describe the bounding grid. The [Round Brick](../SPEC.md#round-brick) omits cells where a square connector would cross the rim.
+
 Custom pitch, taper, pocket dimensions and tolerances have no fields in the ID. X and Z are **local axes**. A 2 × 4 and a 4 × 2 have different IDs. Store quantity, position, additional scene transforms and individual copy identity separately.
 
 ## Direction
@@ -129,7 +132,7 @@ These examples use the same local 2 × 4 Full brick in each direction. The X and
 
 Local −Z points toward the low edge of a Slope and the thin edge of an Inverted Slope. For the Inner Corner and Convex Corner, directions 0 through 3 put the low end of the diagonal at (−X, −Z), (+X, −Z), (+X, +Z) and (−X, +Z), respectively. The raised underside corner of the Inverted Inner Corner follows the same sequence. The high end of the Convex Corner lies diagonally opposite. For the Convex Inverted Slope, the base pocket rotates through (+X, +Z), (−X, +Z), (−X, −Z) and (+X, −Z).
 
-The Ridge Tile crest runs along X at directions 0 and 2, and along Z at directions 1 and 3. A 180° turn reverses a Slope and can look identical on a Brick, Tile or Ridge Tile. Keep the two directions distinct when saving or loading the ID. The [mesh helper](../src/brick-mesh.mjs) `createBrickMesh(id)` applies `mesh.rotation.y = -direction * Math.PI / 2` in radians. The geometry stays in local coordinates. For the examples above, the stored counts stay 2 × 4.
+The Ridge Tile crest runs along X at directions 0 and 2, and along Z at directions 1 and 3. A 180° turn reverses a Slope and can look identical on a Brick, Tile, Ridge Tile or Round Brick. Keep the two directions distinct when saving or loading the ID. The [mesh helper](../src/brick-mesh.mjs) `createBrickMesh(id)` applies `mesh.rotation.y = -direction * Math.PI / 2` in radians. The geometry stays in local coordinates. For the examples above, the stored counts stay 2 × 4.
 
 Brick Studio’s **Direction** control changes the ID. The displayed size gives the X span, Z span and height after the turn. Orbiting the camera leaves the ID and size unchanged. GLB stores the turn as a node rotation with +Y up. STL applies it to the vertex positions before converting to +Z up. PNG captures the current preview.
 
@@ -282,7 +285,7 @@ Run this ES module from the repository root. The [ID module](../src/brick-id.mjs
 ```js
 import {
   IOR_VALUES, ROUGHNESS_VALUES, SLOPE, INNER_CORNER, TILE,
-  CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE,
+  CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId, packRGB666, unpackRGB666,
 } from './src/brick-id.mjs';
 
@@ -327,6 +330,9 @@ formatBrickId(greenInvertedInner); // '0x1730001C08D38021'
 
 const terracottaRidge = encodeBrickId(3, 3, 'full', '#C45A2A', { shapeType: RIDGE_TILE });
 formatBrickId(terracottaRidge); // '0x17300023058A8042'
+
+const blueRound = encodeBrickId(3, 3, 'full', '#2576C2', { shapeType: ROUND_BRICK });
+formatBrickId(blueRound); // '0x1730002497708042'
 
 const packed = packRGB666('#C0C0C0'); // 0x2FBEF
 const expanded = unpackRGB666(packed); // 0xBEBEBE
@@ -373,6 +379,7 @@ All rows use direction 0. See the [direction examples](#direction) for turns of 
 | 7 | 2 × 4 | `#000000` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730001C00008061` | `0x1730001C00008461` |
 | 7 | 2 × 2 | `#008F4C` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730001C08D38021` | `0x1730001C08D38421` |
 | 8 | 3 × 3 | `#C45A2A` | 8 | 0 | 0 | 3 | 7 | 0 | `0x17300023058A8042` | `0x17300023058A8442` |
+| 9 | 3 × 3 | `#2576C2` | 8 | 0 | 0 | 3 | 7 | 0 | `0x1730002497708042` | `0x1730002497708442` |
 | 37 | 4 × 2 | `#00AB4D` | 11 | 1 | 2 | 4 | 3 | 5 | `0x134512940A93B023` | `0x134512940A93B423` |
 | 63 | 32 × 32 | `#FFFFFF` | 15 | 1 | 7 | 7 | 7 | 7 | `0x177717FFFFFFF3FF` | `0x177717FFFFFFF7FF` |
 | 63 | 32 × 32 | `#000000` | 15 | 0 | 0 | 7 | 7 | 0 | `0x177000FC0000F3FF` | `0x177000FC0000F7FF` |

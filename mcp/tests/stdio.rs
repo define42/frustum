@@ -229,6 +229,49 @@ fn adjacent_ridge_tiles_seat_on_every_cell_and_keep_their_separate_peaks() {
 }
 
 #[test]
+fn round_column_connects_on_five_studs_and_exports() {
+    let mut server = Server::start(false);
+    initialize(&mut server);
+    let column = json!({"at":[0,0,0],"size":[3,3],"shape":"roundBrick","color":"#ff0000"});
+    let stats = server.run("add_bricks", json!({"bricks":[column]}));
+    assert_eq!(stats["byShape"]["roundBrick"], 1);
+    let free = server.run("get_available_studs", json!({}));
+    let positions: Vec<_> = free["studs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["at"])
+        .collect();
+    assert_eq!(
+        json!(positions),
+        json!([[0, 4, 1], [1, 4, 0], [1, 4, 1], [1, 4, 2], [2, 4, 1]])
+    );
+    let matches = server.run(
+        "find_placements",
+        json!({"size":[3,3],"shape":"roundBrick","height":"quad","limit":1}),
+    );
+    assert_eq!(
+        matches["placements"],
+        json!([{"at":[0,4,0],"supportCount":5,"aboveCount":0}])
+    );
+    let stats = server.run(
+        "add_bricks",
+        json!({"bricks":[
+            {"at":[0,4,0],"size":[3,3],"shape":"roundBrick","height":"quad","color":"#ff0000"}
+        ]}),
+    );
+    let links = server.run(
+        "get_neighbors",
+        json!({"instanceId":stats["instanceIds"][0]}),
+    );
+    assert_eq!(links["below"][0]["studCount"], 5);
+    assert_eq!(server.run("validate_model", json!({}))["valid"], true);
+    let model = server.run("get_model", json!({"details":true}));
+    assert_eq!(model["details"][1]["shape"], "roundBrick");
+    check_outputs(&mut server, &model["blueprint"]["parts"]);
+}
+
+#[test]
 fn edit_validate_render_and_export_over_stdio() {
     let mut server = Server::start(false);
     initialize(&mut server);

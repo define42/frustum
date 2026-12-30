@@ -153,7 +153,7 @@ test('the 2×2 inverted shape IDs select the local mesh and plastic finish', () 
 });
 
 test('unassigned shape types support materials but cannot silently generate rectangular meshes', () => {
-  for (let shapeType = 9; shapeType <= 63; shapeType++) {
+  for (let shapeType = 10; shapeType <= 63; shapeType++) {
     const height = shapeType % 2 ? 'full' : 'quad';
     const id = encodeBrickId(2, 4, height, '#D92323', { shapeType, metalness: 1 });
     const material = createBrickMaterial(id);

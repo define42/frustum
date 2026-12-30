@@ -204,7 +204,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Check occupied grid cells, stud interference and disconnected assemblies. Sloped body bounds are conservative. Reports instance IDs.",
+        description = "Check occupied grid cells, stud interference and disconnected assemblies. Sloped and round body bounds are conservative. Reports instance IDs.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_model(&self) -> CallToolResult {

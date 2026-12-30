@@ -1,6 +1,6 @@
 import {
   BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, packRGB666, unpackRGB666,
+  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
@@ -12,6 +12,7 @@ export const shapeNames = Object.freeze({
   [INVERTED_SLOPE]: 'Inverted Slope', [CONVEX_INVERTED_SLOPE]: 'Convex Inverted Slope',
   [INVERTED_INNER_CORNER]: 'Inverted Inner Corner',
   [RIDGE_TILE]: 'Ridge Tile',
+  [ROUND_BRICK]: 'Round Brick',
 });
 
 export const defaults = Object.freeze({
@@ -150,8 +151,8 @@ export function build(part, previous) {
   const geometry = key === previous?.key ? previous.geometry :
     createFrustumBrickGeometry(studsX, studsZ, { ...g, height, shapeType: renderedType });
   const triangleCount = placeholder ? null : (geometry.index ?? geometry.attributes.position).count / 3;
-  const slope = geometry.userData.slope;
-  const hasStuds = geometry.userData.studCount > 0;
+  const { slope, round, studCount } = geometry.userData;
+  const hasStuds = studCount > 0;
   const material = createBrickMaterial(encoded);
   const base = Object.fromEntries(Object.keys(properties).map(k => [k, material[k]]));
   Object.assign(material, overrides);
@@ -165,5 +166,5 @@ export function build(part, previous) {
   // Keep the mesh in local coordinates and fit the camera to its placed footprint.
   const [x, z] = direction % 2 ? [studsZ, studsX] : [studsX, studsZ];
   const size = [x * g.pitch - g.clearance, z * g.pitch - g.clearance, body + (hasStuds ? g.studHeight : 0)];
-  return { key, id, placeholder, material, base, geometry, triangleCount, slope, hasStuds, tip, ceiling, body, size, yaw: directionYaw(direction) };
+  return { key, id, placeholder, material, base, geometry, triangleCount, slope, round, studCount, hasStuds, tip, ceiling, body, size, yaw: directionYaw(direction) };
 }

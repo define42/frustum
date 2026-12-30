@@ -61,6 +61,7 @@ fn editable_json_controls_all_shapes_and_the_grid() {
         "convexInvertedSlope",
         "invertedInnerCorner",
         "ridgeTile",
+        "roundBrick",
     ]
     .iter()
     .enumerate()
@@ -217,6 +218,10 @@ fn trees_form_one_connected_assembly_without_collisions() {
                     let side = w > 1 && x == w - 1;
                     let (stud, seat) = match b.shape {
                         Shape::Brick => (true, true),
+                        Shape::RoundBrick => {
+                            let fits = b.round_connector(x as u8, z as u8);
+                            (fits, fits)
+                        }
                         Shape::Tile | Shape::RidgeTile => (false, true),
                         Shape::Slope => (rear, true),
                         Shape::InnerCorner => (rear || side, true),
