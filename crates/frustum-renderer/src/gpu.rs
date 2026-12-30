@@ -9,7 +9,9 @@ use crate::{
 use bytemuck::{bytes_of, cast_slice, Zeroable};
 use glam::{IVec2, Mat4, Vec3};
 use std::{
+    cell::OnceCell,
     collections::HashMap,
+    ops::Range,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
@@ -33,6 +35,7 @@ struct Mesh {
 enum WorldPass {
     Shadow,
     Solid,
+    Wire,
     Glass,
 }
 
@@ -41,6 +44,26 @@ struct Poses {
     atlas: w::Texture,
     group: w::BindGroup,
     rows: u32,
+}
+
+impl Poses {
+    fn bind(device: &w::Device, pipeline: &w::RenderPipeline, atlas: &w::Texture) -> w::BindGroup {
+        device.create_bind_group(&w::BindGroupDescriptor {
+            label: Some("Pose atlas"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[w::BindGroupEntry {
+                binding: 0,
+                resource: w::BindingResource::TextureView(&atlas.create_view(&Default::default())),
+            }],
+        })
+    }
+}
+
+#[derive(Default)]
+struct Overlay {
+    enabled: bool,
+    pipelines: OnceCell<pipeline::Wireframe>,
+    poses: OnceCell<w::BindGroup>,
 }
 
 struct Label {
@@ -188,6 +211,8 @@ struct Scenery {
     frame: Option<Frame>,
     people: Vec<Player>,
     distant_glass: bool,
+    // Preserve the actual terrain ranges when replaying a cached view.
+    terrain: Vec<Range<u32>>,
 }
 
 impl Scenery {
@@ -225,6 +250,8 @@ pub struct Renderer {
     surface: w::Surface<'static>,
     config: w::SurfaceConfiguration,
     pipelines: Pipelines,
+    mesh_view: Overlay,
+    xray: Overlay,
     targets: Targets,
     scenery: Scenery,
     frame: Frame,
@@ -324,6 +351,8 @@ impl Renderer {
             surface,
             config,
             pipelines,
+            mesh_view: Overlay::default(),
+            xray: Overlay::default(),
             targets,
             scenery: Scenery::default(),
             uniform,
@@ -417,6 +446,24 @@ impl Renderer {
         self.sun_shadows = sun;
         self.cloud_shadows = clouds;
         self.update_lighting();
+    }
+
+    /// Trace visible triangles using the scene's existing depth buffer.
+    #[wasm_bindgen(js_name = setMeshView)]
+    pub fn set_mesh_view(&mut self, enabled: bool) {
+        if enabled && !self.mesh_view.enabled && !self.xray.enabled && self.landscape.is_some() {
+            self.scenery.invalidate();
+        }
+        self.mesh_view.enabled = enabled;
+    }
+
+    /// Show only fragments that lie behind the nearest opaque surface.
+    #[wasm_bindgen(js_name = setXray)]
+    pub fn set_xray(&mut self, enabled: bool) {
+        if enabled && !self.mesh_view.enabled && !self.xray.enabled && self.landscape.is_some() {
+            self.scenery.invalidate();
+        }
+        self.xray.enabled = enabled;
     }
 
     #[wasm_bindgen(getter)]
@@ -862,15 +909,9 @@ impl Renderer {
                 rows * avatar::POSES as u32,
                 w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
             );
-            let view = atlas.create_view(&Default::default());
-            let group = self.device.create_bind_group(&w::BindGroupDescriptor {
-                label: Some("Pose atlas"),
-                layout: &self.pipelines.people.pipeline.get_bind_group_layout(1),
-                entries: &[w::BindGroupEntry {
-                    binding: 0,
-                    resource: w::BindingResource::TextureView(&view),
-                }],
-            });
+            let group = Poses::bind(&self.device, &self.pipelines.people.pipeline, &atlas);
+            self.mesh_view.poses.take();
+            self.xray.poses.take();
             self.poses = Some(Poses {
                 mesh,
                 atlas,
@@ -1134,7 +1175,7 @@ impl Renderer {
             }
             let batches = match kind {
                 WorldPass::Shadow => chunk.scene.casters(),
-                WorldPass::Solid => &chunk.scene.batches,
+                WorldPass::Solid | WorldPass::Wire => &chunk.scene.batches,
                 WorldPass::Glass => &chunk.scene.glass,
             };
             for batch in batches {
@@ -1225,12 +1266,12 @@ impl Renderer {
         triangles
     }
 
-    fn page_instances(&self, pass: &mut w::RenderPass, glass: bool) -> u64 {
-        let shader = if glass {
-            &self.pipelines.glass
-        } else {
-            &self.pipelines.pages
-        };
+    fn page_instances(
+        &self,
+        pass: &mut w::RenderPass,
+        glass: bool,
+        shader: &pipeline::Pass,
+    ) -> u64 {
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
         let mut triangles = 0;
@@ -1263,10 +1304,30 @@ impl Renderer {
             page.cull(origin - self.brick_center, &mut view);
             has_glass |= page.has_glass();
         }
-        let mut triangles = self.page_instances(pass, false);
+        let mut triangles = self.page_instances(pass, false, &self.pipelines.pages);
+        triangles += self.page_faces(pass, &self.pipelines.faces);
+        self.scenery.terrain.clear();
+        if let Some((buffer, landscape)) = &self.landscape {
+            pass.set_pipeline(&self.pipelines.landscape.pipeline);
+            pass.set_bind_group(0, &self.pipelines.landscape.group, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            let [x, _, z, _] = self.frame.landscape;
+            for range in landscape.visible(&view, IVec2::new(x as i32, z as i32)) {
+                triangles += (range.len() / 3) as u64;
+                if self.mesh_view.enabled || self.xray.enabled {
+                    self.scenery.terrain.push(range.clone());
+                }
+                pass.draw(range, 0..1);
+            }
+        }
+        (triangles, has_glass)
+    }
+
+    fn page_faces(&self, pass: &mut w::RenderPass, shader: &pipeline::Pass) -> u64 {
+        let mut triangles = 0;
         // Draw all visible greedy faces together, reusing the culling result.
-        pass.set_pipeline(&self.pipelines.faces.pipeline);
-        pass.set_bind_group(0, &self.pipelines.faces.group, &[]);
+        pass.set_pipeline(&shader.pipeline);
+        pass.set_bind_group(0, &shader.group, &[]);
         for (buffer, page) in self.pages.values() {
             for range in page.faces() {
                 let start = page.face_offset + u64::from(range.start) * page::FACE_STRIDE as u64;
@@ -1276,17 +1337,65 @@ impl Renderer {
                 triangles += 2 * u64::from(count);
             }
         }
-        if let Some((buffer, landscape)) = &self.landscape {
-            pass.set_pipeline(&self.pipelines.landscape.pipeline);
-            pass.set_bind_group(0, &self.pipelines.landscape.group, &[]);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            let [x, _, z, _] = self.frame.landscape;
-            for range in landscape.visible(&view, IVec2::new(x as i32, z as i32)) {
-                triangles += (range.len() / 3) as u64;
-                pass.draw(range, 0..1);
+        triangles
+    }
+
+    fn people_pass(
+        &self,
+        pass: &mut w::RenderPass,
+        shader: &pipeline::Pass,
+        overlay: Option<&Overlay>,
+    ) -> u64 {
+        let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) else {
+            return 0;
+        };
+        // Auto layouts give each pipeline its own pose binding.
+        let group = match overlay {
+            Some(view) => view
+                .poses
+                .get_or_init(|| Poses::bind(&self.device, &shader.pipeline, &poses.atlas)),
+            None => &poses.group,
+        };
+        pass.set_pipeline(&shader.pipeline);
+        pass.set_bind_group(0, &shader.group, &[]);
+        pass.set_bind_group(1, group, &[]);
+        pass.set_vertex_buffer(0, poses.mesh.buffer.slice(..));
+        pass.set_vertex_buffer(1, self.bodies.0.slice(..));
+        pass.draw(0..poses.mesh.vertices, 0..self.people.len() as u32);
+        u64::from(poses.mesh.vertices / 3) * self.people.len() as u64
+    }
+
+    // Replay the same camera geometry over the finished image, before labels.
+    // Keep shadow draws, fullscreen effects and staged chunks out of the mesh.
+    fn overlay_pass(&self, pass: &mut w::RenderPass, hidden: bool) -> u64 {
+        let overlay = if hidden { &self.xray } else { &self.mesh_view };
+        let pipes = overlay.pipelines.get_or_init(|| {
+            pipeline::Wireframe::new(&self.device, self.config.format, &self.uniform, hidden)
+        });
+        let mut count = self.world_pass(pass, &pipes.solid, WorldPass::Wire);
+        count += self.people_pass(pass, &pipes.people, Some(overlay));
+        if self.frame.eye[3] > 0. {
+            count += self.page_instances(pass, false, &pipes.pages);
+            count += self.page_faces(pass, &pipes.faces);
+            if let Some((buffer, _)) = &self.landscape {
+                pass.set_pipeline(&pipes.landscape.pipeline);
+                pass.set_bind_group(0, &pipes.landscape.group, &[]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                for range in &self.scenery.terrain {
+                    count += (range.len() / 3) as u64;
+                    pass.draw(range.clone(), 0..1);
+                }
             }
         }
-        (triangles, has_glass)
+        if !self.visibility.water.is_empty() {
+            count += self.water_pass(pass, &pipes.water);
+        }
+        if self.scenery.distant_glass {
+            count += self.page_instances(pass, true, &pipes.glass);
+        }
+        // All pane edges share a tint, so their original ranges can be
+        // traced without repeating the back-to-front sort for blended paint.
+        count + self.world_pass(pass, &pipes.glass, WorldPass::Glass)
     }
 
     fn draw(&mut self) -> Result<bool, JsValue> {
@@ -1397,15 +1506,7 @@ impl Renderer {
                     }),
                 );
                 triangles += self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
-                if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
-                    pass.set_pipeline(&pipelines.people.pipeline);
-                    pass.set_bind_group(0, &pipelines.people.group, &[]);
-                    pass.set_bind_group(1, &poses.group, &[]);
-                    pass.set_vertex_buffer(0, poses.mesh.buffer.slice(..));
-                    pass.set_vertex_buffer(1, self.bodies.0.slice(..));
-                    pass.draw(0..poses.mesh.vertices, 0..self.people.len() as u32);
-                    triangles += u64::from(poses.mesh.vertices / 3) * self.people.len() as u64;
-                }
+                triangles += self.people_pass(&mut pass, &pipelines.people, None);
                 self.scenery.distant_glass = false;
                 if self.frame.eye[3] > 0. {
                     let (count, glass) = self.distant_pass(&mut pass);
@@ -1444,9 +1545,15 @@ impl Renderer {
             }
             // Blend distant pieces first, then the detailed chunk window.
             if self.scenery.distant_glass {
-                triangles += self.page_instances(&mut pass, true);
+                triangles += self.page_instances(&mut pass, true, &self.pipelines.glass);
             }
             triangles += self.glass_pass(&mut pass);
+            if self.mesh_view.enabled {
+                triangles += self.overlay_pass(&mut pass, false);
+            }
+            if self.xray.enabled {
+                triangles += self.overlay_pass(&mut pass, true);
+            }
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&self.pipelines.label);
                 for (i, id) in self.visible_labels.iter().enumerate() {

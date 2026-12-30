@@ -31,7 +31,8 @@ struct Brick {
     @location(6) material: f32,
 }
 struct Surface {
-    @builtin(position) clip: vec4f,
+    // Keep opaque depths identical when the mesh inspection pass replays them.
+    @invariant @builtin(position) clip: vec4f,
     @location(0) point: vec3f,
     @location(1) normal: vec3f,
     @location(2) albedo: vec3f,
@@ -130,13 +131,16 @@ fn brick_surface(v: Brick, offset: vec3f, finish: vec4f) -> Surface {
     return brick_surface(v,brick_position(v.offset),plastic_material(v.material));
 }
 
-@vertex fn brick(v: Brick) -> Surface {
+fn brick_offset(v: Brick) -> vec3f {
     // Bit 18 selects wrapped coordinates on transparent pages.
-    var offset = v.offset;
     if frame.brick_origin.y != 0.0 || v.material <= -128.0 - 262144.0 {
-        offset = page_position(offset);
+        return page_position(v.offset);
     }
-    return brick_surface(v,offset,material(v.material));
+    return v.offset;
+}
+
+@vertex fn brick(v: Brick) -> Surface {
+    return brick_surface(v,brick_offset(v),material(v.material));
 }
 
 // Signed distances are linear on each triangle. Their screen derivatives
@@ -543,15 +547,19 @@ fn lit_surface(v: Surface, bits: u32) -> vec4f {
 }
 
 struct Distant {
-    @builtin(position) clip: vec4f,
+    @invariant @builtin(position) clip: vec4f,
     @location(0) point: vec3f,
     @location(1) @interpolate(flat) normal: vec3f,
     @location(2) @interpolate(flat) paint: vec4f,
 }
 
+fn terrain_point(packed: vec4i) -> vec3f {
+    return vec3f(packed.xyz) * vec3f(1.0,1.0/3.0,1.0) + 64.0 * frame.landscape.xyz;
+}
+
 @vertex fn terrain(@location(0) packed: vec4i, @location(1) normal: vec4f,
                    @location(2) paint: vec4f) -> Distant {
-    let point = vec3f(packed.xyz) * vec3f(1.0,1.0/3.0,1.0) + 64.0 * frame.landscape.xyz;
+    let point = terrain_point(packed);
     return Distant(frame.view_proj * vec4f(point,1.0),point,normal.xyz,paint);
 }
 
@@ -574,6 +582,10 @@ fn linear_rgb(rgb: vec3f) -> vec3f {
 
 @vertex fn page_face(@location(0) packed: vec4i, @location(1) span: vec2u,
                      @location(2) paint: vec4f, @builtin(vertex_index) index: u32) -> Distant {
+    return face_vertex(packed,span,paint,index);
+}
+
+fn face_vertex(packed: vec4i, span: vec2u, paint: vec4f, index: u32) -> Distant {
     // The two in-plane axes cyclically follow the normal axis. Reverse
     // winding on the negative side to retain ordinary back-face culling.
     let direction = packed.w & 7;
@@ -645,6 +657,10 @@ fn water_depth(v: Water) -> f32 {
 }
 
 @vertex fn water_vertex(v: Brick) -> Water {
+    return sheet_vertex(v);
+}
+
+fn sheet_vertex(v: Brick) -> Water {
     // The cube's first face spans [0,1]² in XY. Only these six vertices
     // are drawn, with backface culling disabled for underwater viewing.
     let uv = v.position.xy;
@@ -1009,6 +1025,10 @@ struct Figure {
 }
 
 @vertex fn figure(v: Figure, @builtin(vertex_index) index: u32) -> Surface {
+    return figure_vertex(v,index);
+}
+
+fn figure_vertex(v: Figure, index: u32) -> Surface {
     let width = textureDimensions(poses).x;
     let uv = vec2i(i32((2u*index)%width),i32((2u*index)/width));
     var p = v.position;

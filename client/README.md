@@ -53,6 +53,8 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 | V or camera name | Cycle chase → first person → explorer |
 | M or Walk / Explore | Switch directly between walking and the aerial view |
 | H or **? → Stats** | Show or hide position and performance |
+| X or **? → Overlays → X-ray** | Reveal triangles hidden behind opaque surfaces |
+| T or **? → Overlays → Triangle mesh** | Outline visible triangles |
 | E or door button | Open or close the entire entrance |
 | [ or ] | Operate the left or right leaf as seen from the street |
 | Shift + E, [ or ] | Pull the door toward you when opening. Otherwise it swings away from you. |
@@ -104,6 +106,10 @@ For a fixed offline time, put the hour before the tour name, as in `index.html?t
 Under **? → Shadows**, **Sun shadows** controls shadows cast by solid objects in sunlight and moonlight. **Cloud shadows** controls the shade that clouds cast on the world. The sky stays visible with either setting off. Both start enabled and the browser remembers your choices when local storage is available. If you need a faster view, try switching off **Sun shadows** first to skip the shadow map pass.
 
 ## Position and performance
+
+Choose **? → Overlays** to inspect what the renderer draws. **X-ray** (X) highlights triangles hidden behind opaque surfaces. Amber marks solid geometry and cyan marks glass and water. **Triangle mesh** (T) draws mint edges over dark faces to show visible triangles. Use either overlay or both together. Tap the legend to switch both off.
+
+The overlays show only triangles submitted for drawing. Objects the renderer culls before submission stay hidden. Both overlays start off and add rendering work when enabled. Turn them off before measuring normal performance.
 
 The strip at the top left shows **X, Y, Z** rounded to whole studs. It follows the figure’s feet while walking and the camera’s focus on the terrain while exploring. The minimap still shows plot coordinates for the jump form. In multiplayer, the player badge shows how many people are online.
 

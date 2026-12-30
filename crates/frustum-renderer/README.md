@@ -27,6 +27,14 @@ The renderer tests each group's bounding box against the six clip planes. In Wal
 
 The renderer builds these faces from solid boxes and the bodies of opaque rectangular bricks at the active detail level. It joins only complete touching faces with matching selectors. Windows, gaps between bricks, studs, transparent pieces and arbitrary mesh bounds cannot close an opening. The near clip plane and a small edge margin keep partially covered objects visible.
 
+### Inspecting triangles
+
+The browser exposes two independent overlays through **? → Overlays**. **T** (`setMeshView`) traces triangles that pass the normal camera depth test. **X** (`setXray`) traces only portions farther away than the nearest opaque surface. Amber marks hidden solids and cyan marks hidden glass and water. Glass and water normally read depth without writing it, so they do not hide other triangles from the diagnostic.
+
+The [overlay shader](src/mesh_view.wgsl) derives triangle edges from vertex indices and screen-space derivatives. It uses the same camera transforms, active detail levels, instance buffers, culling and back-face rules as the regular scene. The overlays include characters and the distant landscape. They exclude shadow maps, sky, fullscreen effects and labels. A procedural stud or an embossed joint can appear in the shaded image without adding any triangles.
+
+The renderer creates each overlay's pipelines on first use. While enabled, each overlay replays the camera geometry against the completed opaque depth buffer, including the geometry represented by a cached water background. The overlay never writes to the depth buffer or the cached image. Triangle statistics include these extra draws. The highlight shows geometric overlap, which can include fragments the GPU rejects before shading. Turn the overlays off to measure normal performance.
+
 ### Walking and sprinting
 
 Local and remote players share eight stride poses. Each supporting boot stays level and moves backward at ground speed while the other boot lifts and passes it. The shins connect the ankles to the shifting hips. Blending these poses toward neutral shortens the step from 2.5 studs at full sprint to 2 studs walking and 1.6 studs backing up. The gait follows measured travel, so a wall slide changes the direction of the step. The `footfall` flag marks the update that crosses a sole contact for sound playback.

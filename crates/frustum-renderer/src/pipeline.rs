@@ -209,71 +209,74 @@ pub fn bindings(
     })
 }
 
-impl Pipelines {
-    pub fn new(
-        device: &w::Device,
-        queue: &w::Queue,
-        format: w::TextureFormat,
-        frame: &w::Buffer,
-    ) -> Self {
-        let shader = device.create_shader_module(w::include_wgsl!("world.wgsl"));
-        #[cfg(not(target_arch = "wasm32"))]
-        let bricks = super::headless::BRICKS;
-        #[cfg(target_arch = "wasm32")]
-        let bricks = [
-            w::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: w::VertexStepMode::Vertex,
-                attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Snorm16x4],
-            },
-            w::VertexBufferLayout {
-                array_stride: size_of::<Instance>() as u64,
-                step_mode: w::VertexStepMode::Instance,
-                attributes: &w::vertex_attr_array![3 => Float32x3, 4 => Float32x3, 5 => Float32x3, 6 => Float32],
-            },
-        ];
-        #[cfg(target_arch = "wasm32")]
-        let faces = [w::VertexBufferLayout {
-            array_stride: crate::page::FACE_STRIDE as u64,
-            step_mode: w::VertexStepMode::Instance,
-            attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Uint16x2, 2 => Unorm8x4],
-        }];
-        #[cfg(target_arch = "wasm32")]
-        let terrain = [w::VertexBufferLayout {
-            array_stride: LANDSCAPE_STRIDE as u64,
-            step_mode: w::VertexStepMode::Vertex,
-            attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Snorm8x4, 2 => Unorm8x4],
-        }];
-        #[cfg(target_arch = "wasm32")]
-        let figures = [
-            w::VertexBufferLayout {
-                array_stride: size_of::<avatar::Vertex>() as u64,
-                step_mode: w::VertexStepMode::Vertex,
-                attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 9 => Float32],
-            },
-            w::VertexBufferLayout {
-                array_stride: size_of::<crate::avatar::Player>() as u64,
-                step_mode: w::VertexStepMode::Instance,
-                attributes: &w::vertex_attr_array![3 => Float32x4, 4 => Float32x3, 5 => Float32x3, 6 => Float32x4, 7 => Float32x4, 8 => Float32x2, 10 => Float32, 11 => Float32x2],
-            },
-        ];
-        #[cfg(target_arch = "wasm32")]
-        let labels = [w::VertexBufferLayout {
-            array_stride: 20,
-            step_mode: w::VertexStepMode::Instance,
-            attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x2],
-        }];
-        let create = |vs, fs: Option<&str>, buffers: &[w::VertexBufferLayout], cull_back, blend| {
-            let targets = [Some(w::ColorTargetState {
-                format,
-                blend,
-                write_mask: w::ColorWrites::ALL,
-            })];
-            device.create_render_pipeline(&w::RenderPipelineDescriptor {
+#[cfg(not(target_arch = "wasm32"))]
+use super::headless::BRICKS;
+#[cfg(target_arch = "wasm32")]
+const BRICKS: [w::VertexBufferLayout<'static>; 2] = [
+    w::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: w::VertexStepMode::Vertex,
+        attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Snorm16x4],
+    },
+    w::VertexBufferLayout {
+        array_stride: size_of::<Instance>() as u64,
+        step_mode: w::VertexStepMode::Instance,
+        attributes: &w::vertex_attr_array![3 => Float32x3, 4 => Float32x3, 5 => Float32x3, 6 => Float32],
+    },
+];
+#[cfg(target_arch = "wasm32")]
+const FACES: [w::VertexBufferLayout<'static>; 1] = [w::VertexBufferLayout {
+    array_stride: crate::page::FACE_STRIDE as u64,
+    step_mode: w::VertexStepMode::Instance,
+    attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Uint16x2, 2 => Unorm8x4],
+}];
+#[cfg(target_arch = "wasm32")]
+const TERRAIN: [w::VertexBufferLayout<'static>; 1] = [w::VertexBufferLayout {
+    array_stride: LANDSCAPE_STRIDE as u64,
+    step_mode: w::VertexStepMode::Vertex,
+    attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Snorm8x4, 2 => Unorm8x4],
+}];
+#[cfg(target_arch = "wasm32")]
+const FIGURES: [w::VertexBufferLayout<'static>; 2] = [
+    w::VertexBufferLayout {
+        array_stride: size_of::<avatar::Vertex>() as u64,
+        step_mode: w::VertexStepMode::Vertex,
+        attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 9 => Float32],
+    },
+    w::VertexBufferLayout {
+        array_stride: size_of::<crate::avatar::Player>() as u64,
+        step_mode: w::VertexStepMode::Instance,
+        attributes: &w::vertex_attr_array![3 => Float32x4, 4 => Float32x3, 5 => Float32x3, 6 => Float32x4, 7 => Float32x4, 8 => Float32x2, 10 => Float32, 11 => Float32x2],
+    },
+];
+
+struct Program<'a> {
+    device: &'a w::Device,
+    shader: &'a w::ShaderModule,
+    format: w::TextureFormat,
+    depth_compare: w::CompareFunction,
+}
+
+impl Program<'_> {
+    fn create(
+        &self,
+        vs: &str,
+        fs: Option<&str>,
+        buffers: &[w::VertexBufferLayout],
+        cull_back: bool,
+        blend: Option<w::BlendState>,
+    ) -> w::RenderPipeline {
+        let targets = [Some(w::ColorTargetState {
+            format: self.format,
+            blend,
+            write_mask: w::ColorWrites::ALL,
+        })];
+        self.device
+            .create_render_pipeline(&w::RenderPipelineDescriptor {
                 label: Some(vs),
                 layout: None,
                 vertex: w::VertexState {
-                    module: &shader,
+                    module: self.shader,
                     entry_point: Some(vs),
                     buffers,
                     compilation_options: Default::default(),
@@ -285,13 +288,13 @@ impl Pipelines {
                 depth_stencil: Some(w::DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: cull_back && blend.is_none(),
-                    depth_compare: w::CompareFunction::LessEqual,
+                    depth_compare: self.depth_compare,
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
                 multisample: w::MultisampleState::default(),
                 fragment: fs.map(|name| w::FragmentState {
-                    module: &shader,
+                    module: self.shader,
                     entry_point: Some(name),
                     targets: &targets,
                     compilation_options: Default::default(),
@@ -299,6 +302,98 @@ impl Pipelines {
                 multiview: None,
                 cache: None,
             })
+    }
+}
+
+// Only built on first use. Both overlays read the opaque scene depth, even
+// when that depth was captured on an earlier water frame. Neither writes it.
+#[cfg(target_arch = "wasm32")]
+pub struct Wireframe {
+    pub solid: Pass,
+    pub glass: Pass,
+    pub water: Pass,
+    pub pages: Pass,
+    pub faces: Pass,
+    pub landscape: Pass,
+    pub people: Pass,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Wireframe {
+    pub fn new(
+        device: &w::Device,
+        format: w::TextureFormat,
+        frame: &w::Buffer,
+        hidden: bool,
+    ) -> Self {
+        let shader = device.create_shader_module(w::ShaderModuleDescriptor {
+            label: Some("Triangle overlays"),
+            source: w::ShaderSource::Wgsl(crate::mesh_shader().into()),
+        });
+        let (depth_compare, solid, transparent) = if hidden {
+            (
+                w::CompareFunction::Greater,
+                "hidden_mesh",
+                "hidden_transparent",
+            )
+        } else {
+            (
+                w::CompareFunction::LessEqual,
+                "visible_mesh",
+                "transparent_mesh",
+            )
+        };
+        let program = Program {
+            device,
+            shader: &shader,
+            format,
+            depth_compare,
+        };
+        let pass = |vs, fs, buffers: &[w::VertexBufferLayout], cull_back| {
+            let pipeline = program.create(
+                vs,
+                Some(fs),
+                buffers,
+                cull_back,
+                Some(w::BlendState::ALPHA_BLENDING),
+            );
+            let group = bindings(device, &pipeline, &[(0, frame.as_entire_binding())]);
+            Pass { pipeline, group }
+        };
+        Self {
+            solid: pass("mesh_brick", solid, &BRICKS, true),
+            glass: pass("mesh_brick", transparent, &BRICKS, true),
+            water: pass("mesh_water", transparent, &BRICKS, false),
+            pages: pass("mesh_page", solid, &BRICKS, true),
+            faces: pass("mesh_face", solid, &FACES, true),
+            landscape: pass("mesh_land", solid, &TERRAIN, true),
+            people: pass("mesh_figure", solid, &FIGURES, true),
+        }
+    }
+}
+
+impl Pipelines {
+    pub fn new(
+        device: &w::Device,
+        queue: &w::Queue,
+        format: w::TextureFormat,
+        frame: &w::Buffer,
+    ) -> Self {
+        let shader = device.create_shader_module(w::include_wgsl!("world.wgsl"));
+        #[cfg(target_arch = "wasm32")]
+        let labels = [w::VertexBufferLayout {
+            array_stride: 20,
+            step_mode: w::VertexStepMode::Instance,
+            attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x2],
+        }];
+        let program = Program {
+            device,
+            shader: &shader,
+            format,
+            depth_compare: w::CompareFunction::LessEqual,
+        };
+        let create = |vs, fs, buffers: &[w::VertexBufferLayout], cull_back, blend| {
+            program.create(vs, fs, buffers, cull_back, blend)
         };
         let shadow_map = texture(
             device,
@@ -377,17 +472,17 @@ impl Pipelines {
             plastic: shaded(create(
                 "plastic_brick",
                 Some("shade_plastic"),
-                &bricks,
+                &BRICKS,
                 true,
                 None,
             )),
-            solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
+            solid: shaded(create("brick", Some("shade"), &BRICKS, true, None)),
             // Blend just the facing side of each pane over the finished
             // scene, preserving its depth for other panes and player labels.
             glass: shaded(create(
                 "brick",
                 Some("shade"),
-                &bricks,
+                &BRICKS,
                 true,
                 Some(w::BlendState::ALPHA_BLENDING),
             )),
@@ -397,7 +492,7 @@ impl Pipelines {
             water: create(
                 "water_vertex",
                 Some("water_surface"),
-                &bricks,
+                &BRICKS,
                 false,
                 Some(w::BlendState::ALPHA_BLENDING),
             ),
@@ -405,7 +500,7 @@ impl Pipelines {
             underside: create(
                 "water_vertex",
                 Some("water_underside"),
-                &bricks,
+                &BRICKS,
                 false,
                 Some(w::BlendState::ALPHA_BLENDING),
             ),
@@ -413,7 +508,7 @@ impl Pipelines {
             pages: outdoor(create(
                 "page_brick",
                 Some("page_surface"),
-                &bricks,
+                &BRICKS,
                 true,
                 None,
             )),
@@ -421,22 +516,22 @@ impl Pipelines {
             faces: outdoor(create(
                 "page_face",
                 Some("page_surface"),
-                &faces,
+                &FACES,
                 true,
                 None,
             )),
             #[cfg(target_arch = "wasm32")]
-            landscape: outdoor(create("terrain", Some("landscape"), &terrain, true, None)),
+            landscape: outdoor(create("terrain", Some("landscape"), &TERRAIN, true, None)),
             #[cfg(target_arch = "wasm32")]
             people: shaded(create(
                 "figure",
                 Some("shade_plastic"),
-                &figures,
+                &FIGURES,
                 true,
                 None,
             )),
             sky: outdoor(create("sky", Some("atmosphere"), &[], false, None)),
-            shadow: simple(create("shadow_vertex", None, &bricks, true, None)),
+            shadow: simple(create("shadow_vertex", None, &BRICKS, true, None)),
             #[cfg(target_arch = "wasm32")]
             label: create(
                 "label",

@@ -37,7 +37,7 @@ function game(backend = 'webgpu') {
     stopRendering=error=>{throw error;};
     ({frame,keys})
   `, {
-    document, position, TextDecoder, addEventListener(){}, requestAnimationFrame(){},
+    document, position, TextDecoder, addEventListener(name,fn){events[name]=fn;}, requestAnimationFrame(){},
     matchMedia:()=>({matches:true}), innerWidth:800, innerHeight:600,
     performance:{now:()=>now}, console:{warn(){state.warnings++;}},
     controls:{memory,walk_input(elapsed,yaw,right){
@@ -52,17 +52,58 @@ function game(backend = 'webgpu') {
     drawAvatars(){state.staged++;},
     gpu:{
       get framesInFlight(){state.reads++; return state.pending;},
+      setXray(value){state.xray=value;}, setMeshView(value){state.mesh=value;},
       walk(point){eye=point[0];}, waterTime(){},
       render(){state.pending++; state.drawn.push(eye); return true;},
     },
   });
   keys.add('d');
   return Object.assign(state,{
+    node, key(key,options={}){events.keydown({target:node('scene'),key,...options});},
     step(time){now=time; frame(time);},
     stop(){keys.clear();},
     hide(hidden){document.hidden=hidden; events.visibilitychange();},
   });
 }
+
+test('X-ray and mesh redraw an idle view independently and the legend clears both', () => {
+  const v=game('webgl2');
+  const xray=v.node('xray'), mesh=v.node('meshView'), legend=v.node('renderLegend');
+  for (const box of [xray,mesh]) {
+    box.checked=false;
+    box.click=()=>{box.checked=!box.checked; box.onchange();};
+  }
+  v.node('scene').focus=()=>{};
+  v.stop();
+  v.step(0);
+  v.key('x',{repeat:true});
+  v.key('x',{ctrlKey:true});
+  v.key('t',{target:{tagName:'INPUT'}});
+  v.node('guide').open=true;
+  v.key('t');
+  v.node('guide').open=false;
+  v.step(16);
+  assert.equal(v.drawn.length,1);
+  function check(frame,a,b) {
+    v.step(frame*16);
+    assert.equal(v.drawn.length,frame);
+    assert.deepEqual([v.xray,v.mesh,xray.checked,mesh.checked],[a,b,a,b]);
+    assert.deepEqual([v.node('xrayLegend').hidden,v.node('meshLegend').hidden,legend.hidden],
+      [!a,!b,!a&&!b]);
+  }
+  v.key('X');
+  check(2,true,false);
+  v.key('t');
+  check(3,true,true);
+  xray.click();
+  check(4,false,true);
+  xray.click();
+  check(5,true,true);
+  legend.onclick();
+  check(6,false,false);
+  v.step(112);
+  assert.equal(v.drawn.length,6);
+});
 
 test('three outstanding WebGPU frames pause drawing but keep the latest input and camera', () => {
   const v=game();

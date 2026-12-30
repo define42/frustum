@@ -116,6 +116,7 @@ def check_wall(page, args, backend):
     check_water_depth(renderer, wall)
     check_water_cache(renderer, wall)
     check_water_visibility(renderer, wall)
+    check_diagnostics(renderer, wall)
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
     check_sky(renderer, wall)
@@ -536,6 +537,91 @@ def check_water_visibility(renderer, wall):
     }""")
     renderer.evaluate("r => { r.landscape(new Uint8Array()); r.setShadows(true,false); }")
     print("Verified near, distant, occluded and falling water", flush=True)
+
+
+def check_diagnostics(renderer, wall):
+    """Distinguish hidden submissions from culled objects and visible triangle edges."""
+    barrier = [0,-6,-2,0, 12,8,1, .32,.32,.32,0]
+    solid = [0,-3,1,-7, 2,2,1, .8,.1,.1,0]
+    pane = [0,1,1,-7, 2,2,1, .1,.1,.8,-128-(4<<14)]
+    lake = [0,0,-6,-16, 8,6,8, .03,.24,.63,5]
+    renderer.evaluate("""r => {
+      r.setShadows(false,false);
+      r.explore([0,2,0],0,0,12,8);
+    }""")
+
+    def frame(scene=None, *, xray=False, mesh=False, lod=3):
+        renderer.evaluate("""(r,[scene,xray,mesh,lod]) => {
+          if (scene) r.scene(new Float32Array(scene),lod);
+          r.setXray(xray);
+          r.setMeshView(mesh);
+          if (!r.render()) throw Error('Missing diagnostic frame');
+        }""", [scene, xray, mesh, lod])
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    def same(a, b, message):
+        bounds = ImageChops.difference(a, b).getbbox()
+        assert bounds is None, (message, bounds)
+
+    def contrast(image, box):
+        return max(hi-lo for lo, hi in image.crop(box).getextrema())
+
+    # A single front face fills the canvas. Mesh mode must reveal its
+    # interior diagonal, while X-ray alone must leave the face untouched.
+    plain = frame(barrier)
+    same(plain, frame(xray=True), "Wall revealed its own surface")
+    mesh = frame(mesh=True)
+    assert contrast(mesh, (160,96,224,160)) > 20, "Missing visible triangle diagonal"
+    same(mesh, frame(xray=True, mesh=True), "Empty X-ray changed the visible mesh")
+
+    # At 32 pixels per stud the hidden brick and pane occupy two 64px
+    # squares. Orthographic views submit both, leaving rejection to depth.
+    same(plain, frame(barrier + solid + pane), "Hidden parts visible in normal view")
+    revealed = frame(xray=True)
+    for base, overlay in [(plain, revealed), (mesh, frame(xray=True, mesh=True))]:
+        delta = ImageChops.difference(base, overlay)
+        assert delta.getbbox() == (96,96,288,160), ("Unexpected X-ray extent", delta.getbbox())
+        assert delta.crop((160,96,224,160)).getbbox() is None, "X-ray filled the gap"
+        for x in (96, 224):
+            interior = delta.crop((x+8,104,x+56,152))
+            assert max(ImageStat.Stat(interior).mean) > 1, ("Missing hidden part", x)
+    assert contrast(revealed, (112,112,144,144)) > 10, "Missing hidden triangle diagonal"
+    brick = ImageStat.Stat(revealed.crop((96,96,160,160))).mean
+    glass = ImageStat.Stat(revealed.crop((224,96,288,160))).mean
+    assert brick[0]-brick[2] > glass[0]-glass[2], "Solid and glass X-ray tints indistinguishable"
+    same(plain, frame(), "Disabling both diagnostics did not restore the scene")
+
+    # Opposite sides of Z=0 put the wall and its targets in separate
+    # batches. Walking visibility can now omit all three hidden surfaces.
+    renderer.evaluate("""r => {
+      r.walk([0,2,5],[0,2,-6],1,1.5,0,[0,-100,0]);
+      r.waterTime(0);
+    }""")
+    empty = frame(barrier, xray=True)
+    frame(barrier + solid + pane + lake)
+    assert renderer.evaluate("r => !r.waterVisible && r.triangles === 13"), "Expected wall and sky only"
+    same(empty, frame(xray=True), "X-ray resurrected a culled batch")
+
+    # Prepare the same wall without walking occluders. The camera still
+    # captures the scene, so exercise the hidden sheet on a cached frame.
+    normal = frame(barrier + lake, lod=2)
+    same(normal, frame(), "Cached water changed the wall")
+    assert renderer.evaluate("r => r.waterVisible && r.triangles === 3"), "Expected water replay"
+    water = frame(xray=True)
+    delta = ImageChops.difference(normal, water)
+    assert delta.getbbox() and delta.getbbox()[0] >= 192, ("Missing or misplaced water", delta.getbbox())
+    assert max(ImageStat.Stat(delta.crop((208,153,272,163))).mean) > 1, "Missing hidden water"
+    same(water, frame(xray=True), "Cached water lost its X-ray overlay")
+    same(normal, frame(), "X-ray leaked into the cached scene")
+
+    # A floor extending behind the eye crosses the near clip plane. Its
+    # interior must stay dark between the projected triangle edges.
+    renderer.evaluate("r => r.walk([0,2,0],[0,2,-1],1,1.5,0,[0,-100,0])")
+    floor = frame([0,-10,-1,-8, 20,1,10, .3,.3,.3,0], mesh=True)
+    assert floor.getpixel((192,208))[1] < 160, "Clipped triangle filled with edge colour"
+    frame()
+    renderer.evaluate("r => r.setShadows(true,false)")
+    print("Verified triangle mesh, hidden solids, panes, water and CPU culling", flush=True)
 
 
 def check_water_optics(renderer, wall):

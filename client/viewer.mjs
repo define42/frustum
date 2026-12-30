@@ -162,6 +162,7 @@ function geometry({id, meshId = id}, detail = 0) {
 async function initRenderer(bytes) {
   await wasm_bindgen({ module_or_path: bytes });
   renderer = await wasm_bindgen.Renderer.create(canvas);
+  $('xray').disabled = $('meshView').disabled = false;
   resize();
 }
 
@@ -639,6 +640,8 @@ addEventListener('keydown', e => {
       e.ctrlKey || e.metaKey || e.altKey) return;
   const key = e.key.toLowerCase();
   if (key === 'h' && !e.repeat) $('showStats').click();
+  if (key === 'x' && !e.repeat) $('xray').click();
+  if (key === 't' && !e.repeat) $('meshView').click();
   walkKeys(e,key);
   if (['a','d','w','s','arrowleft','arrowup','arrowright','arrowdown'].includes(key)) {
     e.preventDefault();
@@ -664,6 +667,21 @@ $('showStats').onchange = () => {
   $('telemetry').hidden = !$('showStats').checked || !canvas.dataset.backend;
   frameReport?.visibility();
   metrics = null;
+};
+function updateOverlays() {
+  const xray = $('xray').checked, mesh = $('meshView').checked;
+  renderer.setXray(xray);
+  renderer.setMeshView(mesh);
+  $('xrayLegend').hidden = !xray;
+  $('meshLegend').hidden = !mesh;
+  $('renderLegend').hidden = !xray && !mesh;
+  dirty = true;
+}
+$('xray').onchange = $('meshView').onchange = updateOverlays;
+$('renderLegend').onclick = () => {
+  $('xray').checked = $('meshView').checked = false;
+  updateOverlays();
+  canvas.focus({preventScroll:true});
 };
 addEventListener('resize', () => {
   if (renderer && !stopped) {

@@ -26,6 +26,12 @@ mod pipeline;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod scene;
 
+// Build the optional diagnostic module only when a player requests it.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn mesh_shader() -> String {
+    [include_str!("world.wgsl"), include_str!("mesh_view.wgsl")].concat()
+}
+
 /// Store the 17 finish bits from Parameters::material_bits in one exact f32.
 /// Bit 17 requests procedural plate studs. Ordinary plastic uses -104..=0.
 pub fn packed_material(bits: u32) -> f32 {
@@ -100,7 +106,7 @@ mod tests {
 
     #[test]
     fn shaders_validate() {
-        let module = naga::front::wgsl::parse_str(include_str!("world.wgsl")).unwrap();
+        let module = naga::front::wgsl::parse_str(&super::mesh_shader()).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::empty(),
