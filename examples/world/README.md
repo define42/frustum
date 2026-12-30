@@ -43,6 +43,8 @@ The [camera](../../crates/frustum-camera/README.md) moves closer when a wall blo
 | WASD or arrows | Walk relative to the camera or pan in explore mode |
 | Shift, Space, R | Sprint, jump and return to spawn while walking |
 | Touch joystick and jump button | Walk, sprint at the rim or jump |
+| Shift or down button in deep water | Dive |
+| Space or up button in deep water | Swim up or climb a bank |
 | Right drag or two fingers | Pan in explore mode |
 | Left drag or one finger | Orbit |
 | Scroll, pinch or + and − | Zoom |
@@ -52,7 +54,7 @@ The [camera](../../crates/frustum-camera/README.md) moves closer when a wall blo
 | Seed field or shuffle button | Enter a 32-bit unsigned seed or generate a new one |
 | Question mark | Jump to signed plot coordinates or open a saved world |
 
-Choose **? → Walk the riverside trail** or open [the trail directly](http://127.0.0.1:4173/web/world.html#walk). Walk north with **W**. The steps are one Full brick high. Keep moving and press **Space** at each of the two granite boulders. At the top, the flowers mark the far side of the chunk boundary. Going south from the start leads into the river and returns you to dry land.
+Choose **? → Walk the riverside trail** or open [the trail directly](http://127.0.0.1:4173/web/world.html#walk). Walk north with **W**. The steps are one Full brick high. Keep moving and press **Space** at each of the two granite boulders. At the top, the flowers mark the far side of the chunk boundary. Going south from the start leads into the river. Press **R** to return to the trailhead.
 
 In an offline world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
 
@@ -64,13 +66,21 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 
 Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to look down from the summit. With seed **42**, the origin lies at sea level.
 
+## Swim the reef
+
+Choose **? → Swim the reef** or open [the beach on seed 42](http://127.0.0.1:4173/web/world.html#swim). Hold **W** to move southwest from plot `[3,-8]`. Wade through the shallows until the readout says **Swimming**. Continue to plot `[0,-3]`. Press **V** for first person, hold **Shift** to dive and look down toward the coral at `[-1,-2]`. Hold **Space** to swim up faster or release both buttons to float. On a touchscreen use the down and up buttons beside the joystick.
+
+To find the river waterfall on the same seed, switch to Explore and use **? → Jump to a plot** with `[19,-15]`. The spring is on the west bank. Deep channels carry swimmers downstream. Aim at a low bank to get out, or hold **Space** while moving toward a higher ledge. **R** returns to the dry spawn.
+
+The nearby water shader draws animated waves, sky reflections, foam and rippling underwater light. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
+
 ## Position and performance
 
 The strip at the top left shows **X, Y, Z** rounded to whole studs. It follows the figure’s feet while walking and the camera’s focus on the terrain while exploring. The minimap still shows plot coordinates for the jump form. In multiplayer, the player badge shows how many people are online.
 
 The strip identifies the active graphics backend and updates the following measurements about once a second.
 
-- **FPS** counts frames the renderer successfully submitted. A still view can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS.
+- **FPS** counts frames the renderer successfully submitted. A still view can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS. Animated water requests up to 24 redraws per second when idle.
 - **Peak** is the longest gap between consecutive rendered frames. It includes deliberate pauses between redraws.
 - **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
 - **tri/s** counts submitted triangles per second after culling, including instances, distant landscape, characters, sky, labels and any shadow map refresh.
@@ -120,7 +130,7 @@ npm run world
 node examples/world/verify.mjs
 ```
 
-The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](trail.json) and compares player states after jumps, chunk crossings and a dive and a return to the surface. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
 
 To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
 

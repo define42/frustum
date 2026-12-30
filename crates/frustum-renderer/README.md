@@ -16,8 +16,16 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 2. The viewer registers each distinct mesh once with `mesh`. Mesh 0 is a unit cube. Each `scene` update replaces the visible instances. Each record contains eleven floats in order — mesh index, offset XYZ, scale XYZ, linear RGB and a [material value](#brick-edges-and-finishes). Zero selects standard plastic. Terrain columns use 1 for a filled column and 2 for a column with separate surface plates. A medium-distance plate uses 3 for shader-generated studs, seams and plastic highlights. Picking always uses the full column bounds.
 3. [scene.rs](src/scene.rs) groups instances by mesh and location. The renderer tests each group's bounding box against the six clip planes. The light and camera use independent visibility tests. The sun depth map survives until the next scene update.
 4. `explore` supplies an orthographic camera. `pick` unprojects screen coordinates into this same view and returns a chunk-relative plot. `walk` uses the collision-aware perspective camera from [frustum-camera](../frustum-camera).
-5. A neutral type-42 mesh and thirteen generated poses are uploaded once. Each player contributes an 80-byte instance containing a transform, fabric colors and up to five active pose weights and offsets. The [vertex shader](src/world.wgsl) blends the poses using the vertex index to fetch matching positions and normals. Remote players also have depth-tested name labels.
+5. A neutral type-42 mesh and fifteen generated poses are uploaded once. Each player contributes an 80-byte instance containing a transform, fabric colors and up to five active pose weights and offsets. The [vertex shader](src/world.wgsl) blends the poses using the vertex index to fetch matching positions and normals. Remote players also have depth-tested name labels.
 6. `render` draws the scene and clears the per-frame player list. A surface timeout or reconfiguration requests a retry. Full device loss pauses input and offers a reload.
+
+## Water
+
+The browser draws water after the opaque scene, avatars and sky. A mesh-0 instance with material 4 (ocean), 5 (lake) or 6 (river) draws a two-sided transparent quad at the top of its box. Set the box bottom at the bed and its height to the water depth in studs. The bed and its features are ordinary opaque geometry. At sea level the whole water column remains pickable. A raised spring uses the same surface, with a material-7 waterfall running down the middle of its box along the wider horizontal axis. These decorative sheets leave picking to the underlying plot.
+
+The renderer batches water separately so it never casts opaque shadows or writes depth. The four shoreline bits above each material's low three bits mark adjacent dry plots in −X, +X, −Z, +Z order. The shader adds foam at these edges, varies the surface normal with crossing waves and reflects the sky and sun. Below the surface it applies depth-dependent light absorption and moving light patterns. At walking distance the surface blends into the opaque distant terrain before leaving the detailed chunk window.
+
+Call `waterTime(seconds)` before rendering, or pass zero to freeze motion. `waterVisible` reports whether the last frame submitted a water batch or the camera was submerged. An idle viewer can use this to avoid redrawing dry scenes. Wave coordinates repeat every 256 studs and time wraps every 128 seconds so scrolling across chunk boundaries preserves the animation.
 
 ## Walking horizon
 

@@ -1,6 +1,6 @@
 # Frustum physics
 
-A fixed-step character controller for a type-42 minifigure. The controller handles movement, gravity, jumping, stairs, wall sliding, head clearance and landing. It works with a slice of boxes or any implementation of `Scene`. [Frustum world](../frustum-world/README.md) implements `Scene` using local terrain and template queries.
+A fixed-step character controller for a type-42 minifigure. The controller handles movement, gravity, jumping, stairs, wall sliding, head clearance, swimming and landing. It works with a slice of boxes or any implementation of `Scene`. [Frustum world](../frustum-world/README.md) implements `Scene` using local terrain and template queries.
 
 ## Try it in Rust
 
@@ -32,12 +32,20 @@ fn main() -> Result<(), String> {
 * Advance once per `DT` (1/60 second). In a renderer, accumulate elapsed seconds and consume whole ticks. Keep the fractional remainder for the next frame.
 * Pass a world-space `[x,z]` movement vector. Lengths below one give analog control. Full speed is 8.5 studs/s walking or 14 studs/s sprinting, including diagonals.
 * Press jump to launch at 19.5 studs/s against gravity of 52 studs/s². The peak is about 3.5 studs above takeoff. Release before jumping again. A short grace period permits jumps just after leaving an edge or just before landing.
-* `state()` returns foot position, velocity, ground contact, cumulative horizontal travel and the respawn count. Entering water or falling below Y = −64 returns the player to the starting point. `respawn()` also does this on demand. Teleports add no walking distance.
+* `state()` returns foot position, velocity, ground contact, cumulative horizontal travel and the respawn count. Falling below Y = −64 outside water returns the player to the starting point. `respawn()` also does this on demand. Teleports add no walking distance.
+
+## Swimming
+
+Walk into water to wade. In water deeper than four studs (12 Quad layers), the player floats with their feet four studs below the surface. Hold `sprint` to dive or `jump` to swim up. Release both to drift back to the surface. The player can stay underwater indefinitely.
+
+Wading and swimming use the same movement vector as walking, at up to six studs per second. River currents add drift while swimming. Move towards a bank at the surface to climb up to one Full brick above the waterline. Hold `jump` while moving into a higher bank to climb up to ten Quad layers above the waterline. The player still needs clearance under bridges and other overhangs.
 
 ## Collision contract
 
 The upright body has a radius of 1.5 studs and a height of 5.75 studs. While grounded it can step up or down one Full brick (4/3 stud). Each tick sweeps horizontally along X then Z and resolves vertical contacts. The body stays upright even when its visual pose changes.
 
-Return all solid and water boxes touching the X/Z query rectangle in `Scene::visit`. Use finite coordinates and ordered minima and maxima. Water is a trigger at the surface under the foot center. Keep the scene stable between steps and spawn a new player after changing the ground or obstacles. Each player owns its own motion state. The crate does not simulate forces between players or loose bricks.
+Return all solid and water boxes touching the X/Z query rectangle in `Scene::visit`. Use finite coordinates and ordered minima and maxima. Supply a `Collider::water` volume from the bed to the surface and a separate solid floor at the bed. The center of the feet determines which volume applies. Override `Scene::current` to supply X/Z drift in studs per second. The default is still water.
+
+Keep the scene stable between steps and spawn a new player after changing the ground or obstacles. Spawn and resume points must be dry. Each player owns its own motion state. The crate does not simulate forces between players or loose bricks.
 
 Run `cargo test --locked -p frustum-physics` from the repository root.

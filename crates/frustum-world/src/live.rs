@@ -17,10 +17,10 @@ pub struct Walk {
     #[serde(default = "default_steps")]
     #[schemars(range(min = 1, max = 180))]
     pub steps: u16,
-    /// Press jump when starting this move.
+    /// Press jump on land or hold to rise when starting in deep water.
     #[serde(default)]
     pub jump: bool,
-    /// Sprint while moving.
+    /// Sprint on land or dive in deep water.
     #[serde(default)]
     pub sprint: bool,
 }

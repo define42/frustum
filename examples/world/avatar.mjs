@@ -8,7 +8,7 @@ const jackets = [
 
 function createAvatar(api) {
   if (poseRenderer !== renderer) {
-    for (let frame = 0; frame < 14; frame++) {
+    for (let frame = 0; frame < 16; frame++) {
       const ptr = api.avatar_mesh(frame);
       const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len());
       if (!bytes.length || bytes.length % 108) throw new Error('Invalid explorer mesh');
@@ -17,7 +17,7 @@ function createAvatar(api) {
     }
     poseRenderer = renderer;
   }
-  const weights = new Float32Array(13);
+  const weights = new Float32Array(15);
   let id = 1, last = 0, stride = 0, air = 0;
   const body = { x: 0, y: 0, z: 0, yaw: 0, visible: false, update, setPlayerId, draw };
 
@@ -29,7 +29,7 @@ function createAvatar(api) {
     if (body.visible) renderer.avatar(id, body.x, body.y, body.z, body.yaw, weights, remote);
   }
 
-  function update(distance, grounded, verticalSpeed, moving, time = performance.now()) {
+  function update(distance, grounded, verticalSpeed, moving, feet, time = performance.now()) {
     const now = time / 1000;
     const dt = clamp(now - last, 0, .1);
     last = now;
@@ -37,6 +37,15 @@ function createAvatar(api) {
     stride += ((moving ? 1 : 0) - stride) * ease;
     air += ((grounded ? 0 : 1) - air) * ease;
     weights.fill(0);
+
+    // A swimmer alternates hands and kicks even when treading in place.
+    // Use foot height so remote players need no additional network state.
+    if (feet < -3.8 && (!grounded || feet < -4)) {
+      const stroke = .5 + .5*Math.sin(now*3.5 + distance*.65 + id);
+      weights[13] = stroke;
+      weights[14] = 1-stroke;
+      return;
+    }
 
     // Two 2.2-stud steps per cycle. Keep the planted boot in sync with travel
     // at both walking and sprinting speeds, independent of the render rate.
@@ -68,7 +77,7 @@ function drawAvatars() {
     avatar.z = self.position[2] - 64 * Math.floor(view.z / 64);
     avatar.yaw = Math.PI + self.yaw;
     avatar.visible = Math.abs(avatar.x - 32) <= 176 && Math.abs(avatar.z - 32) <= 176;
-    avatar.update(self.distance, self.grounded, self.velocity[1], false);
+    avatar.update(self.distance, self.grounded, self.velocity[1], false, self.position[1]);
   }
   avatar?.draw(false);
   online?.crowd.render();
@@ -178,7 +187,7 @@ function createCrowd(api) {
       const state = t < .5 ? from : to;
       const moving = Math.hypot(state.velocity[0], state.velocity[2]) > .1;
       avatar.update(lerp(from.distance, to.distance, t), state.grounded,
-        lerp(from.velocity[1], to.velocity[1], t), moving, now);
+        lerp(from.velocity[1], to.velocity[1], t), moving, y-.14, now);
       entry.lastPose = now;
       redraw = true;
     }

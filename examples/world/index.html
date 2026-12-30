@@ -58,10 +58,11 @@
   <div id="status" role="status" class="panel">Generating terrain…</div>
 </div>
 <div class="panel hints" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><svg viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="6.5"/><path d="M6 10h12M12 2v8"/></svg>Drag to orbit</span><span><svg viewBox="0 0 24 24"><path d="M12 3v18m-4-4 4 4 4-4M8 7l4-4 4 4"/></svg>Scroll to zoom</span></div>
-<div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> Sprint</span><span><kbd>Space</kbd> Jump</span><span><kbd>V</kbd> Camera</span></div>
+<div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> <span id="sprintHint">Sprint</span></span><span><kbd>Space</kbd> <span id="jumpHint">Jump</span></span><span><kbd>V</kbd> Camera</span></div>
 <button id="door" class="panel" hidden><kbd>E</kbd><span>Open door</span></button>
 <div class="onFoot touchControls">
   <div id="stick" role="group" aria-label="Drag to move. Push to the edge to sprint."><div></div></div>
+  <button id="dive" hidden aria-label="Dive"><svg viewBox="0 0 24 24"><path d="M12 3v14m-6-6 6 6 6-6M5 21h14"/></svg></button>
   <button id="leap" aria-label="Jump"><svg viewBox="0 0 24 24"><path d="M12 17V3m-6 6 6-6 6 6M5 21h14"/></svg></button>
 </div>
 <nav aria-label="Camera">
@@ -76,12 +77,14 @@
 <dialog id="guide">
   <button id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
   <h2>Explore the world</h2>
+  <button id="swim" hidden>Swim the reef</button>
   <button id="grassland" hidden>Walk the grassland</button>
   <button id="harbor" hidden>Play Harbor Row</button>
   <dl><dt>Camera</dt><dd>Press V to cycle between chase, first person and explorer. Drag to look around.</dd>
   <dt>Doors</dt><dd>Press E or tap the action near an entrance.</dd>
   <dt>Walk</dt><dd id="walkHelp">Press M or choose Walk to start on dry land. Press M again to return to the explorer.</dd>
   <dt>On foot</dt><dd>Move with WASD or arrows. Hold Shift to sprint. Press Space to jump or R to respawn. On touchscreens use the joystick and jump button.</dd>
+  <dt>Swim</dt><dd>Walk into deep water to float. Hold Shift or ↓ on the touch controls to dive. Hold Space or ↑ to rise. Release both to float back up. Press V for an underwater view.</dd>
   <dt>Explore</dt><dd>WASD, arrow keys or drag with two fingers or the right mouse button.</dd>
   <dt>Orbit</dt><dd>Drag with one finger or the left mouse button.</dd>
   <dt>Zoom</dt><dd>Scroll, pinch or use + and −.</dd>

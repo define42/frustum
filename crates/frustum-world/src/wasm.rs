@@ -95,6 +95,16 @@ pub extern "C" fn local_reach() -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn bedrock() -> i32 {
+    crate::BEDROCK
+}
+
+#[no_mangle]
+pub extern "C" fn float_depth() -> f64 {
+    frustum_physics::FLOAT_DEPTH
+}
+
+#[no_mangle]
 pub extern "C" fn page_chunks() -> i32 {
     crate::PAGE_CHUNKS
 }
@@ -114,6 +124,8 @@ pub extern "C" fn read_brick_page(cx: i32, cz: i32) -> *const u8 {
 struct Tile {
     #[serde(flatten)]
     surface: crate::Surface,
+    basin: Option<crate::Basin>,
+    beach: bool,
     ground: String,
     tone: String,
     plates: Vec<(String, i32, i32)>,
@@ -155,7 +167,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                     let [u, y, v] = if compact {
                         [0; 3]
                     } else {
-                        [dx * PLOT_STUDS, col.surface.elevation, dz * PLOT_STUDS]
+                        [dx * PLOT_STUDS, col.floor(), dz * PLOT_STUDS]
                     };
                     for p in feature.parts {
                         parts.push((
@@ -168,6 +180,8 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                 }
                 tiles.push(Tile {
                     surface: col.surface,
+                    basin: col.basin,
+                    beach: col.beach,
                     ground: format!("0x{:016X}", col.ground),
                     tone: format!("0x{:016X}", col.ground_tone(world.seed(), plot)?),
                     plates: col

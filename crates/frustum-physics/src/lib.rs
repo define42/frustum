@@ -9,6 +9,9 @@ pub const RADIUS: f64 = 1.5;
 pub const STEP_HEIGHT: f64 = 4.0 / 3.0;
 pub const WALK_SPEED: f64 = 8.5;
 pub const SPRINT_SPEED: f64 = 14.0;
+pub const SWIM_SPEED: f64 = 6.0;
+/// Feet below the waterline when floating with the head above water.
+pub const FLOAT_DEPTH: f64 = 4.0;
 pub const JUMP_SPEED: f64 = 19.5;
 pub const GRAVITY: f64 = 52.0;
 
@@ -17,8 +20,7 @@ const EPS: f64 = 0.00001;
 const TERMINAL_SPEED: f64 = 65.0;
 const GRACE_TICKS: u8 = 5;
 
-/// Axis-aligned closed volume. A water volume triggers a return to the
-/// player's original spawn when the feet reach its surface.
+/// Axis-aligned closed volume. Supply a separate solid floor below water.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Collider {
     pub min: [f64; 3],
@@ -62,6 +64,11 @@ impl Collider {
 /// The controller performs the precise contact tests, including vertical bounds.
 pub trait Scene {
     fn visit(&self, min: [f64; 2], max: [f64; 2], emit: &mut dyn FnMut(Collider));
+
+    /// Horizontal flow in studs per second. Still water is the default.
+    fn current(&self, _xz: [f64; 2]) -> [f64; 2] {
+        [0.; 2]
+    }
 }
 
 impl Scene for [Collider] {
@@ -73,7 +80,8 @@ impl Scene for [Collider] {
 }
 
 /// World-space X and Z input. A vector shorter than one permits analog walking.
-/// Jump is edge-triggered and must be released between jumps.
+/// On foot, release jump between jumps. While swimming, hold jump to rise
+/// more quickly or sprint to dive. Release both to float.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Input {
     pub movement: [f64; 2],
@@ -203,11 +211,17 @@ impl Player {
             &mut |c| self.nearby.push(c),
         );
 
-        if input.jump && !self.jump_held {
+        let water = immersion(&self.nearby, before);
+        let swimming = water.as_ref().is_some_and(|w| w.deep);
+        if swimming {
+            // A swimmer resting on the bottom cannot jump off it like land.
+            self.grace = 0;
+            self.jump_buffer = 0;
+        } else if input.jump && !self.jump_held {
             self.jump_buffer = GRACE_TICKS;
         }
         self.jump_held = input.jump;
-        if s.grounded {
+        if s.grounded && !swimming {
             self.grace = GRACE_TICKS;
         }
         if self.grace > 0 && self.jump_buffer > 0 {
@@ -222,19 +236,42 @@ impl Player {
         let [mx, mz] = input
             .movement
             .map(|n| if n.is_finite() { n.clamp(-1., 1.) } else { 0. });
-        let speed = if input.sprint {
+        let speed = if water.is_some() {
+            SWIM_SPEED
+        } else if input.sprint {
             SPRINT_SPEED
         } else {
             WALK_SPEED
         };
         let scale = speed / (mx * mx + mz * mz).sqrt().max(1.);
-        let accel = if s.grounded { 82. } else { 28. };
+        let accel = if swimming {
+            36.
+        } else if s.grounded {
+            82.
+        } else {
+            28.
+        };
+        let [cx, cz] = if swimming {
+            // Bound drift so even downstream travel fits the query extent.
+            scene.current([x, z]).map(|v| {
+                if v.is_finite() {
+                    v.clamp(-SWIM_SPEED, SWIM_SPEED)
+                } else {
+                    0.
+                }
+            })
+        } else {
+            [0.; 2]
+        };
         // Approach the requested velocity along a line in the horizontal
         // plane. Accelerating axes independently can overspeed in a turn.
-        let dx = mx * scale - s.velocity[0];
-        let dz = mz * scale - s.velocity[2];
+        let dx = mx * scale + cx - s.velocity[0];
+        let dz = mz * scale + cz - s.velocity[2];
         let factor = (accel * DT / (dx * dx + dz * dz).sqrt().max(EPS)).min(1.);
-        for (axis, change) in [(0, dx), (2, dz)] {
+        // A step reaches one brick above water. Holding jump also lets a
+        // swimmer pull onto a bank as high as a normal jump (ten layers).
+        let surface = water.filter(|w| w.surface - y <= FLOAT_DEPTH + 0.25);
+        for (axis, change, intent) in [(0, dx, mx), (2, dz, mz)] {
             let v = &mut s.velocity[axis];
             *v += change * factor;
             let delta = *v * DT;
@@ -242,13 +279,14 @@ impl Player {
                 continue;
             }
             // Keep the lift budget relative to the beginning of the tick.
-            let moved = horizontal(
-                &self.nearby,
-                &mut s.position,
-                axis,
-                delta,
-                if s.grounded { y + STEP_HEIGHT } else { y },
-            );
+            // Only climb toward the input, never just from current drift.
+            let mut max_y = if s.grounded { y + STEP_HEIGHT } else { y };
+            if let Some(w) = &surface {
+                if intent * delta > 0. {
+                    max_y = w.surface + if input.jump { 10. / 3. } else { STEP_HEIGHT };
+                }
+            }
+            let moved = horizontal(&self.nearby, &mut s.position, axis, delta, max_y);
             if (moved - delta).abs() > EPS {
                 *v = 0.;
             }
@@ -256,21 +294,34 @@ impl Player {
         let [nx, _, nz] = s.position;
         s.distance += ((nx - x).powi(2) + (nz - z).powi(2)).sqrt();
 
-        s.velocity[1] = (s.velocity[1] - GRAVITY * DT).max(-TERMINAL_SPEED);
         let sole = s.position[1];
+        if sole > y + EPS && surface.is_some_and(|w| sole >= w.surface) {
+            // Pulling onto the bank spends any jump from the shallows.
+            s.velocity[1] = 0.;
+        }
+        let water = immersion(&self.nearby, s.position);
+        if let Some(w) = water.filter(|w| w.deep) {
+            // Drag damps the impact of a fall and smoothly arrests ascent
+            // at the waterline. The same floor/ceiling sweep applies below.
+            let target = if input.sprint && !input.jump {
+                -SWIM_SPEED
+            } else {
+                let rise = if input.jump { SWIM_SPEED } else { 3. };
+                ((w.surface - FLOAT_DEPTH - sole) * 4.).clamp(-SWIM_SPEED, rise)
+            };
+            s.velocity[1] += (target - s.velocity[1]) * 0.25;
+            s.velocity[1] = s.velocity[1].max(-2. * SWIM_SPEED);
+        } else {
+            s.velocity[1] = (s.velocity[1] - GRAVITY * DT).max(-TERMINAL_SPEED);
+        }
         let target = sole + s.velocity[1] * DT;
         let mut floor = f64::NEG_INFINITY;
         let mut ceiling = f64::INFINITY;
-        let mut water = f64::NEG_INFINITY;
         for &c in &self.nearby {
-            if !c.under(s.position) {
+            if c.water || !c.under(s.position) {
                 continue;
             }
-            if c.water {
-                if c.gap(s.position, 0) == 0. && c.gap(s.position, 2) == 0. {
-                    water = water.max(c.max[1]);
-                }
-            } else if c.max[1] <= sole + EPS {
+            if c.max[1] <= sole + EPS {
                 floor = floor.max(c.max[1]);
             } else if c.min[1] >= sole + HEIGHT - EPS {
                 ceiling = ceiling.min(c.min[1] - HEIGHT);
@@ -289,10 +340,26 @@ impl Player {
         } else {
             s.position[1] = target;
         }
-        if s.position[1] <= water + EPS || s.position[1] < -64. {
+        if s.position[1] < -64. && immersion(&self.nearby, s.position).is_none() {
             self.respawn();
         }
     }
+}
+
+struct Immersion {
+    surface: f64,
+    deep: bool,
+}
+
+// Use the foot center so merely brushing a bank doesn't start a swim.
+fn immersion(scene: &[Collider], p: [f64; 3]) -> Option<Immersion> {
+    scene
+        .iter()
+        .find(|c| c.water && c.gap(p, 0) == 0. && c.gap(p, 2) == 0. && c.gap(p, 1) <= EPS)
+        .map(|c| Immersion {
+            surface: c.max[1],
+            deep: c.max[1] - c.min[1] > FLOAT_DEPTH + EPS,
+        })
 }
 
 // Sweep a cylinder along one axis. Expanding each rectangle by the radius
@@ -333,11 +400,15 @@ fn horizontal(scene: &[Collider], pos: &mut [f64; 3], axis: usize, delta: f64, m
         }
         let mut up = *pos;
         up[1] = raised;
-        // A step must clear the ceiling both over the approach and over the tread.
+        // A climb can lift the feet higher than the head started. Check
+        // the whole ascent for thin ceilings, then sweep across the tread.
         if raised > pos[1] + EPS
-            && !scene
-                .iter()
-                .any(|c| c.intersects_height(raised) && c.under(*pos))
+            && !scene.iter().any(|c| {
+                !c.water
+                    && c.min[1] < raised + HEIGHT - EPS
+                    && c.max[1] > pos[1] + EPS
+                    && c.under(*pos)
+            })
             && sweep(scene, up, axis, delta) == delta
         {
             pos[1] = raised;

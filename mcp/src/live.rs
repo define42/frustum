@@ -393,7 +393,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "After join_live_world, move this editor's guest in world [x,z] for 1–180 real-time simulation steps at 60 Hz (default 60). Optionally sprint or jump. Wait for the result before walking again. Returns playerId, player, tick and revision.",
+        description = "After join_live_world, move this editor's guest in world [x,z] for 1–180 real-time simulation steps at 60 Hz (default 60). In deep water use sprint to dive and jump to rise. Wait for the result before walking again. Returns playerId, player, tick and revision.",
         annotations(destructive_hint = false, open_world_hint = true)
     )]
     async fn walk_live_player(&self, Parameters(input): Parameters<Walk>) -> CallToolResult {

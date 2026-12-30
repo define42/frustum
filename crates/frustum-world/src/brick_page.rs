@@ -182,6 +182,10 @@ impl World {
                     rgb.map(|c| c * tint),
                     true,
                 )?;
+                // The distant surface is opaque. Reefs only appear in the near scene.
+                if col.basin.is_some() {
+                    continue;
+                }
                 let Some(f) = col.feature else { continue };
                 let [a, b] = f.offset;
                 let at = |[px, py, pz]: [i32; 3]| [u + a + px, y + py, v + b + pz];

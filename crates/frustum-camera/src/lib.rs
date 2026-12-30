@@ -117,7 +117,7 @@ pub fn chase(
     }
 }
 
-// Clip the entire segment against expanded boxes, including water surfaces.
+// A dry chase camera stays above water. Let it follow swimmers through the surface.
 // Return its clear fraction and a shallower vertical offset to try if blocked.
 fn sweep(scene: &(impl Scene + ?Sized), pivot: [f64; 3], offset: [f64; 3]) -> (f64, f64) {
     let min = [0, 2].map(|i| pivot[i] + offset[i].min(0.) - CLEARANCE);
@@ -125,6 +125,9 @@ fn sweep(scene: &(impl Scene + ?Sized), pivot: [f64; 3], offset: [f64; 3]) -> (f
     let mut fraction = 1_f64;
     let mut rise = offset[1].abs();
     scene.visit(min, max, &mut |c| {
+        if c.water && pivot[1] - PIVOT_HEIGHT < c.max[1] {
+            return;
+        }
         let (mut enter, mut exit) = (0_f64, 1_f64);
         let mut limit = 0.;
         for axis in [0, 2, 1] {

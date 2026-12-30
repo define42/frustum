@@ -121,7 +121,7 @@ impl Snapshot {
         let fov: f32 = if width < height { 82. } else { 68. };
         let perspective = frame.map(|f| (local(f.eye), local(f.target), fov.to_radians()));
         let wedge = perspective.and_then(|p| Wedge::new(p, width as f32 / height as f32));
-        let mut scene = Scene::new(deadline);
+        let mut scene = Scene::new(deadline, frame.is_some_and(|f| f.eye[1] < 0.));
         let end = radius + i32::from(frame.is_some());
         for z in -radius..end {
             for x in -radius..end {
@@ -188,14 +188,16 @@ impl Snapshot {
 
 struct Scene {
     deadline: Instant,
+    submerged: bool,
     faces: Vec<Triangle>,
     meshes: HashMap<u64, Vec<Triangle>>,
 }
 
 impl Scene {
-    fn new(deadline: Instant) -> Self {
+    fn new(deadline: Instant, submerged: bool) -> Self {
         Self {
             deadline,
+            submerged,
             faces: Vec::new(),
             meshes: HashMap::new(),
         }
@@ -214,24 +216,55 @@ impl Scene {
     fn plot(&mut self, world: &World, plot: [i32; 2], [x, z]: [i32; 2]) -> Result<(), String> {
         self.check(0)?;
         let tile = world.visible_plot(plot)?;
-        let y = tile.surface.elevation;
-        // A single column replaces all buried courses. Only the exposed
-        // upper faces need the individual plate layout and stud shading.
-        let tone = BrickId::try_from(tile.tone)
+        let side = PLOT_STUDS as f32;
+        // These static renderers draw opaque triangles. Above water, show
+        // just the surface and falls. Below it, place the reef on its bed.
+        let mut y = tile.surface.elevation;
+        let mut ground = tile.tone;
+        if let Some(basin) = tile.basin {
+            let at = [x as f32, 0., z as f32];
+            if !self.submerged {
+                let rgb = BrickId::try_from(tile.tone)
+                    .map_err(|e| e.to_string())?
+                    .decode()
+                    .color;
+                let tint = match tile.surface.water {
+                    Some("ocean") => 0.86,
+                    Some("lake") => 1.16,
+                    Some("river") => 1.35,
+                    _ => 1.,
+                };
+                let water = srgb(fabric::rgb(rgb).map(|c| c * tint));
+                if let Some(spring) = basin.spring {
+                    self.waterfall(at, spring, water)?;
+                }
+                return self.cuboid(
+                    [at[0], -1. / 3., at[2]],
+                    [side, 1. / 3., side],
+                    water,
+                    Some(Shape::Tile),
+                );
+            }
+            // A diver sees the underside of the surface at sea level.
+            self.check(2)?;
+            self.face(at, [side, 0., side], 1, false, 0x68d4df, BOX);
+            y = -basin.depth;
+            ground = tile.plates[0].0;
+        }
+        // Close cliffs and the sides of shallower beds down to the deepest
+        // water column. Keep region framing unchanged for surface views.
+        let bottom = if self.submerged {
+            frustum_world::BEDROCK
+        } else {
+            -1
+        };
+        let tone = BrickId::try_from(ground)
             .map_err(|e| e.to_string())?
             .decode()
             .color;
-        let tint = match tile.surface.water {
-            Some("ocean") => 0.86,
-            Some("lake") => 1.16,
-            Some("river") => 1.35,
-            _ => 1.,
-        };
-        let tone = srgb(fabric::rgb(tone).map(|c| c * tint));
-        let side = PLOT_STUDS as f32;
         self.cuboid(
-            [x as f32, -1. / 3., z as f32],
-            [side, (y + 1) as f32 / 3., side],
+            [x as f32, bottom as f32 / 3., z as f32],
+            [side, (y - bottom) as f32 / 3., side],
             tone,
             None,
         )?;
@@ -240,18 +273,13 @@ impl Scene {
             let design = id.decode();
             let brick = id.brick().map_err(|e| e.to_string())?;
             let [w, d] = Piece::new([0; 3], brick).footprint();
-            let color = if tile.surface.water.is_some() {
-                tone
-            } else {
-                design.color
-            };
             self.check(2)?;
             self.face(
                 [(x + dx) as f32, y as f32 / 3., (z + dz) as f32],
                 [w as f32, 0., d as f32],
                 1,
                 true,
-                color,
+                design.color,
                 if brick.shape == Shape::Brick {
                     PLATE
                 } else {
@@ -300,6 +328,33 @@ impl Scene {
             }
         }
         Ok(())
+    }
+
+    // Match the narrow falling sheet and the spring crossing the bank
+    // in the browser's plot geometry. Only the bank height is in Quads.
+    fn waterfall(
+        &mut self,
+        [x, _, z]: [f32; 3],
+        spring: [i32; 3],
+        color: u32,
+    ) -> Result<(), String> {
+        let [dx, height, dz] = spring.map(|n| n as f32);
+        let x = x + 4. + dx * 3.86;
+        let z = z + 4. + dz * 3.86;
+        let h = height / 3. + 0.21;
+        let (w, d) = if dx == 0. { (3., 0.2) } else { (0.2, 3.) };
+        self.cuboid(
+            [x - w / 2., 0., z - d / 2.],
+            [w, h, d],
+            color,
+            Some(Shape::Tile),
+        )?;
+        self.cuboid(
+            [x + (dx - 1.) * 1.5, h - 0.2, z + (dz - 1.) * 1.5],
+            [3., 0.2, 3.],
+            color,
+            Some(Shape::Tile),
+        )
     }
 
     // Same reduced display geometry as the browser's medium-detail bricks.
@@ -435,8 +490,53 @@ mod tests {
     }
 
     #[test]
+    fn diving_reveals_the_reef_at_bed_height_and_seals_the_bank() {
+        use frustum_content::{Pack, Registry};
+        let library =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/world/content");
+        let bytes = Registry::load(library).unwrap().compile().unwrap();
+        let world = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
+        let coral = [-1, -2];
+        let bed = -(world.visible_plot(coral).unwrap().basin.unwrap().depth as f32) / 3.;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut above = Scene::new(deadline, false);
+        above.plot(&world, coral, [0, 0]).unwrap();
+        assert!(above
+            .faces
+            .iter()
+            .flat_map(|t| t.points)
+            .all(|p| (-1. / 3. ..=0.).contains(&p[1])));
+        above.plot(&world, [19, -15], [8, 0]).unwrap();
+        assert!(above
+            .faces
+            .iter()
+            .flat_map(|t| t.points)
+            .any(|p| p[1] > 11. / 3.));
+
+        let mut below = Scene::new(deadline, true);
+        below.plot(&world, coral, [0, 0]).unwrap();
+        assert!(below
+            .faces
+            .iter()
+            .any(|t| t.part == PLATE && t.points[0][1] == bed));
+        let highest = below
+            .faces
+            .iter()
+            .filter(|t| t.part == PLATE)
+            .map(|t| t.points[0][1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((highest - (bed + 5. / 3.)).abs() < 1e-5);
+        below.faces.clear();
+        below.plot(&world, [3, -8], [0, 0]).unwrap();
+        assert!(below.faces.iter().any(|t| t.part == COLUMN
+            && t.normal[1] == 0.
+            && t.points.iter().any(|p| p[1] < bed)
+            && t.points.iter().any(|p| p[1] > 0.)));
+    }
+
+    #[test]
     fn geometry_limit_accounts_for_each_visible_face() {
-        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3));
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
         scene.cuboid([0.; 3], [1.; 3], 0, None).unwrap();
         assert_eq!(scene.faces.len(), 10);
         scene
