@@ -223,7 +223,7 @@ async function samplePerformance(interval) {
     anchor:{bricks:42000,instances:24000}, cache:{size:25},
     navigator:{maxTouchPoints:5}, innerWidth:1024, innerHeight:768, devicePixelRatio:2,
   };
-  const source = await readFile('examples/world/performance.mjs','utf8');
+  const source = await readFile('client/performance.mjs','utf8');
   const create = runInNewContext(source+'\ncreateReporter', browser);
   const reports = [];
   const sampler = create(interval,'1700000000000-0123456789abcdef',

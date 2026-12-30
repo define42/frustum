@@ -4,9 +4,9 @@ import { randomBytes } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { IOR_VALUES, MATERIAL_DEFAULTS, ROUGHNESS_VALUES } from '../../src/brick-id.mjs';
+import { IOR_VALUES, MATERIAL_DEFAULTS, ROUGHNESS_VALUES } from '../src/brick-id.mjs';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
+const root = fileURLToPath(new URL('../', import.meta.url));
 process.chdir(root);
 const cargo = (...args) => execFileSync('cargo', args, { stdio: 'inherit' });
 const read = file => readFileSync(file, 'utf8');
@@ -41,7 +41,7 @@ try {
       ? save : null;
   };
   const village = example('riverbank'), trail = example('trail'), harbor = example('harbor');
-  const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'landscape', 'viewer'].map(name => read('examples/world/' + name + '.mjs'));
+  const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'landscape', 'viewer'].map(name => read('client/' + name + '.mjs'));
   // Encode the ID's finish in the existing instance float. For nonstandard
   // IORs, store roughness in whole percent and Fresnel F0 in the fraction.
   const finishes = IOR_VALUES.map((ior, code) => {
@@ -53,12 +53,12 @@ try {
     // Sort by build time, with a unique suffix for concurrent builds.
     VERSION: Date.now() + '-' + randomBytes(8).toString('hex'),
     RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, finishes }).replaceAll('<', '\\u003c'),
-    STYLE: read('examples/world/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
+    STYLE: read('client/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
     BINDINGS: inlineScript(read(join(staging, 'renderer.js'))),
     SCRIPT: inlineScript(scripts.join('\n')),
     LICENSE: read('web/Inter-LICENSE.txt'),
   };
-  const html = read('examples/world/index.html').replace(/@@(\w+)@@/g, (_, key) => assets[key]);
+  const html = read('client/index.html').replace(/@@(\w+)@@/g, (_, key) => assets[key]);
   writeFileSync(join(staging, 'index.html'), html);
   for (const file of ['index.html', 'world.frcp']) renameSync(join(staging, file), join(output, file));
   copyFileSync(join(output, 'index.html'), 'web/world.html');

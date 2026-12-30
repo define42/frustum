@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const source = readFileSync(new URL('../examples/world/landscape.mjs', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../client/landscape.mjs', import.meta.url), 'utf8');
 
 // The offline viewer bundles these functions inline. Supply a controlled
 // worker to exercise stale responses and moves between individual uploads.

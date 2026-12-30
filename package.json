@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "world": "node examples/world/build.mjs",
+    "world": "node client/build.mjs",
     "multiplayer": "npm run world && cargo run --locked -p frustum-server --",
     "test": "node --test"
   },

@@ -92,7 +92,7 @@ cargo run --example tree -- --input target/region.json --out target/region.glb
 
 <img src="docs/world-explorer.png" alt="Generated oak, maple and fir trees beside a river, a two-storey house and snowy hills" width="600">
 
-The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](examples/world/README.md) runs the generator and [wgpu renderer](crates/frustum-renderer) in WebAssembly. Both the offline and multiplayer clients use WebGPU where available and fall back to WebGL 2 through wgpu. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
+The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](client/README.md) runs the generator and [wgpu renderer](crates/frustum-renderer) in WebAssembly. Both the offline and multiplayer clients use WebGPU where available and fall back to WebGL 2 through wgpu. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
 
 ```sh
 rustup target add wasm32-unknown-unknown

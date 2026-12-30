@@ -6,6 +6,7 @@
 !src/brick-id.mjs
 !src/figure-settings.mjs
 !crates/**
+!client/**
 !mcp/Cargo.toml
 !mcp/src/**
 !examples/tree/**

@@ -1,6 +1,6 @@
 # Frustum world
 
-Generate one 64 × 64 stud chunk at a time from a seed and an immutable [Frustum content pack](../frustum-content/README.md). The same Rust generator runs in native applications, the [MCP server](../../mcp/README.md#explore-a-world) and the [interactive WebAssembly explorer](../../examples/world/README.md).
+Generate one 64 × 64 stud chunk at a time from a seed and an immutable [Frustum content pack](../frustum-content/README.md). The same Rust generator runs in native applications, the [MCP server](../../mcp/README.md#explore-a-world) and the [interactive WebAssembly explorer](../../client/README.md).
 
 ## Use Rust
 

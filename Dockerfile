@@ -10,7 +10,7 @@ COPY . .
 ENV CARGO_PROFILE_DEV_DEBUG=0
 RUN rustup target add wasm32-unknown-unknown \
     && cargo build --locked --release -p frustum-server \
-    && node examples/world/build.mjs \
+    && node client/build.mjs \
     && install -D target/release/frustum-server /out/frustum-server \
     && install -Dm0644 -t /out/target/world target/world/index.html target/world/world.frcp \
     && install -Dm0644 examples/world/harbor.json /out/examples/world/harbor.json \

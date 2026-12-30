@@ -1,0 +1,135 @@
+# Frustum world explorer
+
+Walk through an original brick landscape as a minifigure or explore it from above. The [world generator](../crates/frustum-world/README.md) and [wgpu renderer](../crates/frustum-renderer) are Rust crates compiled to WebAssembly. The offline explorer and the multiplayer game share the same renderer. The build embeds both Wasm modules, the content pack, font and UI in one HTML file.
+
+The viewer selects WebGPU when the browser provides an adapter. Use HTTPS or localhost for WebGPU. On browsers without a WebGPU adapter, wgpu uses its WebGL 2 backend. Open **?** and look under **Renderer** to see which backend is active.
+
+The [viewer](viewer.mjs) handles camera gestures and runs the frame loop. [`client/walk.mjs`](walk.mjs) translates keyboard and touch input into movement, sprinting and jumps for both offline and multiplayer games. [`client/build.mjs`](build.mjs) bundles the client with the [example worlds and content library](../examples/world/README.md).
+
+## Run locally
+
+Use stable Rust with rustup, Node.js 22 or newer and a browser supporting WebGPU or WebGL 2. From the repository root, run
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm run world
+```
+
+Open `target/world/index.html` in a browser. Alternatively, run `npm ci` and `npm start` and visit [the explorer in Brick Studio](http://127.0.0.1:4173/web/world.html). The same build writes the reusable pack to `target/world/world.frcp`.
+
+## Multiplayer
+
+Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:8080/) in two tabs. Each tab gets its own minifigure. Fresh servers start on natural grassland. To play Harbor Row together, [load the example save explicitly](../crates/frustum-server/README.md#select-a-world). The [Rust server](../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../mcp/README.md#edit-a-live-multiplayer-world). In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
+
+Multiplayer tabs [reload automatically](../crates/frustum-server/README.md#automatic-client-updates) when they reconnect to a newer client build. Open **?** to see your client version alongside the world revision. The offline explorer never checks for updates.
+
+## Play Harbor Row
+
+Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1:4173/web/world.html#village). You start in the market square facing the red-roofed house.
+
+1. Hold **W** to cross the square. A door button appears within reach. Try **E** to close the doors, then **E** again to open them.
+2. Keep walking forward. The figure climbs the stairs automatically and stops at the upstairs window.
+3. Press **V** once to see across the harbor at the figure's eye height. Drag to look around. Press **V** again to explore from above, and once more to return to the figure.
+4. Press **R** to return to the square. The shop has a roof terrace. The stone tower has a second staircase leading to the battlements.
+
+<img src="../docs/harbor-window.png" alt="The view from the upstairs window across the water to the lookout tower and ferry house" width="640">
+
+The [camera](../crates/frustum-camera/README.md) moves closer when a wall blocks the view. In a tight space it switches temporarily to eye level. Drag to rotate. On a phone, use the joystick and tap the current camera name or the door button.
+
+| Control | Action |
+| --- | --- |
+| V or camera name | Cycle chase → first person → explorer |
+| M or Walk / Explore | Switch directly between walking and the aerial view |
+| H or **? → Stats** | Show or hide position and performance |
+| E or door button | Open or close a nearby entrance |
+| WASD or arrows | Walk relative to the camera or pan in explore mode |
+| Shift, Space, R | Sprint, jump and return to spawn while walking |
+| Touch joystick and jump button | Walk, sprint at the rim or jump |
+| Right drag or two fingers | Pan in explore mode |
+| Left drag or one finger | Orbit |
+| Scroll, pinch or + and − | Zoom |
+| Click a plot | Center the camera |
+| Click the minimap | Toggle the overhead map |
+| Compass or target | Face north or return to the origin |
+| Seed field or shuffle button | Enter a 32-bit unsigned seed or generate a new one |
+| Question mark | Jump to signed plot coordinates or open a saved world |
+
+Choose **? → Walk the riverside trail** or open [the trail directly](http://127.0.0.1:4173/web/world.html#walk). Walk north with **W**. The steps are one Full brick high. Keep moving and press **Space** at each of the two granite boulders. At the top, the flowers mark the far side of the chunk boundary. Going south from the start leads into the river and returns you to dry land.
+
+In an offline world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
+
+Choose **? → Visit Riverbank village** to inspect [15 original plot edits](../examples/world/riverbank.json) made through MCP. The bundled examples appear when the embedded pack and generator match their saves.
+
+Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for the multiplayer seed **26289**. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk through the open door and continue straight up the stairs.
+
+<img src="../docs/grassland-house.png" alt="The view facing west from the clearing, with a two-storey house and trees beside a minifigure" width="720">
+
+Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to look down from the summit. With seed **42**, the origin lies at sea level.
+
+## Position and performance
+
+The strip at the top left shows **X, Y, Z** rounded to whole studs. It follows the figure’s feet while walking and the camera’s focus on the terrain while exploring. The minimap still shows plot coordinates for the jump form. In multiplayer, the player badge shows how many people are online.
+
+The strip identifies the active graphics backend and updates the following measurements about once a second.
+
+- **FPS** counts frames the renderer successfully submitted. A still view can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS.
+- **Peak** is the longest gap between consecutive rendered frames. It includes deliberate pauses between redraws.
+- **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
+- **tri/s** counts submitted triangles per second after culling, including instances, distant landscape, characters, sky, labels and any shadow map refresh.
+
+The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines buried stacks into columns. At close range it draws the six surface plates on each exposed plot with exact meshes. At medium range it shades studs and joints on the same six plates. Each chunk sends repeated tree templates to the viewer once. Distant trees use a trunk and simplified foliage tiers. It rebases the camera at chunk boundaries to maintain precision far from the origin.
+
+In multiplayer, the game shares [performance diagnostics](../mcp/README.md#inspect-live-performance) with server admins by default. To stop sharing, uncheck **? → Diagnostics → Share performance stats with server admins**. The browser remembers this setting when local storage is available. **H** controls only the local display. Hidden tabs pause reporting, and the offline viewer sends nothing.
+
+Reports include the client version, touch capability, display and renderer settings, camera mode, activity, scene counts and timings. The server adds the player ID and position and keeps reports in memory for up to 30 seconds. To investigate a slowdown, give an admin your player number and move around the problem area for about ten seconds while they inspect the reports.
+
+## Renderer
+
+Chase and first person use three levels of detail.
+
+| Range | What you see |
+| --- | --- |
+| Local 5 × 5 chunks | Playable bricks, collisions, doors and nearby players. The brick and chunk counts describe this window. |
+| Chunks within 1,016 studs of the camera | Simplified brick meshes for buildings and features, one ground column per plot and grouped tree tiers. Multiplayer includes edits and building plans in this range. |
+| [Landscape out to 4,096 studs](../crates/frustum-world/README.md#distant-landscape) | Stepped hills, snowy peaks, water, tree crowns and building silhouettes. Haze fades the distant terrain into the sky. Multiplayer uses the seed outside the received edits. |
+
+A [background worker](landscape.mjs) builds the landscape first, then streams groups of 4 × 4 chunks starting with the closest. The landscape fills in while these groups load. Distant scenery adds no collisions, selectable objects or shadow casters. Fog stays close until the landscape is ready or if the browser blocks workers. Explorer and map views keep their existing ranges.
+
+To inspect the horizon, load seed **17427**, jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
+
+The browser selects a [brick mesh level](../rust/README.md#levels-of-detail) for each plot based on its distance from the centre of the current chunk. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain plates and groups of distant trees use the separate optimizations described above.
+
+The viewer caches each mesh by design and detail level. Rust batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. A change to the scene refreshes the sun shadow map. Animated players share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.
+
+In close views, highlights trace the edges of each piece and its tapered studs. The [renderer](../crates/frustum-renderer/README.md#brick-edges-and-finishes) reads both roughness and refractive index from each brick ID. Roughness controls the width of the sun highlight. Fresnel reflections grow stronger as you look along a surface, especially on smooth plastic. This shading leaves exported meshes, triangle counts and collisions unchanged.
+
+JavaScript handles browser events, the HUD, WebSocket messages and the handoff between the generator and renderer. The build runs [frustum-bindgen](../crates/frustum-bindgen) using Cargo.lock, so no global wasm-bindgen installation is needed. Brick Studio uses Three.js separately.
+
+## Customize the world
+
+Edit [harbor.json](../examples/world/harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
+
+The [library](../examples/world/content) contains original definitions for 84 brick designs, 29 templates and five biomes. The five woodland trees each use 54–72 bricks and stand 20–23 studs tall. Edit the [forest weights](../examples/world/content/biomes/forest.json) or [grassland house chance](../examples/world/content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tree, bush, grass and fieldstone JSON from the [woodland generator](../examples/world/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The library needs the five biome IDs described in the [MCP world guide](../mcp/README.md#explore-a-world).
+
+To use MCP edits in the browser, launch the server with `--content-dir` pointing to the same library used to build the page. Call `create_world`, `edit_terrain` or `place_structure`, then `inspect_chunk` with `includeChanges` set to true. Save its `changes` object as JSON. In the explorer, choose **? → Open saved world** and select that file. The viewer also accepts the full structured result of `inspect_chunk`. This is a snapshot. Later edits require another import.
+
+## Verify the build
+
+```sh
+cargo test --locked -p frustum-renderer -p frustum-architecture -p frustum-camera -p frustum-physics -p frustum-world
+cargo build --locked --manifest-path mcp/Cargo.toml
+npm run world
+node examples/world/verify.mjs
+```
+
+The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+
+To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
+
+The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles.
+
+```sh
+python3 examples/world/verify-renderer.py
+# Optionally check a local multiplayer server with a fresh database.
+python3 examples/world/verify-renderer.py --url http://127.0.0.1:8080
+```

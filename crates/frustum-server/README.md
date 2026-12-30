@@ -61,7 +61,7 @@ npm run multiplayer
 
 Open [the game](http://127.0.0.1:8080/) in two tabs. In a new world, players start on open grassland facing snowy hills. Hold **W** in the first tab and watch the minifigure walk in the second. The **?** menu shows the seed, revision and online count.
 
-**V** cycles between chase, first person and explorer. Press **M** to explore from above, then **M** again to return to your player. Jumping to a distant plot in the explorer moves the camera only. **R** returns your player to their spawn. See the [full controls](../../examples/world/README.md#play-harbor-row) for touch and keyboard movement.
+**V** cycles between chase, first person and explorer. Press **M** to explore from above, then **M** again to return to your player. Jumping to a distant plot in the explorer moves the camera only. **R** returns your player to their spawn. See the [full controls](../../client/README.md#play-harbor-row) for touch and keyboard movement.
 
 For later starts, run `cargo run --locked --release -p frustum-server` with the existing assets. Use `npm run world` after changing the viewer, Wasm generator or content pack. The standalone `target/world/index.html` still works offline.
 
