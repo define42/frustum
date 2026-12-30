@@ -20,6 +20,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+For distant objects, [`brick.mesh_lod(Lod::Medium)` and `brick.mesh_lod(Lod::Low)`](rust/README.md#levels-of-detail) generate simpler versions of all twelve shapes from the same brick ID. A 2 × 4 brick drops to 12 triangles. Slopes keep their inclines and arches keep their openings. [Compare all twelve shapes and triangle counts.](docs/brick-lod.png)
+
 In this repository, run `cargo test` to check the library or `cargo run --example export -- target/slope.stl` to write a printable 4 × 3 Slope. After `npm ci`, run `cargo test --test studio -- --ignored` to compare Rust vertex buffers with the JavaScript generator.
 
 ### Generate a maple tree

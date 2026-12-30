@@ -40,6 +40,14 @@ impl Builder {
         }
     }
 
+    fn has_connectors(&self, down: bool) -> bool {
+        if down {
+            self.mesh.pocket_count > 0
+        } else {
+            self.mesh.stud_count > 0
+        }
+    }
+
     // The full footprint, a rear row, a side column or one corner cell.
     pub(super) fn flat_deck(&mut self, down: bool, start_x: usize, start_z: usize) {
         self.deck_region(down, start_x, self.x.count, start_z);
@@ -51,12 +59,7 @@ impl Builder {
         let right = self.x.edge(end_x);
         let y = if down { 0.0 } else { self.height };
         let rim = corners(left, right, front, self.z.half, y);
-        let count = if down {
-            self.mesh.pocket_count
-        } else {
-            self.mesh.stud_count
-        };
-        if count == 0 {
+        if !self.has_connectors(down) {
             let [a, b, c, d] = rim;
             self.quad(if down { rim } else { [a, d, c, b] });
             return;
@@ -135,7 +138,7 @@ impl Builder {
         left: Point,
         rim: Quad,
     ) {
-        if down && self.mesh.pocket_count == 0 {
+        if !self.has_connectors(down) {
             // Join the inside and outside corners without splitting any wall edge.
             self.patch(down, [front, rim[1], rim[2], joint]);
             self.patch(down, [joint, rim[2], rim[3], left]);

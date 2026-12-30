@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { ARCH_BRICK, MINIFIGURE, ROUND_BRICK, encodeBrickId } from '../../src/brick-id.mjs';
 
 const pack = await readFile('target/world/world.frcp');
 const binary = await readFile('target/wasm32-unknown-unknown/release/frustum_world.wasm');
@@ -21,6 +22,26 @@ function init(changes) {
   new Uint8Array(wasm.memory.buffer, ptr, input.length).set(input);
   return output(wasm.init_world(changes ? 0 : seed, pack.length));
 }
+
+// Copy each result before Wasm reuses its output buffer. Level 0 must
+// preserve every interleaved position and normal from the original API.
+function mesh(ptr) {
+  const data = new Float32Array(wasm.memory.buffer, ptr, wasm.output_len() / 4).slice();
+  assert.ok(data.length && data.length % 18 === 0 && data.every(Number.isFinite));
+  return data;
+}
+
+for (const shapeType of [...Array(ARCH_BRICK + 1).keys(), MINIFIGURE]) {
+  const [x,z] = shapeType === MINIFIGURE ? [2,1] : [4,3];
+  const id = encodeBrickId(x,z,'full',0xff0000,{shapeType, direction:1});
+  const [full, medium, low] = [0,1,2].map(level => mesh(wasm.read_mesh_lod(id,level)));
+  assert.deepEqual(full, mesh(wasm.read_mesh(id)));
+  assert.ok(low.length <= medium.length && medium.length <= full.length);
+  if ([ROUND_BRICK, ARCH_BRICK, MINIFIGURE].includes(shapeType)) assert.ok(low.length < medium.length);
+}
+
+const brick = encodeBrickId(2,4,'full',0xff0000);
+assert.throws(() => output(wasm.read_mesh_lod(brick, 3)), /Invalid mesh detail level/);
 
 const server = spawn('mcp/target/debug/frustum-mcp', [
   '--content-dir', 'examples/world/content', '--no-preview',
@@ -88,9 +109,7 @@ try {
   const cottage = (await compare(chunk, changes))[7];
   assert.equal(cottage.feature, edit.template);
   assert.equal(cottage.elevation, edit.elevation);
-  const ptr = wasm.read_mesh(BigInt(cottage.parts[0][0]));
-  const floats = new Float32Array(wasm.memory.buffer, ptr, wasm.output_len() / 4);
-  assert.ok(floats.length && floats.length % 18 === 0 && floats.every(Number.isFinite));
+  mesh(wasm.read_mesh(BigInt(cottage.parts[0][0])));
   console.log('Native and Wasm chunks match before and after restoring edits.');
 
   const trail = JSON.parse(await readFile('examples/world/trail.json'));

@@ -2,7 +2,7 @@
 //! the input buffer. Returned byte slices stay valid until the next call.
 #![allow(unsafe_code)] // Exported C symbols only. All buffers are Rust-owned.
 use crate::{Input, Player, World, PLOTS, PLOT_STUDS};
-use frustum_brick::{architecture::Piece, id::BrickId};
+use frustum_brick::{architecture::Piece, id::BrickId, Lod};
 use frustum_content::Pack;
 use serde::Serialize;
 use std::cell::RefCell;
@@ -140,16 +140,28 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
     })
 }
 
-/// Interleaved position and normal in stud units, relative to the minimum
-/// corner of the rotated footprint. Cache one buffer per design in the client.
+/// Full-detail world geometry for callers that don't request a level.
 #[no_mangle]
 pub extern "C" fn read_mesh(id: u64) -> *const u8 {
+    read_mesh_lod(id, 0)
+}
+
+/// Interleaved position and normal in stud units, relative to the minimum
+/// corner of the rotated footprint. Cache one buffer per design and level.
+#[no_mangle]
+pub extern "C" fn read_mesh_lod(id: u64, level: u32) -> *const u8 {
     output(|_| {
+        let lod = match level {
+            0 => Lod::Full,
+            1 => Lod::Medium,
+            2 => Lod::Low,
+            _ => return Err("Invalid mesh detail level".into()),
+        };
         let id = BrickId::try_from(id).map_err(|e| e.to_string())?;
         let mut brick = id.brick().map_err(|e| e.to_string())?;
         brick.dimensions.include_bottom_pockets = false;
         let [w, d] = Piece::new([0; 3], brick).footprint();
-        let mesh = brick.mesh().map_err(|e| e.to_string())?;
+        let mesh = brick.mesh_lod(lod).map_err(|e| e.to_string())?;
         let mut data = Vec::with_capacity(mesh.positions.len() * 24);
         for ([x, y, z], normal) in mesh.positions.into_iter().zip(mesh.normals) {
             for v in [x / 10. + w as f32 / 2., y / 10., z / 10. + d as f32 / 2.]

@@ -83,7 +83,9 @@ Reports include the client version, touch capability, display and renderer setti
 
 ## Renderer
 
-The browser streams chunks and selects detail levels. Rust uploads one mesh per design, batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. A change to the scene refreshes the sun shadow map. Minifigures share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.
+The browser selects a [brick mesh level](../../rust/README.md#levels-of-detail) for each plot based on its distance from the centre of the current chunk. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain plates and groups of distant trees use the separate optimizations described above.
+
+The viewer caches each mesh by design and detail level. Rust batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. A change to the scene refreshes the sun shadow map. Animated players share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.
 
 In close views, highlights trace the edges of each piece and its tapered studs. The [renderer](../../crates/frustum-renderer/README.md#brick-edges-and-finishes) reads both roughness and refractive index from each brick ID. Roughness controls the width of the sun highlight. Fresnel reflections grow stronger as you look along a surface, especially on smooth plastic. This shading leaves exported meshes, triangle counts and collisions unchanged.
 

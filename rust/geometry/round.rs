@@ -5,7 +5,7 @@ mod clearance;
 use super::{point, Axis, Brick, Builder, Point, Shape};
 use std::{f64::consts::PI, ops::Range};
 
-const SIDES: usize = 64;
+const SIDES: usize = super::Lod::Full.circle_sides();
 const MARGIN: f64 = 1e-5;
 
 fn radius_limit() -> f64 {
@@ -121,6 +121,28 @@ impl Profile {
 }
 
 impl Builder {
+    // Without connectors a convex rim needs only a fan from one edge on
+    // each cap. Sample multiples of a quarter turn to keep all four extrema.
+    pub(super) fn simple_round_body(&mut self, sides: usize) {
+        let (rx, rz, h) = (self.x.half, self.z.half, self.height);
+        let rib = |i| {
+            let (sin, cos) = (2.0 * PI * i as f64 / sides as f64).sin_cos();
+            let (x, z) = (rx * cos, rz * sin);
+            [point(x, 0., z), point(x, h, z)]
+        };
+        let first = rib(0);
+        let mut prev = first;
+        for i in 1..=sides {
+            let next = rib(i % sides);
+            self.quad([prev[0], prev[1], next[1], next[0]]);
+            if i > 1 && i < sides {
+                self.surface(true, first[0], prev[0], next[0]);
+                self.surface(false, first[1], prev[1], next[1]);
+            }
+            prev = next;
+        }
+    }
+
     pub(super) fn round_body(&mut self, profile: &Profile) {
         let bottom = &profile.rim;
         let top: Vec<_> = bottom

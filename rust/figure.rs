@@ -1,6 +1,6 @@
 //! Articulated figures use the same local XZ stud grid as all other parts.
 use crate::id::HAIR_COLORS;
-use crate::{Brick, Error, Height, Mesh};
+use crate::{Brick, Error, Height, Lod, Mesh};
 use std::f64::consts::PI;
 
 /// Hair style codes in ID order. Code 1 preserves the original bare head.
@@ -265,7 +265,7 @@ impl Toy {
     }
 }
 
-pub(super) fn generate(brick: &Brick, inset: f64) -> Result<Mesh, Error> {
+pub(super) fn generate(brick: &Brick, inset: f64, lod: Lod) -> Result<Mesh, Error> {
     if (brick.studs_x, brick.studs_z, brick.height) != (2, 1, Height::Full) {
         return Err(Error::InvalidFigure);
     }
@@ -280,12 +280,16 @@ pub(super) fn generate(brick: &Brick, inset: f64) -> Result<Mesh, Error> {
     {
         return Err(Error::PocketFit);
     }
+    let mut toy = Toy::default();
+    if lod != Lod::Full {
+        silhouette(&mut toy, f, foot, lod);
+        return Ok(toy.mesh(scale, brick.direction, false));
+    }
     let pocket = d.include_bottom_pockets.then_some([
         d.pocket_base_size / (2. * scale),
         (d.pocket_base_size - 2. * inset) / (2. * scale),
         d.stud_height / scale,
     ]);
-    let mut toy = Toy::default();
     let pose = f.pose;
     torso(&mut toy, Some(f.leg_color), Some(f.head_color));
     for (side, hip, shoulder) in [
@@ -297,6 +301,117 @@ pub(super) fn generate(brick: &Brick, inset: f64) -> Result<Mesh, Error> {
     }
     head(&mut toy, f);
     Ok(toy.mesh(scale, brick.direction, d.include_bottom_pockets))
+}
+
+// Keep the full figure's five joints, but build each major coloured part
+// directly from two cross-sections. No small accessories or boot recesses.
+fn silhouette(toy: &mut Toy, f: Figure, foot: f64, lod: Lod) {
+    let n = if lod == Lod::Medium { 8 } else { 4 };
+    let part = |toy: &mut Toy, color, bottom, top| {
+        toy.loft(Up, n, 0.6, color, &[bottom, top], &[]);
+    };
+    let trousers = Some(f.leg_color);
+    let skin = Some(f.head_color);
+    part(
+        toy,
+        trousers,
+        [0., 15.9, 0., 9., 4.5],
+        [0., 20.7, 0., 9.4, 4.9],
+    );
+    part(
+        toy,
+        None,
+        [0., 20.5, 0., 9.65, 5.5],
+        [0., 36.9, 0., 7.7, 4.9],
+    );
+    part(
+        toy,
+        skin,
+        [0., 36.5, 0., 3.85, 3.5],
+        [0., 39.3, 0., 3.85, 3.5],
+    );
+    let pose = f.pose;
+    for (s, hip, shoulder) in [
+        (-1., pose.right_leg, pose.right_arm),
+        (1., pose.left_leg, pose.left_arm),
+    ] {
+        let leg = toy.points.len();
+        let x = 5. * s;
+        part(
+            toy,
+            SOLE,
+            [x, 0., 0., foot, foot],
+            [x, 5., 0., foot * 0.9, foot * 0.9],
+        );
+        part(
+            toy,
+            trousers,
+            [x, 4.45, 0., 4.5, 4.3],
+            [x, 17.45, 0., 4.1, 3.55],
+        );
+        toy.joint(leg, hip, Some(16.25), true);
+
+        let arm = toy.points.len();
+        part(
+            toy,
+            f.arm_color,
+            [12.95 * s, 22.6, 1.5, 3., 3.3],
+            [11. * s, 36.6, 0., 3.4, 3.8],
+        );
+        part(
+            toy,
+            Some(f.hand_color),
+            [13. * s, 17.5, 2.8, 2.45, 2.7],
+            [13. * s, 23.15, 1.55, 2.4, 2.6],
+        );
+        toy.joint(arm, shoulder, Some(33.3), false);
+    }
+    let head = toy.points.len();
+    // End the forehead inside the hair cap so its corners never poke through.
+    let crown = if f.hair_style == 1 {
+        [0., 160. / 3., 0., 8.65, 7.25]
+    } else {
+        [0., 51.95, 0., 8.25, 6.95]
+    };
+    part(toy, skin, [0., 37.9, 0., 8.23, 6.93], crown);
+    if lod == Lod::Medium {
+        for x in [-3.08, 3.08] {
+            toy.loft(
+                Front,
+                4,
+                1.,
+                INK,
+                &[[x, 45.55, 6.55, 1., 1.5], [x, 45.55, 7.54, 1., 1.5]],
+                &[],
+            );
+        }
+    }
+    if f.hair_style != 1 {
+        let color = Some(HAIR_COLORS[usize::from(f.hair_color)]);
+        // The cap slopes down at the back. A bob reaches the neck.
+        let (width, back) = if f.hair_style == 3 {
+            (10.1, 39.)
+        } else {
+            (9.42, 41.5)
+        };
+        let mut hem = ring(Up, n, 0.6, [0., 0., 0., width, 8.15]);
+        for [_, y, z] in &mut hem {
+            *y = back + (50.55 - back) * (1. + *z / 8.15) / 2.;
+        }
+        let top = ring(Up, n, 0.6, [0., 55., -0.3, 8.4, 7.35]);
+        toy.shell(&[hem, top], color, &[]);
+        match f.hair_style {
+            2 => part(toy, color, [-2., 51., 5., 6., 3.], [-1., 57.17, 3., 3., 2.]),
+            4 => part(
+                toy,
+                color,
+                [0., 54., -3.56, 5., 4.8],
+                [0., 61.78, -4.12, 3.25, 3.1],
+            ),
+            _ => {}
+        }
+    }
+    toy.joint(head, pose.head, None, false);
 }
 
 fn torso(toy: &mut Toy, leg_color: Tint, head_color: Tint) {

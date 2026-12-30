@@ -63,6 +63,19 @@ impl TryFrom<u8> for Shape {
     }
 }
 
+/// Geometry detail for display. Independent of a brick's ID and physical shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Lod {
+    /// Original display mesh with all configured connectors.
+    #[default]
+    Full = 0,
+    /// Bare body with simplified curves and articulated figures.
+    Medium = 1,
+    /// Coarser curves and blocky figures for distant views.
+    Low = 2,
+}
+
 /// Body height, excluding the studs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Height {
@@ -147,12 +160,20 @@ impl Brick {
 
     /// Build the compact display mesh. Flat regions may contain T-junctions.
     pub fn mesh(&self) -> Result<Mesh, Error> {
-        geometry::generate(self, true)
+        self.mesh_lod(Lod::Full)
+    }
+
+    /// Build a display mesh at the requested level of detail.
+    ///
+    /// Medium and Low omit studs and pockets, preserving the underlying body
+    /// profile. Use the original part for connection and clearance queries.
+    pub fn mesh_lod(&self, lod: Lod) -> Result<Mesh, Error> {
+        geometry::generate(self, lod, true)
     }
 
     /// Build a closed mesh with fully matched edges for printing.
     pub fn print_mesh(&self) -> Result<Mesh, Error> {
-        geometry::generate(self, false)
+        geometry::generate(self, Lod::Full, false)
     }
 }
 

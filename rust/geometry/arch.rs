@@ -3,7 +3,7 @@
 use super::{corners, point, Axis, Brick, Builder, Height, Shape};
 use std::f64::consts::PI;
 
-pub(super) const SEGMENTS: usize = 32;
+const SEGMENTS: usize = super::Lod::Full.circle_sides() / 2;
 
 struct Opening {
     radius: f64,
@@ -74,7 +74,7 @@ impl Brick {
 }
 
 impl Builder {
-    pub(super) fn arch_body(&mut self) {
+    pub(super) fn arch_body(&mut self, segments: usize) {
         let span = self.x.count;
         let (x, z, h) = (self.x.half, self.z.half, self.height);
         let opening = Opening::new(self.x, h);
@@ -89,9 +89,9 @@ impl Builder {
 
         let bottom = corners(-x, x, -z, z, 0.0);
         let top = corners(-x, x, -z, z, h);
-        let ribs: Vec<_> = (0..=SEGMENTS)
+        let ribs: Vec<_> = (0..=segments)
             .map(|i| {
-                let (u, v) = opening.sample(i);
+                let (u, v) = opening.sample(i * (SEGMENTS / segments));
                 [point(u, v, -z), point(u, v, z)]
             })
             .collect();
@@ -114,12 +114,12 @@ impl Builder {
             };
             // Fan each half of the arch to its outer top corner.
             wall(bottom[left], a, ribs[0][face]);
-            for i in 0..SEGMENTS {
-                let corner = if i < SEGMENTS / 2 { a } else { b };
+            for i in 0..segments {
+                let corner = if i < segments / 2 { a } else { b };
                 wall(corner, ribs[i + 1][face], ribs[i][face]);
             }
-            wall(a, b, ribs[SEGMENTS / 2][face]);
-            wall(b, bottom[right], ribs[SEGMENTS][face]);
+            wall(a, b, ribs[segments / 2][face]);
+            wall(b, bottom[right], ribs[segments][face]);
         }
     }
 }

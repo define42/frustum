@@ -25,6 +25,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Levels of detail
+
+Use `Brick::mesh_lod` to generate a display mesh from the same brick at any
+distance. The caller chooses the level. Cache each design by level as well
+as by its geometry settings. No changes to the brick ID are required.
+
+```rust
+use frustum_brick::{Brick, Lod, Shape};
+
+let arch = Brick { shape: Shape::ArchBrick, ..Brick::new(4, 1) };
+let levels = [Lod::Full, Lod::Medium, Lod::Low];
+let triangles = levels.map(|lod| arch.mesh_lod(lod).unwrap().triangle_count());
+assert_eq!(triangles, [228, 48, 32]);
+```
+
+| Shape | Full (0) | Medium (1) | Low (2) |
+| --- | --- | --- | --- |
+| Brick and tile | Standard display mesh | 12 triangles | 12 triangles |
+| Slopes, corners and ridge tile | Standard display mesh | Original planes and edges | Same as Medium |
+| Round brick | Detailed rim | 16 sides | 8 sides |
+| Arch brick | 32 tunnel segments | 8 segments | 4 segments |
+| Minifigure | Detailed figure | Eight-sided body sections | Four-sided body sections |
+
+`Lod::Full` is identical to `mesh()`. The two reduced levels omit studs,
+pockets and clearance recesses. They keep the body height, including the
+toe height of slopes, and apply the same direction. Figures keep their
+joint angles and part colours. The original part is validated at every
+level. Use the full design for connections and `print_mesh()` for printing.
+
 ## Procedural architecture
 
 `frustum_brick::architecture` generates `wall`, `stairs`, `arch`, `tower` and

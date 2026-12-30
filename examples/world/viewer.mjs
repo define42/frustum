@@ -119,16 +119,17 @@ function design(hex) {
   return info;
 }
 
-const meshesByDesign = new Map();
-function geometry(info) {
+const meshesByDetail = [new Map(), new Map(), new Map()];
+function geometry(info, detail = 0) {
   // Pieces with different paints or finishes can share the same mesh.
+  const meshes = meshesByDetail[detail];
   const key = info.id & ~((0x3fffffn << 12n) | (7n << 52n));
-  if (meshesByDesign.has(key)) return meshesByDesign.get(key);
-  const ptr = api.read_mesh(info.id);
+  if (meshes.has(key)) return meshes.get(key);
+  const ptr = api.read_mesh_lod(info.id, detail);
   const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len()).slice();
   if (!bytes.length || bytes.length % 72 !== 0) throw new Error('Invalid brick mesh');
   const mesh = renderer.mesh(new Float32Array(bytes.buffer));
-  meshesByDesign.set(key,mesh);
+  meshes.set(key,mesh);
   return mesh;
 }
 
@@ -197,6 +198,7 @@ function sceneChunk(x, z) {
 function stream(cx, cz, radius, lod) {
   const start = performance.now();
   const records = [], live = new Set();
+  const mediumReach = lod === 3 ? 135 : lod ? 205 : 145;
   let bricks = 0;
   // Mesh 0 is the reusable unit cube. The ten remaining floats match
   // frustum-renderer's Instance. Upload once per region or detail change.
@@ -241,14 +243,19 @@ function stream(cx, cz, radius, lod) {
           }
           continue;
         }
+        // The scene's zoom level sets the ranges. Brick LOD 0 is full
+        // geometry, 1 removes connectors, and 2 reduces curved outlines.
+        const detail = exact ? 0 : distance < mediumReach ? 1 : 2;
         for (const [hex, px, py, pz] of t.parts) {
           const info = design(hex);
-          const detailed = exact || info.shape === 42 || (info.shape > 0 && distance < (lod === 3 ? 135 : lod ? 205 : 145));
           const y = (t.elevation + py)/3;
-          if (detailed && !(covered && info.shape === 3)) {
-            instance(geometry(info), info.color, u+px, y, v+pz, 1,1,1, info.material);
-          } else {
+          // Rectangular bricks and tiles can share the scaled cube. Keep
+          // the actual silhouettes of roofs, arches and figures at any range.
+          const box = info.shape === 0 || info.shape === 3;
+          if ((!exact && box) || (covered && info.shape === 3)) {
             instance(0, info.color, u+px, y, v+pz, ...info.size, info.material);
+          } else {
+            instance(geometry(info, detail), info.color, u+px, y, v+pz, 1,1,1, info.material);
           }
         }
       }

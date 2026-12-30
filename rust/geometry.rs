@@ -5,7 +5,19 @@ mod arch;
 mod deck;
 mod round;
 
-use crate::{Brick, Dimensions, Error, Height, Incline, Mesh, Shape, Slope};
+use crate::{Brick, Dimensions, Error, Height, Incline, Lod, Mesh, Shape, Slope};
+
+// An arch samples a half circle. Lower levels use subsets of the full rim
+// so the end points and crown coincide across all three levels.
+impl Lod {
+    const fn circle_sides(self) -> usize {
+        match self {
+            Self::Full => 64,
+            Self::Medium => 16,
+            Self::Low => 8,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Point {
@@ -116,7 +128,7 @@ struct Builder {
     mesh: Mesh,
 }
 
-pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
+pub(super) fn generate(brick: &Brick, lod: Lod, compact: bool) -> Result<Mesh, Error> {
     use Shape::*;
     if !(1..=32).contains(&brick.studs_x) || !(1..=32).contains(&brick.studs_z) {
         return Err(Error::InvalidSize);
@@ -186,7 +198,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     }
 
     if brick.shape == Minifigure {
-        return crate::figure::generate(brick, inset);
+        return crate::figure::generate(brick, inset, lod);
     }
 
     let slope = if matches!(brick.shape, Brick | Tile | RoundBrick | ArchBrick) {
@@ -217,14 +229,24 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         })
     };
 
-    // Each feature has ten triangles plus the surrounding flat area.
-    let round = (brick.shape == RoundBrick).then(|| round::Profile::new(brick, x, z));
+    // Validate the original part and compute its profile first. A Quad slope's
+    // toe must stay at the same height even when the pockets disappear.
+    let (stud_count, pocket_count) = if lod == Lod::Full {
+        (stud_count, pocket_count)
+    } else {
+        (0, 0)
+    };
+    let sides = lod.circle_sides();
+    let round =
+        (brick.shape == RoundBrick && lod == Lod::Full).then(|| round::Profile::new(brick, x, z));
     let (stud_count, pocket_count, shell) = if let Some(profile) = &round {
         let n = profile.connector_count();
         let pockets = if d.include_bottom_pockets { n } else { 0 };
         (n, pockets, 4 * profile.rim_len())
+    } else if brick.shape == RoundBrick {
+        (0, 0, 4 * sides - 4)
     } else if brick.shape == ArchBrick {
-        (stud_count, pocket_count, 4 * arch::SEGMENTS + 16)
+        (stud_count, pocket_count, 2 * sides + 16)
     } else {
         (stud_count, pocket_count, 20)
     };
@@ -252,8 +274,10 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     };
     if let Some(profile) = round {
         builder.round_body(&profile);
+    } else if brick.shape == RoundBrick {
+        builder.simple_round_body(sides);
     } else if brick.shape == ArchBrick {
-        builder.arch_body();
+        builder.arch_body(sides / 2);
     } else {
         builder.body();
     }
