@@ -1,0 +1,17 @@
+[package]
+name = "frustum-world"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Seeded, editable Frustum worlds with 64-stud chunks"
+repository = "https://github.com/define42/frustum"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+frustum-brick = { path = "../.." }
+frustum-content = { path = "../frustum-content" }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

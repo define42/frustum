@@ -39,7 +39,7 @@ The client starts one process and communicates over **stdio**. Each process owns
 | --- | --- |
 | `--input FILE` | Load an editable or resolved [v1 blueprint](../examples/tree/README.md). Defaults to an empty model. |
 | `--output-dir DIR` | Write exports here. Defaults to `frustum-exports` in the working directory. |
-| `--content-dir DIR` | Enable the [content library](#manage-a-content-library) and open or create its local directory. Disabled by default. |
+| `--content-dir DIR` | Enable [content](#manage-a-content-library) and [world](#explore-a-world) tools. Open or create the local library directory. Disabled by default. |
 | `--preview-port 4174` | Use a fixed local port. By default the OS chooses a free port for each session. |
 | `--no-preview` | Disable HTTP. The PNG renderer and all editing tools still work. |
 
@@ -47,7 +47,7 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 
 ## Tool reference
 
-[Content](#manage-a-content-library) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+[Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
 
 | Tool | Example arguments |
 | --- | --- |
@@ -104,6 +104,31 @@ All previews accept an optional `camera` with the same fields as `render_model`.
 `insert_content` places the minimum corner of a brick or expanded template at `[x,layer,z]` as one undoable group with fresh instance IDs. Run `validate_model` to check the fit. Previews and insertions use the editor’s standard nonmetallic finish and report the number of adjusted placements as `normalizedMaterialCount`. The library retains the original IDs.
 
 `publish_content` saves an immutable numbered local pack in `.frustum/` and returns its `release`. `rollback_content` switches the published pointer to an existing release. Both leave the working definitions and active model unchanged. Previews and insertions always use the loaded working definitions.
+
+### Explore a world
+
+Start with `--content-dir /absolute/path/to/frustum/examples/world/content` to try the [sample library](../examples/world/content). The world needs five biome IDs named `forest`, `grassland`, `desert`, `alpine` and `ocean`. Each `create_world` takes a snapshot of the loaded library and replaces the session’s previous world on success. Later library changes take effect when you create another world. World edits leave the open model, its revision and undo history unchanged.
+
+A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 studs. Both use signed `[x,z]` coordinates. Plot `[-1,0]` lies in chunk `[-1,0]`, which spans plots −8 through −1 on X and 0 through 7 on Z. Try raising this plot and building a cottage.
+
+| Tool | Example arguments |
+| --- | --- |
+| `create_world` | `{"seed":42}` |
+| `preview_world` | `{"origin":[-64,-64],"size":[128,128]}` |
+| `find_location` | `{"near":[0,0],"radius":64,"water":"river"}` |
+| `edit_terrain` | `{"plot":[-1,0],"elevation":42}` |
+| `place_structure` | `{"plot":[-1,0],"template":"cottage"}` |
+| `inspect_chunk` | `{"chunk":[-1,0],"details":true,"includeChanges":true}` |
+| `validate_world` | `{"chunk":[-1,0]}` |
+| `regenerate_chunk` | `{"chunk":[-1,0]}` |
+
+The terrain PNG shows relief, biomes and water. X increases to the right and Z down from the top-left `origin`. The default view covers 128 × 128 plots centred on `[0,0]`. Each axis accepts 1–256 plots. Use the returned `pixelsPerPlot` and `legend` to read the map. `inspect_chunk` counts bricks and features. Set `details` to include the surface and feature on each plot.
+
+`find_location` returns the nearest plot matching all supplied filters within a radius of 0–128 plots (default 64). Set `biome`, `water` (`dry`, `river`, `lake` or `ocean`), `minElevation` or `maxElevation`. Water is at layer 0. Land ranges from 1 to 144 Quad layers. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
+
+`validate_world` checks each plot’s top plate and features for grid collisions and stud connections. It skips buried fill and checks plots independently. It reports up to four failing plots with stable placement keys. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
+
+`regenerate_chunk` discards only that chunk’s edits. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42) and overrides for up to 4,096 plots across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires the same generator version and content checksum.
 
 ### Generate architecture
 

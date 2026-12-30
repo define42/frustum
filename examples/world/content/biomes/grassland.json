@@ -1,0 +1,18 @@
+{
+  "kind": "biome",
+  "id": "grassland",
+  "version": 1,
+  "ground": "meadow",
+  "temperature": [1, 50],
+  "moisture": [23, 43],
+  "density": 27,
+  "vegetation": [
+    {"template": "flowers", "weight": 47},
+    {"template": "oak", "weight": 24},
+    {"template": "pine", "weight": 9},
+    {"template": "maple", "weight": 12}
+  ],
+  "buildings": [
+    {"template": "cottage", "weight": 8}
+  ]
+}

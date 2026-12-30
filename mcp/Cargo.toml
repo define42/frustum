@@ -8,6 +8,7 @@ description = "Edit, inspect, render and export Frustum models over MCP"
 [dependencies]
 frustum-brick = { path = ".." }
 frustum-content = { path = "../crates/frustum-content" }
+frustum-world = { path = "../crates/frustum-world" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 png = "0.18"

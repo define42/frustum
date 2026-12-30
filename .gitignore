@@ -5,3 +5,4 @@ node_modules/
 /web/tree.glb
 /mcp/target/
 frustum-exports/
+/web/world.html

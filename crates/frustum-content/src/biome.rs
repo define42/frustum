@@ -16,7 +16,7 @@ fn brick(p: &Placement) -> Result<frustum_brick::Brick, String> {
 
 // Use the rotated footprints, not the template origin. An odd spare stud
 // stays on the positive side of the tile.
-fn center(parts: &[Placement]) -> Result<[i32; 2], String> {
+pub(crate) fn center(parts: &[Placement]) -> Result<[i32; 2], String> {
     if parts.iter().map(|p| p.at[1]).min() != Some(0) {
         return Err("template minimum Y must be 0".into());
     }
@@ -182,6 +182,12 @@ fn distance(value: i32, [min, max]: [i32; 2]) -> (i32, i32) {
 }
 
 impl Zone {
+    fn score(&self, t: i32, m: i32) -> (i32, i32) {
+        let (dt, ct) = distance(t, self.temperature);
+        let (dm, cm) = distance(m, self.moisture);
+        (dt + dm, ct + cm)
+    }
+
     fn choose(&self, seed: u32, x: i64, z: i64) -> Option<&Choice> {
         let total = self.choices.last()?.end;
         if sample(seed, x, z, 3) % 100 >= u64::from(self.density) {
@@ -190,6 +196,69 @@ impl Zone {
         let draw = sample(seed, x, z, 4) % total;
         let index = self.choices.partition_point(|c| c.end <= draw);
         Some(&self.choices[index])
+    }
+}
+
+/// A reusable, centered template on one 8 × 8 stud plot.
+#[derive(Clone, Copy, Debug)]
+pub struct Feature<'a> {
+    pub id: &'a str,
+    pub parts: &'a [Placement],
+    pub offset: [i32; 2],
+}
+
+/// Ground design and optional template selected at a world coordinate.
+#[derive(Clone, Copy, Debug)]
+pub struct Sample<'a> {
+    pub ground: u64,
+    pub feature: Option<Feature<'a>>,
+}
+
+impl Biomes {
+    fn named(&self, id: &str) -> Result<&Zone, String> {
+        self.zones
+            .binary_search_by(|zone| zone.id.as_str().cmp(id))
+            .map(|i| &self.zones[i])
+            .map_err(|_| format!("unknown biome {id}"))
+    }
+
+    pub(crate) fn closest<'a>(
+        &self,
+        candidates: &[&'a str],
+        temperature: i16,
+        moisture: u8,
+    ) -> Option<&'a str> {
+        let t = i32::from(temperature.clamp(-50, 50));
+        let m = i32::from(moisture.min(100));
+        candidates
+            .iter()
+            .filter_map(|&id| self.named(id).ok().map(|z| (z.score(t, m), id)))
+            .min()
+            .map(|(_, id)| id)
+    }
+
+    pub(crate) fn templates(&self, id: &str) -> Result<impl Iterator<Item = &str>, String> {
+        Ok(self.named(id)?.choices.iter().map(|c| c.template.as_str()))
+    }
+
+    pub(crate) fn sample_plot<'a>(
+        &'a self,
+        resolved: &'a Resolved,
+        id: &str,
+        seed: u32,
+        coord: [i32; 2],
+    ) -> Result<Sample<'a>, String> {
+        let zone = self.named(id)?;
+        let [x, z] = coord.map(i64::from);
+        let feature = zone.choose(seed, x, z).map(|c| Feature {
+            id: &c.template,
+            parts: &resolved[&c.template],
+            offset: c.offset,
+        });
+        Ok(Sample {
+            ground: zone.ground,
+            feature,
+        })
     }
 }
 
@@ -206,12 +275,7 @@ pub(crate) fn generate(
     }
     let zones = &biomes.zones;
     let fixed = match biome {
-        Some(id) => {
-            let i = zones
-                .binary_search_by(|zone| zone.id.as_str().cmp(id))
-                .map_err(|_| format!("unknown biome {id}"))?;
-            Some(&zones[i])
-        }
+        Some(id) => Some(biomes.named(id)?),
         None if zones.is_empty() => return Err("no biomes defined".into()),
         None if zones.len() == 1 => zones.first(),
         None => None,
@@ -224,14 +288,7 @@ pub(crate) fn generate(
             let zone = fixed.unwrap_or_else(|| {
                 let t = field(seed, x, z, 1) - 50;
                 let m = field(seed, x, z, 2);
-                zones
-                    .iter()
-                    .min_by_key(|zone| {
-                        let (dt, ct) = distance(t, zone.temperature);
-                        let (dm, cm) = distance(m, zone.moisture);
-                        (dt + dm, ct + cm)
-                    })
-                    .unwrap()
+                zones.iter().min_by_key(|zone| zone.score(t, m)).unwrap()
             });
             let tile = format!("tile/{x}/{z}");
             let [u, v] = [dx * TILE, dz * TILE];

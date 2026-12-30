@@ -1,0 +1,14 @@
+{
+  "kind": "template",
+  "id": "oak",
+  "version": 1,
+  "parts": [
+    {"key": "trunk", "asset": "timber", "at": [-1, 0, -1]},
+    {"key": "stem", "asset": "timber", "at": [-1, 4, -1]},
+    {"key": "canopy", "asset": "oak-canopy", "at": [-2, 8, -2]},
+    {"key": "west", "asset": "oak-leaves", "at": [-3, 12, -2]},
+    {"key": "east", "asset": "oak-leaves", "at": [0, 12, -1]},
+    {"key": "shoot", "asset": "oak-crown", "at": [-2, 16, -2]},
+    {"key": "bud", "asset": "oak-bud", "at": [1, 16, 0], "direction": 2}
+  ]
+}

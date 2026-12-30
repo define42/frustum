@@ -1,0 +1,133 @@
+//! Single-threaded browser adapter. JS copies the pack and optional save into
+//! the input buffer. Returned byte slices stay valid until the next call.
+#![allow(unsafe_code)] // Exported C symbols only. All buffers are Rust-owned.
+use crate::{World, PLOTS, PLOT_STUDS};
+use frustum_brick::{architecture::Piece, id::BrickId};
+use frustum_content::Pack;
+use serde::Serialize;
+use std::cell::RefCell;
+
+#[derive(Default)]
+struct Session {
+    world: Option<World>,
+    input: Vec<u8>,
+    output: Vec<u8>,
+}
+
+thread_local! {
+    static SESSION: RefCell<Session> = RefCell::default();
+}
+
+#[no_mangle]
+pub extern "C" fn reserve_input(size: usize) -> *mut u8 {
+    SESSION.with_borrow_mut(|s| {
+        if size > 130 * 1024 * 1024 {
+            return std::ptr::null_mut();
+        }
+        s.input.resize(size, 0);
+        s.input.as_mut_ptr()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn output_len() -> usize {
+    SESSION.with_borrow(|s| s.output.len())
+}
+
+fn output(f: impl FnOnce(&mut Session) -> Result<Vec<u8>, String>) -> *const u8 {
+    SESSION.with_borrow_mut(|s| {
+        s.output = match f(s) {
+            Ok(bytes) => bytes,
+            Err(error) => serde_json::to_vec(&serde_json::json!({"error":error})).unwrap(),
+        };
+        s.output.as_ptr()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn init_world(seed: u32, pack_len: usize) -> *const u8 {
+    output(|s| {
+        let (bytes, save) = s.input.split_at_checked(pack_len).ok_or("Missing pack")?;
+        let pack = Pack::from_bytes(bytes)?;
+        let world = if save.is_empty() {
+            World::new(seed, pack)?
+        } else {
+            World::restore(
+                serde_json::from_slice(save).map_err(|e| e.to_string())?,
+                pack,
+            )?
+        };
+        let result = serde_json::to_vec(world.changes()).map_err(|e| e.to_string())?;
+        s.world = Some(world);
+        Ok(result)
+    })
+}
+
+#[derive(Serialize)]
+struct Tile<'a> {
+    #[serde(flatten)]
+    surface: crate::Surface,
+    ground: String,
+    feature: Option<&'a str>,
+    count: usize,
+    parts: Vec<(String, i32, i32, i32)>,
+}
+
+/// Send the exact visible feature parts, but represent an entire filled
+/// terrain column by its height and surface design. Positions are chunk-local.
+#[no_mangle]
+pub extern "C" fn read_chunk(cx: i32, cz: i32) -> *const u8 {
+    output(|s| {
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        let [x, z] = crate::origin([cx, cz])?;
+        let mut tiles = Vec::new();
+        for dz in 0..PLOTS {
+            for dx in 0..PLOTS {
+                let col = world.column([x + dx, z + dz])?;
+                let mut parts = Vec::new();
+                if let Some(feature) = col.feature {
+                    let [ox, oz] = feature.offset;
+                    for p in feature.parts {
+                        parts.push((
+                            format!("0x{:016X}", p.brick_id),
+                            dx * PLOT_STUDS + ox + p.at[0],
+                            col.surface.elevation + p.at[1],
+                            dz * PLOT_STUDS + oz + p.at[2],
+                        ));
+                    }
+                }
+                tiles.push(Tile {
+                    surface: col.surface,
+                    ground: format!("0x{:016X}", col.ground),
+                    feature: col.feature.map(|f| f.id),
+                    count: col.count(),
+                    parts,
+                });
+            }
+        }
+        serde_json::to_vec(&tiles).map_err(|e| e.to_string())
+    })
+}
+
+/// Interleaved position and normal in stud units, relative to the minimum
+/// corner of the rotated footprint. Cache one buffer per design in the client.
+#[no_mangle]
+pub extern "C" fn read_mesh(id: u64) -> *const u8 {
+    output(|_| {
+        let id = BrickId::try_from(id).map_err(|e| e.to_string())?;
+        let mut brick = id.brick().map_err(|e| e.to_string())?;
+        brick.dimensions.include_bottom_pockets = false;
+        let [w, d] = Piece::new([0; 3], brick).footprint();
+        let mesh = brick.mesh().map_err(|e| e.to_string())?;
+        let mut data = Vec::with_capacity(mesh.positions.len() * 24);
+        for ([x, y, z], normal) in mesh.positions.into_iter().zip(mesh.normals) {
+            for v in [x / 10. + w as f32 / 2., y / 10., z / 10. + d as f32 / 2.]
+                .into_iter()
+                .chain(normal)
+            {
+                data.extend(v.to_le_bytes());
+            }
+        }
+        Ok(data)
+    })
+}

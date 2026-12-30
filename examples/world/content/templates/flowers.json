@@ -1,0 +1,14 @@
+{
+  "kind": "template",
+  "id": "flowers",
+  "version": 1,
+  "parts": [
+    {"key": "bank", "asset": "bank", "at": [0, 0, 0]},
+    {"key": "stem", "asset": "stem", "at": [0, 1, 1]},
+    {"key": "leaf", "asset": "stem", "at": [2, 1, 0]},
+    {"key": "neck", "asset": "stem", "at": [2, 2, 0]},
+    {"key": "poppy", "asset": "poppy", "at": [0, 2, 1]},
+    {"key": "daisy", "asset": "daisy", "at": [1, 1, 0]},
+    {"key": "buttercup", "asset": "buttercup", "at": [2, 3, 0]}
+  ]
+}

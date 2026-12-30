@@ -236,12 +236,24 @@ dependencies = [
  "base64",
  "frustum-brick",
  "frustum-content",
+ "frustum-world",
  "png",
  "rmcp",
  "schemars",
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "frustum-world"
+version = "0.1.0"
+dependencies = [
+ "frustum-brick",
+ "frustum-content",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
+pub use biome::{Feature, Sample};
 pub use pack::{Metadata, Pack};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::Store;

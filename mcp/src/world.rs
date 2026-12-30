@@ -1,0 +1,401 @@
+//! One session-local world with a frozen copy of the working content pack.
+//! Plot coordinates are signed. Eight by eight plots make one 64-stud chunk.
+use crate::{content, editor::Editor, image, render, Frustum};
+use frustum_content::Pack;
+use frustum_world::{chunk_of, Changes, Surface, World, BIOMES, PLOTS, STUDS};
+use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Create {
+    /// Terrain seed. Defaults to 42. Omit when restoring changes.
+    seed: Option<u32>,
+    /// Restore the changes returned by inspect_chunk against the same content.
+    changes: Option<Changes>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Map {
+    /// Top-left [x,z] in plots. Default centres the map on [0,0].
+    origin: Option<[i32; 2]>,
+    /// Width and depth in plots, 1–256 each. Defaults to [128,128].
+    #[schemars(inner(range(min = 1, max = 256)))]
+    size: Option<[u16; 2]>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Chunk {
+    /// Signed [chunkX,chunkZ]. One chunk spans 8 × 8 plots.
+    chunk: [i32; 2],
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Inspect {
+    /// Signed [chunkX,chunkZ]. One chunk spans 8 × 8 plots.
+    chunk: [i32; 2],
+    /// Include the surface and feature of every plot in the chunk.
+    #[serde(default)]
+    details: bool,
+    /// Include the complete world edit log for a later create_world call.
+    #[serde(default)]
+    include_changes: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Find {
+    /// Search from world plot [x,z]. Defaults to [0,0].
+    near: Option<[i32; 2]>,
+    /// Search radius in plots, 0–128. Defaults to 64.
+    #[schemars(range(max = 128))]
+    radius: Option<u8>,
+    /// forest, grassland, desert, alpine or ocean.
+    biome: Option<String>,
+    /// dry, river, lake or ocean.
+    water: Option<String>,
+    /// Inclusive minimum surface height in Quad layers.
+    min_elevation: Option<i32>,
+    /// Inclusive maximum surface height in Quad layers.
+    max_elevation: Option<i32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Place {
+    /// World plot [x,z]. One plot covers 8 × 8 studs.
+    plot: [i32; 2],
+    /// A template ID from the world's frozen content pack.
+    template: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Terrain {
+    /// World plot [x,z]. One plot covers 8 × 8 studs.
+    plot: [i32; 2],
+    /// Absolute dry ground height in Quad layers, 1–144.
+    #[schemars(range(min = 1, max = 144))]
+    elevation: i32,
+}
+
+fn active(editor: &mut Editor) -> Result<&mut World, String> {
+    editor
+        .world
+        .as_mut()
+        .ok_or_else(|| "Call create_world first".into())
+}
+
+fn status(world: &World) -> Value {
+    let c = world.changes();
+    json!({"seed":c.seed,"generatorVersion":c.generator_version,
+        "contentChecksum":c.content_checksum,"editCount":c.edits.len()})
+}
+
+fn counts<'a>(names: impl Iterator<Item = &'a str>) -> Value {
+    let mut counts = BTreeMap::new();
+    for name in names {
+        *counts.entry(name).or_insert(0usize) += 1;
+    }
+    json!(counts)
+}
+
+fn inspect(world: &World, args: Inspect) -> Result<Value, String> {
+    let chunk = world.chunk(args.chunk)?;
+    let mut result = status(world);
+    result["chunk"] = json!(args.chunk);
+    result["brickCount"] = json!(chunk.parts.len());
+    result["plotCount"] = json!(chunk.plots.len());
+    result["biomes"] = counts(chunk.plots.iter().map(|p| p.surface.biome));
+    result["water"] = counts(chunk.plots.iter().filter_map(|p| p.surface.water));
+    result["features"] = counts(chunk.plots.iter().filter_map(|p| p.feature.as_deref()));
+    if args.details {
+        result["plots"] = json!(chunk.plots);
+    }
+    if args.include_changes {
+        result["changes"] = json!(world.changes());
+    }
+    Ok(result)
+}
+
+impl Find {
+    fn search(self, world: &World) -> Result<Value, String> {
+        let [x, z] = self.near.unwrap_or_default();
+        let r = i32::from(self.radius.unwrap_or(64));
+        let min = self.min_elevation.unwrap_or(0);
+        let max = self.max_elevation.unwrap_or(144);
+        if r > 128 || min < 0 || max > 144 || min > max {
+            return Err("Use radius 0–128 and 0 ≤ minElevation ≤ maxElevation ≤ 144".into());
+        }
+        let biome = self.biome.as_deref();
+        let water = self.water.as_deref();
+        if biome.is_some_and(|b| !BIOMES.contains(&b)) {
+            return Err("Unknown biome".into());
+        }
+        if !matches!(water, None | Some("dry" | "lake" | "river" | "ocean")) {
+            return Err("Use water dry, lake, river or ocean".into());
+        }
+        // Compare squared distances. Keep the first match in north-to-south,
+        // west-to-east order on ties. Clamp at the world coordinate limits.
+        let mut best = None;
+        for v in z.saturating_sub(r)..=z.saturating_add(r) {
+            for u in x.saturating_sub(r)..=x.saturating_add(r) {
+                let d = (u - x).pow(2) + (v - z).pow(2);
+                if d > r * r || best.is_some_and(|(score, _, _)| score <= d) {
+                    continue;
+                }
+                let s = world.sample([u, v]);
+                if (min..=max).contains(&s.elevation)
+                    && biome.is_none_or(|b| b == s.biome)
+                    && water.is_none_or(|w| w == s.water.unwrap_or("dry"))
+                {
+                    best = Some((d, [u, v], s));
+                }
+            }
+        }
+        Ok(match best {
+            Some((_, plot, surface)) => {
+                json!({"found":true,"plot":plot,"chunk":chunk_of(plot),"surface":surface})
+            }
+            None => json!({"found":false}),
+        })
+    }
+}
+
+// Colour by cover, with light from the northwest to show relief. Water
+// overrides the underlying biome. Plot features are inspected separately.
+const COLORS: [(&str, u32); 7] = [
+    ("forest", 0x32745b),
+    ("grassland", 0x93bd70),
+    ("desert", 0xe9bf7e),
+    ("alpine", 0xdbe7ed),
+    ("ocean", 0x266a9c),
+    ("lake", 0x339bc2),
+    ("river", 0x5ccad9),
+];
+
+fn shade(s: Surface, light: i32) -> [u8; 3] {
+    let kind = s.water.unwrap_or(s.biome);
+    let color = COLORS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or(0x808080, |(_, c)| *c);
+    [16, 8, 0].map(|shift| (((color >> shift) & 255) as i32 + light).clamp(0, 255) as u8)
+}
+
+fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
+    let size = args.size.unwrap_or([128, 128]);
+    if !size.iter().all(|n| (1..=256).contains(n)) {
+        return Err("Map width and depth must each be 1–256 plots".into());
+    }
+    let origin = args
+        .origin
+        .unwrap_or_else(|| size.map(|n| -i32::from(n) / 2));
+    for i in 0..2 {
+        origin[i]
+            .checked_add(i32::from(size[i]) - 1)
+            .ok_or("Map extends beyond world coordinates")?;
+    }
+    let [w, h] = size.map(usize::from);
+    let scale = (768 / w.max(h)).min(32);
+    // Sample one neighbour outside each edge so neighbouring maps have the
+    // same shading as an equivalent single map.
+    let stride = w + 2;
+    let mut cells = Vec::with_capacity(stride * (h + 2));
+    for z in -1..=h as i32 {
+        for x in -1..=w as i32 {
+            cells.push(world.sample([origin[0].saturating_add(x), origin[1].saturating_add(z)]));
+        }
+    }
+    let mut pixels = Vec::with_capacity(3 * w * h * scale * scale);
+    for z in 1..=h {
+        let start = pixels.len();
+        for x in 1..=w {
+            let i = z * stride + x;
+            let surface = cells[i];
+            let dx = cells[i + 1].elevation - cells[i - 1].elevation;
+            let dz = cells[i + stride].elevation - cells[i - stride].elevation;
+            let light = if surface.water.is_some() {
+                0
+            } else {
+                (2 * (dx + dz)).clamp(-40, 35) + surface.elevation / 6 - 6
+            };
+            let color = shade(surface, light);
+            for _ in 0..scale {
+                pixels.extend(color);
+            }
+        }
+        let row = start..pixels.len();
+        for _ in 1..scale {
+            pixels.extend_from_within(row.clone());
+        }
+    }
+    let png = render::rgb_png((w * scale) as u32, (h * scale) as u32, &pixels)?;
+    let mut report = status(world);
+    report["origin"] = json!(origin);
+    report["size"] = json!(size);
+    report["pixelsPerPlot"] = json!(scale);
+    let visible = cells
+        .chunks_exact(stride)
+        .skip(1)
+        .take(h)
+        .flat_map(|row| &row[1..=w]);
+    report["biomes"] = counts(visible.clone().map(|s| s.biome));
+    report["water"] = counts(visible.filter_map(|s| s.water));
+    for (name, rgb) in COLORS {
+        report["legend"][name] = json!(format!("#{rgb:06X}"));
+    }
+    let mut result = CallToolResult::structured(report);
+    result.content.push(image(png));
+    Ok(result)
+}
+
+// Adjacent plots need not share studs. Validate each feature against its own
+// top plate, skipping the stack of generated fill below it.
+fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
+    let data = world.chunk(chunk)?;
+    let mut parts = data.parts.as_slice();
+    let mut failures = Vec::new();
+    let mut invalid = 0;
+    let mut checked = 0;
+    let mut remaining = 6_000_000;
+    for plot in &data.plots {
+        let (column, rest) = parts.split_at(plot.part_count);
+        parts = rest;
+        let top = column
+            .iter()
+            .position(|p| p.key.ends_with("/ground"))
+            .ok_or_else(|| format!("No ground at plot {:?}", plot.coord))?;
+        let placements = &column[top..];
+        checked += placements.len();
+        let (model, _) = content::model(placements)?;
+        let (_, triangles) = crate::editor::stats_with_limit(&model, remaining)
+            .map_err(|why| format!("Validation stopped at plot {:?}. {why}", plot.coord))?;
+        remaining -= triangles;
+        let validation = content::grid_validation(&model, placements)?;
+        if validation["valid"] != true {
+            invalid += 1;
+            if failures.len() < 4 {
+                failures.push(
+                    json!({"plot":plot.coord,"feature":plot.feature,"validation":validation}),
+                );
+            }
+        }
+    }
+    Ok(
+        json!({"chunk":chunk,"valid":invalid==0,"brickCount":data.parts.len(),"checkedBricks":checked,
+        "checkedPlots":data.plots.len(),"invalidPlots":invalid,"failures":failures}),
+    )
+}
+
+#[tool_router(router = world_router, vis = "pub(crate)")]
+impl Frustum {
+    #[tool(
+        description = "Create or restore a session-local world using a snapshot of the loaded content library. Replaces any previous world and its edits. Requires forest, grassland, desert, alpine and ocean biomes. Leaves the model unchanged.",
+        annotations(open_world_hint = false)
+    )]
+    async fn create_world(&self, Parameters(args): Parameters<Create>) -> CallToolResult {
+        self.json(move |e| {
+            if args.seed.is_some() && args.changes.is_some() {
+                return Err("Supply seed or changes, not both".into());
+            }
+            let store = e.content.as_ref().ok_or("Missing --content-dir")?;
+            let pack = Pack::from_bytes(&store.registry().compile()?)?;
+            let world = if let Some(changes) = args.changes {
+                World::restore(changes, pack)?
+            } else {
+                World::new(args.seed.unwrap_or(42), pack)?
+            };
+            let mut result = status(&world);
+            result["plotsPerChunkSide"] = json!(PLOTS);
+            result["studsPerChunkSide"] = json!(STUDS);
+            e.world = Some(world);
+            Ok(result)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Render a shaded terrain PNG and legend for an area of the current world. X increases right and Z down. Each plot covers 8 × 8 studs. Use inspect_chunk to see structures.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn preview_world(&self, Parameters(args): Parameters<Map>) -> CallToolResult {
+        self.run(move |e| overview(active(e)?, args)).await
+    }
+
+    #[tool(
+        description = "Count bricks, biomes, water and features in one 64 × 64 stud world chunk. Optionally list plots or include the complete changes for restoring the world.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_chunk(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
+        self.json(move |e| inspect(active(e)?, args)).await
+    }
+
+    #[tool(
+        description = "Find the nearest matching plot in the current world by surface biome, water and height. Returns found=false when the search radius contains no match.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn find_location(&self, Parameters(args): Parameters<Find>) -> CallToolResult {
+        self.json(move |e| args.search(active(e)?)).await
+    }
+
+    #[tool(
+        description = "Centre a template on one dry 8 × 8 stud world plot, replacing any previous feature. The active model is unchanged.",
+        annotations(open_world_hint = false)
+    )]
+    async fn place_structure(&self, Parameters(args): Parameters<Place>) -> CallToolResult {
+        self.json(move |e| {
+            let w = active(e)?;
+            w.place_structure(args.plot, &args.template)?;
+            Ok(
+                json!({"plot":args.plot,"chunk":chunk_of(args.plot),"feature":args.template,
+                "editCount":w.changes().edits.len()}),
+            )
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Set the absolute ground height of one world plot. Clears water and features on that plot. The active model is unchanged.",
+        annotations(open_world_hint = false)
+    )]
+    async fn edit_terrain(&self, Parameters(args): Parameters<Terrain>) -> CallToolResult {
+        self.json(move |e| {
+            let w = active(e)?;
+            w.edit_terrain(args.plot, args.elevation)?;
+            Ok(
+                json!({"plot":args.plot,"chunk":chunk_of(args.plot),"surface":w.sample(args.plot),
+                "editCount":w.changes().edits.len()}),
+            )
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Discard all local edits in one chunk and restore terrain and features from the world's seed and frozen pack. Other chunks and the model are unchanged.",
+        annotations(open_world_hint = false)
+    )]
+    async fn regenerate_chunk(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {
+        self.json(move |e| {
+            let w = active(e)?;
+            w.regenerate_chunk(args.chunk)?;
+            Ok(json!({"chunk":args.chunk,"editCount":w.changes().edits.len()}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Check grid collisions and stud connections for the top plate and features of each plot in one world chunk. Checks plots independently and reports up to four failures.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn validate_world(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {
+        self.json(move |e| validate_chunk(active(e)?, args.chunk))
+            .await
+    }
+}

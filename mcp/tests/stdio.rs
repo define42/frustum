@@ -1096,6 +1096,14 @@ fn content_server() -> Server {
         "preview_biome",
         "preview_region",
         "insert_content",
+        "create_world",
+        "preview_world",
+        "inspect_chunk",
+        "find_location",
+        "place_structure",
+        "edit_terrain",
+        "regenerate_chunk",
+        "validate_world",
     ] {
         assert!(
             list["tools"]
@@ -1270,4 +1278,157 @@ fn content_previews_are_isolated_and_insertion_is_one_prefab_edit() {
         bad["validation"]["placementKeys"],
         json!({"1":"extra","2":"pillar/bottom"})
     );
+}
+
+fn world_server() -> Server {
+    let mut s = content_server();
+    assert_eq!(s.call("create_world", json!({}))["isError"], true);
+    for asset in [
+        json!({"kind":"brick","id":"base","version":1,"brickId":"0x173000015891B4E7"}),
+        json!({"kind":"brick","id":"clay","version":1,"brickId":"0x17300003678CB001"}),
+        json!({"kind":"template","id":"post","version":1,"parts":[
+            {"key":"bottom","asset":"clay","at":[0,0,0]}
+        ]}),
+        json!({"kind":"template","id":"overlap","version":1,"parts":[
+            {"key":"a","asset":"clay","at":[0,0,0]},
+            {"key":"b","asset":"clay","at":[0,0,0]}
+        ]}),
+    ] {
+        s.run("create_content", json!({"asset":asset}));
+    }
+    for id in ["forest", "grassland", "desert", "alpine", "ocean"] {
+        s.run(
+            "create_content",
+            json!({"asset":{
+                "kind":"biome","id":id,"version":1,"ground":"base",
+                "temperature":[0,30],"moisture":[0,100],"density":0
+            }}),
+        );
+    }
+    assert_eq!(s.call("preview_world", json!({}))["isError"], true);
+    let status = s.run("create_world", json!({"seed":23}));
+    assert_eq!(status["seed"], 23);
+    assert_eq!(status["studsPerChunkSide"], 64);
+    s
+}
+
+#[test]
+fn world_edits_round_trip_and_keep_content_and_model_independent() {
+    let mut s = world_server();
+    let before = s.run(
+        "add_bricks",
+        json!({"bricks":[{"at":[0,0,0],"size":[2,1],"color":"#257ACC"}]}),
+    );
+    let query = json!({"chunk":[-1,0],"details":true,"includeChanges":true});
+    let initial = s.run("inspect_chunk", query.clone());
+    assert_eq!(initial["plotCount"], 64);
+    assert_eq!(initial["plots"][7]["coord"], json!([-1, 0]));
+    let edited = s.run("edit_terrain", json!({"plot":[-1,0],"elevation":144}));
+    assert_eq!(edited["chunk"], json!([-1, 0]));
+    s.run("edit_terrain", json!({"plot":[0,0],"elevation":4}));
+    s.run("place_structure", json!({"plot":[-1,0],"template":"post"}));
+    let saved = s.run("inspect_chunk", query.clone());
+    assert_eq!(saved["editCount"], 2);
+    assert_eq!(saved["features"]["post"], 1);
+    assert_eq!(saved["plots"][7]["surface"]["elevation"], 144);
+    let good = s.run("validate_world", json!({"chunk":[-1,0]}));
+    assert_eq!(good["valid"], true);
+    assert_eq!(good["checkedBricks"], 65);
+    assert_eq!(good["brickCount"], saved["brickCount"]);
+
+    s.run(
+        "place_structure",
+        json!({"plot":[-1,0],"template":"overlap"}),
+    );
+    let bad = s.run("validate_world", json!({"chunk":[-1,0]}));
+    assert_eq!(bad["valid"], false);
+    assert_eq!(bad["invalidPlots"], 1);
+    assert_eq!(bad["failures"][0]["plot"], json!([-1, 0]));
+    assert_eq!(
+        bad["failures"][0]["validation"]["placementKeys"]["2"],
+        "tile/-1/0/overlap/a"
+    );
+
+    let reset = s.run("regenerate_chunk", json!({"chunk":[-1,0]}));
+    assert_eq!(reset["editCount"], 1);
+    assert_eq!(
+        s.run("inspect_chunk", query.clone())["plots"],
+        initial["plots"]
+    );
+    let restore = json!({"changes":saved["changes"]});
+    s.run("create_world", restore.clone());
+    assert_eq!(s.run("inspect_chunk", query.clone()), saved);
+
+    // Updating or reloading the library doesn't change the running world's pack.
+    s.run(
+        "update_content",
+        json!({"asset":{"kind":"brick","id":"clay","version":2,
+        "brickId":"0x17300002A658B001"},"expectedVersion":1}),
+    );
+    s.run("reload_content", json!({}));
+    assert_eq!(s.call("create_world", restore)["isError"], true);
+    assert_eq!(s.run("inspect_chunk", query), saved);
+    assert_eq!(
+        s.run("get_statistics", json!({}))["revision"],
+        before["revision"]
+    );
+    assert_eq!(s.run("undo", json!({}))["brickCount"], 0);
+    assert_eq!(
+        s.run("inspect_chunk", json!({"chunk":[-1,0]}))["editCount"],
+        2
+    );
+}
+
+#[test]
+fn world_maps_search_and_limits_use_signed_plots() {
+    let mut s = world_server();
+    let area = json!({"size":[4,2],"origin":[-3,17]});
+    let map = s.call("preview_world", area.clone());
+    assert_eq!(map["structuredContent"]["origin"], area["origin"]);
+    assert_eq!(map["structuredContent"]["pixelsPerPlot"], 32);
+    let png = STANDARD
+        .decode(map["content"][1]["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&png[16..24], &[0, 0, 0, 128, 0, 0, 0, 64]);
+    assert_eq!(s.call("preview_world", area.clone()), map);
+    s.run("edit_terrain", json!({"plot":[-1,17],"elevation":144}));
+    assert_ne!(
+        s.call("preview_world", area)["content"][1],
+        map["content"][1]
+    );
+    let found = s.run(
+        "find_location",
+        json!({"near":[0,17],"radius":1,"water":"dry","minElevation":144}),
+    );
+    assert_eq!(found["plot"], json!([-1, 17]));
+    assert_eq!(found["chunk"], json!([-1, 2]));
+    assert_eq!(
+        s.run(
+            "find_location",
+            json!({"near":[-1,17],"radius":0,"water":"river"})
+        )["found"],
+        false
+    );
+    assert_eq!(
+        s.run(
+            "find_location",
+            json!({"near":[i32::MIN,i32::MAX],"radius":1})
+        )["plot"],
+        json!([i32::MIN, i32::MAX])
+    );
+    for (tool, args) in [
+        ("find_location", json!({"radius":129})),
+        ("find_location", json!({"water":"salt"})),
+        ("preview_world", json!({"size":[257,1]})),
+        ("preview_world", json!({"origin":[i32::MAX,0],"size":[2,2]})),
+        ("inspect_chunk", json!({"chunk":[i32::MIN,0]})),
+        ("edit_terrain", json!({"plot":[-1,17],"elevation":0})),
+        (
+            "place_structure",
+            json!({"plot":[-1,17],"template":"missing"}),
+        ),
+    ] {
+        assert_eq!(s.call(tool, args)["isError"], true, "{tool}");
+    }
 }

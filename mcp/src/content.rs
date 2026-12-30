@@ -104,7 +104,7 @@ fn summary(asset: &Asset) -> Value {
 
 // Preserve the packed geometry, pose and RGB666 colour. The editor uses a
 // single material finish, so surface-code changes are explicitly reported.
-fn model(placements: &[Placement]) -> Result<(Model, usize), String> {
+pub(crate) fn model(placements: &[Placement]) -> Result<(Model, usize), String> {
     if placements.is_empty() {
         return Err("Content resolved to an empty model".into());
     }
@@ -152,17 +152,21 @@ fn placement_keys(validation: &Value, placements: &[Placement]) -> Value {
     keys
 }
 
+pub(crate) fn grid_validation(model: &Model, placements: &[Placement]) -> Result<Value, String> {
+    let ids: Vec<_> = (1..=placements.len() as u64).collect();
+    let mut validation = validate::validate(model, &ids)?;
+    validation["placementKeys"] = placement_keys(&validation, placements);
+    Ok(validation)
+}
+
 fn preview(
     placements: &[Placement],
     camera: Option<render::Camera>,
     revision: u64,
 ) -> Result<CallToolResult, String> {
     let (model, normalized) = model(placements)?;
-    let mut report = stats_with_limit(&model, PREVIEW_TRIANGLES)?;
-    let ids: Vec<_> = (1..=placements.len() as u64).collect();
-    let mut validation = validate::validate(&model, &ids)?;
-    validation["placementKeys"] = placement_keys(&validation, placements);
-    report["validation"] = validation;
+    let (mut report, _) = stats_with_limit(&model, PREVIEW_TRIANGLES)?;
+    report["validation"] = grid_validation(&model, placements)?;
     report["normalizedMaterialCount"] = json!(normalized);
     report["revision"] = json!(revision);
     let png = render::camera(&model, camera.unwrap_or_default())?;

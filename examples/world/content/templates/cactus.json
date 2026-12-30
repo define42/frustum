@@ -1,0 +1,15 @@
+{
+  "kind": "template",
+  "id": "cactus",
+  "version": 1,
+  "parts": [
+    {"key": "stalk", "asset": "pad", "at": [0, 0, 0]},
+    {"key": "west-elbow", "asset": "fork", "at": [-2, 4, 0], "direction": 3},
+    {"key": "west-arm", "asset": "pad", "at": [-2, 8, 0]},
+    {"key": "east-elbow", "asset": "fork", "at": [0, 8, 0], "direction": 1},
+    {"key": "east-arm", "asset": "pad", "at": [2, 12, 0]},
+    {"key": "heart", "asset": "pad", "at": [0, 12, 0]},
+    {"key": "bud", "asset": "bud", "at": [0, 16, 0]},
+    {"key": "flower", "asset": "blossom", "at": [0, 17, 0]}
+  ]
+}

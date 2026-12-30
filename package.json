@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
+    "world": "node examples/world/build.mjs",
     "test": "node --test"
   },
   "dependencies": {

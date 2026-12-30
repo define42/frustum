@@ -86,6 +86,20 @@ cargo run -p frustum-content --example region -- target/starter.frcp 102 > targe
 cargo run --example tree -- --input target/region.json --out target/region.glb
 ```
 
+## Explore a procedural world
+
+<img src="docs/world-explorer.png" alt="The Riverbank village with four red-roofed cottages beside a river below a snowy mountain" width="600">
+
+The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](examples/world/README.md) runs that same Rust code in WebAssembly. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm ci
+npm run world
+```
+
+Open `target/world/index.html` offline, or run `npm start` and visit [World explorer](http://127.0.0.1:4173/web/world.html). The [world tools in MCP](mcp/README.md#explore-a-world) let you locate plots, edit terrain and place structures. Import saved edits into the explorer with **? → Open saved world**.
+
 ## Edit models through MCP
 
 The [Frustum MCP server](mcp/README.md) lets a connected assistant create, inspect and edit individual bricks. Use [procedural generators](mcp/README.md#generate-architecture) to build a single structure or an entire assembly in one undoable operation. The server returns PNGs directly to the client and updates a read-only browser preview as edits arrive. Pick a brick from a PNG, find free studs, mirror a named group or reuse it as a JSON prefab. Inspect sections, preview changes, check support and review proposed brick merges before exporting JSON, GLB or STL.

@@ -788,15 +788,17 @@ fn draw(scene: &[Triangle], frame: Frame) -> Result<Vec<u8>, String> {
             pixels.extend(rgb.map(|v| ((v * 0.25).powf(1. / 2.2) * 255. + 0.5) as u8));
         }
     }
+    rgb_png((w / 2) as u32, (h / 2) as u32, &pixels)
+}
+
+pub(crate) fn rgb_png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, (w / 2) as u32, (h / 2) as u32);
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer
-        .write_image_data(&pixels)
-        .map_err(|e| e.to_string())?;
+    writer.write_image_data(pixels).map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())?;
     Ok(bytes)
 }

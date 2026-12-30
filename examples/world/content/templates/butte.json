@@ -1,0 +1,11 @@
+{
+  "kind": "template",
+  "id": "butte",
+  "version": 1,
+  "parts": [
+    {"key": "base", "asset": "sandstone", "at": [0, 0, 0]},
+    {"key": "seam", "asset": "stratum", "at": [0, 4, 0]},
+    {"key": "bluff", "asset": "bluff", "at": [0, 5, 0], "direction": 1},
+    {"key": "spur", "asset": "spur", "at": [3, 4, 1], "direction": 2}
+  ]
+}

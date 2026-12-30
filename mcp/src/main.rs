@@ -17,6 +17,7 @@ mod preview;
 mod render;
 mod route;
 mod validate;
+mod world;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use blueprint::Model;
@@ -613,6 +614,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = content_dir {
         editor.content = Some(frustum_content::Store::open(dir)?);
         tool_router.merge(Frustum::content_router());
+        tool_router.merge(Frustum::world_router());
     }
     let editor = Arc::new(Mutex::new(editor));
     let preview = if let Some(port) = port {

@@ -1,0 +1,11 @@
+{
+  "kind": "biome",
+  "id": "ocean",
+  "version": 1,
+  "ground": "water",
+  "temperature": [1, 50],
+  "moisture": [89, 100],
+  "density": 0,
+  "vegetation": [],
+  "buildings": []
+}

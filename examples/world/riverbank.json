@@ -1,0 +1,22 @@
+{
+  "contentChecksum": 370395479,
+  "generatorVersion": 1,
+  "seed": 17427,
+  "edits": [
+    {"elevation": 24, "plot": [-4, 0], "template": "oak"},
+    {"elevation": 18, "plot": [-3, 0], "template": "cottage"},
+    {"elevation": 26, "plot": [-2, -1], "template": "fir"},
+    {"elevation": 14, "plot": [-2, 0], "template": "flowers"},
+    {"elevation": 24, "plot": [-1, -1], "template": "maple"},
+    {"elevation": 12, "plot": [-1, 0], "template": "cottage"},
+    {"elevation": 18, "plot": [0, -1], "template": "cottage"},
+    {"elevation": 6, "plot": [0, 0], "template": "flowers"},
+    {"elevation": 25, "plot": [1, -2], "template": "pine"},
+    {"elevation": 12, "plot": [1, -1], "template": "oak"},
+    {"elevation": 16, "plot": [2, -2], "template": "cottage"},
+    {"elevation": 7, "plot": [2, -1], "template": "flowers"},
+    {"elevation": 26, "plot": [3, -3], "template": "pine"},
+    {"elevation": 12, "plot": [3, -2], "template": "flowers"},
+    {"elevation": 7, "plot": [4, -2], "template": "maple"}
+  ]
+}

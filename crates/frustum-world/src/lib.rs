@@ -1,0 +1,371 @@
+//! Generate signed 64 × 64 stud chunks from a content pack and a seed.
+//! No generated chunk is retained by the world. Consumers choose their cache size.
+#![deny(unsafe_code)]
+
+mod terrain;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
+use frustum_brick::{id::BrickId, Height};
+use frustum_content::{Feature, Pack, Placement};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+pub use terrain::Surface;
+
+pub const GENERATOR_VERSION: u32 = 1;
+/// Width and depth of one chunk in plots.
+pub const PLOTS: i32 = 8;
+/// Studs along an edge of a plot and a chunk respectively.
+pub const PLOT_STUDS: i32 = 8;
+pub const STUDS: i32 = PLOTS * PLOT_STUDS;
+pub const MAX_PARTS: usize = frustum_content::MAX_PARTS;
+pub const MAX_EDITS: usize = 4096;
+// Reserve 35 Full bricks, three Quad fillers and a top plate per plot.
+// Checking before accepting a pack or edit keeps every generated chunk readable.
+pub const MAX_FEATURE_PARTS: usize = MAX_PARTS / (PLOTS * PLOTS) as usize - 39;
+
+fn check_feature(feature: Feature<'_>) -> Result<(), String> {
+    if feature.parts.len() > MAX_FEATURE_PARTS
+        || feature.parts.iter().any(|p| p.at[1] > 32_800 - 144)
+    {
+        return Err(format!(
+            "{} exceeds the world feature limit of {MAX_FEATURE_PARTS} parts or the vertical grid",
+            feature.id
+        ));
+    }
+    Ok(())
+}
+
+pub const BIOMES: [&str; 5] = ["forest", "grassland", "desert", "alpine", "ocean"];
+
+/// Divide with floor semantics so plot -1 belongs to chunk -1.
+pub fn chunk_of(plot: [i32; 2]) -> [i32; 2] {
+    plot.map(|p| p.div_euclid(PLOTS))
+}
+
+/// First signed world plot of the chunk. A whole chunk fits or the address is rejected.
+pub fn origin(chunk: [i32; 2]) -> Result<[i32; 2], String> {
+    let [Some(x), Some(z)] = chunk.map(|c| c.checked_mul(PLOTS)) else {
+        return Err("Chunk outside the signed plot grid".into());
+    };
+    Ok([x, z])
+}
+
+/// A replacement for one plot. A terrain edit clears its original feature.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub plot: [i32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 144))]
+    pub elevation: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+}
+
+/// Portable save data. Store the matching content pack alongside this document.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Changes {
+    pub seed: u32,
+    pub generator_version: u32,
+    pub content_checksum: u32,
+    #[schemars(length(max = MAX_EDITS))]
+    pub edits: Vec<Edit>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Plot {
+    pub surface: Surface,
+    pub feature: Option<String>,
+    /// Bottom-up stack followed by the feature. X and Z relative to this plot.
+    pub parts: Vec<Placement>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlotInfo {
+    pub coord: [i32; 2],
+    pub surface: Surface,
+    pub feature: Option<String>,
+    /// Number of consecutive entries in Chunk::parts for this plot.
+    pub part_count: usize,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Chunk {
+    pub coord: [i32; 2],
+    /// In increasing Z, then X order.
+    pub plots: Vec<PlotInfo>,
+    /// X and Z are relative to the chunk. Y is absolute in Quad layers.
+    pub parts: Vec<Placement>,
+}
+
+/// A read-only base world with a sparse list of plot overrides in coordinate order.
+#[derive(Debug)]
+pub struct World {
+    pack: Pack,
+    changes: Changes,
+}
+
+impl World {
+    pub fn new(seed: u32, pack: Pack) -> Result<Self, String> {
+        for name in BIOMES {
+            if pack.index().get(name).is_none_or(|m| m.kind != "biome") {
+                return Err(format!(
+                    "Missing {name} biome. Use a world pack such as examples/world/content"
+                ));
+            }
+            for template in pack.biome_templates(name)? {
+                check_feature(pack.feature(template)?)?;
+            }
+        }
+        let changes = Changes {
+            seed,
+            generator_version: GENERATOR_VERSION,
+            content_checksum: pack.checksum(),
+            edits: Vec::new(),
+        };
+        Ok(Self { pack, changes })
+    }
+
+    /// Reject mismatched generators and packs before applying any edits.
+    pub fn restore(changes: Changes, pack: Pack) -> Result<Self, String> {
+        if changes.generator_version != GENERATOR_VERSION {
+            return Err("Unsupported world generator version".into());
+        }
+        if changes.content_checksum != pack.checksum() {
+            return Err("The save requires a different content pack".into());
+        }
+        if changes.edits.len() > MAX_EDITS {
+            return Err(format!("Save exceeds {MAX_EDITS} plot edits"));
+        }
+        let mut world = Self::new(changes.seed, pack)?;
+        let mut edits = changes.edits;
+        edits.sort_unstable_by_key(|e| e.plot);
+        for edit in edits {
+            if world
+                .changes
+                .edits
+                .last()
+                .is_some_and(|e| e.plot == edit.plot)
+            {
+                return Err("Duplicate plot in save".into());
+            }
+            world.check_edit(&edit)?;
+            world.changes.edits.push(edit);
+        }
+        Ok(world)
+    }
+
+    pub fn changes(&self) -> &Changes {
+        &self.changes
+    }
+
+    pub fn pack(&self) -> &Pack {
+        &self.pack
+    }
+
+    pub fn seed(&self) -> u32 {
+        self.changes.seed
+    }
+
+    fn edit(&self, plot: [i32; 2]) -> Option<&Edit> {
+        let edits = &self.changes.edits;
+        edits
+            .binary_search_by_key(&plot, |e| e.plot)
+            .ok()
+            .map(|i| &edits[i])
+    }
+
+    /// Sample only the terrain. No bricks are allocated.
+    pub fn sample(&self, plot: [i32; 2]) -> Surface {
+        let mut surface = terrain::sample(self.seed(), plot, &self.pack);
+        if let Some(y) = self.edit(plot).and_then(|e| e.elevation) {
+            surface.elevation = y;
+            if surface.water.take().is_some() {
+                surface.biome = "grassland";
+            }
+        }
+        surface
+    }
+
+    fn check_edit(&self, edit: &Edit) -> Result<(), String> {
+        if let Some(y) = edit.elevation {
+            if !(1..=144).contains(&y) {
+                return Err("Elevation must be 1–144 Quad layers".into());
+            }
+        } else if edit.template.is_none() {
+            return Err("Empty plot edit".into());
+        } else if terrain::sample(self.seed(), edit.plot, &self.pack)
+            .water
+            .is_some()
+        {
+            return Err("Raise the terrain before placing a structure on water".into());
+        }
+        if let Some(id) = &edit.template {
+            check_feature(self.pack.feature(id)?)?;
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, edit: Edit) -> Result<(), String> {
+        self.check_edit(&edit)?;
+        let edits = &mut self.changes.edits;
+        match edits.binary_search_by_key(&edit.plot, |e| e.plot) {
+            Ok(i) => edits[i] = edit,
+            Err(_) if edits.len() >= MAX_EDITS => {
+                return Err(format!("Limit is {MAX_EDITS} plot edits"))
+            }
+            Err(i) => edits.insert(i, edit),
+        }
+        Ok(())
+    }
+
+    /// Set land height, replacing any water or feature at the plot.
+    pub fn edit_terrain(&mut self, plot: [i32; 2], elevation: i32) -> Result<(), String> {
+        self.replace(Edit {
+            plot,
+            elevation: Some(elevation),
+            template: None,
+        })
+    }
+
+    /// Center an 8 × 8 or smaller template on dry land, replacing any feature.
+    pub fn place_structure(&mut self, plot: [i32; 2], template: &str) -> Result<(), String> {
+        let elevation = self.edit(plot).and_then(|e| e.elevation);
+        self.replace(Edit {
+            plot,
+            elevation,
+            template: Some(template.into()),
+        })
+    }
+
+    /// Discard just this chunk's edits. Subsequent reads use the original seed.
+    pub fn regenerate_chunk(&mut self, chunk: [i32; 2]) -> Result<(), String> {
+        origin(chunk)?;
+        self.changes.edits.retain(|e| chunk_of(e.plot) != chunk);
+        Ok(())
+    }
+
+    fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
+        let surface = self.sample(coord);
+        let sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
+        let feature = if let Some(edit) = self.edit(coord) {
+            edit.template
+                .as_deref()
+                .map(|id| self.pack.feature(id))
+                .transpose()?
+        } else if surface.water.is_some() {
+            None
+        } else {
+            sample.feature
+        };
+        Ok(Column {
+            surface,
+            ground: sample.ground,
+            feature,
+        })
+    }
+
+    pub fn plot(&self, coord: [i32; 2]) -> Result<Plot, String> {
+        let mut parts = Vec::new();
+        let column = self.column(coord)?;
+        column.append(coord, [0; 2], &mut parts)?;
+        Ok(Plot {
+            surface: column.surface,
+            feature: column.feature.map(|f| f.id.to_owned()),
+            parts,
+        })
+    }
+
+    /// Generate one chunk in isolation. Its neighbors never need to be resident.
+    pub fn chunk(&self, coord: [i32; 2]) -> Result<Chunk, String> {
+        let [x, z] = origin(coord)?;
+        let mut plots = Vec::with_capacity((PLOTS * PLOTS) as usize);
+        let mut parts = Vec::new();
+        for dz in 0..PLOTS {
+            for dx in 0..PLOTS {
+                let coord = [x + dx, z + dz];
+                let column = self.column(coord)?;
+                let start = parts.len();
+                column.append(coord, [dx * PLOT_STUDS, dz * PLOT_STUDS], &mut parts)?;
+                plots.push(PlotInfo {
+                    coord,
+                    surface: column.surface,
+                    feature: column.feature.map(|f| f.id.to_owned()),
+                    part_count: parts.len() - start,
+                });
+            }
+        }
+        Ok(Chunk {
+            coord,
+            plots,
+            parts,
+        })
+    }
+}
+
+/// A stack of 8 × 8 bricks starting at Y = -1. A Quad plate caps each
+/// column so ground colours, material codes and studs come from the pack.
+struct Column<'a> {
+    surface: Surface,
+    ground: u64,
+    feature: Option<Feature<'a>>,
+}
+
+impl Column<'_> {
+    fn count(&self) -> usize {
+        let height = self.surface.elevation as usize;
+        height / 4 + height % 4 + 1 + self.feature.map_or(0, |f| f.parts.len())
+    }
+
+    fn append(
+        &self,
+        [x, z]: [i32; 2],
+        [u, v]: [i32; 2],
+        out: &mut Vec<Placement>,
+    ) -> Result<(), String> {
+        if out.len() + self.count() > MAX_PARTS {
+            return Err(format!("Chunk exceeds {MAX_PARTS} parts"));
+        }
+        let prefix = format!("tile/{x}/{z}");
+        let mut design = BrickId::try_from(self.ground)
+            .map_err(|e| e.to_string())?
+            .decode();
+        design.height = Height::Full;
+        let full = BrickId::encode(design).map_err(|e| e.to_string())?.raw();
+        let top = self.surface.elevation;
+        let mut y = -1;
+        while y < top - 1 {
+            let tall = top - 1 - y >= 4;
+            out.push(Placement {
+                key: format!("{prefix}/fill/{y}"),
+                at: [u, y, v],
+                brick_id: if tall { full } else { self.ground },
+            });
+            y += if tall { 4 } else { 1 };
+        }
+        out.push(Placement {
+            key: format!("{prefix}/ground"),
+            at: [u, top - 1, v],
+            brick_id: self.ground,
+        });
+        if let Some(Feature {
+            id,
+            parts,
+            offset: [ox, oz],
+        }) = self.feature
+        {
+            for part in parts {
+                let [px, py, pz] = part.at;
+                out.push(Placement {
+                    key: format!("{prefix}/{id}/{}", part.key),
+                    brick_id: part.brick_id,
+                    at: [u + ox + px, top + py, v + oz + pz],
+                });
+            }
+        }
+        Ok(())
+    }
+}

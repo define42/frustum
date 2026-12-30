@@ -1,0 +1,12 @@
+{
+  "kind": "template",
+  "id": "granite",
+  "version": 1,
+  "parts": [
+    {"key": "base", "asset": "outcrop", "at": [0, 0, 0]},
+    {"key": "slab", "asset": "slab", "at": [0, 1, 0]},
+    {"key": "crag", "asset": "crag", "at": [2, 1, 0], "direction": 1},
+    {"key": "spur", "asset": "shard", "at": [2, 1, 2], "direction": 2},
+    {"key": "ice", "asset": "ice", "at": [1, 5, 1]}
+  ]
+}

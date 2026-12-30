@@ -1,0 +1,17 @@
+{
+  "kind": "biome",
+  "id": "forest",
+  "version": 1,
+  "ground": "moss",
+  "temperature": [1, 35],
+  "moisture": [44, 88],
+  "density": 82,
+  "vegetation": [
+    {"template": "oak", "weight": 32},
+    {"template": "pine", "weight": 29},
+    {"template": "fir", "weight": 23},
+    {"template": "maple", "weight": 11},
+    {"template": "flowers", "weight": 5}
+  ],
+  "buildings": []
+}

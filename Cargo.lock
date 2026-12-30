@@ -88,6 +88,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "frustum-world"
+version = "0.1.0"
+dependencies = [
+ "frustum-brick",
+ "frustum-content",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

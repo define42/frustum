@@ -1,0 +1,21 @@
+{
+  "kind": "template",
+  "id": "fir",
+  "version": 1,
+  "parts": [
+    {"key": "trunk", "asset": "timber", "at": [-1, 0, -1]},
+    {"key": "stem", "asset": "timber", "at": [-1, 4, -1]},
+    {"key": "skirt-nw", "asset": "fir-skirt", "at": [-3, 8, -3]},
+    {"key": "skirt-ne", "asset": "fir-skirt", "at": [0, 8, -3], "direction": 1},
+    {"key": "skirt-se", "asset": "fir-skirt", "at": [0, 8, 0], "direction": 2},
+    {"key": "skirt-sw", "asset": "fir-skirt", "at": [-3, 8, 0], "direction": 3},
+    {"key": "bough-nw", "asset": "pine-spray", "at": [-2, 12, -2]},
+    {"key": "bough-ne", "asset": "pine-spray", "at": [0, 12, -2], "direction": 1},
+    {"key": "bough-se", "asset": "pine-spray", "at": [0, 12, 0], "direction": 2},
+    {"key": "bough-sw", "asset": "pine-spray", "at": [-2, 12, 0], "direction": 3},
+    {"key": "spire-nw", "asset": "pine-tip", "at": [-1, 16, -1]},
+    {"key": "spire-ne", "asset": "pine-tip", "at": [0, 16, -1], "direction": 1},
+    {"key": "spire-se", "asset": "pine-tip", "at": [0, 16, 0], "direction": 2},
+    {"key": "spire-sw", "asset": "pine-tip", "at": [-1, 16, 0], "direction": 3}
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "kind": "template",
+  "id": "cottage",
+  "version": 1,
+  "parts": [
+    {"key": "foundation", "asset": "plinth", "at": [0, 0, 0]},
+    {"key": "sill", "asset": "eaves", "at": [0, 1, 0]},
+    {"key": "walls", "asset": "plaster", "at": [0, 2, 0]},
+    {"key": "left-post", "asset": "post", "at": [0, 2, 3]},
+    {"key": "left-light", "asset": "window", "at": [1, 2, 3]},
+    {"key": "door", "asset": "door", "at": [2, 2, 3]},
+    {"key": "right-light", "asset": "window", "at": [4, 2, 3]},
+    {"key": "right-post", "asset": "post", "at": [5, 2, 3]},
+    {"key": "lintel", "asset": "eaves", "at": [0, 6, 0]},
+    {"key": "left-roof", "asset": "roof", "at": [0, 7, -1], "direction": 3},
+    {"key": "right-roof", "asset": "roof", "at": [3, 7, -1], "direction": 1},
+    {"key": "ridge", "asset": "ridge", "at": [2, 11, 1], "direction": 1},
+    {"key": "flashing", "asset": "flashing", "at": [2, 11, -1], "direction": 3},
+    {"key": "stack", "asset": "chimney", "at": [3, 11, -1]},
+    {"key": "cap", "asset": "pot", "at": [3, 15, -1]}
+  ]
+}

@@ -269,10 +269,13 @@ fn mesh_stats(b: Brick) -> Result<(usize, [f64; 3], [f64; 3]), String> {
 }
 
 fn stats(model: &Model) -> Result<Value, String> {
-    stats_with_limit(model, MAX_TRIANGLES)
+    stats_with_limit(model, MAX_TRIANGLES).map(|(summary, _)| summary)
 }
 
-pub(crate) fn stats_with_limit(model: &Model, max_triangles: usize) -> Result<Value, String> {
+pub(crate) fn stats_with_limit(
+    model: &Model,
+    max_triangles: usize,
+) -> Result<(Value, usize), String> {
     if model.name.trim().is_empty() || model.name.len() > 256 {
         return Err("Use a nonempty model name of up to 256 bytes".into());
     }
@@ -317,10 +320,11 @@ pub(crate) fn stats_with_limit(model: &Model, max_triangles: usize) -> Result<Va
     }
     let dimensions = (!model.parts.is_empty())
         .then(|| [0, 1, 2].map(|i| ((hi[i] - lo[i]) * 1000.).round() / 1000.));
-    Ok(
+    Ok((
         json!({"brickCount":model.parts.len(),"triangleCount":triangles,"uniqueDesigns":designs.len(),
         "dimensionsMm":dimensions,"byShape":by_shape}),
-    )
+        triangles,
+    ))
 }
 
 fn shape_name(shape: Shape) -> &'static str {
@@ -359,6 +363,7 @@ fn validate_draft(index: &mut crate::validate::Index, model: &Model) -> Result<V
 pub struct Editor {
     // Shares the session lock, but is independent of model history and checkpoints.
     pub(crate) content: Option<frustum_content::Store>,
+    pub(crate) world: Option<frustum_world::World>,
     pub model: Model,
     pub revision: u64,
     next_id: u64,
@@ -378,6 +383,7 @@ impl Editor {
         let summary = stats(&model)?;
         Ok(Self {
             content: None,
+            world: None,
             model,
             revision: 0,
             next_id: next,

@@ -1,0 +1,55 @@
+# Frustum world
+
+Generate one 64 × 64 stud chunk at a time from a seed and an immutable [Frustum content pack](../frustum-content/README.md). The same Rust generator runs in native applications, the [MCP server](../../mcp/README.md#explore-a-world) and the [interactive WebAssembly explorer](../../examples/world/README.md).
+
+## Use Rust
+
+The following example loads one pack for the whole world. Each chunk can be dropped as soon as the player moves away. The engine retains only the pack, seed and edits.
+
+```rust
+use frustum_content::Pack;
+use frustum_world::World;
+
+fn inspect(bytes: &[u8]) -> Result<(), String> {
+    let mut world = World::new(17427, Pack::from_bytes(bytes)?)?;
+    let summit = world.sample([-7, -6]);
+    println!("{} at layer {}", summit.biome, summit.elevation);
+
+    world.edit_terrain([-1, 0], 24)?;
+    world.place_structure([-1, 0], "cottage")?;
+    let chunk = world.chunk([-1, 0])?;
+    for p in &chunk.parts {
+        println!("{} 0x{:016X} {:?}", p.key, p.brick_id, p.at);
+    }
+
+    let save = world.changes().clone();
+    let mut restored = World::restore(save, Pack::from_bytes(bytes)?)?;
+    assert_eq!(restored.chunk([-1, 0])?, chunk);
+    restored.regenerate_chunk([-1, 0])?;
+    assert!(restored.changes().edits.is_empty());
+    Ok(())
+}
+```
+
+Add both crates from the `crates` directory as local path dependencies. Build a pack from the repository root with `cargo run -p frustum-content -- compile examples/world/content target/my-world.frcp`. Choose a fresh output filename.
+
+## Coordinates and geometry
+
+| Quantity | Unit and origin |
+| --- | --- |
+| Plot | Signed pair `[x,z]`, covering 8 × 8 studs |
+| Chunk | 8 × 8 plots, ordered by increasing Z and then X |
+| Placement | Minimum corner `[x,y,z]`, with X and Z in studs relative to the requested plot or chunk |
+| Elevation | Absolute Quad layers above sea level, 0 for water and 1–144 for land |
+
+Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its first plot. For example, plot `[-1,0]` lies at local X = 56 studs in chunk `[-1,0]`. Plot coordinates cover the full signed 32-bit range. Multiply the chunk coordinates by 64 using 64-bit arithmetic to recover absolute stud positions.
+
+`sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each stack starts at Y = −1, uses Full bricks followed by Quad fillers and ends with the biome's 8 × 8 Quad plate. Water is one plate at sea level. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
+
+## Generation and edits
+
+Version 1 uses integer noise in world coordinates for hills, mountain ridges, climate, coasts, lakes and winding river channels. A plot uses the same inputs regardless of which neighboring chunks have loaded. Ground bricks, climate ranges and weighted features come from the [five world biomes](../../examples/world/content/biomes). The `ocean` ground covers all water types. Each dry plot has room for one centered template with minimum Y of zero.
+
+A terrain edit replaces the ground height and clears the previous feature. Raising water creates grassland. Placing a structure replaces the feature while preserving height. A world accepts up to 4,096 edited plots. For a chunk to stay within the 100,000-part budget at every elevation, each feature may contain up to 1,523 parts. Use `validate_world` through MCP to check stud connections and collisions on individual plots.
+
+Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. There is no network server or shared player state in this crate.

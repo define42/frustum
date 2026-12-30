@@ -81,6 +81,7 @@ pub struct Metadata {
 /// Read-only release for the game or browser. Load once and reuse across chunks.
 #[derive(Debug)]
 pub struct Pack {
+    checksum: u32,
     index: BTreeMap<String, Metadata>,
     resolved: Resolved,
     biomes: biome::Biomes,
@@ -97,7 +98,8 @@ impl Pack {
             .strip_prefix(MAGIC)
             .and_then(|b| b.split_at_checked(4))
             .ok_or("Unsupported or truncated Frustum content pack")?;
-        if checksum != crc32fast::hash(data).to_le_bytes() {
+        let actual = crc32fast::hash(data);
+        if checksum != actual.to_le_bytes() {
             return Err("Content pack checksum mismatch".into());
         }
         let (entries, tail) =
@@ -168,9 +170,56 @@ impl Pack {
         }
         let biomes = biome::prepare(&biomes, &resolved, |id| index.get(id).map(|m| m.kind))?;
         Ok(Self {
+            checksum: actual,
             index,
             resolved,
             biomes,
+        })
+    }
+
+    /// CRC32 of the payload for detecting accidental changes between releases.
+    pub fn checksum(&self) -> u32 {
+        self.checksum
+    }
+
+    /// Select a loaded candidate by climate using the same scoring as preview.
+    /// Clamp to -50..50 °C and 0..100% moisture. Ties use the lowest asset ID.
+    pub fn closest_biome<'a>(
+        &self,
+        candidates: &[&'a str],
+        temperature: i16,
+        moisture: u8,
+    ) -> Option<&'a str> {
+        self.biomes.closest(candidates, temperature, moisture)
+    }
+
+    /// Sample a single biome plot without allocating placement keys or cloning parts.
+    pub fn sample_plot(
+        &self,
+        biome: &str,
+        seed: u32,
+        coord: [i32; 2],
+    ) -> Result<crate::Sample<'_>, String> {
+        self.biomes.sample_plot(&self.resolved, biome, seed, coord)
+    }
+
+    /// Names of all templates that can be selected in this biome.
+    pub fn biome_templates(&self, id: &str) -> Result<impl Iterator<Item = &str>, String> {
+        self.biomes.templates(id)
+    }
+
+    /// Center an explicit template using the same bounds as a biome feature.
+    pub fn feature<'a>(&'a self, id: &str) -> Result<crate::Feature<'a>, String> {
+        let (id, _) = self
+            .index
+            .get_key_value(id)
+            .filter(|(_, info)| info.kind == "template")
+            .ok_or_else(|| format!("Unknown template {id:?}"))?;
+        let parts = self.resolve(id)?;
+        Ok(crate::Feature {
+            id,
+            parts,
+            offset: biome::center(parts)?,
         })
     }
 

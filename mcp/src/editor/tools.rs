@@ -143,6 +143,7 @@ impl Editor {
     fn scratch(&self) -> Self {
         Self {
             content: None,
+            world: None,
             model: self.model.clone(),
             groups: self.groups.clone(),
             revision: self.revision,
