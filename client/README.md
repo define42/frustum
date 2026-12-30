@@ -115,6 +115,8 @@ The strip identifies the active graphics backend and updates the following measu
 
 The readout counts physical bricks in the active window, including buried courses. Each flat land plot starts with as many 8 × 8 Full bricks as fit. The remaining zero to three Quad plates go on top. A flat water bed uses one Quad. On detailed shores, each layer uses rectangular bricks up to 8 × 8 studs. A piece can run under a step or across a plot boundary within a chunk. The minimap and water keep the original 2 × 2 height samples. Nearby exposed bricks use exact meshes. Flat terrain combines the pieces underneath into a single column and shades the joints at the original brick boundaries. Studs and bevels fade with distance. Each chunk sends repeated tree templates to the viewer once. Distant trees use a trunk and simplified foliage tiers. The renderer uses chunk-local coordinates to maintain precision far from the origin.
 
+The minimap caches the terrain under the direction arrow. Turning only redraws the arrow over that background. Moving to a new plot, shifting the loaded window or editing nearby terrain refreshes the map. When the walking layout hides it, the compass and location readout still update.
+
 Visible multiplayer tabs automatically share [performance diagnostics](../mcp/README.md#inspect-live-performance) with server admins every two seconds. **? → Diagnostics** describes the data shared. **H** only controls the local display. Previous sharing preferences no longer apply. Hidden tabs pause reporting, and the offline viewer sends nothing.
 
 Reports include the client version, touch capability, display and renderer settings, camera mode, activity, scene counts and timings. Updated servers also receive the stage averages, both slow counts and up to three individual samples with the longest delays in each report. The server adds the player ID and position at receipt and keeps reports in memory for up to 30 seconds. To investigate a slowdown, give an admin your player number and move around the problem area for about ten seconds while they inspect the reports.
@@ -173,7 +175,7 @@ While walking, the [shadow map](../crates/frustum-renderer/README.md#daylight-an
 
 In close views, highlights trace the edges of each piece and its tapered studs. The [renderer](../crates/frustum-renderer/README.md#brick-edges-and-finishes) reads both roughness and refractive index from each brick ID. Roughness controls the width of the sun highlight. Fresnel reflections grow stronger as you look along a surface, especially on smooth plastic. This shading leaves exported meshes, triangle counts and collisions unchanged.
 
-JavaScript handles browser events, the HUD, WebSocket messages and the handoff between the generator and renderer. The build runs [frustum-bindgen](../crates/frustum-bindgen) using Cargo.lock, so no global wasm-bindgen installation is needed. Brick Studio uses Three.js separately.
+JavaScript handles browser events, the HUD, WebSocket messages and the handoff between the generator and renderer. The viewer decodes bundled Wasm and content packs with `Uint8Array.fromBase64` when available and falls back to copying bytes from `atob` on older browsers. The build runs [frustum-bindgen](../crates/frustum-bindgen) using Cargo.lock, so no global wasm-bindgen installation is needed. Brick Studio uses Three.js separately.
 
 ## Customize the world
 

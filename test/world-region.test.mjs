@@ -38,7 +38,7 @@ function viewer() {
       for (let x=-2; x<=2; x++) for (let z=-2; z<=2; z++) cache.set(x+','+z,{});
       templates.set('tree',{});
       dirty = false;
-      return anchor = {cx:0, cz:0, lod:3, marker:'0,0,0'};
+      return anchor = {cx:0, cz:0, lod:3};
     }
     ({cache, templates, populate, useDoor, anchor:()=>anchor, dirty:()=>dirty,
       load:changes=>loadRegion(changes.seed,changes)})
@@ -92,5 +92,21 @@ test('a different seed, generator or content pack clears every chunk and templat
     assert.equal(v.anchor(),null);
     assert.equal(v.cache.size,0);
     assert.equal(v.templates.size,0);
+  }
+});
+
+test('browser assets and multiplayer content packs decode every byte with or without native Base64', () => {
+  const bytes = Uint8Array.from({length:256},(_,i)=>i);
+  const encoded = Buffer.from(bytes).toString('base64');
+  // Simulate each browser capability without changing the host's built-ins.
+  for (const native of [true,false]) {
+    class Bytes extends Uint8Array {}
+    Bytes.fromBase64 = native ? s=>new Bytes(Buffer.from(s,'base64')) : undefined;
+    const parse = runInNewContext(source+'\nparseBytes', {
+      document:{getElementById:()=>({addEventListener(){}})},
+      Uint8Array:Bytes, TextDecoder, atob:native ? assert.fail : atob,
+    });
+    assert.deepEqual(new Uint8Array(parse(encoded)),bytes);
+    assert.equal(parse('').length,0);
   }
 });

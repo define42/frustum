@@ -2,7 +2,6 @@ const $ = id => document.getElementById(id);
 const canvas = $('scene');
 const clamp = (x, low, high) => Math.min(high, Math.max(low, x));
 const rad = Math.PI / 180;
-const parseBytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const cache = new Map();
 const view = { x: 4, z: 4, yaw: 25, pitch: 42, span: 215 };
 const home = { ...view };
@@ -11,6 +10,14 @@ const decoder = new TextDecoder();
 let api, pack, finishes, renderer, landscape, preload, lighting, anchor, current, chunkEdits, previousView, message;
 let frameReport, trace;
 let width, height, dirty = true, stopped = false;
+
+function parseBytes(encoded) {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(encoded);
+  const raw = atob(encoded);
+  const bytes = new Uint8Array(raw.length);
+  for (let i=0; i<raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
 
 function notify(text, transient = true) {
   if (stopped) return;
@@ -268,16 +275,57 @@ function location(x, z, yaw) {
     $('dive').hidden = !swim;
     if (!swim) dive.pointer = null;
   }
-  const marker = [x,z,yaw].join();
-  if (anchor.marker === marker) return;
-  anchor.marker = marker;
-  const ctx = $('radar').getContext('2d');
+  updateRadar(x,z,yaw);
+}
+
+// Match the walking controls in style.css without forcing layout on each turn.
+const compactControls = matchMedia('(any-pointer: coarse), (max-width: 740px)');
+compactControls.onchange = () => { dirty = true; };
+let radarTerrain;
+
+function updateRadar(x,z,yaw) {
+  const turned = anchor.heading !== yaw;
+  if (turned) {
+    $('compass').firstElementChild.style.transform = 'rotate(' + view.yaw + 'deg)';
+    anchor.heading = yaw;
+  }
+  if (player && compactControls.matches) {
+    anchor.radar = null;
+    return;
+  }
+  // stream() replaces the anchor on a window shift, mode change or local edit.
+  // Reuse the canvas across windows but keep its validity with that anchor.
+  const radar = $('radar');
+  const previous = anchor.radar;
+  if (!previous || previous.x !== x || previous.z !== z ||
+      radarTerrain.width !== radar.width || radarTerrain.height !== radar.height) {
+    anchor.radar = paintRadarTerrain(x,z,radar.width,radar.height);
+  } else if (!turned) return;
+  const ctx = radar.getContext('2d');
+  ctx.drawImage(radarTerrain,0,0);
+  ctx.save();
+  ctx.translate(anchor.radar.px,anchor.radar.pz);
+  ctx.rotate(-yaw);
+  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = '#1b292f';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0,-18); ctx.lineTo(13,13); ctx.lineTo(0,7); ctx.lineTo(-13,13); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+function paintRadarTerrain(x,z,width,height) {
+  radarTerrain ??= document.createElement('canvas');
+  if (radarTerrain.width !== width) radarTerrain.width = width;
+  if (radarTerrain.height !== height) radarTerrain.height = height;
+  const ctx = radarTerrain.getContext('2d');
   ctx.fillStyle = '#283b3d';
-  ctx.fillRect(0,0,216,216);
+  ctx.fillRect(0,0,width,height);
   const margin = player ? walkMargin/8 : 0;
-  const scale = 216 / Math.min(37, 16*anchor.radius+1-2*margin);
-  const px = 108 + (player ? radarOffset(x,anchor.cx)*scale : 0);
-  const pz = 108 + (player ? radarOffset(z,anchor.cz)*scale : 0);
+  const scale = Math.min(width,height) / Math.min(37, 16*anchor.radius+1-2*margin);
+  const px = width/2 + (player ? radarOffset(x,anchor.cx)*scale : 0);
+  const pz = height/2 + (player ? radarOffset(z,anchor.cz)*scale : 0);
   ctx.save();
   ctx.translate(px,pz);
   ctx.scale(scale,scale);
@@ -297,17 +345,7 @@ function location(x, z, yaw) {
     }
   }
   ctx.restore();
-  ctx.save();
-  ctx.translate(px,pz);
-  ctx.rotate(-yaw);
-  ctx.fillStyle = '#fff';
-  ctx.strokeStyle = '#1b292f';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(0,-18); ctx.lineTo(13,13); ctx.lineTo(0,7); ctx.lineTo(-13,13); ctx.closePath();
-  ctx.fill(); ctx.stroke();
-  ctx.restore();
-  $('compass').firstElementChild.style.transform = 'rotate(' + view.yaw + 'deg)';
+  return {x,z,px,pz};
 }
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
