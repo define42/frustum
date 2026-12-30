@@ -149,7 +149,10 @@ function updateDetail(chunk, cx, cz, radius, lod, eye) {
 // and the flags it needs on and off. Explorer can cover 225 chunks, so only
 // pack its selected geometry. Both paths use the same placement rules.
 function chunkRecords({tiles, levels}, selectors) {
-  const records = [];
+  // Reserve more rows per plot for walking variants. Dense buildings and
+  // shores grow the buffer geometrically without counting every part first.
+  let records = new Float32Array(11 * tiles.length * (selectors ? 16 : 4));
+  let used = 0;
   const bottom = api.bedrock();
   let plot, level;
   // Mesh 0 is the reusable unit cube. Other designs resolve lazily so map
@@ -159,7 +162,22 @@ function chunkRecords({tiles, levels}, selectors) {
       selectors.push(required || excluded ? plot | required<<8 | excluded<<16 : 0);
     } else if ((level & required) !== required || (level & excluded)) return;
     const id = typeof mesh === 'number' ? mesh : geometry(mesh,detail);
-    records.push(id,x,y,z,w,h,d,...color,material);
+    if (used === records.length) {
+      const larger = new Float32Array(records.length * 2);
+      larger.set(records);
+      records = larger;
+    }
+    records[used++] = id;
+    records[used++] = x;
+    records[used++] = y;
+    records[used++] = z;
+    records[used++] = w;
+    records[used++] = h;
+    records[used++] = d;
+    records[used++] = color[0];
+    records[used++] = color[1];
+    records[used++] = color[2];
+    records[used++] = material;
   }
   // The plain and capped supports have identical physical bounds. A negative
   // mesh index encodes the stack height including the separately drawn cap.
@@ -251,5 +269,6 @@ function chunkRecords({tiles, levels}, selectors) {
       }
     }
   }
-  return new Float32Array(records);
+  // The worker transfers the entire backing buffer, including unused space.
+  return used === records.length ? records : records.slice(0,used);
 }

@@ -229,6 +229,38 @@ test('distant foliage keeps its authored paint even when a merged branch is larg
   assert.deepEqual(Array.from(records.slice(11,22)),[0,0,10,0,8,Math.fround(4/3),8,1,1,1,0]);
 });
 
+test('dense and sparse chunks transfer exactly their packed 11-float rows', () => {
+  const v = viewer();
+  const color = brick.color;
+  const base = [0,0,-55/3,0,8,73/3,8,...color,1];
+  const parts = Array.from({length:64},(_,i)=>['trunk',2,i*12,3]);
+  const building = {...stack,parts};
+  const chunk = {tiles:[building], levels:[0]};
+  const walking = [...base, -19,0,-55/3,0,8,73/3,8,...color,-1,
+    0,0,17/3,0,8,1/3,8,...color,-1];
+  const explorer = [...base];
+  for (let i=0; i<parts.length; i++) {
+    const body = [0,2,6+i*4,3,2,4,2,...color,-1];
+    walking.push(i === parts.length-1 ? 17 : 18,2,6+i*4,3,1,1,1,...color,-1,...body);
+    explorer.push(...body);
+  }
+  function check(records, expected) {
+    assert.equal(records.constructor.name,'Float32Array');
+    assert.equal(records.length,expected.length);
+    // The worker transfers records.buffer. A shortened view would still
+    // send every spare byte of the larger allocation.
+    const bytes = structuredClone(records.buffer,{transfer:[records.buffer]});
+    assert.deepEqual(new Uint8Array(bytes),new Uint8Array(new Float32Array(expected).buffer));
+  }
+  const selectors = [];
+  check(v.chunkRecords(chunk,selectors),walking);
+  assert.equal(selectors.length,walking.length/11);
+  check(v.chunkRecords(chunk),explorer);
+  chunk.tiles = [grass];
+  check(v.chunkRecords(chunk),base);
+  check(v.chunkRecords({tiles:[],levels:[]},[]),[]);
+});
+
 test('preloaded walking variants select the same terrain, trees and buildings at every distance', () => {
   const v = viewer();
   const tree = {...grass, feature:'tall-tree', parts:[['trunk',3,0,3],['foliage',0,12,0]],
