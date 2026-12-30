@@ -135,6 +135,73 @@ fn merging_preserves_materials_and_both_moving_leaves() {
     }
 }
 
+// Audit the whole plan, including neighbours the per-plot merger cannot see.
+#[test]
+fn no_adjacent_matching_single_studs_in_fixed_brickwork() {
+    for kind in [Kind::House, Kind::Shop, Kind::Tower] {
+        for direction in 0..4 {
+            for open in [true, false] {
+                let plan = Plan {
+                    kind,
+                    direction,
+                    open,
+                    palette: Palette::Coastal,
+                };
+                let mut singles = HashSet::new();
+                for part in generate(&plan).unwrap().parts {
+                    let mut p = BrickId::try_from(part.brick_id).unwrap().decode();
+                    if p.shape_type == Shape::Brick as u8 && [p.studs_x, p.studs_z] == [1, 1] {
+                        p.direction = 0;
+                        singles.insert((part.at, BrickId::encode(p).unwrap().raw()));
+                    }
+                }
+                for &([x, y, z], id) in &singles {
+                    for neighbour in [[x + 1, y, z], [x, y, z + 1]] {
+                        assert!(
+                            !singles.contains(&(neighbour, id)),
+                            "split brick in {plan:?} beside {neighbour:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn window_posts_are_three_square_bricks_on_the_outer_edge() {
+    for (kind, expected) in [(Kind::House, 14), (Kind::Shop, 4)] {
+        for direction in 0..4 {
+            let plan = Plan {
+                kind,
+                direction,
+                ..Plan::default()
+            };
+            let building = generate(&plan).unwrap();
+            let [w, d] = building.size;
+            let mut squares = HashSet::new();
+            for part in building.parts {
+                let [x, _, z] = part.at;
+                if x == 0 || z == 0 || x == w - 2 || z == d - 2 {
+                    let p = BrickId::try_from(part.brick_id).unwrap().decode();
+                    if p.shape_type == Shape::Brick as u8 && [p.studs_x, p.studs_z] == [2, 2] {
+                        squares.insert((part.at, part.brick_id));
+                    }
+                }
+            }
+            let mut posts = 0;
+            for &([x, y, z], id) in &squares {
+                if y == 12 || y == 36 {
+                    assert!(squares.contains(&([x, y + 4, z], id)));
+                    assert!(squares.contains(&([x, y + 8, z], id)));
+                    posts += 1;
+                }
+            }
+            assert_eq!(posts, expected, "{plan:?}");
+        }
+    }
+}
+
 #[test]
 fn rotated_corner_posts_are_single_two_stud_bricks() {
     for kind in [Kind::House, Kind::Shop] {

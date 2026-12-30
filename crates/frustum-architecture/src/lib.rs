@@ -158,8 +158,7 @@ impl Builder {
         self.piece([x, y, z], [w, d], color, Shape::Brick, 0);
     }
 
-    // Open bays between the timber posts. Each separate plot has its
-    // own pair of load-bearing uprights, including on the narrow sides.
+    // Open bays between the timber posts or the tower's stone piers.
     fn bays(&mut self, y: i32, edge: i32, side: bool, start: i32, end: i32) {
         let wall = self.wall;
         let post = self.post;
@@ -174,10 +173,35 @@ impl Builder {
         };
         bay(start, end, y, wall);
         bay(start, end, y + 4, trim);
+        if !tower {
+            // End posts meet the adjoining wall or door jamb as before.
+            for j in [8, 12, 16] {
+                bay(start, start + 1, y + j, post);
+                bay(end - 1, end, y + j, post);
+            }
+            // One square post per interior plot boundary. Centering it on
+            // the joint would split it again in piece(). Shift it one stud
+            // toward the middle bay and grow outward, clear of the room.
+            let outer = if edge == 1 { 0 } else { edge };
+            let first_joint = (start / 8 + 1) * 8;
+            for joint in (first_joint..end).step_by(8) {
+                let along = if 2 * joint <= start + end {
+                    joint
+                } else {
+                    joint - 2
+                };
+                let (x, z) = if side { (outer, along) } else { (along, outer) };
+                for j in [8, 12, 16] {
+                    self.block(x, y + j, z, 2, 2, post);
+                }
+            }
+            return;
+        }
+
         let mut a = start;
         while a < end {
             let b = end.min(a + 8 - a % 8);
-            let pier = if tower && b - a >= 5 { 2 } else { 1 };
+            let pier = if b - a >= 5 { 2 } else { 1 };
             for j in [8, 12, 16] {
                 bay(a, a + pier, y + j, post);
                 if b - a > 1 {
