@@ -2,7 +2,7 @@
 //! relative to a plot centre. Quantise the outline at the last step, when a
 //! 2×2 plate becomes dry land or part of the submerged shelf.
 
-use super::{bed, hash, noise, waterfall, Site, Surface};
+use super::{bed, hash, noise, waterfall, Generator, Site, Surface};
 use crate::PLOT_STUDS;
 
 const SIDE: i64 = PLOT_STUDS as i64;
@@ -29,15 +29,20 @@ impl Site {
         offset.abs() - 84 - width - scallop
     }
 
-    // A jittered centre inside each seven-plot cell can rise above a wide
-    // basin. Reserve a two-plot rim so neighbouring cells never need a
-    // search and a submerged shelf surrounds the exposed crown.
+    // Reserve a rim around each candidate so neighbouring cells never
+    // need a search and a submerged shelf surrounds the exposed crown.
     fn island(&self) -> Option<[i64; 4]> {
-        let [i, j] = [self.x, self.z].map(|n| n.div_euclid(7));
+        let (cell, rim) = if self.regional { (29, 5) } else { (7, 2) };
+        let [i, j] = [self.x, self.z].map(|n| n.div_euclid(cell));
         let key = hash(self.seed, i, j, 24);
-        let x = 7 * i + 2 + (key % 3) as i64;
-        let z = 7 * j + 2 + ((key >> 8) % 3) as i64;
-        if (self.x - x).abs() > 2 || (self.z - z).abs() > 2 {
+        // Space out islands in regional lakes. Leave most cells open water.
+        if self.regional && key >> 62 != 0 {
+            return None;
+        }
+        let span = (cell - 2 * rim) as u64;
+        let x = cell * i + rim + (key % span) as i64;
+        let z = cell * j + rim + ((key >> 8) % span) as i64;
+        if (self.x - x).abs() > rim || (self.z - z).abs() > rim {
             return None;
         }
         let centre = Self { x, z, ..*self };
@@ -57,8 +62,8 @@ impl Site {
         Some([
             (self.x - x) * SIDE,
             (self.z - z) * SIDE,
-            7 + ((key >> 16) % 5) as i64,
-            7 + ((key >> 22) % 4) as i64,
+            7 + ((key >> 16) % if self.regional { 19 } else { 5 }) as i64,
+            7 + ((key >> 22) % if self.regional { 16 } else { 4 }) as i64,
         ])
     }
 }
@@ -74,28 +79,30 @@ fn grade(margin: i64, rise: i64, depth: i32) -> i32 {
     }
 }
 
-fn feeds_spring(seed: u32, plot: [i32; 2]) -> bool {
+fn feeds_spring(generator: Generator, plot: [i32; 2]) -> bool {
     [[1, 0], [-1, 0], [0, 1], [0, -1]]
         .into_iter()
         .any(|[dx, dz]| {
             let (Some(x), Some(z)) = (plot[0].checked_sub(dx), plot[1].checked_sub(dz)) else {
                 return false;
             };
-            waterfall(seed, [x, z]) == Some([dx, dz]) && Site::new(seed, [x, z]).river().bank() <= 0
+            waterfall(generator, [x, z]) == Some([dx, dz])
+                && Site::new(generator, [x, z]).river().bank() <= 0
         })
 }
 
 /// Detail a narrow band of natural shore, or an island and its shelf.
 /// Existing estuaries retain their depth and current at the ocean boundary.
 pub(crate) fn shoreline(
-    seed: u32,
+    generator: Generator,
     plot: [i32; 2],
     surface: Surface,
 ) -> Option<(&'static str, [i32; 16])> {
     if surface.elevation > 15 {
         return None;
     }
-    let site = Site::new(seed, plot);
+    let seed = generator.seed;
+    let site = Site::new(generator, plot);
     let coast = site.coast(1);
     if coast < -64 {
         return None;
@@ -111,8 +118,8 @@ pub(crate) fn shoreline(
     if bank <= 72 && surface.water.is_none() {
         // Keep level landings along sandbars, except where a lake cuts
         // through the bank. Springs always need a level bank lip.
-        if (lake > 105 && surface.elevation <= 4 && super::beach(seed, plot))
-            || (surface.elevation >= 6 && feeds_spring(seed, plot))
+        if (lake > 105 && surface.elevation <= 4 && super::beach(generator, plot))
+            || (surface.elevation >= 6 && feeds_spring(generator, plot))
         {
             return None;
         }

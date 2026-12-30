@@ -38,7 +38,11 @@ fn natural_home(world: &World) -> Structure {
 
 #[test]
 fn generated_home_has_a_walkable_entrance_stairs_and_persistent_door() {
-    let mut world = World::new(26_289, pack()).unwrap();
+    check_home_entrance(World::new_with_version(26_289, pack(), 1).unwrap());
+    check_home_entrance(World::new(201, pack()).unwrap());
+}
+
+fn check_home_entrance(mut world: World) {
     let home = natural_home(&world);
     assert_eq!(home.plan.kind, Kind::House);
     assert!(home.plan.open);
@@ -85,8 +89,34 @@ fn generated_home_has_a_walkable_entrance_stairs_and_persistent_door() {
 }
 
 #[test]
+fn opening_a_saved_v1_door_restores_the_original_generated_house() {
+    // A modified natural house from 2085835. Opening it should remove the
+    // override and reveal exactly the same house in the original landscape.
+    let json = r#"{
+        "seed": 26289, "generatorVersion": 1, "contentChecksum": 3302048539,
+        "edits": [], "buildings": [{
+            "id": "home--1x0", "plot": [-5, 2], "elevation": 39,
+            "plan": {"kind": "house", "direction": 3, "open": false, "palette": "coastal"}
+        }]
+    }"#;
+    let saved: Changes = serde_json::from_str(json).unwrap();
+    let mut world = World::restore(saved.clone(), pack()).unwrap();
+    let mut home = saved.buildings[0].clone();
+    assert_eq!(world.building_at(home.plot).unwrap(), home);
+    world.set_door(&home.id, true).unwrap();
+    assert!(world.changes().buildings.is_empty());
+    assert_eq!(world.changes().generator_version, 1);
+    home.plan.open = true;
+    assert_eq!(world.building_at(home.plot).unwrap(), home);
+}
+
+#[test]
 fn editing_one_plot_suppresses_the_whole_generated_home_until_regeneration() {
-    let mut world = World::new(26_289, pack()).unwrap();
+    check_home_regeneration(World::new_with_version(26_289, pack(), 1).unwrap());
+    check_home_regeneration(World::new(201, pack()).unwrap());
+}
+
+fn check_home_regeneration(mut world: World) {
     let home = natural_home(&world);
     let chunk = chunk_of(home.plot);
     let original = world.chunk(chunk).unwrap();

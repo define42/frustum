@@ -20,7 +20,7 @@ pub struct Basin {
 
 impl World {
     pub(super) fn basin(&self, plot: [i32; 2], kind: &str) -> Basin {
-        let depth = terrain::water_profile(self.seed(), plot, kind).depth;
+        let depth = terrain::water_profile(self.generator, plot, kind).depth;
         let spring = if kind == "river" {
             self.spring(plot)
         } else {
@@ -30,7 +30,7 @@ impl World {
     }
 
     fn spring(&self, [x, z]: [i32; 2]) -> Option<[i32; 3]> {
-        let [dx, dz] = terrain::waterfall(self.seed(), [x, z])?;
+        let [dx, dz] = terrain::waterfall(self.generator, [x, z])?;
         let source = [x.checked_add(dx)?, z.checked_add(dz)?];
         // Don't pour water out of a newly built wall or an edited bank.
         if self.edit(source).is_some()
@@ -39,7 +39,7 @@ impl World {
         {
             return None;
         }
-        let bank = terrain::sample(self.seed(), source, &self.pack);
+        let bank = terrain::sample(self.generator, source, &self.pack);
         if let Some(feature) = self.ground(source, bank).ok()?.feature {
             // The three-stud spring enters from the river-facing edge of
             // the bank. Its centred width touches stud cells 2 through 5.

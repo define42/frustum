@@ -1,6 +1,6 @@
 //! One authoritative world and private reconnect checkpoints. A world edit and
 //! the affected players are written in one SQLite transaction.
-use frustum_world::{Changes, GENERATOR_VERSION, MAX_BUILDINGS, MAX_EDITS, PLOT_STUDS};
+use frustum_world::{supports_generator, Changes, MAX_BUILDINGS, MAX_EDITS, PLOT_STUDS};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{collections::HashSet, fs::OpenOptions, io::ErrorKind, path::Path, time::Duration};
 
@@ -91,7 +91,7 @@ fn read_world(db: &Connection) -> Result<(Changes, u64), String> {
 // The server supplies World::changes(). Pack-dependent checks belong to
 // World::restore when opening a save.
 fn encode(c: &Changes) -> Result<String, String> {
-    if c.generator_version != GENERATOR_VERSION
+    if !supports_generator(c.generator_version)
         || c.edits.len() > MAX_EDITS
         || c.buildings.len() > MAX_BUILDINGS
     {
@@ -158,7 +158,7 @@ impl Store {
         };
         // Check the checkpoint schema before allowing any world updates.
         tx.prepare_cached(LOAD_PLAYER).map_err(db_error)?;
-        // Existing v1 saves use the bundled pack. Keep optional content in a
+        // Early databases use the bundled pack. Keep optional content in a
         // separate row so everyday edits never rewrite the compiled library.
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS world_pack (
@@ -332,7 +332,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frustum_world::Edit;
+    use frustum_world::{Edit, GENERATOR_VERSION};
     use tempfile::tempdir;
 
     fn world() -> Changes {
@@ -429,14 +429,19 @@ mod tests {
     fn replacement_upgrades_a_legacy_save_and_preserves_the_pack_across_edits() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("game.db");
-        let (mut original, _, _) = Store::open(&path, &world()).unwrap();
+        let legacy = Changes {
+            generator_version: 1,
+            ..world()
+        };
+        let (mut original, _, _) = Store::open(&path, &legacy).unwrap();
         original.save(1, None, &[player(1), player(2)]).unwrap();
         // Simulate a v1 database written before optional packs were supported.
         original.db.execute_batch("DROP TABLE world_pack").unwrap();
         drop(original);
 
         let (mut store, _, _) = Store::open(&path, &edited()).unwrap();
-        assert_eq!(store.reload().unwrap(), world());
+        assert_eq!(store.reload().unwrap(), legacy);
+        assert!(store.save(2, Some(&world()), &[]).is_err());
         assert_eq!(store.saved_pack().unwrap(), None);
         assert!(store.load(&player(2).token).unwrap().is_some());
         let replacement = Changes {

@@ -34,7 +34,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
-pub const GENERATOR_VERSION: u32 = 1;
+/// Newly seeded worlds use regional climates. Existing saves pin their generator.
+pub const GENERATOR_VERSION: u32 = 2;
+
+pub const fn supports_generator(version: u32) -> bool {
+    matches!(version, 1 | 2)
+}
+
 /// Lowest possible bed surface below sea level, in Quad layers.
 pub const MAX_WATER_DEPTH: i32 = 54;
 /// Bottom of the deepest bed plate. Extend solid walls to this level.
@@ -162,6 +168,7 @@ pub struct Chunk {
 /// affected lots, allowing a server to validate a transaction on a copy.
 #[derive(Clone, Debug)]
 pub struct World {
+    generator: terrain::Generator,
     pack: Arc<Pack>,
     changes: Changes,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
@@ -171,6 +178,14 @@ pub struct World {
 
 impl World {
     pub fn new(seed: u32, pack: Pack) -> Result<Self, String> {
+        Self::new_with_version(seed, pack, GENERATOR_VERSION)
+    }
+
+    /// Reproduce a seeded world or a historical tour with a known generator.
+    pub fn new_with_version(seed: u32, pack: Pack, version: u32) -> Result<Self, String> {
+        if !supports_generator(version) {
+            return Err("Unsupported world generator version".into());
+        }
         for name in BIOMES {
             if pack.index().get(name).is_none_or(|m| m.kind != "biome") {
                 return Err(format!(
@@ -190,12 +205,13 @@ impl World {
             .color;
         let changes = Changes {
             seed,
-            generator_version: GENERATOR_VERSION,
+            generator_version: version,
             content_checksum: pack.checksum(),
             edits: Vec::new(),
             buildings: Vec::new(),
         };
         Ok(Self {
+            generator: terrain::Generator::new(seed, version),
             pack: Arc::new(pack),
             changes,
             lots: BTreeMap::new(),
@@ -204,18 +220,15 @@ impl World {
         })
     }
 
-    /// Reject mismatched generators and packs before applying any edits.
+    /// Select the saved generator before checking any site, edit or building.
     pub fn restore(changes: Changes, pack: Pack) -> Result<Self, String> {
-        if changes.generator_version != GENERATOR_VERSION {
-            return Err("Unsupported world generator version".into());
-        }
         if changes.content_checksum != pack.checksum() {
             return Err("The save requires a different content pack".into());
         }
         if changes.edits.len() > MAX_EDITS {
             return Err(format!("Save exceeds {MAX_EDITS} plot edits"));
         }
-        let mut world = Self::new(changes.seed, pack)?;
+        let mut world = Self::new_with_version(changes.seed, pack, changes.generator_version)?;
         let mut edits = changes.edits;
         edits.sort_unstable_by_key(|e| e.plot);
         for edit in edits {
@@ -268,7 +281,7 @@ impl World {
     }
 
     fn surface_at(&self, plot: [i32; 2], home: Option<homestead::Home>) -> Surface {
-        let mut surface = terrain::sample(self.seed(), plot, &self.pack);
+        let mut surface = terrain::sample(self.generator, plot, &self.pack);
         if let Some(y) = self
             .lots
             .get(&plot)
@@ -297,7 +310,7 @@ impl World {
             }
         } else if edit.template.is_none() {
             return Err("Empty plot edit".into());
-        } else if terrain::sample(self.seed(), edit.plot, &self.pack)
+        } else if terrain::sample(self.generator, edit.plot, &self.pack)
             .water
             .is_some()
         {
@@ -369,7 +382,8 @@ impl World {
             && self.edit(coord).is_none()
             && column.basin.is_none_or(|b| b.spring.is_none())
         {
-            if let Some((kind, heights)) = terrain::shoreline(self.seed(), coord, column.surface) {
+            if let Some((kind, heights)) = terrain::shoreline(self.generator, coord, column.surface)
+            {
                 column.shore = Some(Shore {
                     kind,
                     heights,
@@ -380,16 +394,46 @@ impl World {
         Ok(column)
     }
 
+    // Survey natural vegetation independently of edits. Generated houses
+    // must find the same clear approach as the player's collision queries.
+    fn natural(
+        &self,
+        coord: [i32; 2],
+        surface: Surface,
+    ) -> Result<(frustum_content::Sample<'_>, Option<Blend>), String> {
+        let mut sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
+        let blend = if surface.water.is_none() {
+            terrain::transition(self.generator, coord, &self.pack, surface.biome)
+        } else {
+            None
+        };
+        let Some((other, weight)) = blend else {
+            return Ok((sample, None));
+        };
+        let adjacent = self.pack.sample_plot(other, self.seed(), coord)?;
+        let [x, z] = coord.map(i64::from);
+        if terrain::hash(self.seed(), x, z, 43) % 100 < u64::from(weight) {
+            sample.feature = adjacent.feature;
+        }
+        Ok((
+            sample,
+            Some(Blend {
+                ground: adjacent.ground,
+                weight,
+            }),
+        ))
+    }
+
     // Shared by local bricks and distant samples. Keep architectural
     // geometry lazy so a terrain query never needs to construct a house.
     fn ground(&self, coord: [i32; 2], surface: Surface) -> Result<Column<'_>, String> {
-        let sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
+        let (sample, blend) = self.natural(coord, surface)?;
         let edit = self.edit(coord);
         // A template replaces scenery only. A height override replaces the bank.
         let beach = surface.water.is_none()
             && surface.elevation <= 4
             && edit.is_none_or(|e| e.elevation.is_none())
-            && terrain::beach(self.seed(), coord);
+            && terrain::beach(self.generator, coord);
         let ground = if beach {
             self.pack.sample_plot("desert", self.seed(), coord)?.ground
         } else {
@@ -412,6 +456,11 @@ impl World {
             shore: None,
             beach,
             ground,
+            blend: if beach || edit.is_some_and(|e| e.elevation.is_some()) {
+                None
+            } else {
+                blend
+            },
             feature,
         })
     }
@@ -478,9 +527,15 @@ impl World {
     }
 }
 
+struct Blend {
+    ground: u64,
+    weight: u8,
+}
+
 /// A stack of 8 × 8 bricks starting at Y = -1 on land or at the bed in water. The top course uses
 /// smaller Quad plates where the terrain is visible.
 struct Column<'a> {
+    blend: Option<Blend>,
     surface: Surface,
     basin: Option<Basin>,
     shore: Option<Shore>,

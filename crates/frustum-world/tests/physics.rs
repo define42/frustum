@@ -11,10 +11,18 @@ fn registry() -> Registry {
     Registry::load(path).unwrap()
 }
 
-fn world(seed: u32) -> World {
+fn pack() -> Pack {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     let bytes = BYTES.get_or_init(|| registry().compile().unwrap());
-    World::new(seed, Pack::from_bytes(bytes).unwrap()).unwrap()
+    Pack::from_bytes(bytes).unwrap()
+}
+
+fn world(seed: u32) -> World {
+    World::new(seed, pack()).unwrap()
+}
+
+fn world_v1(seed: u32) -> World {
+    World::new_with_version(seed, pack(), 1).unwrap()
 }
 
 fn at(world: &World, x: f64, z: f64) -> Vec<Collider> {
@@ -27,28 +35,30 @@ fn at(world: &World, x: f64, z: f64) -> Vec<Collider> {
 fn spawn_is_deterministic_clear_and_stable_including_ocean_starts() {
     for (seed, near) in [
         (42, [0., 0.]),
+        (201, [0., 0.]),
         (17_427, [4., 20.]),
         (62_346, [0., 0.]),
         (53, [-9_876_543_210.5, 15_000_000_001.]),
     ] {
-        let w = world(seed);
-        let mut player = w.spawn_player(near).unwrap();
-        let state = player.state();
-        assert_eq!(state, w.spawn_player(near).unwrap().state());
-        let [x, y, z] = state.position;
-        let surface = w.sample([x, z].map(|v| (v / 8.).floor() as i32));
-        assert!(surface.water.is_none());
-        assert_eq!(y, f64::from(surface.elevation) / 3.);
-        for _ in 0..60 {
-            player.step(&w, Input::default());
+        for w in [world_v1(seed), world(seed)] {
+            let mut player = w.spawn_player(near).unwrap();
+            let state = player.state();
+            assert_eq!(state, w.spawn_player(near).unwrap().state());
+            let [x, y, z] = state.position;
+            let surface = w.sample([x, z].map(|v| (v / 8.).floor() as i32));
+            assert!(surface.water.is_none());
+            assert_eq!(y, f64::from(surface.elevation) / 3.);
+            for _ in 0..60 {
+                player.step(&w, Input::default());
+            }
+            assert_eq!(state, player.state());
         }
-        assert_eq!(state, player.state());
     }
 }
 
 #[test]
 fn stacked_ground_and_water_reflect_edits_and_regeneration() {
-    let mut w = world(42);
+    let mut w = world_v1(42);
     let sea = Collider::water([0., -29. / 3., 0.], [8., 0., 8.]);
     let bed = Collider::solid([0., -55. / 3., 0.], [8., -29. / 3., 8.]);
     assert_eq!(at(&w, 4., 4.), [bed, sea]);
@@ -227,7 +237,7 @@ fn signed_grid_edges_block_sprints_and_reject_invalid_spawns() {
 
 #[test]
 fn wading_at_a_plot_edge_uses_the_shallow_side_for_jumping() {
-    let w = world(42);
+    let w = world_v1(42);
     // At X = -240 the foot center belongs to plot -30. Its western
     // neighbour is deep enough to swim and is visited first.
     let mut p = Player::spawn(&w, [-240., 1. / 3., -332.]).unwrap();
@@ -257,7 +267,7 @@ fn wading_at_a_plot_edge_uses_the_shallow_side_for_jumping() {
 
 #[test]
 fn walk_into_the_reef_dive_surface_and_get_back_to_dry_land() {
-    let w = world(42);
+    let w = world_v1(42);
     let mut p = w.spawn_player([28., -60.]).unwrap();
     let mut go = |dz, dive, ticks| {
         for _ in 0..ticks {
@@ -294,9 +304,16 @@ fn walk_into_the_reef_dive_surface_and_get_back_to_dry_land() {
 
 #[test]
 fn shoreline_solids_water_and_flow_follow_each_two_stud_cell() {
-    let w = world(42);
-    for plot in [[4, -8], [21, -10], [53, 41]] {
+    check_shorelines(world_v1(42), [[4, -8], [21, -10], [53, 41]]);
+    check_shorelines(world(201), [[-24, -30], [0, 55], [0, -6]]);
+}
+
+fn check_shorelines(w: World, plots: [[i32; 2]; 3]) {
+    for (plot, kind) in plots.into_iter().zip(["ocean", "river", "lake"]) {
         let shore = w.visible_plot(plot).unwrap().shore.unwrap();
+        assert_eq!(shore.kind, kind);
+        assert!(shore.heights.iter().any(|&h| h > 0));
+        assert!(shore.heights.iter().any(|&h| h < 0));
         let [u, v] = plot.map(|p| f64::from(p) * 8.);
         for (i, &h) in shore.heights.iter().enumerate() {
             let x = u + (i % 4) as f64 * 2.;

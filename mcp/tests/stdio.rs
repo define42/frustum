@@ -1326,8 +1326,27 @@ fn world_server() -> Server {
     assert_eq!(s.call("preview_world", json!({}))["isError"], true);
     let status = s.run("create_world", json!({"seed":23}));
     assert_eq!(status["seed"], 23);
+    assert_eq!(status["generatorVersion"], 2);
     assert_eq!(status["studsPerChunkSide"], 64);
     s
+}
+
+#[test]
+fn restoring_a_legacy_world_keeps_its_terrain_and_generator_on_save() {
+    let mut s = world_server();
+    let query = json!({"chunk":[0,0],"details":true,"includeChanges":true});
+    let mut save = s.run("inspect_chunk", query.clone())["changes"].take();
+    save["seed"] = json!(42);
+    save["generatorVersion"] = json!(1);
+    let restored = s.run("create_world", json!({"changes":save}));
+    assert_eq!(restored["generatorVersion"], 1);
+    s.run("edit_terrain", json!({"plot":[1,1],"elevation":12}));
+    let edited = s.run("inspect_chunk", query.clone());
+    assert_eq!(edited["plots"][0]["surface"]["water"], "ocean");
+    assert_eq!(edited["plots"][0]["basin"]["depth"], 29);
+    assert_eq!(edited["changes"]["generatorVersion"], 1);
+    s.run("create_world", json!({"changes":edited["changes"]}));
+    assert_eq!(s.run("inspect_chunk", query), edited);
 }
 
 #[test]

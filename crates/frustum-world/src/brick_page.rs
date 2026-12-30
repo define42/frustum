@@ -297,11 +297,11 @@ mod tests {
     use frustum_content::{Pack, Registry};
     use std::{path::Path, sync::OnceLock};
 
-    fn sample_world(seed: u32) -> World {
+    fn sample_world(seed: u32, version: u32) -> World {
         static PACK: OnceLock<Vec<u8>> = OnceLock::new();
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
         let bytes = PACK.get_or_init(|| Registry::load(path).unwrap().compile().unwrap());
-        World::new(seed, Pack::from_bytes(bytes).unwrap()).unwrap()
+        World::new_with_version(seed, Pack::from_bytes(bytes).unwrap(), version).unwrap()
     }
 
     fn decode(world: &World, chunk: [i32; 2]) -> (u32, Vec<u64>, Vec<[f32; 11]>) {
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn page_preserves_placed_parts_and_ground_across_negative_chunks() {
-        let mut world = sample_world(42);
+        let mut world = sample_world(42, crate::GENERATOR_VERSION);
         world.edit_terrain([-1, -1], 37).unwrap();
         world.place_structure([-1, -1], "cottage").unwrap();
         world.pave([-2, -1], [-2, -1], 27, Paving::Road).unwrap();
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn merges_seeded_trees_and_keeps_water_at_zero() {
-        let mut world = sample_world(26_289);
+        let mut world = sample_world(26_289, 1);
         let trees = |world: &World| {
             decode(world, [-1, 0])
                 .2
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(trees(&world), 5);
         world.place_structure([-1, 2], "tall-oak").unwrap();
         assert_eq!(trees(&world), n);
-        let sea = sample_world(42);
+        let sea = sample_world(42, 1);
         let (_, _, rows) = decode(&sea, [0, 0]);
         assert_eq!(rows[0][1..7], [0., -1. / 3., 0., 8., 1. / 3., 8.]);
         let water = design(sea.column([0, 0]).unwrap().ground);
@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn clips_pages_at_the_signed_grid_limit() {
-        let world = sample_world(42);
+        let world = sample_world(42, crate::GENERATOR_VERSION);
         for (c, n) in [(i32::MIN / PLOTS, 1024), (i32::MAX / PLOTS, 64)] {
             let (_, _, rows) = decode(&world, [c, c]);
             assert_eq!(rows.iter().filter(|r| r[10] == 1.).count(), n);

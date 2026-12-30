@@ -11,8 +11,8 @@ use frustum_content::Pack;
 use frustum_world::World;
 
 fn inspect(bytes: &[u8]) -> Result<(), String> {
-    let mut world = World::new(17427, Pack::from_bytes(bytes)?)?;
-    let summit = world.sample([-7, -6]);
+    let mut world = World::new(201, Pack::from_bytes(bytes)?)?;
+    let summit = world.sample([264, -107]);
     println!("{} at layer {}", summit.biome, summit.elevation);
 
     world.edit_terrain([-1, 0], 24)?;
@@ -56,7 +56,7 @@ The seed determines bed depth (2–54 layers), current direction and speed, beac
 
 Some unoccupied [shore plots](src/terrain/contours.rs) contain a mixture of land and water. The `shore` field on `Plot`, `VisiblePlot` and `PlotInfo` gives the finer terrain. Each of its 16 heights covers a 2 × 2 stud cell, ordered by increasing Z and then X. `shore.height_at([x, z])` takes absolute stud coordinates and returns the signed height in Quad layers. A positive height marks dry land. A negative height marks the bed of a water column extending to zero. Use `shore.kind` and `shore.water` for the water type and packed sRGB color.
 
-For example, plot `[4, -8]` on seed 42 has a dry center and a submerged southern edge. The 16 entries in `VisiblePlot.plates` correspond to `shore.heights` in order. The full brick export includes a shared 8 × 8 foundation and fills each stack up to its cap. Terrain edits, buildings and features retain level supports.
+On version 2, plot `[0, -6]` of seed 201 straddles a lake shore. In the version 1 reef tour on seed 42, plot `[4, -8]` has a dry center and a submerged southern edge. The 16 entries in `VisiblePlot.plates` correspond to `shore.heights` in order. The full brick export includes a shared 8 × 8 foundation and fills each stack up to its cap. Terrain edits, buildings and features retain level supports.
 
 `World::sample` and the distant landscape keep the original plot-scale elevations and water classification. This preserves existing generation and placement rules. The controller checks each cell individually for ground contact, water depth and river flow.
 
@@ -96,7 +96,7 @@ The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carr
 
 A biome can set `houseChance` to a percentage from 0 to 100. The [grassland biome](../../examples/world/content/biomes/grassland.json) considers a house in 48% of chunks where the center of the candidate site is grassland. The generator leaves chunk `[0,0]` open. It checks all nine plots for dry land within six Quads of the entrance height and finds two clear plots outside the door. It aligns the foundation with the approach so a minifigure can walk in and climb the stairs.
 
-Each house occupies 24 × 24 studs. Its position, palette and rotation depend on the seed and chunk. The world shares twelve designs and caches up to 32 site checks. Use `building_at` to get an owned plan for either a generated or an authored building. The `home-<chunkX>x<chunkZ>` ID belongs to that site. For example, the house west of the multiplayer start is `home--1x0`.
+Each house occupies 24 × 24 studs. Its position, palette and rotation depend on the seed and chunk. The world shares twelve designs and caches up to 32 site checks. Use `building_at` to get an owned plan for either a generated or an authored building. The `home-<chunkX>x<chunkZ>` ID belongs to that site. For example, the house west of the version 1 grassland tour start on seed 26289 is `home--1x0`.
 
 Pristine houses take no save slots. Closing a door stores the plan, and returning it to its original state frees the slot. An edit on an unmodified site replaces the entire generated house. To clear a saved house, use `remove_building` first. Removing a generated house leaves one terrain edit to keep the site clear. Regenerating its chunk restores the original house.
 
@@ -155,7 +155,11 @@ World saves include terrain, paving, building plans and door states. Player and 
 
 ## Generation and edits
 
-Version 1 uses integer noise in world coordinates for hills, mountain ridges, climate, coasts, lakes and winding river channels. A plot uses the same inputs regardless of which neighboring chunks have loaded. Ground bricks, climate ranges and weighted features come from the [five world biomes](../../examples/world/content/biomes). The `ocean` ground covers all water types. Each dry plot has room for one centered template with minimum Y of zero.
+`World::new` creates a version 2 world. To reproduce version 1 terrain for a seed, use `World::new_with_version(seed, pack, 1)`. `World::restore` reads the generator version from the save before applying edits. Share the generator version and content pack along with a seed so other players can visit the same locations.
+
+[Version 2](src/terrain/regions.rs) places climate centers about 1,070 studs apart and warps their boundaries with two scales of noise. Neighboring biomes share ground colors and vegetation across a band roughly 160 studs wide. Each plot keeps a single biome ID. Cold regions lift connected mountain ridges and keep snow across the valleys between peaks. Large ocean and lake basins retain 2 × 2 stud detail along the shore. A deterministic translation seeks dry starting ground without moving individual shorelines.
+
+Both versions use integer coordinates. A plot uses the same inputs regardless of which neighboring chunks have loaded. Ground bricks, climate ranges and weighted features come from the [five world biomes](../../examples/world/content/biomes). The `ocean` ground covers all water types. Each dry plot has room for one centered template with minimum Y of zero.
 
 A terrain edit replaces the ground height and clears the previous feature. Raising water creates grassland. Placing a structure replaces the feature while preserving height. A world accepts up to 4,096 edited plots and 128 saved building plans. For a chunk to stay within the 100,000-part budget at every elevation, each feature may contain up to 1,523 parts. Custom features above 1,518 parts keep a single ground plate. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings.
 

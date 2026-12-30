@@ -11,7 +11,7 @@ function viewer() {
   let worker, pending;
   const live = new Set(), uploads = [], evictions = [], offsets = [], sky = [], warnings = [];
   const canvas = {dataset:{}};
-  const current = {seed:42, contentChecksum:9, edits:[]};
+  const current = {seed:42, generatorVersion:1, contentChecksum:9, edits:[]};
   const scope = {
     canvas, current, dirty:false, URL, Blob, performance:{now:()=>0},
     console:{warn:(...args)=>warnings.push(args)},
@@ -112,6 +112,23 @@ test('out-of-order responses never populate the wrong world or center', () => {
   for (const key of live) {
     for (const n of key.split(',').map(Number)) assert.ok(n >= -(2**28) && n < 2**28);
   }
+});
+
+test('switching generators on the same seed replaces the skyline and every page', () => {
+  const {stream,settle,live,evictions,uploads,current,reset,sky} = viewer();
+  stream.move(0,0,true);
+  settle();
+  const count = live.size;
+  assert.ok(count > 0);
+  current.generatorVersion = 2;
+  reset();
+  assert.equal(live.size,0);
+  assert.equal(evictions.length,count);
+  assert.deepEqual(sky,[48,0]);
+  stream.move(0,0,true);
+  settle();
+  assert.equal(uploads.length,2*count);
+  assert.deepEqual(sky,[48,0,48]);
 });
 
 test('a structure at a four-page intersection refreshes only the affected pages', () => {

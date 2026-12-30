@@ -1,4 +1,4 @@
-// Run from the repository root with the world pack, Wasm and debug MCP server built.
+// Run from the repository root after npm run world and a debug MCP build.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -9,6 +9,13 @@ const pack = await readFile('target/world/world.frcp');
 const binary = await readFile('target/wasm32-unknown-unknown/release/frustum_world.wasm');
 const wasm = (await WebAssembly.instantiate(binary)).instance.exports;
 const seed = 0xfedcba98;
+const html = await readFile('target/world/index.html', 'utf8');
+const bundled = html.match(/<script id="assets" type="application\/json">(.*?)<\/script>/s);
+assert.ok(bundled, 'Missing offline world assets');
+const {reef, grassland:meadow, trail, harbor, village} = JSON.parse(bundled[1]);
+for (const [name, save] of Object.entries({trail, harbor, riverbank:village})) {
+  assert.deepEqual(save, JSON.parse(await readFile('examples/world/'+name+'.json')), name);
+}
 
 function output(ptr) {
   const data = JSON.parse(Buffer.from(wasm.memory.buffer, ptr, wasm.output_len()).toString());
@@ -144,8 +151,13 @@ try {
   await rpc('notifications/initialized', {}, true);
   await call('create_world', { seed });
   const original = init();
+  assert.equal(original.generatorVersion, 2);
+  assert.throws(() => init({...original, generatorVersion:0}), /Unsupported world generator version/);
+  assert.deepEqual(reef, {...original, seed:42, generatorVersion:1});
+  assert.deepEqual(meadow, {...original, seed:26289, generatorVersion:1});
   const chunk = [-1, 0];
-  for (const coord of [[0, 0], [3, -4], [-9, -3], chunk]) await compare(coord, original);
+  const origin = await compare([0, 0], original);
+  for (const coord of [[3, -4], [-9, -3], chunk]) await compare(coord, original);
 
   // The landscape is grouped by owner, including the worker overlap.
   // Positions stay relative even at opposite extremes of the signed grid.
@@ -221,6 +233,20 @@ try {
   assert.throws(() => output(wasm.read_meshed_brick_page(2**28,0)), /outside/);
   console.log('Distant landscape covers the horizon and rebases across signed chunks.');
 
+  // Changing only the generator must switch local and distant terrain.
+  const legacy = {...original, generatorVersion:1};
+  assert.deepEqual(init(legacy), legacy);
+  await call('create_world', {changes:legacy});
+  const oldOrigin = await compare([0, 0], legacy);
+  assert.notDeepEqual(oldOrigin.map(t => t.elevation), origin.map(t => t.elevation));
+  assert.ok(!west.equals(brickPage(-4,0)));
+  assert.ok(!initialLandscape.bytes.equals(landscape(0,0).bytes));
+  assert.deepEqual(init(original), original);
+  await call('create_world', {changes:original});
+  assert.deepEqual(await compare([0, 0], original), origin);
+  assert.ok(west.equals(brickPage(-4,0)));
+  console.log('Both generator versions match native terrain and restore the correct pages.');
+
   // The plot immediately west of zero is the final column in chunk -1.
   const edit = { plot: [-1, 0], elevation: 37, template: 'cottage' };
   await call('edit_terrain', { plot: edit.plot, elevation: edit.elevation });
@@ -236,7 +262,6 @@ try {
   mesh(wasm.read_mesh(BigInt(cottage.parts[0][0])));
   console.log('Native and Wasm chunks match before and after restoring edits.');
 
-  const trail = JSON.parse(await readFile('examples/world/trail.json'));
   assert.deepEqual(init(trail),trail);
   await call('create_world', { changes: trail });
   const edited = new Set(trail.edits.map(e => e.plot.map(n => Math.floor(n/8)).join(',')));
@@ -299,9 +324,8 @@ try {
   const river = await run(60,false,1);
   assert.equal(river.respawns, 0);
   assert.ok(river.position[1] < 0);
-  const reef = {...original,seed:42};
-  init(reef);
-  await call('create_world', {seed:42});
+  assert.deepEqual(init(reef),reef);
+  await call('create_world', {changes:reef});
   await compare([-1,-1], reef);
   for (const [chunk, kind] of [[[0,-1],'ocean'], [[6,5],'lake'], [[2,-2],'river']]) {
     const tiles = await compare(chunk, reef);
@@ -329,8 +353,7 @@ try {
 
   // The generated house west of the grassland spawn faces east. Interacting
   // with its door creates the first saved plan in this otherwise empty world.
-  const meadow = {...original, seed:26289};
-  init(meadow);
+  assert.deepEqual(init(meadow),meadow);
   await call('create_world', {changes:meadow});
   const house = await compare([-1,0], meadow);
   assert.equal(house.filter(t => t.feature === 'building.home--1x0').length, 9);
@@ -355,7 +378,6 @@ try {
   assert.deepEqual(output(wasm.saved_buildings()), []);
   console.log('Generated grassland house, terrain plates and door save match across MCP and Wasm.');
 
-  const harbor = JSON.parse(await readFile('examples/world/harbor.json'));
   assert.deepEqual(init(harbor), harbor);
   await call('create_world', {changes:harbor});
   const chunks = new Set(harbor.edits.map(e => e.plot.map(n => Math.floor(n/8)).join(',')));

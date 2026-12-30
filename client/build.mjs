@@ -27,18 +27,27 @@ try {
   const wasm = b64(join(wasmDir, 'frustum_world.wasm'));
   const renderer = b64(join(staging, 'renderer_bg.wasm'));
   const pack = b64(join(staging, 'world.frcp'));
-  // Check that the library supplies the required world biomes before publishing the page.
+  // Validate both the current generator and the packaged tours with the
+  // exact Wasm module and content pack that the offline viewer will use.
   const runtime = (await WebAssembly.instantiate(Buffer.from(wasm, 'base64'))).instance.exports;
   const bytes = Buffer.from(pack, 'base64');
-  const ptr = runtime.reserve_input(bytes.length);
-  new Uint8Array(runtime.memory.buffer, ptr, bytes.length).set(bytes);
-  const start = runtime.init_world(0, bytes.length);
-  const result = JSON.parse(Buffer.from(runtime.memory.buffer, start, runtime.output_len()).toString());
-  if (result.error) throw new Error(result.error);
+  const initialize = save => {
+    const data = save ? Buffer.concat([bytes, Buffer.from(JSON.stringify(save))]) : bytes;
+    const ptr = runtime.reserve_input(data.length);
+    if (!ptr) throw new Error('Content is too large');
+    new Uint8Array(runtime.memory.buffer, ptr, data.length).set(data);
+    const start = runtime.init_world(0, bytes.length);
+    const result = JSON.parse(Buffer.from(runtime.memory.buffer, start, runtime.output_len()).toString());
+    if (result.error) throw new Error(result.error);
+    return result;
+  };
+  const fresh = initialize();
+  // These natural landmarks have no edits and work with custom packs.
+  const tour = seed => initialize({...fresh, seed, generatorVersion:1});
+  const reef = tour(42), grassland = tour(26289);
   const example = name => {
     const save = JSON.parse(read('examples/world/' + name + '.json'));
-    return result.contentChecksum === save.contentChecksum && result.generatorVersion === save.generatorVersion
-      ? save : null;
+    return fresh.contentChecksum === save.contentChecksum ? initialize(save) : null;
   };
   const village = example('riverbank'), trail = example('trail'), harbor = example('harbor');
   const scripts = ['avatar', 'walk', 'performance', 'multiplayer', 'landscape', 'viewer'].map(name => read('client/' + name + '.mjs'));
@@ -52,7 +61,7 @@ try {
   const assets = {
     // Sort by build time, with a unique suffix for concurrent builds.
     VERSION: Date.now() + '-' + randomBytes(8).toString('hex'),
-    RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, finishes }).replaceAll('<', '\\u003c'),
+    RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, reef, grassland, finishes }).replaceAll('<', '\\u003c'),
     STYLE: read('client/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
     BINDINGS: inlineScript(read(join(staging, 'renderer.js'))),
     SCRIPT: inlineScript(scripts.join('\n')),

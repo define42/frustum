@@ -61,6 +61,7 @@ function loadRegion(seed, changes, content = pack) {
   bytes.set(content);
   bytes.set(save, content.length);
   current = read(api.init_world(seed, content.length));
+  $('generator').textContent = current.generatorVersion;
   landscape.reset(current.seed, content, save);
   cache.clear();
   templates.clear();
@@ -742,12 +743,12 @@ try {
 function startOffline(payload) {
   const grassland = () => {
     $('guide').close();
-    openWorld(26289);
+    openWorld(0, payload.grassland);
     enterWalk(4,36);
   };
   const swim = () => {
     $('guide').close();
-    openWorld(42);
+    openWorld(0, payload.reef);
     enterWalk(28,-60);
     // Look southwest across the shallows toward the coral at [-1,-2].
     view.yaw = 145;
@@ -769,7 +770,7 @@ function startOffline(payload) {
   if (window.location.hash === '#grassland') return grassland();
   const harbor = window.location.hash === '#village' && payload.harbor;
   const trail = window.location.hash === '#walk' && payload.trail;
-  openWorld(17427, harbor || trail || (window.location.hash === '#riverbank' ? payload.village : null));
+  openWorld(201, harbor || trail || (window.location.hash === '#riverbank' ? payload.village : null));
   if (harbor) enterWalk(4,36);
   if (trail) enterWalk(4,4);
 }

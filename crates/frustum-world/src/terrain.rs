@@ -5,6 +5,45 @@ use crate::BIOMES;
 use frustum_content::Pack;
 
 mod contours;
+mod regions;
+pub(super) use regions::transition;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Generator {
+    seed: u32,
+    offset: [i64; 2],
+    rotated: bool,
+    regional: bool,
+}
+
+impl Generator {
+    pub fn new(seed: u32, version: u32) -> Self {
+        let phase = hash(seed, 0, 0, 0);
+        let mut generator = Self {
+            seed,
+            offset: [(phase & 255) as i64, ((phase >> 8) & 255) as i64],
+            rotated: phase & (1 << 16) != 0,
+            regional: version == 2,
+        };
+        // Choose the translation once, before any plots or edits are read.
+        // Look for natural dry land at the map centre and server spawn.
+        // The ordinary dry-spawn search still handles obstructions.
+        if generator.regional {
+            for i in 0..64 {
+                let key = hash(seed, i, 0, 44);
+                generator.offset = [key as i16 as i64, (key >> 16) as i16 as i64];
+                if [[0, 0], [0, 4]].into_iter().all(|p| {
+                    let [coast, lake, bank] = Site::new(generator, p).margins();
+                    coast > 70 && lake > 110 && bank > 80
+                }) {
+                    break;
+                }
+            }
+        }
+        generator
+    }
+}
+
 pub(crate) use contours::shoreline;
 
 /// Surface of one 8×8-stud plot.
@@ -68,16 +107,17 @@ struct Site {
     x: i64,
     z: i64,
     rotated: bool,
+    regional: bool,
 }
 
 impl Site {
-    fn new(seed: u32, plot: [i32; 2]) -> Self {
-        let phase = hash(seed, 0, 0, 0);
+    fn new(generator: Generator, plot: [i32; 2]) -> Self {
         Self {
-            seed,
-            x: i64::from(plot[0]) + (phase & 255) as i64,
-            z: i64::from(plot[1]) + ((phase >> 8) & 255) as i64,
-            rotated: phase & (1 << 16) != 0,
+            seed: generator.seed,
+            regional: generator.regional,
+            x: i64::from(plot[0]) + generator.offset[0],
+            z: i64::from(plot[1]) + generator.offset[1],
+            rotated: generator.rotated,
         }
     }
 
@@ -88,6 +128,9 @@ impl Site {
     // Evaluate the same field in whole plots or at stud resolution.
     fn coast(&self, scale: i64) -> i64 {
         let (a, b) = self.axes();
+        if self.regional {
+            return self.regional_coast(scale);
+        }
         470 + noise(self.seed, a, b, 112 * scale, 4)
             + noise(self.seed, self.x, self.z, 20 * scale, 5) / 3
             + noise(self.seed, a, b, 14 * scale, 6) / 9
@@ -95,6 +138,9 @@ impl Site {
 
     fn lake(&self, scale: i64) -> i64 {
         let (a, b) = self.axes();
+        if self.regional {
+            return self.regional_lake(scale);
+        }
         780 - noise(self.seed, a, b, 30 * scale, 7)
             - noise(self.seed, self.x, self.z, 5 * scale, 8) / 4
     }
@@ -107,11 +153,13 @@ impl Site {
         } else {
             (self.x, self.z)
         };
+        let strip = if self.regional { 208 * 64 } else { STRIP };
         let across = u * 64 + v * 16;
         Channel {
+            regional: self.regional,
             seed: self.seed,
-            strip: across.div_euclid(STRIP),
-            offset: across.rem_euclid(STRIP) - STRIP / 2,
+            strip: across.div_euclid(strip),
+            offset: across.rem_euclid(strip) - strip / 2,
             v,
         }
     }
@@ -121,6 +169,9 @@ impl Site {
     }
 
     fn elevation(&self, [coast, lake, bank]: [i64; 3]) -> i64 {
+        if self.regional {
+            return self.region().elevation(self, [coast, lake, bank]);
+        }
         // Lower the foothills towards each shore rather than cutting vertical
         // walls where a river, lake or coastline meets a mountain.
         let (a, b) = self.axes();
@@ -138,6 +189,7 @@ impl Site {
 const STRIP: i64 = 52 * 64;
 
 struct Channel {
+    regional: bool,
     seed: u32,
     strip: i64,
     offset: i64,
@@ -146,7 +198,13 @@ struct Channel {
 
 impl Channel {
     fn bend(&self, v: i64, scale: i64) -> i64 {
-        noise(self.seed, self.strip * 29 * scale, v, 29 * scale, 2) / 2
+        let meander = if self.regional {
+            noise(self.seed, self.strip * 131 * scale, v, 131 * scale, 33)
+        } else {
+            0
+        };
+        meander
+            + noise(self.seed, self.strip * 29 * scale, v, 29 * scale, 2) / 2
             + noise(self.seed, self.strip * 11 * scale, v, 11 * scale, 3) / 6
     }
 
@@ -174,8 +232,9 @@ fn bed(inward: i64, terrace: i64, slope: i64, deepest: i64) -> i32 {
     }
 }
 
-pub(crate) fn water_profile(seed: u32, plot: [i32; 2], kind: &str) -> WaterProfile {
-    let site = Site::new(seed, plot);
+pub(crate) fn water_profile(generator: Generator, plot: [i32; 2], kind: &str) -> WaterProfile {
+    let seed = generator.seed;
+    let site = Site::new(generator, plot);
     let mut current = [0.; 2];
     let depth = match kind {
         "ocean" => bed(-site.coast(1), 24, 10, i64::from(crate::MAX_WATER_DEPTH)),
@@ -204,8 +263,9 @@ pub(crate) fn water_profile(seed: u32, plot: [i32; 2], kind: &str) -> WaterProfi
 }
 
 /// The dry strip of sand continues onto river banks beside sandbars.
-pub(crate) fn beach(seed: u32, plot: [i32; 2]) -> bool {
-    let site = Site::new(seed, plot);
+pub(crate) fn beach(generator: Generator, plot: [i32; 2]) -> bool {
+    let seed = generator.seed;
+    let site = Site::new(generator, plot);
     let [coast, lake, bank] = site.margins();
     coast > 0
         && lake > 0
@@ -241,7 +301,8 @@ pub(crate) fn underwater(
 
 /// On a river plot, point to a dry bank high enough to feed a waterfall.
 /// The caller can suppress the spring if an edit has replaced that bank.
-pub(crate) fn waterfall(seed: u32, [x, z]: [i32; 2]) -> Option<[i32; 2]> {
+pub(crate) fn waterfall(generator: Generator, [x, z]: [i32; 2]) -> Option<[i32; 2]> {
+    let seed = generator.seed;
     if hash(seed, i64::from(x), i64::from(z), 20) & 7 != 0 {
         return None;
     }
@@ -251,7 +312,7 @@ pub(crate) fn waterfall(seed: u32, [x, z]: [i32; 2]) -> Option<[i32; 2]> {
             let (Some(u), Some(v)) = (x.checked_add(dx), z.checked_add(dz)) else {
                 return false;
             };
-            let site = Site::new(seed, [u, v]);
+            let site = Site::new(generator, [u, v]);
             let margins = site.margins();
             margins.iter().all(|&m| m > 0) && site.elevation(margins) >= 6
         })
@@ -259,8 +320,9 @@ pub(crate) fn waterfall(seed: u32, [x, z]: [i32; 2]) -> Option<[i32; 2]> {
 
 /// Sample a signed world plot. Coordinates widen before any shifts or turns
 /// so the entire i32 grid has the same behaviour in native and Wasm builds.
-pub(crate) fn sample(seed: u32, plot: [i32; 2], pack: &Pack) -> Surface {
-    let site = Site::new(seed, plot);
+pub(crate) fn sample(generator: Generator, plot: [i32; 2], pack: &Pack) -> Surface {
+    let seed = generator.seed;
+    let site = Site::new(generator, plot);
     let [coast, lake, bank] = site.margins();
     for (margin, kind) in [(coast, "ocean"), (lake, "lake"), (bank, "river")] {
         if margin <= 0 {
@@ -270,6 +332,14 @@ pub(crate) fn sample(seed: u32, plot: [i32; 2], pack: &Pack) -> Surface {
                 water: Some(kind),
             };
         }
+    }
+    if generator.regional {
+        let region = site.region();
+        return Surface {
+            biome: region.biome(pack),
+            elevation: region.elevation(&site, [coast, lake, bank]) as i32,
+            water: None,
+        };
     }
     let Site { x, z, .. } = site;
     let (a, b) = site.axes();
@@ -302,14 +372,87 @@ mod tests {
     use frustum_content::Registry;
     use std::{collections::BTreeSet, path::Path, sync::OnceLock};
 
-    fn sample(seed: u32, plot: [i32; 2]) -> Surface {
+    fn legacy(seed: u32) -> super::Generator {
+        super::Generator::new(seed, 1)
+    }
+
+    fn pack() -> &'static Pack {
         static PACK: OnceLock<Pack> = OnceLock::new();
-        let pack = PACK.get_or_init(|| {
+        PACK.get_or_init(|| {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
             let registry = Registry::load(path).unwrap();
             Pack::from_bytes(&registry.compile().unwrap()).unwrap()
-        });
-        super::sample(seed, plot, pack)
+        })
+    }
+
+    fn sample(seed: u32, plot: [i32; 2]) -> Surface {
+        super::sample(legacy(seed), plot, pack())
+    }
+
+    #[test]
+    fn regional_biomes_and_basins_span_hundreds_of_studs() {
+        // Sparse transects of the default pack. Each plot contributes the
+        // width of its entire run, so small outcrops count proportionally.
+        let mut land = Vec::new();
+        let mut snow = Vec::new();
+        let mut oceans = Vec::new();
+        let mut lakes = Vec::new();
+        for seed in 42..=49 {
+            let generator = super::Generator::new(seed, 2);
+            for z in [-384, -128, 128, 384] {
+                let row: Vec<_> = (-768..768)
+                    .map(|x| {
+                        let s = super::sample(generator, [x, z], pack());
+                        s.water.unwrap_or(s.biome)
+                    })
+                    .collect();
+                for run in row.chunk_by(|a, b| a == b) {
+                    let widths = std::iter::repeat_n(run.len() * 8, run.len());
+                    match run[0] {
+                        "ocean" => oceans.extend(widths),
+                        "lake" => lakes.extend(widths),
+                        "river" => (),
+                        biome => {
+                            if biome == "alpine" {
+                                snow.extend(widths.clone());
+                            }
+                            land.extend(widths);
+                        }
+                    }
+                }
+            }
+        }
+        let median = |mut v: Vec<usize>| {
+            let mid = v.len() / 2;
+            *v.select_nth_unstable(mid).1
+        };
+        assert!((700..=1_000).contains(&median(land)));
+        assert!(median(snow) >= 600);
+        assert!(median(oceans) >= 1_500);
+        assert!(median(lakes) >= 250);
+    }
+
+    #[test]
+    fn grass_and_forest_share_their_boundary_in_version_two() {
+        let generator = super::Generator::new(201, 2);
+        // Crossing the boundary swaps the primary biome and leaves both
+        // sides near an even mix. The interior retains its own palette.
+        let blend = |z| {
+            let p = [0, z];
+            let s = super::sample(generator, p, pack());
+            assert!(s.water.is_none());
+            (s.biome, super::transition(generator, p, pack(), s.biome))
+        };
+        assert!(matches!(blend(0), ("grassland", Some(("forest", 35..=50)))));
+        assert!(matches!(
+            blend(-2),
+            ("forest", Some(("grassland", 35..=50)))
+        ));
+        assert_eq!(blend(20), ("grassland", None));
+        assert_eq!(
+            super::transition(legacy(201), [0, 0], pack(), "grassland"),
+            None
+        );
     }
 
     #[test]
@@ -331,7 +474,7 @@ mod tests {
 
     #[test]
     fn beds_descend_from_the_sand_and_leave_clear_water_over_reefs() {
-        assert!(beach(42, [3, -8]));
+        assert!(beach(legacy(42), [3, -8]));
         for (plot, kind, depth) in [
             ([3, -7], "ocean", 3),
             ([0, 0], "ocean", 29),
@@ -340,8 +483,8 @@ mod tests {
             ([20, 9], "lake", 8),
         ] {
             assert_eq!(sample(42, plot).water, Some(kind));
-            assert!(!beach(42, plot));
-            let basin = water_profile(42, plot, kind);
+            assert!(!beach(legacy(42), plot));
+            let basin = water_profile(legacy(42), plot, kind);
             assert_eq!(basin.depth, depth);
             assert_eq!(basin.current, [0.; 2]);
         }
@@ -350,7 +493,7 @@ mod tests {
             ([-5, -1], "kelp", 11),
             ([-2, 1], "rocks", 4),
         ] {
-            let depth = water_profile(42, plot, "ocean").depth;
+            let depth = water_profile(legacy(42), plot, "ocean").depth;
             assert_eq!(underwater(42, plot, "ocean", depth), Some(feature));
             assert_eq!(underwater(42, plot, "ocean", height + 1), None);
         }
@@ -358,14 +501,14 @@ mod tests {
 
     #[test]
     fn rivers_follow_bends_and_receive_springs_from_dry_banks() {
-        let bar = water_profile(42, [20, -3], "river");
+        let bar = water_profile(legacy(42), [20, -3], "river");
         assert_eq!(bar.depth, 2);
-        let bend = water_profile(42, [19, -15], "river");
+        let bend = water_profile(legacy(42), [19, -15], "river");
         assert!(bar.current[0] < 0. && bend.current[0] > 0.);
         assert!(bar.current[1] > 0. && bend.current[1] > 0.);
-        assert!(water_profile(17_427, [0, 1], "river").current[0] < 0.);
+        assert!(water_profile(legacy(17_427), [0, 1], "river").current[0] < 0.);
         assert_eq!(sample(42, [19, -15]).water, Some("river"));
-        assert_eq!(waterfall(42, [19, -15]), Some([-1, 0]));
+        assert_eq!(waterfall(legacy(42), [19, -15]), Some([-1, 0]));
         let bank = sample(42, [18, -15]);
         assert_eq!((bank.water, bank.elevation), (None, 11));
     }
@@ -381,7 +524,7 @@ mod tests {
             ([58, 42], "river"),
         ] {
             let surface = sample(42, plot);
-            let (kind, heights) = shoreline(42, plot, surface).unwrap();
+            let (kind, heights) = shoreline(legacy(42), plot, surface).unwrap();
             assert_eq!(kind, expected);
             assert!(heights.iter().any(|&h| h > 0));
             assert!(heights.iter().any(|&h| h < 0));
@@ -393,17 +536,17 @@ mod tests {
         let centre = [52, 40];
         let lake = sample(42, centre);
         assert_eq!(lake.water, Some("lake"));
-        assert!(shoreline(42, centre, lake)
+        assert!(shoreline(legacy(42), centre, lake)
             .unwrap()
             .1
             .iter()
             .all(|&h| h > 0));
-        let (_, shelf) = shoreline(42, [53, 41], sample(42, [53, 41])).unwrap();
+        let (_, shelf) = shoreline(legacy(42), [53, 41], sample(42, [53, 41])).unwrap();
         assert!(shelf[0] > 0 && shelf[5] < 0 && shelf[15] < -12);
 
         // Deep ocean, a river mouth and the bank supporting a waterfall.
         for plot in [[0, 0], [-30, -43], [18, -15]] {
-            assert_eq!(shoreline(42, plot, sample(42, plot)), None);
+            assert_eq!(shoreline(legacy(42), plot, sample(42, plot)), None);
         }
     }
 
@@ -414,7 +557,7 @@ mod tests {
             for z in 0..128 {
                 let p = [i32::MIN + x, i32::MAX - z];
                 let s = sample(u32::MAX, p);
-                if let Some((kind, heights)) = shoreline(u32::MAX, p, s) {
+                if let Some((kind, heights)) = shoreline(legacy(u32::MAX), p, s) {
                     assert!(heights
                         .iter()
                         .all(|&h| h != 0 && h > -crate::MAX_WATER_DEPTH));
@@ -428,7 +571,7 @@ mod tests {
                 }
                 if let Some(water) = s.water {
                     assert_eq!((s.biome, s.elevation), ("ocean", 0));
-                    let basin = water_profile(u32::MAX, p, water);
+                    let basin = water_profile(legacy(u32::MAX), p, water);
                     assert!((2..=54).contains(&basin.depth));
                     let [u, v] = basin.current;
                     assert_eq!(u.hypot(v) > 0., water == "river");

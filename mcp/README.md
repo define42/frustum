@@ -115,7 +115,7 @@ For local draft promotion or selecting a content release, also pass `--content-d
 | `replace_live_world` | `{"revision":7}` promotes the current `create_world` draft with its original pack. To import a save instead, supply the entire `changes` object and optionally its matching `contentRelease`. |
 | `reset_live_world` | `{"revision":7,"seed":17427}` generates pristine terrain with the current pack. Optionally select a `contentRelease`. |
 
-Inspect first. The response includes the live `revision`, `contentChecksum`, simulation `tick`, seed, players and counts. Both inspection arguments are optional. Request a chunk to see its plots or use `includeChanges` to retrieve a complete save. Replace the example revision and building ID with values from that inspection.
+Inspect first. The response includes the live `revision`, `generatorVersion`, `contentChecksum`, simulation `tick`, seed, players and counts. Both inspection arguments are optional. Request a chunk to see its plots or use `includeChanges` to retrieve a complete save. Replace the example revision and building ID with values from that inspection.
 
 **Replacement and reset overwrite the current save and clear offline player checkpoints.** Keep a copy of `changes` and the matching content pack if you want to restore the world later. Reload, replacement and reset each advance the live revision once, respawn connected players and refresh their terrain without disconnecting them. A stale revision, incompatible save, missing biome or invalid spawn leaves the live world unchanged. Model undo and draft edits are independent of these operations.
 
@@ -241,7 +241,7 @@ A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 s
 | --- | --- |
 | `create_world` | `{"seed":42}` |
 | `preview_world` | `{"origin":[-64,-64],"size":[128,128]}` |
-| `find_location` | `{"near":[0,0],"radius":64,"water":"river"}` |
+| `find_location` | `{"near":[0,0],"radius":128,"water":"river"}` |
 | `edit_terrain` | `{"plot":[-1,0],"elevation":42}` |
 | `place_structure` | `{"plot":[-1,0],"template":"cottage"}` |
 | `inspect_chunk` | `{"chunk":[-1,0],"details":true,"includeChanges":true}` |
@@ -254,7 +254,7 @@ The terrain PNG shows relief, biomes and water. Reserved building footprints, ro
 
 `validate_world` checks top plates and features for grid collisions and stud connections. It skips buried fill. It checks each building touching the chunk once, treating its plates as one foundation and including parts across chunk boundaries. Other plots are independent. The result lists up to four failures with stable placement keys. `checkedPlots` can exceed 64 when a building extends beyond the chunk. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
 
-`regenerate_chunk` clears plot edits within a chunk and removes every whole building that touches it. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42) and overrides for up to 4,096 plots and 128 building plans across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires the same generator version and content checksum.
+`regenerate_chunk` clears plot edits within a chunk and removes every whole building that touches it. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42) and overrides for up to 4,096 plots and 128 building plans across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires a matching content checksum and preserves the saved generator version (1 or 2). New worlds and `reset_live_world` use version 2.
 
 ### Build a street and check access
 

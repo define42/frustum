@@ -538,7 +538,8 @@ mod tests {
         let library =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/world/content");
         let bytes = Registry::load(library).unwrap().compile().unwrap();
-        let world = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
+        // Use the original seed 42 reef, bank and waterfall coordinates.
+        let world = World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap();
         let coral = [-1, -2];
         let bed = -(world.visible_plot(coral).unwrap().basin.unwrap().depth as f32) / 3.;
         let deadline = Instant::now() + Duration::from_secs(3);

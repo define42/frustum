@@ -59,7 +59,7 @@ rustup target add wasm32-unknown-unknown
 npm run multiplayer
 ```
 
-Open [the game](http://127.0.0.1:8080/) in two tabs. In a new world, players start on open grassland facing snowy hills. Hold **W** in the first tab and watch the minifigure walk in the second. The **?** menu shows the seed, revision and online count.
+Open [the game](http://127.0.0.1:8080/) in two tabs. In a new world, players start on open grassland. Hold **W** in the first tab and watch the minifigure walk in the second. The **?** menu shows the seed, revision and online count.
 
 **V** cycles between chase, first person and explorer. Press **M** to explore from above, then **M** again to return to your player. Jumping to a distant plot in the explorer moves the camera only. **R** returns your player to their spawn. See the [full controls](../../client/README.md#play-harbor-row) for touch and keyboard movement.
 
@@ -75,10 +75,10 @@ Rebuild the client when upgrading from a server without version support. Players
 
 ## Select a world
 
-With a fresh database and no world options, the server generates seed **26289** with no saved edits or buildings. The starting area is a grassy clearing at plot `[0,4]`. To try another seed or the [Harbor Row example](../../examples/world/harbor.json), use a separate database.
+With a fresh database and no world options, the server generates seed **201** with no saved edits or buildings. Players start in a grassy clearing at plot `[0,4]`, near a forest and lake. To try another seed or the [Harbor Row example](../../examples/world/harbor.json), use a separate database.
 
 ```sh
-cargo run --locked -p frustum-server -- --seed 17427 --db frustum-data/alpine.sqlite3
+cargo run --locked -p frustum-server -- --seed 17427 --db frustum-data/seed-17427.sqlite3
 cargo run --locked -p frustum-server -- --world examples/world/harbor.json --spawn 4 36 --db frustum-data/harbor.sqlite3
 cargo run --locked -p frustum-server -- --world examples/world/trail.json --db frustum-data/trail.sqlite3 --spawn 4 4
 ```
@@ -89,12 +89,12 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 | `--assets` | `target/world` | Directory containing matching `index.html` and `world.frcp` |
 | `--db` | `frustum-data/world.sqlite3` | SQLite file for one world, its revision and player checkpoints |
 | `--world` | unset | Initial [Changes](../frustum-world/README.md) JSON for a fresh database |
-| `--seed` | `26289` | Create pristine terrain from an unsigned 32-bit seed. Mutually exclusive with `--world` |
+| `--seed` | `201` | Create pristine terrain from an unsigned 32-bit seed. Mutually exclusive with `--world` |
 | `--spawn X Z` | `4 36` by default, `4 4` with an explicit `--world` or `--seed` | Find a dry starting point near these coordinates in studs |
 | `--token-file` | `frustum-data/live.token` | Private token for the local MCP client, generated on first use |
 | `--mcp-content` | `examples/world/content` | JSON library to copy into a new remote MCP workspace on first use |
 
-An existing database keeps its saved seed and edits. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
+Fresh worlds use generator version 2. Existing databases and imported saves keep their generator version, seed and edits. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
 
 ## Biomes and streaming
 

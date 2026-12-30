@@ -815,6 +815,7 @@ impl Game {
         result["revision"] = json!(self.revision);
         result["tick"] = json!(self.tick);
         result["seed"] = json!(self.world.seed());
+        result["generatorVersion"] = json!(self.world.changes().generator_version);
         result["contentChecksum"] = json!(self.world.pack().checksum());
         result["buildingCount"] = json!(self.world.changes().buildings.len());
         result["editCount"] = json!(self.world.changes().edits.len());
@@ -1190,7 +1191,8 @@ mod tests {
     fn diving_does_not_replace_the_last_dry_checkpoint() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
-        let world = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
+        // The reef south of this spawn belongs to the original seed 42 map.
+        let world = World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap();
         let mut game = Game::open(
             Path::new(":memory:"),
             &bytes,

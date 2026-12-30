@@ -177,7 +177,7 @@ impl World {
         // A single saved plot edit suppresses the natural site, including
         // after removing a house that had a saved door state.
         if let Some(home) = next.home_by_id(id) {
-            let y = crate::terrain::sample(next.seed(), home.plot, &next.pack).elevation;
+            let y = crate::terrain::sample(next.generator, home.plot, &next.pack).elevation;
             next.edit_terrain(home.plot, y)?;
         }
         *self = next;

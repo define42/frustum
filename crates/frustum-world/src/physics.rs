@@ -43,7 +43,7 @@ impl Scene for World {
             None => column.surface.water == Some("river"),
         };
         if river {
-            crate::terrain::water_profile(self.seed(), plot, "river").current
+            crate::terrain::water_profile(self.generator, plot, "river").current
         } else {
             [0.; 2]
         }

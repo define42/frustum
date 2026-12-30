@@ -160,11 +160,10 @@ impl World {
     }
 
     fn survey(&self, chunk: [i32; 2], bits: u64) -> Option<Home> {
-        let seed = self.seed();
         let [ox, oz] = origin(chunk).ok()?;
         let x = ox + 2 + (bits & 1) as i32;
         let z = oz + 2 + ((bits >> 1) & 1) as i32;
-        let sample = |p| terrain::sample(seed, p, &self.pack);
+        let sample = |p| terrain::sample(self.generator, p, &self.pack);
         let centre = sample([x + 1, z + 1]);
         if (bits >> 16) % 100 >= u64::from(self.pack.house_chance(centre.biome)) {
             return None;
@@ -185,14 +184,7 @@ impl World {
         // outside the door so even the full-height sill is one automatic step.
         let clearing = |p| {
             let s = sample(p);
-            if s.water.is_some()
-                || self
-                    .pack
-                    .sample_plot(s.biome, seed, p)
-                    .ok()?
-                    .feature
-                    .is_some()
-            {
+            if s.water.is_some() || self.natural(p, s).ok()?.0.feature.is_some() {
                 return None;
             }
             Some(s.elevation)

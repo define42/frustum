@@ -126,6 +126,7 @@ async function verifyRemoteEditor() {
   await remoteCall('create_world',{seed});
   const chunk = await remoteCall('inspect_chunk',{chunk:[0,0],includeChanges:true});
   assert.equal(chunk.changes.seed,seed);
+  assert.equal(chunk.changes.generatorVersion,2);
   assert.ok(chunk.brickCount > 0);
   assert.notEqual((await remoteCall('inspect_live_world')).seed,seed);
   console.log(`All ${tools.length} HTTP MCP tools match stdio. Model, render, export, content and session world verified.`);
@@ -179,6 +180,9 @@ async function verifyFreshWorld() {
     assert.ok(grounded);
     const chunk = [x,z].map(n => Math.floor(n/64));
     const live = await remoteCall('inspect_live_world',{chunk});
+    assert.equal(live.seed,201);
+    assert.equal(live.generatorVersion,2);
+    assert.equal(client.changes.generatorVersion,2);
     assert.equal(live.editCount,0);
     assert.equal(live.buildingCount,0);
     const plot = live.chunk.plots.find(({coord:[i,j]}) => i === Math.floor(x/8) && j === Math.floor(z/8));
@@ -192,6 +196,10 @@ async function verifyFreshWorld() {
   a.send({type:'input',movement:[0,0],jump:false,sprint:false});
   await a.until(() => a.self().grounded && a.self().velocity[2] === 0);
   assert.equal(a.self().respawns,0);
+  // Restore the original generated house at its historical coordinates.
+  const legacy = await remoteCall('replace_live_world',{revision:a.snapshot.revision,
+    changes:{...a.changes,seed:26289,generatorVersion:1}});
+  assert.equal(legacy.generatorVersion,1);
   const id = 'home--1x0';
   const west = await remoteCall('inspect_live_world',{chunk:[-1,0]});
   assert.equal(west.chunk.plots.filter(p => p.feature === 'building.' + id).length,9);
@@ -210,7 +218,7 @@ async function verifyFreshWorld() {
     }
   }
   await stop();
-  console.log('Two players spawn on dry land and see the generated house door close and reopen.');
+  console.log('Two players spawned in v2 and saw the original v1 house door close and reopen.');
 }
 
 // Run the same sampler as the bundled viewer with a deterministic clock.
@@ -402,13 +410,18 @@ async function compareChunks(client,forestGround) {
     'target/wasm32-unknown-unknown/release/frustum_world.wasm'))).instance.exports;
   const read = ptr => JSON.parse(Buffer.from(wasm.memory.buffer,ptr,wasm.output_len()).toString());
   const biomes = new Set();
-  for (const chunk of [[-1,0],[268435455,-268435456],[-268435456,268435455],[0,0]]) {
+  const chunks = [[-1,0],[268435455,-268435456],[-268435456,268435455],[0,0]];
+  // Seed 17427 has a desert/alpine transition outside the starting forest.
+  if (client.changes.generatorVersion === 2) chunks.push([-60,-45]);
+  for (const chunk of chunks) {
     client.send({type:'view',chunk,radius:2});
     await client.until(s => String(s.center) === String(chunk));
     const input = Buffer.concat([pack,Buffer.from(JSON.stringify(client.changes))]);
     const ptr = wasm.reserve_input(input.length);
     new Uint8Array(wasm.memory.buffer,ptr,input.length).set(input);
-    assert.ifError(read(wasm.init_world(0,pack.length)).error);
+    const restored = read(wasm.init_world(0,pack.length));
+    assert.ifError(restored.error);
+    assert.equal(restored.generatorVersion,client.changes.generatorVersion);
     const tiles = read(wasm.read_chunk(...chunk));
     const native = (await call('inspect_live_world',{chunk})).chunk;
     assert.equal(native.brickCount,tiles.reduce((sum,t) => sum+t.count,0));
@@ -419,7 +432,7 @@ async function compareChunks(client,forestGround) {
     }));
   }
   assert.deepEqual([...biomes].sort(),['alpine','desert','forest','grassland','ocean']);
-  console.log('All five biomes and signed grid extremes match across the server and Wasm.');
+  console.log(`All five biomes and signed grid extremes match across the server and Wasm for generator v${client.changes.generatorVersion}.`);
 }
 
 const inspect = () => call('inspect_live_world',{includeChanges:true});
@@ -429,6 +442,7 @@ const doorOpen = c => c.changes.buildings.find(b => b.id === 'harbor-house').pla
 async function verifyWorldSwitches() {
   const a = await player(), b = await player();
   const original = await inspect();
+  assert.equal(original.generatorVersion,1);
   let revision = original.revision;
   async function change(name,args = {},request = remoteCall) {
     const result = await request(name,{revision,...args});
@@ -436,6 +450,7 @@ async function verifyWorldSwitches() {
     for (const client of [a,b]) {
       await client.until(() => client.refresh === revision);
       assert.equal(client.changes.seed,result.seed);
+      assert.equal(client.changes.generatorVersion,result.generatorVersion);
       assert.equal(client.changes.contentChecksum,result.contentChecksum);
       assert.ok(client.self().grounded);
       assert.ok(result.players.some(p => p.id === client.id));
@@ -463,17 +478,23 @@ async function verifyWorldSwitches() {
   await remoteCall('reset_live_world',{revision:revision-1,seed:0},/stale/i);
   await remoteCall('reload_live_world',{revision,contentRelease:release+1},/invalid content release/i);
   await remoteCall('replace_live_world',{revision,changes:original.changes},/different content pack/);
+  await remoteCall('replace_live_world',{revision,changes:{...active.changes,generatorVersion:99}},
+    /unsupported world generator/i);
   await remoteCall('replace_live_world',{revision,changes:{...active.changes,
     edits:[...active.changes.edits,active.changes.edits[0]]}},/duplicate plot/i);
   assert.equal((await inspect()).revision,revision);
   assert.deepEqual((await inspect()).changes,active.changes);
   const promoted = await change('replace_live_world');
   assert.equal(promoted.seed,draft.seed);
+  assert.equal(promoted.generatorVersion,2);
   assert.equal(promoted.contentChecksum,draft.contentChecksum);
   assert.equal(a.pack,null);
   assert.deepEqual((await inspect()).changes.edits,[{plot:[1,1],elevation:19}]);
+  await screenshot(rpc,'render_live_region',{width:320,height:240},promoted.revision);
+  await compareChunks(b);
   const reset = await change('reset_live_world',{seed:0},call);
   assert.equal(reset.seed,0);
+  assert.equal(reset.generatorVersion,2);
   assert.equal(reset.editCount,0);
   assert.equal(reset.buildingCount,0);
   await change('replace_live_world',{changes:active.changes,contentRelease:release});

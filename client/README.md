@@ -17,9 +17,15 @@ npm run world
 
 Open `target/world/index.html` in a browser. Alternatively, run `npm ci` and `npm start` and visit [the explorer in Brick Studio](http://127.0.0.1:4173/web/world.html). The same build writes the reusable pack to `target/world/world.frcp`.
 
+The opening view, seed field and shuffle button use **generator version 2**. A save retains its original generator version. The same seed can produce different terrain in versions 1 and 2, so check **? → Terrain** when sharing coordinates.
+
+The default seed is **201**. In Explore, use **? → Jump to a plot** to visit the lake shore at `[0,-6]`, the ocean at `[-24,-30]`, the desert at `[-66,72]` or a snowy summit at `[264,-107]`.
+
+The bundled tours use version 1 to keep familiar routes and landmarks in place. **Swim the reef** and **Walk the grassland** also work with a custom content pack. Plants and buildings depend on your pack. Harbor Row, the riverside trail and Riverbank village require the pack used to author their edits.
+
 ## Multiplayer
 
-Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:8080/) in two tabs. Each tab gets its own minifigure. Fresh servers start on natural grassland. To play Harbor Row together, [load the example save explicitly](../crates/frustum-server/README.md#select-a-world). The [Rust server](../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../mcp/README.md#edit-a-live-multiplayer-world). In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
+Run `npm run multiplayer` and open [the shared world](http://127.0.0.1:8080/) in two tabs. Each tab gets its own minifigure. The server supplies the generator version, seed and edits to every player. To play Harbor Row together, [load the example save explicitly](../crates/frustum-server/README.md#select-a-world). The [Rust server](../crates/frustum-server/README.md) handles physics, shared doors, checkpoints and [live MCP changes](../mcp/README.md#edit-a-live-multiplayer-world). In multiplayer, **Walk** returns to your player wherever you have moved the explorer camera.
 
 Multiplayer tabs [reload automatically](../crates/frustum-server/README.md#automatic-client-updates) when they reconnect to a newer client build. Open **?** to see your client version alongside the world revision. The offline explorer never checks for updates.
 
@@ -64,13 +70,11 @@ Choose **? → Walk the riverside trail** or open [the trail directly](http://12
 
 In an offline world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
 
-Choose **? → Visit Riverbank village** to inspect [15 original plot edits](../examples/world/riverbank.json) made through MCP. The bundled examples appear when the embedded pack and generator match their saves.
+Choose **? → Visit Riverbank village** to inspect [15 original plot edits](../examples/world/riverbank.json) made through MCP.
 
-Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for the multiplayer seed **26289**. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk through the open door and continue straight up the stairs.
+Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for seed **26289** on version 1. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk through the open door and continue straight up the stairs.
 
 <img src="../docs/grassland-house.png" alt="The view facing west from the clearing, with a two-storey house and trees beside a minifigure" width="720">
-
-Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to look down from the summit. With seed **42**, the origin lies at sea level.
 
 ## Swim the reef
 
@@ -78,7 +82,7 @@ Choose **? → Swim the reef** or open [the beach on seed 42](http://127.0.0.1:4
 
 To find the river waterfall on the same seed, switch to Explore and use **? → Jump to a plot** with `[19,-15]`. The spring is on the west bank. Deep channels carry swimmers downstream. Aim at a low bank to get out, or hold **Space** while moving toward a higher ledge. **R** returns to the dry spawn.
 
-For a lake with a small island, jump to `[53,41]` on seed 42. The shoreline, minimap and depth readout follow 2 × 2 stud plates on the banks. Dry patches support a player even where the surrounding plot is mostly water.
+For a lake with a small island, jump to `[53,41]` from the reef tour. The shoreline, minimap and depth readout follow 2 × 2 stud plates on the banks. Dry patches support a player even where the surrounding plot is mostly water.
 
 The [water shader](../crates/frustum-renderer/README.md#water) blends turquoise shallows into deeper blue water. Walk mode adds reflections of nearby scenery and refraction over the reef. Explore uses sky reflections. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
 
@@ -113,7 +117,7 @@ A [background worker](landscape.mjs) builds the landscape first, then streams gr
 
 The worker [removes hidden faces](../crates/frustum-world/README.md#brick-pages) between touching boxes inside a chunk and combines matching surfaces into larger rectangles. The renderer expands each rectangle into two triangles. This preserves openings and colors while reducing geometry for buildings and terrain. Editing a door or structure refreshes the affected pages.
 
-To inspect the horizon, load seed **17427**, jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
+To inspect the horizon, open [the riverside trail](http://127.0.0.1:4173/web/world.html#walk), jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
 
 The browser selects a [brick mesh level](../rust/README.md#levels-of-detail) for each plot based on its distance from the centre of the current chunk. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain plates and groups of distant trees use the separate optimizations described above.
 
@@ -140,7 +144,7 @@ npm run world
 node examples/world/verify.mjs
 ```
 
-The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings, a dive and a return to the surface. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks. It switches between generator versions for the same seed, checks the distant terrain and restores an edited world. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings, a dive and a return to the surface. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
 
 Run `node examples/world/benchmark-brick-pages.mjs` after the default build to compare ordinary and merged pages for three seeds. The benchmark reports generation time, transfer size and triangle counts. The `inRange` column excludes the local 5 × 5 chunks and the preload margin. It counts every camera direction before view culling. Use the in-game HUD to measure frame rates on a particular device.
 

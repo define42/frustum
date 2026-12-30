@@ -52,7 +52,7 @@ fn token_file(path: &Path) -> Result<String, String> {
 }
 
 // A broad natural grassland with clear walking routes around the spawn.
-const DEFAULT_SEED: u32 = 26_289;
+const DEFAULT_SEED: u32 = 201;
 
 const HELP: &str = "frustum-server [--bind 127.0.0.1:8080] [--assets target/world]
     [--db frustum-data/world.sqlite3] [--token-file frustum-data/live.token]

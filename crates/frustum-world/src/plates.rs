@@ -73,6 +73,17 @@ impl Column<'_> {
         let mut design = BrickId::try_from(self.ground)
             .map_err(|e| e.to_string())?
             .decode();
+        if let Some(blend) = &self.blend {
+            let other = BrickId::try_from(blend.ground)
+                .map_err(|e| e.to_string())?
+                .decode();
+            let a = design.color.to_be_bytes();
+            let b = other.color.to_be_bytes();
+            let weight = u16::from(blend.weight);
+            design.color = u32::from_be_bytes(std::array::from_fn(|i| {
+                ((u16::from(a[i]) * (100 - weight) + u16::from(b[i]) * weight + 50) / 100) as u8
+            }));
+        }
         let shade = terrain::noise(seed, i64::from(x), i64::from(z), 3, 14) / 360;
         let green = matches!(self.surface.biome, "forest" | "grassland");
         design.color = tint(design.color, shade as i8, green);
@@ -155,6 +166,7 @@ mod tests {
             MAX_FEATURE_PARTS
         ];
         let column = Column {
+            blend: None,
             surface: Surface {
                 biome: "forest",
                 elevation: 143,

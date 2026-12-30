@@ -23,7 +23,11 @@ fn pack() -> Pack {
 
 #[test]
 fn signed_chunk_coordinates_and_local_parts_agree_with_plot_queries() {
-    let world = World::new(17_427, pack()).unwrap();
+    check_chunk_queries(World::new_with_version(17_427, pack(), 1).unwrap());
+    check_chunk_queries(World::new(17_427, pack()).unwrap());
+}
+
+fn check_chunk_queries(world: World) {
     assert_eq!(chunk_of([-1, -9]), [-1, -2]);
     assert_eq!(origin([-1, -2]).unwrap(), [-8, -16]);
     assert!(origin([i32::MIN / PLOTS - 1, 0]).is_err());
@@ -46,6 +50,7 @@ fn signed_chunk_coordinates_and_local_parts_agree_with_plot_queries() {
             assert_eq!(info.surface, plot.surface);
             assert_eq!(info.feature, plot.feature);
             assert_eq!(info.basin, plot.basin);
+            assert_eq!(info.shore, plot.shore);
             assert_eq!(info.beach, plot.beach);
             assert_eq!(info.part_count, plot.parts.len());
             for mut part in plot.parts {
@@ -61,7 +66,7 @@ fn signed_chunk_coordinates_and_local_parts_agree_with_plot_queries() {
 
 #[test]
 fn stacks_start_at_minus_one_and_end_with_a_single_course_of_plates() {
-    let mut world = World::new(42, pack()).unwrap();
+    let mut world = World::new_with_version(42, pack(), 1).unwrap();
     let pos = [0, 0];
     let sea = world.plot(pos).unwrap();
     assert_eq!(sea.surface.water, Some("ocean"));
@@ -98,7 +103,11 @@ fn stacks_start_at_minus_one_and_end_with_a_single_course_of_plates() {
 
 #[test]
 fn ground_plates_cover_each_stud_once_and_preserve_the_biome_finish() {
-    let mut world = World::new(26_289, pack()).unwrap();
+    check_ground_plates(World::new_with_version(26_289, pack(), 1).unwrap());
+    check_ground_plates(World::new(201, pack()).unwrap());
+}
+
+fn check_ground_plates(mut world: World) {
     let mut footprints = BTreeSet::new();
     let mut colors = BTreeSet::new();
     for pos in [[0, 4], [-1, -8], [i32::MIN, i32::MAX], [i32::MAX, i32::MIN]]
@@ -173,11 +182,15 @@ fn foundations_and_paving_keep_a_single_biome_plate() {
 
 #[test]
 fn sparse_edits_survive_json_and_regenerate_one_chunk_at_a_time() {
-    let mut world = World::new(42, pack()).unwrap();
-    let water = [0, 0];
-    let west = [-1, 0];
-    let original = world.chunk([0, 0]).unwrap();
-    let neighbor = world.chunk([-1, 0]).unwrap();
+    check_sparse_edits(World::new_with_version(42, pack(), 1).unwrap(), 0);
+    check_sparse_edits(World::new(201, pack()).unwrap(), 55);
+}
+
+fn check_sparse_edits(mut world: World, z: i32) {
+    let water = [0, z];
+    let west = [-1, z];
+    let original = world.chunk(chunk_of(water)).unwrap();
+    let neighbor = world.chunk(chunk_of(west)).unwrap();
     assert!(world.place_structure(water, "cottage").is_err());
     assert!(world.changes().edits.is_empty());
     world.edit_terrain(water, 11).unwrap();
@@ -201,12 +214,70 @@ fn sparse_edits_survive_json_and_regenerate_one_chunk_at_a_time() {
     assert_eq!(restored.plot(water).unwrap(), built);
     restored.edit_terrain(water, 9).unwrap();
     assert!(restored.plot(water).unwrap().feature.is_none());
-    restored.regenerate_chunk([0, 0]).unwrap();
-    assert_eq!(restored.chunk([0, 0]).unwrap(), original);
+    restored.regenerate_chunk(original.coord).unwrap();
+    assert_eq!(restored.chunk(original.coord).unwrap(), original);
     assert_eq!(restored.sample(west).elevation, 37);
-    restored.regenerate_chunk([-1, 0]).unwrap();
-    assert_eq!(restored.chunk([-1, 0]).unwrap(), neighbor);
+    restored.regenerate_chunk(neighbor.coord).unwrap();
+    assert_eq!(restored.chunk(neighbor.coord).unwrap(), neighbor);
     assert!(restored.changes().edits.is_empty());
+}
+
+#[test]
+fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
+    // Save and terrain samples from 2085835, before generator selection.
+    let json = r#"{
+        "seed": 42, "generatorVersion": 1, "contentChecksum": 3302048539,
+        "edits": [{"plot": [-1, 0], "elevation": 9}, {"plot": [42, -99], "template": "flowers"}]
+    }"#;
+    let saved: Changes = serde_json::from_str(json).unwrap();
+    let mut world = World::restore(saved.clone(), pack()).unwrap();
+    assert_eq!(world.changes(), &saved);
+    assert_eq!(world.sample([-1, 0]).elevation, 9);
+    let beach = world.plot([42, -99]).unwrap();
+    assert_eq!(beach.feature.as_deref(), Some("flowers"));
+    assert!(beach.beach);
+    assert_eq!(
+        (beach.surface.biome, beach.surface.elevation),
+        ("forest", 4)
+    );
+    let bank = world.plot([18, -15]).unwrap();
+    assert_eq!(
+        (bank.surface.biome, bank.surface.elevation),
+        ("grassland", 11)
+    );
+    assert_eq!(bank.feature.as_deref(), Some("tall-oak"));
+    let shore = world.plot([53, 41]).unwrap().shore.unwrap();
+    assert_eq!(shore.kind, "lake");
+    assert_eq!(
+        shore.heights,
+        [1, 1, -4, -6, -2, -4, -6, -8, -8, -8, -10, -12, -12, -12, -14, -16]
+    );
+    let far = world.sample([9_999_997, -123_458]);
+    assert_eq!((far.biome, far.elevation), ("desert", 10));
+
+    world.regenerate_chunk([-1, 0]).unwrap();
+    let original = World::new_with_version(42, pack(), 1).unwrap();
+    assert_eq!(
+        world.chunk([-1, 0]).unwrap(),
+        original.chunk([-1, 0]).unwrap()
+    );
+    assert_eq!(world.changes().generator_version, 1);
+}
+
+#[test]
+fn restore_checks_placement_on_the_saved_generators_terrain() {
+    // Plot [0, 0] is open water in generator 1 and dry in generator 2.
+    let mut regional = World::new(42, pack()).unwrap();
+    regional.place_structure([0, 0], "pine").unwrap();
+    let mut saved = regional.changes().clone();
+    assert_eq!(saved.generator_version, 2);
+    let restored = World::restore(saved.clone(), pack()).unwrap();
+    assert_eq!(
+        restored.plot([0, 0]).unwrap(),
+        regional.plot([0, 0]).unwrap()
+    );
+    saved.generator_version = 1;
+    assert!(World::restore(saved, pack()).is_err());
 }
 
 #[test]
@@ -215,9 +286,12 @@ fn restore_rejects_mismatched_metadata_or_invalid_edits() {
     let save = world.changes();
     assert_eq!(save.generator_version, GENERATOR_VERSION);
     assert_eq!(save.content_checksum, world.pack().checksum());
-    let mut bad = save.clone();
-    bad.generator_version += 1;
-    assert!(World::restore(bad, pack()).is_err());
+    for version in [0, GENERATOR_VERSION + 1] {
+        assert!(World::new_with_version(42, pack(), version).is_err());
+        let mut bad = save.clone();
+        bad.generator_version = version;
+        assert!(World::restore(bad, pack()).is_err());
+    }
     let mut bad = save.clone();
     bad.content_checksum ^= 1;
     assert!(World::restore(bad, pack()).is_err());
@@ -230,7 +304,10 @@ fn restore_rejects_mismatched_metadata_or_invalid_edits() {
     };
     for edits in [
         vec![edit(None, None)],
-        vec![edit(None, Some("pine"))], // unraised ocean
+        vec![Edit {
+            plot: [136, 0], // unraised ocean in generator 2
+            ..edit(None, Some("pine"))
+        }],
         vec![edit(Some(0), None)],
         vec![edit(Some(145), None)],
         vec![edit(Some(1), Some("meadow"))], // brick instead of template
@@ -265,21 +342,35 @@ fn authored_climate_changes_land_biomes_without_moving_the_terrain() {
     *meadow = serde_json::from_value(json).unwrap();
     let updated = Registry::new(definitions).unwrap().compile().unwrap();
 
-    let original = World::new(17_427, pack()).unwrap();
-    let edited = World::new(17_427, Pack::from_bytes(&updated).unwrap()).unwrap();
-    let a = original.sample([0, 0]);
-    let b = edited.sample([0, 0]);
-    assert_eq!((a.biome, b.biome), ("grassland", "forest"));
-    assert_eq!(a.elevation, b.elevation);
-    assert_eq!(original.sample([-7, -6]), edited.sample([-7, -6]));
-    let river = [0, 2];
-    assert_eq!(original.sample(river).water, Some("river"));
-    assert_eq!(original.sample(river), edited.sample(river));
+    for (version, alpine, river) in [(1, [-7, -6], [0, 2]), (2, [142, 0], [12, -54])] {
+        let original = World::new_with_version(17_427, pack(), version).unwrap();
+        let edited =
+            World::new_with_version(17_427, Pack::from_bytes(&updated).unwrap(), version).unwrap();
+        let at = if version == 1 {
+            [0, 0]
+        } else {
+            // Search a regular grid for grassland in the edited humidity band.
+            (-32..32)
+                .flat_map(|x| (-32..32).map(move |z| [x * 16, z * 16]))
+                .find(|&p| {
+                    original.sample(p).biome == "grassland" && edited.sample(p).biome == "forest"
+                })
+                .unwrap()
+        };
+        let a = original.sample(at);
+        let b = edited.sample(at);
+        assert_eq!((a.biome, b.biome), ("grassland", "forest"));
+        assert_eq!(a.elevation, b.elevation);
+        assert_eq!(original.sample(alpine).biome, "alpine");
+        assert_eq!(original.sample(alpine), edited.sample(alpine));
+        assert_eq!(original.sample(river).water, Some("river"));
+        assert_eq!(original.sample(river), edited.sample(river));
+    }
 }
 
 #[test]
 fn placing_a_template_on_a_beach_preserves_the_sand_after_reload() {
-    let mut world = World::new(42, pack()).unwrap();
+    let mut world = World::new_with_version(42, pack(), 1).unwrap();
     let shore = [42, -99];
     let sand = world.plot(shore).unwrap();
     assert!(sand.beach && sand.feature.is_none());
@@ -295,7 +386,7 @@ fn placing_a_template_on_a_beach_preserves_the_sand_after_reload() {
 
 #[test]
 fn a_spring_needs_clear_space_only_at_the_bank_lip() {
-    let world = World::new(42, pack()).unwrap();
+    let world = World::new_with_version(42, pack(), 1).unwrap();
     let bank = world.plot([79, -47]).unwrap();
     assert_eq!(bank.feature.as_deref(), Some("hazel-bush"));
     let river = world.plot([80, -47]).unwrap();
@@ -309,7 +400,7 @@ fn a_spring_needs_clear_space_only_at_the_bank_lip() {
 
 #[test]
 fn reefs_rest_on_the_bed_and_springs_respect_edited_banks() {
-    let mut world = World::new(42, pack()).unwrap();
+    let mut world = World::new_with_version(42, pack(), 1).unwrap();
     for (pos, name) in [
         ([-1, -2], "reef.coral"),
         ([-5, -1], "reef.kelp"),
@@ -341,7 +432,7 @@ fn reefs_rest_on_the_bed_and_springs_respect_edited_banks() {
 
 #[test]
 fn shoreline_stacks_are_connected_and_match_the_visible_cap_heights() {
-    let mut world = World::new(42, pack()).unwrap();
+    let mut world = World::new_with_version(42, pack(), 1).unwrap();
     let mut depths = BTreeSet::new();
     for (p, kind) in [([4, -8], "ocean"), ([21, -10], "river"), ([53, 41], "lake")] {
         let visible = world.visible_plot(p).unwrap();
@@ -392,4 +483,19 @@ fn shoreline_stacks_are_connected_and_match_the_visible_cap_heights() {
     for p in [[-1, -2], [19, -15], [18, -15]] {
         assert!(world.plot(p).unwrap().shore.is_none());
     }
+}
+
+#[test]
+fn placing_a_template_preserves_the_ground_at_a_biome_boundary() {
+    let mut world = World::new(201, pack()).unwrap();
+    let plot = [0, -1];
+    let (tone, plates) = {
+        let before = world.visible_plot(plot).unwrap();
+        (before.tone, before.plates)
+    };
+    world.place_structure(plot, "flowers").unwrap();
+    let after = world.visible_plot(plot).unwrap();
+    assert_eq!(after.feature.unwrap().id, "flowers");
+    assert_eq!(after.tone, tone);
+    assert_eq!(after.plates, plates);
 }
