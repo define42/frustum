@@ -338,3 +338,58 @@ fn reefs_rest_on_the_bed_and_springs_respect_edited_banks() {
     world.regenerate_chunk(chunk_of([18, -15])).unwrap();
     assert_eq!(world.plot(falls).unwrap(), natural);
 }
+
+#[test]
+fn shoreline_stacks_are_connected_and_match_the_visible_cap_heights() {
+    let mut world = World::new(42, pack()).unwrap();
+    let mut depths = BTreeSet::new();
+    for (p, kind) in [([4, -8], "ocean"), ([21, -10], "river"), ([53, 41], "lake")] {
+        let visible = world.visible_plot(p).unwrap();
+        let shore = visible.shore.unwrap();
+        assert_eq!(shore.kind, kind);
+        assert!(shore.heights.iter().any(|&y| y > 0));
+        assert!(shore.heights.iter().any(|&y| y < 0));
+        assert_eq!(visible.plates.len(), 16);
+        let plot = world.plot(p).unwrap();
+        assert_eq!(plot.shore, Some(shore));
+        let chunk = world.chunk(chunk_of(p)).unwrap();
+        let info = chunk.plots.iter().find(|t| t.coord == p).unwrap();
+        assert_eq!(info.shore, plot.shore);
+        assert_eq!(info.part_count, plot.parts.len());
+        let support = &plot.parts[0];
+        let base = BrickId::try_from(support.brick_id).unwrap().decode();
+        assert_eq!(
+            (base.studs_x, base.studs_z, base.height),
+            (8, 8, Height::Quad)
+        );
+        assert!(support.at[1] >= frustum_world::BEDROCK);
+        let mut tops = [support.at[1] + 1; 16];
+        let mut keys = BTreeSet::new();
+        for part in &plot.parts[1..] {
+            assert!(keys.insert(&part.key));
+            let [x, y, z] = part.at;
+            let i = (x / 2 + 4 * (z / 2)) as usize;
+            let b = BrickId::try_from(part.brick_id).unwrap().decode();
+            assert_eq!((b.studs_x, b.studs_z), (2, 2));
+            assert_eq!(tops[i], y);
+            tops[i] += if b.height == Height::Full { 4 } else { 1 };
+            if tops[i] == shore.heights[i] {
+                assert_eq!(b.height, Height::Quad);
+                assert_eq!(visible.plates[i], (part.brick_id, x, z));
+                if tops[i] < 0 {
+                    depths.insert(b.color);
+                }
+            }
+        }
+        assert_eq!(tops, shore.heights);
+        world.edit_terrain(p, 8).unwrap();
+        let restored = World::restore(world.changes().clone(), pack()).unwrap();
+        assert!(restored.plot(p).unwrap().shore.is_none());
+        world.regenerate_chunk(chunk_of(p)).unwrap();
+        assert_eq!(world.plot(p).unwrap(), plot);
+    }
+    assert!(depths.len() > 4);
+    for p in [[-1, -2], [19, -15], [18, -15]] {
+        assert!(world.plot(p).unwrap().shore.is_none());
+    }
+}

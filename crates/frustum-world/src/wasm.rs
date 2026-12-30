@@ -139,6 +139,7 @@ struct Tile {
     #[serde(flatten)]
     surface: crate::Surface,
     basin: Option<crate::Basin>,
+    shore: Option<crate::Shore>,
     beach: bool,
     ground: String,
     tone: String,
@@ -195,6 +196,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                 tiles.push(Tile {
                     surface: col.surface,
                     basin: col.basin,
+                    shore: col.shore,
                     beach: col.beach,
                     ground: format!("0x{:016X}", col.ground),
                     tone: format!("0x{:016X}", col.ground_tone(world.seed(), plot)?),

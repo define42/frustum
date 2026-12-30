@@ -35,7 +35,14 @@ fn body(id: u64, x: f64, layer: i32, z: f64) -> Collider {
 impl Scene for World {
     fn current(&self, xz: [f64; 2]) -> [f64; 2] {
         let plot = xz.map(|s| (s / SIDE).floor() as i32);
-        if self.sample(plot).water == Some("river") {
+        let column = self
+            .column(plot)
+            .expect("validated world biome and feature");
+        let river = match &column.shore {
+            Some(shore) => shore.kind == "river" && shore.height_at(xz) < 0,
+            None => column.surface.water == Some("river"),
+        };
+        if river {
             crate::terrain::water_profile(self.seed(), plot, "river").current
         } else {
             [0.; 2]
@@ -68,16 +75,25 @@ impl Scene for World {
                 let column = self
                     .column([px, pz])
                     .expect("validated world biome and feature");
-                let top = column.floor();
-                let floor = f64::from(top) / 3.;
-                // Seal the sides of each column below the deepest adjacent bed.
-                visible(Collider::solid(
-                    [x, f64::from(crate::BEDROCK) / 3., z],
-                    [x + SIDE, floor, z + SIDE],
-                ));
-                if column.basin.is_some() {
-                    visible(Collider::water([x, floor, z], [x + SIDE, 0., z + SIDE]));
+                let mut ground = |x: f64, z: f64, side: f64, top: i32| {
+                    let floor = f64::from(top) / 3.;
+                    // Seal the sides of each column below the deepest adjacent bed.
+                    visible(Collider::solid(
+                        [x, f64::from(crate::BEDROCK) / 3., z],
+                        [x + side, floor, z + side],
+                    ));
+                    if top < 0 {
+                        visible(Collider::water([x, floor, z], [x + side, 0., z + side]));
+                    }
+                };
+                if let Some(shore) = &column.shore {
+                    for [dx, top, dz] in shore.cells() {
+                        ground(x + f64::from(dx), z + f64::from(dz), 2., top);
+                    }
+                    continue;
                 }
+                let top = column.floor();
+                ground(x, z, SIDE, top);
                 if let Some(feature) = column.feature {
                     let [ox, oz] = feature.offset;
                     for p in feature.parts {

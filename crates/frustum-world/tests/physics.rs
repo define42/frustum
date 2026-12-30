@@ -291,3 +291,33 @@ fn walk_into_the_reef_dive_surface_and_get_back_to_dry_land() {
     let [x, z] = w.current([164., -116.]);
     assert!(x.hypot(z) > 1.);
 }
+
+#[test]
+fn shoreline_solids_water_and_flow_follow_each_two_stud_cell() {
+    let w = world(42);
+    for plot in [[4, -8], [21, -10], [53, 41]] {
+        let shore = w.visible_plot(plot).unwrap().shore.unwrap();
+        let [u, v] = plot.map(|p| f64::from(p) * 8.);
+        for (i, &h) in shore.heights.iter().enumerate() {
+            let x = u + (i % 4) as f64 * 2.;
+            let z = v + (i / 4) as f64 * 2.;
+            // Even at an exact seam, the minimum corner belongs to this cell.
+            assert_eq!(shore.height_at([x, z]), h);
+            let current = w.current([x, z]);
+            assert_eq!(current != [0.; 2], h < 0 && shore.kind == "river");
+            let bed = f64::from(h) / 3.;
+            let hits = at(&w, x + 1., z + 1.);
+            assert_eq!(hits.len(), 1 + usize::from(h < 0));
+            assert_eq!(
+                hits[0],
+                Collider::solid(
+                    [x, f64::from(frustum_world::BEDROCK) / 3., z],
+                    [x + 2., bed, z + 2.],
+                )
+            );
+            if h < 0 {
+                assert_eq!(hits[1], Collider::water([x, bed, z], [x + 2., 0., z + 2.]));
+            }
+        }
+    }
+}

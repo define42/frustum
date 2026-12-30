@@ -5,7 +5,7 @@ struct Frame {
     inverse: mat4x4f,
     eye: vec4f,     // w switches on the walking sky and fog
     foot: vec4f,    // w selects explicit sRGB encoding
-    viewport: vec4f, // width, height, water phase, local water present
+    viewport: vec4f, // width, height, water phase, dry / water / resolved water
     landscape: vec4f, // xyz are chunk offsets, w is fog reach (zero until ready)
     brick_origin: vec4f, // xyz are wrapped studs, w is the brick radius
 }
@@ -14,6 +14,7 @@ struct Frame {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var badge: texture_2d<f32>;
 @group(0) @binding(4) var badge_sampler: sampler;
+@group(0) @binding(5) var scenery: texture_2d<f32>;
 
 struct Brick {
     @location(0) position: vec3f,
@@ -172,16 +173,23 @@ fn water_phase(xz: vec2f) -> vec2f {
 }
 
 const DEEP = vec3f(0.007,0.125,0.19);
+// From overhead, let the continuous surface depth drive absorption.
+// At swimming height, keep individual reef and bed depths visible.
+fn overhead() -> f32 {
+    return select(1.0,smoothstep(8.0,38.0,frame.eye.y),frame.eye.w > 0.5);
+}
+
 fn immersion(color: vec3f, point: vec3f, to_eye: vec3f) -> vec3f {
     // Clip the line of sight against sea level. Submerged parts of the
     // player and the bed share the same light falloff from either side.
     let ends = vec2f(frame.eye.y, point.y);
     let below = max(-ends, vec2f(0.0));
     let path = length(to_eye)*(below.x+below.y)/max(0.0001,abs(ends.x)+abs(ends.y));
-    let transmission = exp(-path*vec3f(0.115,0.046,0.031));
+    let transmission = exp(-mix(path,4.0,overhead())*vec3f(0.115,0.046,0.031));
     var radiance = color;
     if point.y < 0.0 && path < 48.0 {
-        let p = water_phase(point.xz - point.y*SUN.xz/SUN.y);
+        let projected = mix(SUN.xz/SUN.y,to_eye.xz/max(0.1,to_eye.y),overhead());
+        let p = water_phase(point.xz - point.y*projected);
         let t = frame.viewport.z;
         let rays = sin(73.0*p.x + 13.0*t + sin(51.0*p.y - 17.0*t)) +
                    cos(64.0*p.y - 20.0*t + sin(34.0*p.x + 12.0*t));
@@ -246,6 +254,14 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
     return 0.91 - 0.13*(1.0-smoothstep(0.0,0.075,seam));
 }
 
+// Pack 0..255 studs of camera distance into the resolved scenery alpha.
+// This keeps nearby detail without reading a multisample depth attachment.
+fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
+    var alpha = 1.0;
+    if frame.viewport.w > 1.5 { alpha = min(1.0,log2(1.0+length(to_eye))/8.0); }
+    return vec4f(encode(haze(color,to_eye,depth)),alpha);
+}
+
 @fragment fn shade(v: Surface) -> @location(0) vec4f {
     let face = normalize(v.normal);
     let sunlight = normalize(SUN);
@@ -296,13 +312,16 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
         }
     }
     color *= finish.occlusion;
+    if frame.viewport.w > 0.0 && v.point.y < 0.0 && v.material.z == COLUMN {
+        color = mix(color,0.92*v.albedo,0.65*overhead());
+    }
     let gap = frame.foot.y - v.point.y;
     if gap > -0.12 && gap < 6.0 {
         let delta = v.point.xz - frame.foot.xz - vec2f(0.45,-0.35)*(gap+0.6);
         let contact = 1.0 - smoothstep(0.5, 2.3+0.24*gap, length(delta*vec2f(0.9,1.15)));
         color *= 1.0 - 0.48*contact*(1.0-gap/6.0);
     }
-    return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),1.0);
+    return opaque_color(color,to_eye,1.0/v.clip.w);
 }
 
 struct Distant {
@@ -363,7 +382,7 @@ fn distant_color(v: Distant, albedo: vec3f) -> vec4f {
     let view = normalize(to_eye);
     let gloss = schlick(clamp(dot(n,view),0.0,1.0),0.04,0.56);
     let color = mix(albedo * daylight(n,sun),environment(reflect(-view,n).y),gloss);
-    return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),1.0);
+    return opaque_color(color,to_eye,1.0/v.clip.w);
 }
 
 @fragment fn page_surface(v: Distant) -> @location(0) vec4f {
@@ -387,6 +406,15 @@ struct Water {
     @location(1) albedo: vec3f,
     @location(2) edges: vec4f,
     @location(3) @interpolate(flat) kind_depth: vec2f,
+    @location(4) @interpolate(flat) bed: vec4f,
+    @location(5) plot_uv: vec2f,
+}
+
+// Shared corner depths remove hard color seams without flattening the
+// physical steps. Evaluate both axes here to avoid a diagonal per triangle.
+fn water_depth(v: Water) -> f32 {
+    let rows = mix(v.bed.xz,v.bed.yw,vec2f(v.plot_uv.x));
+    return mix(rows.x,rows.y,v.plot_uv.y);
 }
 
 @vertex fn water_vertex(v: Brick) -> Water {
@@ -403,8 +431,91 @@ struct Water {
         local = select(vec3f(uv,0.5),vec3f(0.5,uv.y,uv.x),v.scale.x < v.scale.z);
         edges = vec4f(uv,1.0-uv)*vec2f(max(v.scale.x,v.scale.z),v.scale.y).xyxy;
     }
-    let point = v.offset + v.scale * local;
-    return Water(frame.view_proj * vec4f(point,1.0),point,v.paint,edges,vec2f(kind,v.scale.y));
+    var point = v.offset + v.scale * local;
+    var bed = vec4f(v.scale.y);
+    var plot_uv = uv;
+    if kind != 7.0 && v.offset.y <= -64.0 {
+        // A sea-level sheet has no vertical offset to upload. That slot
+        // holds four six-bit Quad depths. Small shore tiles share the
+        // same coordinate frame as the rest of their eight-stud plot.
+        let packed = u32(-v.offset.y-64.0);
+        bed = vec4f((vec4u(packed) >> vec4u(0,6,12,18)) & vec4u(63)) / 3.0;
+        plot_uv = point.xz/8.0 - floor(v.offset.xz/8.0);
+        point.y = 0.0;
+    }
+    return Water(frame.view_proj * vec4f(point,1.0),point,v.paint,edges,vec2f(kind,v.scale.y),bed,plot_uv);
+}
+
+// Restore the resolved colour while discarding the packed distances.
+// The depth attachment remains intact for water, avatars and labels.
+@vertex fn copy_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let xy = vec2f(f32((i << 1u) & 2u),f32(i & 2u))*2.0-1.0;
+    return vec4f(xy,0.0,1.0);
+}
+@fragment fn copy_surface(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return vec4f(textureLoad(scenery,vec2i(pos.xy),0).rgb,1.0);
+}
+
+fn scene_color(sampled: vec4f) -> vec3f {
+    if frame.foot.w == 0.0 { return sampled.rgb; }
+    return linear_rgb(sampled.rgb);
+}
+
+fn project(clip: vec4f) -> vec2f {
+    return clip.xy * vec2f(0.5,-0.5) / clip.w + 0.5;
+}
+
+// Trace a short mirror ray through the visible opaque scene. Increasing
+// strides cover banks and buildings cheaply. Reject submerged objects,
+// foreground silhouettes and empty sky, fading to the sky at screen edges.
+fn mirror_ray(origin: vec4f, to_eye: vec3f, ray: vec3f, sky: vec3f) -> vec3f {
+    let step = frame.view_proj * vec4f(ray,0.0);
+    let start = length(to_eye);
+    for (var i = 1; i <= 10; i++) {
+        let travel = 0.52*f32(i*i);
+        let clip = origin + travel*step;
+        if clip.w <= 0.0 { break; }
+        let uv = project(clip);
+        let edge = min(uv,1.0-uv);
+        if min(edge.x,edge.y) <= 0.0 { break; }
+        let hit = textureLoad(scenery,vec2i(uv*vec2f(textureDimensions(scenery))),0);
+        let dist = exp2(8.0*hit.a)-1.0;
+        let delta = ray*travel - to_eye;
+        let expected = length(delta);
+        let error = expected-dist;
+        if dist > start && error > -0.015*expected && error < 1.0+1.1*f32(i) {
+            // Find the point on the ray at the sampled camera distance,
+            // then look up its colour again to avoid bands between steps.
+            let along = dot(ray,to_eye);
+            let refined = along + sqrt(max(0.0,along*along + dist*dist - start*start));
+            let refined_uv = project(origin + refined*step);
+            let sample = textureLoad(scenery,vec2i(refined_uv*vec2f(textureDimensions(scenery))),0);
+            let range = exp2(8.0*sample.a)-1.0;
+            let height = frame.eye.y + (ray.y*refined-to_eye.y)*(range/dist);
+            if height > 0.0 && abs(range-dist) < 1.0+0.12*dist {
+                let fade = smoothstep(0.0,0.07,min(edge.x,edge.y)) * (1.0-smoothstep(30.0,54.0,travel));
+                return mix(sky,scene_color(sample),fade);
+            }
+        }
+    }
+    return sky;
+}
+
+// Project the bend induced by the local slope. Use the actual path behind
+// the surface so the distortion vanishes where a brick meets the water.
+fn transmission(v: Water, origin: vec4f, view: vec3f, normal: vec3f, dist: f32) -> vec3f {
+    let straight = textureLoad(scenery,vec2i(v.clip.xy),0);
+    let path = clamp(exp2(8.0*straight.a)-1.0-dist,0.0,7.0);
+    let direction = select(-1.0,1.0,view.y > 0.0);
+    let ratio = select(1.333,0.75,view.y > 0.0);
+    let bend = refract(-view,normal*direction,ratio) - refract(-view,vec3f(0,direction,0),ratio);
+    let offset = frame.view_proj*vec4f(bend,0.0);
+    let uv = project(origin + offset*min(path,0.34*origin.w));
+    if all(uv > vec2f(0.0)) && all(uv < vec2f(1.0)) {
+        let sample = textureLoad(scenery,vec2i(uv*vec2f(textureDimensions(scenery))),0);
+        if exp2(8.0*sample.a)-1.0 > dist { return scene_color(sample); }
+    }
+    return scene_color(straight);
 }
 
 @fragment fn water_surface(v: Water) -> @location(0) vec4f {
@@ -441,19 +552,31 @@ struct Water {
     let fine = 1.0-smoothstep(0.085,0.55,pixel);
     let cross_wave = sin(212.0*p.x+246.0*p.y + 4.0*ripple.x - 103.0*t);
     let slope = (0.064*swell + 0.052*detail*ripple + fine*(0.050*chop+0.032*cross_wave))
-              * select(0.65,1.0,v.kind_depth.x == 4.0);
+              * select(0.65,1.0,v.kind_depth.x == 4.0) * (1.0-smoothstep(1.0,5.0,pixel));
     let n = normalize(vec3f(slope.x,1.0,slope.y));
     let reflected = reflect(-view,n);
     let glint = pow(max(0.0,dot(reflected,normalize(SUN))),180.0)*sun;
-    let depth = smoothstep(0.0,14.0,v.kind_depth.y);
-    let tint = mix(vec3f(0.016,0.52,0.55),v.albedo*0.68,depth)*(0.55+0.45*sun);
+    let depth = smoothstep(0.0,12.0,water_depth(v));
+    let tint = mix(vec3f(0.012,0.62,0.56),v.albedo*0.68,depth)*(0.55+0.45*sun);
     let nearest = min(min(v.edges.x,v.edges.y),min(v.edges.z,v.edges.w));
-    let wash = nearest - (0.33+0.19*swell.x+0.12*ripple.y+0.085*fine*chop.x);
-    let foam = (1.0-smoothstep(0.04,0.30,abs(wash))) * (0.69+0.19*ripple.x+0.12*fine*chop.y)*detail;
-    let fresnel = schlick(clamp(dot(n,view),0.0,1.0),0.035,0.85);
-    let reflection = mix(sky_color(reflected.y),white,glint);
-    var color = mix(mix(tint,reflection,fresnel),white,max(foam,glint));
-    var opacity = mix(0.32+0.31*depth,1.0,max(fresnel,max(foam,glint)));
+    let wash = nearest - (0.32+0.18*swell.x+0.15*ripple.y+0.075*fine*chop.x);
+    let bubbles = smoothstep(-0.74,0.64,ripple.x+0.62*swell.y+0.48*fine*chop.y);
+    let foam = (1.0-smoothstep(0.01,0.39,abs(wash))) * (0.09+0.63*bubbles)*detail;
+    let facing = clamp(dot(n,view),0.0,1.0);
+    let fresnel = schlick(facing,0.055,0.77) + 0.12*(1.0-facing);
+    let far = select(0.0,smoothstep(70.0,116.0,length(to_eye.xz)),frame.eye.w > 0.5);
+    let origin = frame.view_proj * vec4f(v.point,1.0);
+    var reflection = sky_color(reflected.y);
+    if frame.viewport.w > 1.5 && view.y > 0.0 && view.y < 0.88 && far < 1.0 {
+        let mirror = reflect(-view,normalize(vec3f(slope.x*0.45,1.0,slope.y*0.45)));
+        if mirror.y > 0.0 { reflection = mirror_ray(origin,to_eye,mirror,reflection); }
+    }
+    // Keep the reflection independent of the transparency of the bed.
+    let density = mix(0.31+0.33*depth,0.67+0.25*depth,overhead());
+    let coverage = mix(density,1.0,fresnel);
+    let highlight = max(foam,glint);
+    var opacity = mix(coverage,1.0,highlight);
+    var color = mix(mix(tint,reflection,fresnel/coverage),white,highlight/opacity);
     if view.y < 0.0 {
         // Total internal reflection beyond the cone of light from above.
         let mirror = 1.0-smoothstep(0.61,0.71,-dot(n,view));
@@ -461,13 +584,17 @@ struct Water {
         opacity = mix(0.23,0.97,mirror);
     } else if frame.eye.w > 0.5 {
         // Match the opaque distant brick layer before its nearest boundary.
-        let far = smoothstep(60.0,112.0,length(to_eye));
         let gloss = schlick(view.y,0.04,0.56);
         let base = v.albedo * daylight(vec3f(0,1,0),normalize(SUN).y);
         color = mix(color,mix(base,environment(view.y),gloss),far);
         opacity = mix(opacity,1.0,far);
     }
-    return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),opacity);
+    color = haze(color,to_eye,1.0/v.clip.w);
+    if frame.viewport.w > 1.5 && opacity < 1.0 {
+        color = mix(transmission(v,origin,view,n,length(to_eye)),color,opacity);
+        opacity = 1.0;
+    }
+    return vec4f(encode(color),opacity);
 }
 
 struct Sky {

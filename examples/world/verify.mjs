@@ -114,7 +114,16 @@ async function compare(chunk, changes) {
     const building = feature?.startsWith('building.');
     if (feature && !building && !templates.has(feature)) templates.set(feature, parts);
     const local = templates.get(feature) ?? parts;
-    assert.equal(plates.length, water || building || feature?.startsWith('paving.') || local.length > 1518 ? 1 : 6);
+    assert.deepEqual(tile.shore, tiles[i].shore);
+    if (tile.shore) {
+      assert.equal(tile.shore.heights.length, 16);
+      assert.ok(tile.shore.heights.every(y => Number.isInteger(y) && y !== 0));
+      assert.equal(parts.length, 0);
+      assert.equal(plates.length, 16);
+      for (const [j, [, x, z]] of plates.entries()) {
+        assert.deepEqual([x,z], [2*(j%4), 2*Math.floor(j/4)]);
+      }
+    } else assert.equal(plates.length, water || building || feature?.startsWith('paving.') || local.length > 1518 ? 1 : 6);
     assert.deepEqual(plates, tiles[i].plates);
     assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(water ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
       tiles[i].parts);
@@ -122,9 +131,9 @@ async function compare(chunk, changes) {
   assert.deepEqual(native.changes, changes);
   assert.equal(tiles.length, 64);
   assert.equal(tiles.reduce((sum, tile) => sum + tile.count, 0), native.brickCount);
-  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, parts, basin, beach, ...surface }, i) => ({
+  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, parts, basin, beach, shore, ...surface }, i) => ({
     coord: [chunk[0] * 8 + i % 8, chunk[1] * 8 + Math.floor(i / 8)],
-    surface, basin, beach, feature, partCount: count,
+    surface, basin, beach, shore, feature, partCount: count,
   })), native.plots);
   return tiles;
 }
@@ -294,6 +303,13 @@ try {
   init(reef);
   await call('create_world', {seed:42});
   await compare([-1,-1], reef);
+  for (const [chunk, kind] of [[[0,-1],'ocean'], [[6,5],'lake'], [[2,-2],'river']]) {
+    const tiles = await compare(chunk, reef);
+    assert.ok(tiles.some(({shore}) => shore?.kind === kind &&
+      shore.heights.some(h => h > 0) && shore.heights.some(h => h < 0)), kind);
+    const validation = await call('validate_world', {chunk});
+    assert.ok(validation.valid, JSON.stringify(validation.failures));
+  }
   const valid = await call('validate_world', {chunk:[-1,-1]});
   assert.ok(valid.valid, JSON.stringify(valid.failures));
   samePlayer(output(wasm.spawn_player(28,-60)), await call('spawn_player',{near:[28,-60]}));

@@ -26,7 +26,7 @@ pub use frustum_physics::{Input, Player, State, DT};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use settlement::{Paving, Structure, MAX_BUILDINGS};
 pub use terrain::Surface;
-pub use water::Basin;
+pub use water::{Basin, Shore};
 
 use frustum_brick::{id::BrickId, Height};
 use frustum_content::{Feature, Pack, Placement};
@@ -113,6 +113,7 @@ pub struct Changes {
 pub struct Plot {
     pub surface: Surface,
     pub basin: Option<Basin>,
+    pub shore: Option<Shore>,
     pub beach: bool,
     pub feature: Option<String>,
     /// Bottom-up stack followed by the feature. X and Z relative to this plot.
@@ -124,10 +125,12 @@ pub struct Plot {
 pub struct VisiblePlot<'a> {
     pub surface: Surface,
     pub basin: Option<Basin>,
+    pub shore: Option<Shore>,
     pub beach: bool,
     /// Ground brick ID including the low-frequency terrain tint.
     pub tone: u64,
     /// Top plates as (brick ID, minimum local X, minimum local Z) in studs.
+    /// A detailed shore has one 2×2 plate per entry in `shore.heights`.
     pub plates: Vec<(u64, i32, i32)>,
     pub feature: Option<Feature<'a>>,
 }
@@ -138,6 +141,7 @@ pub struct PlotInfo {
     pub coord: [i32; 2],
     pub surface: Surface,
     pub basin: Option<Basin>,
+    pub shore: Option<Shore>,
     pub beach: bool,
     pub feature: Option<String>,
     /// Number of consecutive entries in Chunk::parts for this plot.
@@ -162,6 +166,7 @@ pub struct World {
     changes: Changes,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
     sites: Arc<homestead::Sites>,
+    water_color: u32,
 }
 
 impl World {
@@ -176,6 +181,13 @@ impl World {
                 check_feature(pack.feature(template)?)?;
             }
         }
+        // The ocean ground is a single design throughout the content pack.
+        // Cache its color for the wet cells of otherwise dry plots.
+        let ocean = pack.sample_plot("ocean", seed, [0; 2])?.ground;
+        let water_color = BrickId::try_from(ocean)
+            .map_err(|e| e.to_string())?
+            .decode()
+            .color;
         let changes = Changes {
             seed,
             generator_version: GENERATOR_VERSION,
@@ -188,6 +200,7 @@ impl World {
             changes,
             lots: BTreeMap::new(),
             sites: Arc::default(),
+            water_color,
         })
     }
 
@@ -350,6 +363,20 @@ impl World {
         } else if let Some(house) = home {
             column.feature = Some(house.feature(coord));
         }
+        // Preserve the level supports of buildings, paving, natural features,
+        // reefs and existing saves. A waterfall also needs its entire pool.
+        if column.feature.is_none()
+            && self.edit(coord).is_none()
+            && column.basin.is_none_or(|b| b.spring.is_none())
+        {
+            if let Some((kind, heights)) = terrain::shoreline(self.seed(), coord, column.surface) {
+                column.shore = Some(Shore {
+                    kind,
+                    heights,
+                    water: self.water_color,
+                });
+            }
+        }
         Ok(column)
     }
 
@@ -382,6 +409,7 @@ impl World {
         Ok(Column {
             surface,
             basin: None,
+            shore: None,
             beach,
             ground,
             feature,
@@ -393,6 +421,7 @@ impl World {
         Ok(VisiblePlot {
             surface: column.surface,
             basin: column.basin,
+            shore: column.shore,
             beach: column.beach,
             tone: column.ground_tone(self.seed(), coord)?,
             plates: column.plates(self.seed(), coord)?,
@@ -407,6 +436,7 @@ impl World {
         Ok(Plot {
             surface: column.surface,
             basin: column.basin,
+            shore: column.shore,
             beach: column.beach,
             feature: column.feature_id(coord),
             parts,
@@ -433,6 +463,7 @@ impl World {
                     coord,
                     surface: column.surface,
                     basin: column.basin,
+                    shore: column.shore,
                     beach: column.beach,
                     feature: column.feature_id(coord),
                     part_count: parts.len() - start,
@@ -452,6 +483,7 @@ impl World {
 struct Column<'a> {
     surface: Surface,
     basin: Option<Basin>,
+    shore: Option<Shore>,
     beach: bool,
     ground: u64,
     feature: Option<Feature<'a>>,
@@ -475,6 +507,9 @@ impl Column<'_> {
     }
 
     fn count(&self) -> usize {
+        if let Some(shore) = &self.shore {
+            return shore.count();
+        }
         let height = self.surface.elevation as usize;
         height / 4 + height % 4 + self.plate_count() + self.feature.map_or(0, |f| f.parts.len())
     }
@@ -490,22 +525,12 @@ impl Column<'_> {
             return Err(format!("Chunk exceeds {MAX_PARTS} parts"));
         }
         let prefix = format!("tile/{x}/{z}");
-        let mut design = BrickId::try_from(self.ground)
-            .map_err(|e| e.to_string())?
-            .decode();
-        design.height = Height::Full;
-        let full = BrickId::encode(design).map_err(|e| e.to_string())?.raw();
-        let top = self.floor();
-        let mut y = -1;
-        while y < top - 1 {
-            let tall = top - 1 - y >= 4;
-            out.push(Placement {
-                key: format!("{prefix}/fill/{y}"),
-                at: [u, y, v],
-                brick_id: if tall { full } else { self.ground },
-            });
-            y += if tall { 4 } else { 1 };
+        if let Some(shore) = &self.shore {
+            let plates = self.plates(seed, [x, z])?;
+            return shore.append(&prefix, [u, v], plates, out);
         }
+        let top = self.floor();
+        append_fill(&prefix, [u, -1, v], top - 1, self.ground, out)?;
         for (i, (brick_id, dx, dz)) in self.plates(seed, [x, z])?.into_iter().enumerate() {
             out.push(Placement {
                 key: if i == 0 {
@@ -535,4 +560,32 @@ impl Column<'_> {
         }
         Ok(())
     }
+}
+
+// Pack all courses below the visible Quad, whether the footprint is a
+// complete plot or an individual shoreline cell.
+fn append_fill(
+    prefix: &str,
+    [x, mut y, z]: [i32; 3],
+    end: i32,
+    quad: u64,
+    out: &mut Vec<Placement>,
+) -> Result<(), String> {
+    let full = if end - y >= 4 {
+        let mut design = BrickId::try_from(quad).map_err(|e| e.to_string())?.decode();
+        design.height = Height::Full;
+        BrickId::encode(design).map_err(|e| e.to_string())?.raw()
+    } else {
+        quad
+    };
+    while y < end {
+        let tall = end - y >= 4;
+        out.push(Placement {
+            key: format!("{prefix}/fill/{y}"),
+            at: [x, y, z],
+            brick_id: if tall { full } else { quad },
+        });
+        y += if tall { 4 } else { 1 };
+    }
+    Ok(())
 }

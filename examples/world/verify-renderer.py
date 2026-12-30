@@ -105,6 +105,8 @@ def check_wall(page, args, backend):
     print(path, "brick joints and flat face verified", flush=True)
     check_plastic(renderer, wall)
     check_water(renderer, wall)
+    check_water_optics(renderer, wall)
+    check_water_depth(renderer, wall)
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
 
@@ -138,6 +140,73 @@ def check_water(renderer, wall):
     underside = ImageChops.difference(sample(0, -2), sample(1, -2))
     assert max(ImageStat.Stat(underside).mean) > 0.2, "Missing animated underside"
     print("Verified animated water, visible coral and a submerged camera", flush=True)
+
+
+def check_water_optics(renderer, wall):
+    """Isolate a wall reflection and submerged silhouette by changing only paint."""
+    def sample(time, paint):
+        renderer.evaluate("""(r, [time, paint]) => {
+          r.scene(new Float32Array([
+            0, -16,-10, -8, 32,7,32, .78,.62,.35,1,
+            0, -16, -3, -8, 32,3,32, .026,.274,.628,4,
+            0, -16,-10,-16, 32,14,8, .78,.62,.35,1,
+            0,  -6,  4,-10,  5,10,1, ...paint,0, // above water, left
+            0,   1, -3,  1,  1, 2,1, ...paint,0, // submerged, right
+          ]), 3);
+          r.walk([0,5,12], [0,0,-1], 1, 1.5, 0, [0,-100,0]);
+          r.waterTime(time);
+          if (!r.render()) throw Error('Missing water frame');
+        }""", [time, paint])
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    def paint_mask(time):
+        red = sample(time, [.95, .01, .01])
+        blue = sample(time, [.01, .01, .95])
+        return ImageChops.subtract(red.getchannel("R"), blue.getchannel("R"))
+
+    first = paint_mask(2.4)
+    # The wall itself is wholly above row 100. Only its reflection can
+    # transfer the change of paint to this patch of water.
+    reflection = first.crop((125, 125, 190, 188))
+    assert ImageStat.Stat(reflection).mean[0] > 1, "Missing scenery reflection"
+
+    def coral(mask):
+        return mask.crop((196, 140, 250, 220)).point(lambda c: 255 if c > 8 else 0)
+
+    # Caustics can change the brightness of the coral, but only refraction
+    # moves the silhouette of the stationary block between these frames.
+    moved = ImageChops.difference(coral(first), coral(paint_mask(3.4)))
+    assert moved.histogram()[255] > 15, "Missing refraction"
+    print("Verified reflected wall and refracted coral", flush=True)
+
+
+def check_water_depth(renderer, wall):
+    """The camera height must not flatten the shallows into distant water."""
+    renderer.evaluate("""r => {
+      const tiles = [];
+      for (let x = -16; x < 16; x += 8) for (let z = -16; z < 16; z += 8) {
+        const d = x < 0 ? 1 : 12;
+        tiles.push(0,x,-18,z, 8,18-d,8, .70,.60,.40,1,
+                   0,x, -d,z, 8,   d,8, .03,.24,.63,5);
+      }
+      r.scene(new Float32Array(tiles), 3);
+      // A hidden triangle enables the walking horizon in place of startup fog.
+      r.landscape(new Uint8Array(48));
+      r.walk([0,112,8], [0,0,0], .2, 1.5, 0, [0,-100,0]);
+      r.waterTime(2.4);
+      if (!r.render()) throw Error('Missing elevated lake view');
+      r.landscape(new Uint8Array());
+    }""")
+    green = Image.open(io.BytesIO(wall.screenshot())).getchannel("G")
+
+    def strip(x):
+        return ImageStat.Stat(green.crop((x - 3, 60, x + 3, 196))).mean[0]
+
+    contrast = strip(120) - strip(264)
+    seam = abs(strip(186) - strip(198))
+    assert contrast > 20, ("Depth color lost at altitude", contrast)
+    assert seam < 0.35 * contrast, ("Hard seam over the bed step", seam, contrast)
+    print("Verified continuous depth from 112 studs above the lake", flush=True)
 
 
 def check_landscape(renderer, wall):

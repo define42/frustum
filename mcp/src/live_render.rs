@@ -219,6 +219,55 @@ impl Scene {
         let side = PLOT_STUDS as f32;
         // These static renderers draw opaque triangles. Above water, show
         // just the surface and falls. Below it, place the reef on its bed.
+        let water_color = |rgb, kind| {
+            let tint = match kind {
+                "ocean" => 0.86,
+                "lake" => 1.16,
+                "river" => 1.35,
+                _ => 1.,
+            };
+            srgb(fabric::rgb(rgb).map(|c| c * tint))
+        };
+        if let Some(shore) = tile.shore {
+            let water = water_color(shore.water, shore.kind);
+            let bottom = if self.submerged {
+                frustum_world::BEDROCK
+            } else {
+                -1
+            };
+            for ((raw, dx, dz), height) in tile.plates.into_iter().zip(shore.heights) {
+                let (u, v) = ((x + dx) as f32, (z + dz) as f32);
+                if height < 0 {
+                    if !self.submerged {
+                        self.check(2)?;
+                        self.face([u, 0., v], [2., 0., 2.], 1, true, water, BOX);
+                        continue;
+                    }
+                    self.check(2)?;
+                    self.face([u, 0., v], [2., 0., 2.], 1, false, 0x68d4df, BOX);
+                }
+                let paint = BrickId::try_from(raw)
+                    .map_err(|e| e.to_string())?
+                    .decode()
+                    .color;
+                self.cuboid(
+                    [u, bottom as f32 / 3., v],
+                    [2., (height - bottom) as f32 / 3., 2.],
+                    paint,
+                    None,
+                )?;
+                self.check(2)?;
+                self.face(
+                    [u, height as f32 / 3., v],
+                    [2., 0., 2.],
+                    1,
+                    true,
+                    paint,
+                    PLATE,
+                );
+            }
+            return Ok(());
+        }
         let mut y = tile.surface.elevation;
         let mut ground = tile.tone;
         if let Some(basin) = tile.basin {
@@ -228,13 +277,7 @@ impl Scene {
                     .map_err(|e| e.to_string())?
                     .decode()
                     .color;
-                let tint = match tile.surface.water {
-                    Some("ocean") => 0.86,
-                    Some("lake") => 1.16,
-                    Some("river") => 1.35,
-                    _ => 1.,
-                };
-                let water = srgb(fabric::rgb(rgb).map(|c| c * tint));
+                let water = water_color(rgb, tile.surface.water.unwrap_or_default());
                 if let Some(spring) = basin.spring {
                     self.waterfall(at, spring, water)?;
                 }
@@ -527,7 +570,15 @@ mod tests {
             .fold(f32::NEG_INFINITY, f32::max);
         assert!((highest - (bed + 5. / 3.)).abs() < 1e-5);
         below.faces.clear();
-        below.plot(&world, [3, -8], [0, 0]).unwrap();
+        let bank = [3, -8];
+        below.plot(&world, bank, [0, 0]).unwrap();
+        let heights = world.visible_plot(bank).unwrap().shore.unwrap().heights;
+        let tops = below
+            .faces
+            .iter()
+            .filter(|t| t.part == PLATE)
+            .map(|t| t.points[0][1]);
+        assert!(tops.eq(heights.into_iter().flat_map(|h| [h as f32 / 3.; 2])));
         assert!(below.faces.iter().any(|t| t.part == COLUMN
             && t.normal[1] == 0.
             && t.points.iter().any(|p| p[1] < bed)
