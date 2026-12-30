@@ -88,6 +88,12 @@ The server sends the seed, generator version, pack checksum and only the plot ed
 - `{"type":"door","revision":1}` toggles the nearest reachable door at the specified revision. `{"type":"respawn"}` returns to the original spawn. `{"type":"view","chunk":[-1,2],"radius":3}` changes the explorer region. Set `chunk` to `null` to follow the player.
 - The server saves dry checkpoints every two seconds, on disconnect, during world edits and at orderly shutdown. It rechecks clearance on resume. A crash can lose recent movement. World edits are committed before broadcast.
 
+## Browser diagnostics
+
+The server advertises `performanceIntervalMs` (2000) in `welcome`. Visible multiplayer tabs that have sharing enabled send `{"type":"performance","seq":7,"stats":{…}}` on their existing socket. The [report schema](src/performance.rs) restricts fields, numeric ranges and version strings. The server accepts at most one report per second per connection. It replies to that socket with `{"type":"performanceAck","seq":7}` so the browser can time the round trip. Older clients can ignore the interval. Browsers skip reports if the socket is backed up.
+
+Use the authenticated [`inspect_live_performance` tool](../../mcp/README.md#inspect-live-performance) to query the latest reports. The server associates reports with the sending player and records their position at receipt. Browser measurements are untrusted and have no effect on simulation. Reports stay out of public snapshots, saves and SQLite. Each connection holds up to 15 reports in memory for 30 seconds. Disconnecting or switching worlds clears them.
+
 ## Live MCP editing
 
 Use [`join_live_world`, `walk_live_player` and `leave_live_world`](../../mcp/README.md#walk-in-the-live-world) to play as an MCP guest. A guest occupies one of the 32 player slots and appears in nearby players' snapshots. Each local stdio process gets its own guest. Clients of the hosted HTTP editor share one guest. The server applies movement for up to 180 ticks at 60 Hz, expires guests after five idle minutes and never saves MCP checkpoints in SQLite. Movement tools cannot target browser players.

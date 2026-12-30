@@ -1,13 +1,16 @@
 //! Single owner of the simulation, edit revision and database. No client clocks
 //! or positions are used to advance a player.
-use crate::store::{Checkpoint, Store};
+use crate::{
+    performance,
+    store::{Checkpoint, Store},
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_content::Pack;
 use frustum_world::live::{ControllerId, Edit, Inspect, Operation, Walk};
 use frustum_world::{chunk_of, origin, Changes, Input, Player, State, World, WorldAction, STUDS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, time::Instant};
 use tokio::sync::oneshot;
 
 const CAPACITY: usize = 32;
@@ -15,6 +18,7 @@ const MCP_IDLE_TICKS: u64 = 5 * 60 * 60;
 
 pub enum AdminReply {
     Ready(Value),
+    Performance(performance::Snapshot),
     Walking(oneshot::Receiver<Value>),
 }
 
@@ -73,6 +77,10 @@ pub enum Command {
     Door {
         revision: u64,
     },
+    Performance {
+        seq: u32,
+        stats: Box<performance::Stats>,
+    },
     Respawn {},
     View {
         chunk: Option<[i32; 2]>,
@@ -97,6 +105,7 @@ struct Guest {
     last_input: u64,
     door_ready: u64,
     view: Option<Region>,
+    reports: performance::History,
     dirty: bool,
 }
 
@@ -111,6 +120,7 @@ impl Guest {
             last_input: tick,
             door_ready: tick,
             view: None,
+            reports: performance::History::default(),
             dirty: false,
         }
     }
@@ -220,6 +230,8 @@ pub struct Game {
     store: Store,
     spawn: [f64; 2],
     tick: u64,
+    tick_window: Instant,
+    server_tick_hz: Option<f64>,
     revision: u64,
     next_id: u32,
     guests: BTreeMap<u32, Guest>,
@@ -246,6 +258,8 @@ impl Game {
             store,
             spawn,
             tick: 0,
+            tick_window: Instant::now(),
+            server_tick_hz: None,
             revision,
             next_id: 1,
             guests: BTreeMap::new(),
@@ -380,6 +394,17 @@ impl Game {
     }
 
     pub fn step(&mut self) -> u64 {
+        if self.tick.is_multiple_of(60) {
+            let now = Instant::now();
+            let seconds = now.duration_since(self.tick_window).as_secs_f64();
+            if self.tick > 0 && seconds > 0. {
+                self.server_tick_hz = Some((60. / seconds * 10.).round() / 10.);
+            }
+            self.tick_window = now;
+            for guest in self.guests.values_mut() {
+                guest.reports.expire(now);
+            }
+        }
         self.tick += 1;
         self.guests.retain(|&id, g| {
             if matches!(g.owner, Owner::Mcp { .. }) && self.tick - g.last_input >= MCP_IDLE_TICKS {
@@ -398,13 +423,24 @@ impl Game {
         self.tick
     }
 
-    pub fn play(&mut self, id: u32, cmd: Command) -> Result<(), String> {
+    /// Only accepted performance reports need a sequence acknowledgement.
+    pub fn play(&mut self, id: u32, cmd: Command) -> Result<Option<u32>, String> {
         let guest = self.guests.get_mut(&id).ok_or("Unknown player")?;
         let Owner::Browser(checkpoint) = &mut guest.owner else {
             return Err("Unknown player".into());
         };
         match cmd {
             Command::Join { .. } => return Err("Already connected".into()),
+            Command::Performance { seq, stats } => {
+                guest.reports.record(
+                    Instant::now(),
+                    self.tick,
+                    self.revision,
+                    guest.player.state().position,
+                    *stats,
+                )?;
+                return Ok(Some(seq));
+            }
             Command::Input {
                 movement,
                 jump,
@@ -451,7 +487,7 @@ impl Game {
                 self.edit(revision, vec![action])?;
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn next_revision(&self, revision: u64) -> Result<u64, String> {
@@ -660,6 +696,25 @@ impl Game {
     pub fn admin(&mut self, op: Operation) -> Result<AdminReply, String> {
         let mut result = json!({});
         match op {
+            Operation::Performance(args) => {
+                args.validate()?;
+                let now = Instant::now();
+                let players = self
+                    .guests
+                    .iter()
+                    .filter(|(id, guest)| {
+                        matches!(guest.owner, Owner::Browser(_))
+                            && args.player_id.is_none_or(|wanted| wanted == **id)
+                    })
+                    .map(|(&id, guest)| guest.reports.recent(id, args.samples, now))
+                    .collect();
+                return Ok(AdminReply::Performance(performance::Snapshot {
+                    tick: self.tick,
+                    revision: self.revision,
+                    server_tick_hz: self.server_tick_hz,
+                    players,
+                }));
+            }
             Operation::Join { controller } => return self.join_live(controller),
             Operation::Walk { controller, input } => return self.walk_live(controller, input),
             Operation::Leave { controller } => {
@@ -787,7 +842,7 @@ mod tests {
     ) -> oneshot::Receiver<Value> {
         match game.admin(walk(controller, steps)).unwrap() {
             AdminReply::Walking(reply) => reply,
-            AdminReply::Ready(_) => panic!("walk completed before the server stepped"),
+            _ => panic!("walk completed before the server stepped"),
         }
     }
 

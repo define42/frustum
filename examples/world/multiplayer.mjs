@@ -16,6 +16,14 @@ function connectMultiplayer() {
   let token, socket, id, revision, latest, previous, received, lastView, lastRegion;
   let regionPack = pack;
   let input, lastSent = -Infinity, retry = 500, connected = false;
+  let interval, reports, seq = 0;
+  const sharing = $('shareStats');
+  try { sharing.checked = localStorage.getItem('frustum.shareStats') !== 'off'; } catch { /* private browsing */ }
+  sharing.onchange = () => {
+    try { localStorage.setItem('frustum.shareStats', sharing.checked ? 'on' : 'off'); } catch { /* tab only */ }
+    resetReports();
+  };
+  document.addEventListener('visibilitychange', resetReports);
   try { token = sessionStorage.getItem(key); } catch { /* ephemeral guest */ }
   $('walkHelp').textContent = 'Press M to explore freely. Press M again to return to your player. Moving the camera leaves your player in place.';
   $('plotTitle').textContent = 'Move the explorer camera to a plot';
@@ -26,6 +34,19 @@ function connectMultiplayer() {
   function send(message) {
     if (!connected || socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify(message));
+  }
+
+  function sendReport(stats) {
+    if (!connected || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 8192) return;
+    seq = (seq + 1) >>> 0;
+    const sent = performance.now();
+    send({type:'performance',seq,stats});
+    return {seq,sent};
+  }
+
+  function resetReports() {
+    reports = connected && interval && !document.hidden && sharing.checked
+      ? createReporter(interval, version, sendReport) : undefined;
   }
 
   function requestView(chunk,radius) {
@@ -63,9 +84,13 @@ function connectMultiplayer() {
 
   function update(data) {
     if (data.type === 'error') { notify(data.error); return; }
+    if (data.type === 'performanceAck') { reports?.acknowledge(data.seq); return; }
     if (data.type === 'welcome') {
       id = data.id;
       token = data.token;
+      const ms = data.performanceIntervalMs;
+      interval = Number.isInteger(ms) && ms >= 1000 && ms <= 60000 ? ms : 0;
+      $('reportSetting').hidden = !interval;
       try { sessionStorage.setItem(key,token); } catch { /* ephemeral guest */ }
       const next = data.clientVersion;
       if (/^\d{13}-[0-9a-f]{16}$/.test(next) && next > version && (!pending || next > pending)) {
@@ -105,6 +130,7 @@ function connectMultiplayer() {
     crowd.sync(data.players,id);
     if (!connected || refresh) {
       connected = true;
+      resetReports();
       retry = 500;
       lastView = null;
       dirty = true;
@@ -120,6 +146,7 @@ function connectMultiplayer() {
         }
       }
     }
+    reports?.snapshot();
     const total = data.online + ' online';
     if (count.textContent !== total) count.textContent = total;
     const details = total + ' · Seed ' + current.seed + ' · Revision ' + revision + ' · Client ' + version;
@@ -136,6 +163,7 @@ function connectMultiplayer() {
       try { update(JSON.parse(event.data)); }
       catch (e) {
         connected = false;
+        reports = undefined;
         socket.onclose = null;
         socket.close();
         crowd.clear();
@@ -147,6 +175,7 @@ function connectMultiplayer() {
     };
     socket.onclose = () => {
       connected = false;
+      reports = undefined;
       input = null;
       releaseControls();
       crowd.clear();
@@ -158,5 +187,6 @@ function connectMultiplayer() {
     };
   }
   connect();
-  return { crowd, send, view:requestView, move, stop, get self(){ return latest; }, get revision(){ return revision; } };
+  return { crowd, send, view:requestView, move, stop, get self(){ return latest; },
+    get revision(){ return revision; }, get reports(){ return reports; } };
 }

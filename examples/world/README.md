@@ -77,6 +77,10 @@ The strip identifies the active graphics backend and updates the following measu
 
 The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines buried stacks into columns. At close range it draws the six surface plates on each exposed plot with exact meshes. At medium range it shades studs and joints on the same six plates. Each chunk sends repeated tree templates to the viewer once. Distant trees use a trunk and simplified foliage tiers. It rebases the camera at chunk boundaries to maintain precision far from the origin.
 
+In multiplayer, the game shares [performance diagnostics](../../mcp/README.md#inspect-live-performance) with server admins by default. To stop sharing, uncheck **? → Diagnostics → Share performance stats with server admins**. The browser remembers this setting when local storage is available. **H** controls only the local display. Hidden tabs pause reporting, and the offline viewer sends nothing.
+
+Reports include the client version, touch capability, display and renderer settings, camera mode, activity, scene counts and timings. The server adds the player ID and position and keeps reports in memory for up to 30 seconds. To investigate a slowdown, give an admin your player number and move around the problem area for about ten seconds while they inspect the reports.
+
 ## Renderer
 
 The browser streams chunks and selects detail levels. Rust uploads one mesh per design, batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. A change to the scene refreshes the sun shadow map. Minifigures share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.

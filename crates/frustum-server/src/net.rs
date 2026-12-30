@@ -56,6 +56,10 @@ impl Server {
         // players and editors can make progress during a walk.
         Some(match self.run(move |game| game.admin(op)).await? {
             Ok(AdminReply::Ready(value)) => Ok(value),
+            // Build potentially larger history replies off the simulation task.
+            Ok(AdminReply::Performance(data)) => {
+                serde_json::to_value(data).map_err(|e| e.to_string())
+            }
             Ok(AdminReply::Walking(reply)) => reply
                 .await
                 .map_err(|_| "Walk interrupted. The player left or the world changed".into()),
@@ -256,7 +260,8 @@ async fn connection(s: Arc<Server>, mut socket: WebSocket) {
         }
     };
     let welcome = json!({
-        "type":"welcome", "id":id, "token":token, "clientVersion":s.client_version
+        "type":"welcome", "id":id, "token":token, "clientVersion":s.client_version,
+        "performanceIntervalMs":crate::performance::INTERVAL_MS
     });
     if write(&mut socket, Message::Text(welcome.to_string().into())).await {
         connected(&s, &mut socket, id).await;
@@ -297,7 +302,8 @@ async fn connected(s: &Server, socket: &mut WebSocket, id: u32) {
                 match msg {
                     Some(Ok(Message::Text(data))) => match serde_json::from_str(&data) {
                         Ok(action) => match s.run(move |game| game.play(id, action)).await {
-                            Some(Ok(())) => continue,
+                            Some(Ok(None)) => continue,
+                            Some(Ok(Some(seq))) => Message::Text(json!({"type":"performanceAck","seq":seq}).to_string().into()),
                             Some(Err(e)) => failure(&e),
                             None => break,
                         },

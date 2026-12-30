@@ -63,6 +63,9 @@ def check_wall(page, args, backend):
       document.body.append(wall);
       const r = await wasm_bindgen.Renderer.create(wall);
       r.resize(384, 256, 1);
+      if (r.renderWidth !== 384 || r.renderHeight !== 256 || ![1, 4].includes(r.samples)) {
+        throw Error('Incorrect render dimensions or sample count');
+      }
       const {wasm} = JSON.parse(document.querySelector('#assets').textContent);
       const bytes = Uint8Array.from(atob(wasm), c => c.charCodeAt(0));
       const api = (await WebAssembly.instantiate(bytes)).instance.exports;
@@ -78,8 +81,12 @@ def check_wall(page, args, backend):
       // Each triangle has three vertices with six f32 components. All four
       // instances appear in the initial shadow pass and both colour passes.
       const triangles = 4 * api.output_len() / 72;
-      if (!r.render() || r.triangles !== triangles * 2) throw Error('Incorrect shadow triangle count');
-      if (!r.render() || r.triangles !== triangles) throw Error('Incorrect cached shadow triangle count');
+      if (!r.render() || r.triangles !== triangles * 2 || r.shadowTriangles !== triangles) {
+        throw Error('Incorrect shadow triangle count');
+      }
+      if (!r.render() || r.triangles !== triangles || r.shadowTriangles !== 0) {
+        throw Error('Incorrect cached shadow triangle count');
+      }
       return r;
     }""")
     assert renderer.evaluate("r => r.backend") == backend

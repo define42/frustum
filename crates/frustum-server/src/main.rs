@@ -2,6 +2,7 @@
 
 mod game;
 mod net;
+mod performance;
 mod store;
 
 use frustum_content::Pack;
@@ -64,14 +65,19 @@ Set FRUSTUM_MCP_TOKEN to enable the authenticated MCP server at /mcp.";
 fn client_version(html: &str) -> Option<&str> {
     let (_, rest) = html.split_once(r#"<meta name="frustum-version" content=""#)?;
     let (version, _) = rest.split_once('"')?;
-    let (time, suffix) = version.split_once('-')?;
-    (time.len() == 13
+    valid_version(version).then_some(version)
+}
+
+fn valid_version(version: &str) -> bool {
+    let Some((time, suffix)) = version.split_once('-') else {
+        return false;
+    };
+    time.len() == 13
         && time.bytes().all(|b| b.is_ascii_digit())
         && suffix.len() == 16
         && suffix
             .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-    .then_some(version)
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 #[tokio::main]

@@ -1,4 +1,4 @@
-"""Verify live world and biome changes in Chromium against a temporary server."""
+"""Verify browser diagnostics and live world changes against a temporary server."""
 
 import json
 import os
@@ -11,6 +11,7 @@ from http.client import HTTPConnection
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -69,6 +70,41 @@ def live_tools(address, token):
     return call
 
 
+def check_performance(page, call, player_id):
+    # H only hides the local HUD. It must not interrupt remote diagnostics.
+    page.keyboard.press("h")
+    expect(page.locator("#telemetry")).to_be_hidden()
+    backend = page.locator("#scene").get_attribute("data-backend")
+    version = page.locator('meta[name="frustum-version"]').get_attribute("content")
+    deadline = monotonic() + 60
+    while True:
+        report = call("inspect_live_performance", playerId=player_id, samples=2)
+        assert [p["playerId"] for p in report["players"]] == [player_id]
+        samples = report["players"][0]["samples"]
+        if len(samples) == 2 and samples[0]["stats"]["rttMs"] is not None:
+            break
+        assert monotonic() < deadline, report
+        page.wait_for_timeout(250)
+    latest, older = samples
+    assert 0 < report["serverTickHz"]
+    assert report["tick"] >= latest["tick"] > older["tick"]
+    assert 0 <= latest["ageMs"] < older["ageMs"] < 30_000
+    assert len(latest["position"]) == 3
+    stats = latest["stats"]
+    assert stats["backend"] == backend and stats["clientVersion"] == version
+    assert stats["chunks"] == 25 and stats["bricks"] > 0 and stats["instances"] > 0
+    assert stats["windowMs"] >= 2000 and stats["snapshots"] > 0 and stats["rttMs"] >= 0
+    assert stats["resolution"] == page.locator("#scene").evaluate("c => [c.width,c.height]")
+    assert stats["frames"] and stats["peakTriangles"] and stats["trianglesPerSecond"]
+    assert stats["callbackHz"] >= stats["fps"] and stats["peakCallbackGapMs"] > 0
+    page.keyboard.press("h")
+    expect(page.locator("#telemetry")).to_be_visible()
+    print(f"Received {backend} browser reports via MCP with the local HUD hidden.")
+    page.locator("#help").click()
+    page.locator("#shareStats").uncheck()
+    page.keyboard.press("Escape")
+
+
 def check(page, url, call, db_path):
     sockets, errors = [], []
     page.on("websocket", lambda socket: sockets.append(socket))
@@ -94,6 +130,7 @@ def check(page, url, call, db_path):
 
     initial = call("inspect_live_world")
     verify(initial, True)
+    check_performance(page, call, initial["players"][0]["id"])
     guest = call("join_live_world")
     count = page.locator("#online.connected span")
     expect(count).to_have_text("2 online")
@@ -146,6 +183,9 @@ def check(page, url, call, db_path):
     page.keyboard.press("m")
     expect(page.locator("#height")).to_contain_text("Grounded")
     verify(restored, True)
+    # Switching worlds clears reports and must respect the sharing preference.
+    reports = call("inspect_live_performance")
+    assert reports["players"] == [{"playerId": initial["players"][0]["id"], "samples": []}]
     print("MCP guest, live reset, biome reload and draft replacement passed on one player connection.")
 
 

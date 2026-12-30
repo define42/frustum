@@ -1712,6 +1712,12 @@ async fn live_tools_use_the_configured_server_revision_and_keep_secrets_private(
                     }
                     _ => {}
                 }
+                if body["op"] == "performance" {
+                    return Json(json!({"tick":42,"revision":77,"serverTickHz":60,
+                        "players":[{"playerId":7,"samples":[{"ageMs":82,"stats":{"fps":29.5}}]}]
+                    }))
+                    .into_response();
+                }
                 if body["op"] == "edit" {
                     if body["revision"] != 77 {
                         return (
@@ -1748,6 +1754,11 @@ async fn live_tools_use_the_configured_server_revision_and_keep_secrets_private(
         .unwrap();
     assert!(edit["inputSchema"].to_string().contains("removeBuilding"));
     assert!(list.iter().any(|t| t["name"] == "inspect_live_world"));
+    let performance = list
+        .iter()
+        .find(|t| t["name"] == "inspect_live_performance")
+        .unwrap();
+    assert_eq!(performance["annotations"]["readOnlyHint"], true);
     assert!(!list.iter().any(|t| t["name"] == "create_world"));
     assert!(!tools.to_string().contains(TOKEN));
     let before = server.run("get_statistics", json!({}));
@@ -1761,6 +1772,31 @@ async fn live_tools_use_the_configured_server_revision_and_keep_secrets_private(
         received.try_recv().unwrap(),
         json!({"op":"inspect","chunk":[-7,1],"includeChanges":true})
     );
+    let reports = server.run("inspect_live_performance", json!({}));
+    assert_eq!(reports["players"][0]["samples"][0]["stats"]["fps"], 29.5);
+    assert_eq!(
+        received.try_recv().unwrap(),
+        json!({"op":"performance","samples":1})
+    );
+    server.run(
+        "inspect_live_performance",
+        json!({"playerId":7,"samples":15}),
+    );
+    assert_eq!(
+        received.try_recv().unwrap(),
+        json!({"op":"performance","playerId":7,"samples":15})
+    );
+    for args in [
+        json!({"playerId":0}),
+        json!({"samples":0}),
+        json!({"samples":16}),
+    ] {
+        assert_eq!(
+            server.call("inspect_live_performance", args)["isError"],
+            true
+        );
+    }
+    assert!(received.try_recv().is_err());
 
     let edits = json!([
         {"kind":"building","building":{"id":"a","plot":[1,1],"elevation":6,"plan":{"kind":"house","open":true,"direction":0,"palette":"classic"}}},

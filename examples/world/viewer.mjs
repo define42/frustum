@@ -195,6 +195,7 @@ function sceneChunk(x, z) {
 // Keep only the rectangle around the camera. Rebase coordinates at every chunk
 // boundary so a far-away world still uses small, precise float32 translations.
 function stream(cx, cz, radius, lod) {
+  const start = performance.now();
   const records = [], live = new Set();
   let bricks = 0;
   // Mesh 0 is the reusable unit cube. The ten remaining floats match
@@ -255,7 +256,8 @@ function stream(cx, cz, radius, lod) {
   }
   for (const key of cache.keys()) if (!live.has(key)) cache.delete(key);
   renderer.scene(new Float32Array(records),lod);
-  anchor = { cx, cz, radius, lod };
+  anchor = { cx, cz, radius, lod, bricks, instances:records.length/11 };
+  online?.reports?.scene(performance.now()-start);
   $('stats').textContent = bricks.toLocaleString('en-US') + ' bricks · ' + cache.size + ' chunks';
 }
 
@@ -523,20 +525,9 @@ addEventListener('resize', () => {
 // The world only redraws on demand. Count successful submissions, not idle
 // animation callbacks, and keep the CPU timer separate from frame spacing.
 let metrics;
-function newMetrics(start, last) {
-  return { start, last, frames:0, peak:0, cpu:0, triangles:0 };
-}
-
-function measureFrame(start, rendered) {
+function measureFrame(start, now, rendered, submitted) {
   metrics ??= newMetrics(start);
-  const now = rendered ? performance.now() : start;
-  if (rendered) {
-    metrics.frames++;
-    metrics.cpu += now - start;
-    metrics.triangles += renderer.triangles;
-    if (metrics.last !== undefined) metrics.peak = Math.max(metrics.peak, now - metrics.last);
-    metrics.last = now;
-  }
+  if (rendered) countFrame(metrics, start, now, submitted);
   const elapsed = now - metrics.start;
   if (elapsed < 1000) return;
   const {frames, peak, cpu, triangles, last} = metrics;
@@ -558,7 +549,12 @@ function frame(time) {
     if (renderer.lost) return stopRendering();
     const start = performance.now();
     const rendered = advance(time);
-    if (!$('telemetry').hidden && !document.hidden) measureFrame(start, rendered);
+    if (!document.hidden && (!$('telemetry').hidden || online?.reports)) {
+      const now = rendered ? performance.now() : start;
+      const triangles = rendered ? renderer.triangles : 0;
+      if (!$('telemetry').hidden) measureFrame(start, now, rendered, triangles);
+      online?.reports?.frame(start, now, rendered, triangles);
+    }
     requestAnimationFrame(frame);
   } catch (error) { stopRendering(error); }
 }

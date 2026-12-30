@@ -7,7 +7,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_world::{
-    live::{ControllerId, Edit, Inspect, Operation, Walk},
+    live::{ControllerId, Edit, Inspect, Operation, Performance, Walk},
     Changes,
 };
 use hyper::client::conn::http1;
@@ -322,6 +322,20 @@ impl Frustum {
     )]
     async fn inspect_live_world(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
         self.live_request(Operation::Inspect(args)).await
+    }
+
+    #[tool(
+        description = "Read recent performance reports from connected browsers and the server tick rate. Returns FPS, frame gaps, CPU time, triangles and graphics backend. Omit playerId to discover players. Use samples for recent spikes and check ageMs before interpreting a report. Idle views can have very low FPS.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn inspect_live_performance(
+        &self,
+        Parameters(args): Parameters<Performance>,
+    ) -> CallToolResult {
+        if let Err(message) = args.validate() {
+            return CallToolResult::error(vec![ContentBlock::text(message)]);
+        }
+        self.live_request(Operation::Performance(args)).await
     }
 
     #[tool(

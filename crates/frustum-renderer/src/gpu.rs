@@ -80,6 +80,7 @@ impl Stream {
 pub struct Renderer {
     backend: String,
     triangles: u64,
+    shadow_triangles: u64,
     device: w::Device,
     queue: w::Queue,
     surface: w::Surface<'static>,
@@ -176,6 +177,7 @@ impl Renderer {
         let mut renderer = Self {
             backend: backend.into(),
             triangles: 0,
+            shadow_triangles: 0,
             surface,
             config,
             pipelines,
@@ -211,6 +213,27 @@ impl Renderer {
     #[wasm_bindgen(getter)]
     pub fn triangles(&self) -> f64 {
         self.triangles as f64 // Return a JavaScript Number instead of a BigInt.
+    }
+
+    /// Shadow pass contribution to the last successful render, zero on a cache hit.
+    #[wasm_bindgen(getter = shadowTriangles)]
+    pub fn shadow_triangles(&self) -> f64 {
+        self.shadow_triangles as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn samples(&self) -> u32 {
+        self.pipelines.samples
+    }
+
+    #[wasm_bindgen(getter = renderWidth)]
+    pub fn render_width(&self) -> u32 {
+        self.config.width
+    }
+
+    #[wasm_bindgen(getter = renderHeight)]
+    pub fn render_height(&self) -> u32 {
+        self.config.height
     }
 
     #[wasm_bindgen(getter)]
@@ -504,6 +527,7 @@ impl Renderer {
             triangles += self.world_pass(&mut pass, &pipelines.shadow, self.frame.light);
             self.shadow_dirty = false;
         }
+        let shadow_triangles = triangles;
         {
             let color = self.targets.color.as_ref();
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
@@ -558,6 +582,7 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         output.present();
         self.triangles = triangles;
+        self.shadow_triangles = shadow_triangles;
         Ok(true)
     }
 }

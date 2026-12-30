@@ -13,7 +13,7 @@ codex mcp add frustum-remote --url https://your-app.example/mcp \
   --bearer-token-env-var FRUSTUM_MCP_TOKEN
 ```
 
-The endpoint exposes all 84 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
+The endpoint exposes all 85 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
 
 The editor remains available across requests and reconnects. Restarting the process clears its model, checkpoints and draft world. Use `render_model` for a remote preview and `export_model` with `"embed": true` to receive the file directly. The browser viewer is local to the stdio process.
 
@@ -89,7 +89,7 @@ A **brickId** is a 64-bit design ID represented as a hex string. Two identical b
 
 ### Edit a live multiplayer world
 
-The [remote server](#remote-streamable-http) enables all eight live tools automatically, including [multiplayer movement](#walk-in-the-live-world). For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
+The [remote server](#remote-streamable-http) enables all nine live tools automatically, including [browser performance reports](#inspect-live-performance) and [multiplayer movement](#walk-in-the-live-world). For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
 
 ```sh
 codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
@@ -124,6 +124,23 @@ Send 1–64 ordered actions in `edits`. **Live changes affect connected players.
 | `regenerate` | `chunk` |
 
 After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The remote HTTP request limit is 16 MiB. The local stdio client connects directly to a numeric loopback address, bypasses proxies and rejects redirects. Local calls have a five-second deadline. Inspection and edit requests are limited to 64 KiB, and ordinary responses to 1 MiB. Whole-world requests including encoded packs and inspection responses with `includeChanges` allow up to 16 MiB each.
+
+### Inspect live performance
+
+Call the read-only `inspect_live_performance` tool with `{}` to list connected browser players and their latest reports. Match `playerId` to the number on the player's badge. MCP guests have no browser and are excluded. This tool is available with authenticated HTTP MCP and live-enabled stdio.
+
+To investigate a slowdown, call `inspect_live_performance` with `{"playerId":7,"samples":10}` while that player walks or turns the camera. Omit `playerId` to compare players. `samples` accepts 1–15 reports per player and defaults to 1. Browser reports typically cover about two seconds each and appear newest first in `players[].samples`. The server holds reports in memory for up to 30 seconds and drops them on disconnect. An empty list means no recent reports. Check `ageMs` before interpreting a spike.
+
+Each sample includes the server's `tick`, world `revision`, player `position` in studs at receipt and browser-reported `stats`. Compare the current `serverTickHz` with its 60 Hz target. The rate is measured over 60 simulation steps and is initially null. Treat client measurements as diagnostic hints. They can be missing when the tab is hidden or the player has turned off **? → Diagnostics**.
+
+| What to check | Fields in `stats` |
+| --- | --- |
+| Client settings | `clientVersion`, `backend`, `touch`, `camera`, CSS `viewport`, device `pixelRatio`, actual render `resolution` in pixels and MSAA `samples` |
+| Frame pacing | `windowMs`, `frames`, `fps` and longest gap between submitted frames (`peakMs`). Look for windows with `active` true, when the local view changed. Idle views can deliberately show zero FPS. |
+| Browser cadence | `callbackHz` and `peakCallbackGapMs` measure browser animation callbacks, even when the game skips a redraw. An idle 5 FPS with 60 callbacks per second is normal in chase mode. |
+| Main thread | `cpuMs` averages game updates and render submission per drawn frame. Compare `peakCpuMs` with the number of scene rebuilds (`sceneBuilds`) and the slowest rebuild (`peakSceneMs`). GPU completion is asynchronous. |
+| Geometry | `chunks`, `bricks` and static `instances` describe the loaded scene. `trianglesPerSecond` and the largest frame (`peakTriangles`) include shadow passes. `shadowTriangles` counts shadow work across the whole window. |
+| Connection | Expect about 20 `snapshots` per second. Compare `peakSnapshotGapMs` with the usual 50 ms interval. `rttMs` measures a report's round trip including browser and server scheduling. It is null until a reply arrives. |
 
 ### Walk in the live world
 

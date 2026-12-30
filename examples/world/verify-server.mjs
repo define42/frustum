@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 
 const dir = await mkdtemp(join(tmpdir(), 'frustum-live-'));
 const tokenFile = join(dir,'live.token');
@@ -99,7 +100,7 @@ async function listTools(request) {
 
 async function verifyRemoteEditor() {
   const tools = await listTools(rpc);
-  assert.ok(tools.length >= 84);
+  assert.ok(tools.length >= 85);
   assert.deepEqual(await listTools(remoteRpc),tools);
 
   const model = await remoteCall('create_model',{template:'sapling'});
@@ -141,7 +142,10 @@ async function player(token) {
   };
   ws.onmessage = ({data}) => {
     const msg = JSON.parse(data);
-    if (msg.type === 'welcome') Object.assign(client,{id:msg.id, token:msg.token});
+    if (msg.type === 'welcome') Object.assign(client,{
+      id:msg.id, token:msg.token, performanceIntervalMs:msg.performanceIntervalMs,
+    });
+    if (msg.type === 'performanceAck') client.performanceAck = msg.seq;
     if (msg.type === 'error') client.error = msg.error;
     if (msg.type === 'snapshot') {
       client.snapshot = msg;
@@ -203,7 +207,75 @@ async function verifyFreshWorld() {
   console.log('Two players spawn on dry land and see the generated house door close and reopen.');
 }
 
-async function verifyLivePlayers(observer) {
+// Run the same sampler as the bundled viewer with a deterministic clock.
+async function samplePerformance(interval) {
+  let now = 0;
+  const browser = {
+    performance:{now:()=>now}, view:{x:12,z:21,yaw:23,span:1,pitch:0},
+    player:{position:[12,5,21]}, firstPerson:false, canvas:{dataset:{backend:'webgpu'}},
+    renderer:{shadowTriangles:0,renderWidth:1536,renderHeight:1152,samples:4},
+    anchor:{bricks:42000,instances:24000}, cache:{size:25},
+    navigator:{maxTouchPoints:5}, innerWidth:1024, innerHeight:768, devicePixelRatio:2,
+  };
+  const source = await readFile('examples/world/performance.mjs','utf8');
+  const create = runInNewContext(source+'\ncreateReporter', browser);
+  const reports = [];
+  const sampler = create(interval,'1700000000000-0123456789abcdef',
+    stats => ({seq:reports.push(structuredClone(stats)),sent:now}));
+  for (let i=1;i<=360;i++) {
+    const moving = i>120 && i<=240;
+    const draw = moving || (i<=120 && i%12===0);
+    now = i*1000/60;
+    if (i%3===0) sampler.snapshot();
+    if (i===243) sampler.acknowledge(1); // Arrived after report 2 was sent.
+    if (moving) browser.view.z++;
+    if (i===124) sampler.scene(4);
+    browser.renderer.shadowTriangles = i===124 ? 500 : 0;
+    sampler.frame(now-5,now,draw,1000+browser.renderer.shadowTriangles);
+  }
+  assert.deepEqual(reports.map(r=>[r.active,r.fps,r.callbackHz,r.rttMs]),[
+    [false,5,60,null], [true,60,60,null], [false,0,60,2050],
+  ]);
+  const moving = reports[1];
+  assert.equal(moving.cpuMs,5);
+  assert.equal(moving.shadowTriangles,500);
+  assert.equal(moving.peakTriangles,1500);
+  assert.equal(moving.trianglesPerSecond,60250);
+  assert.equal(moving.peakSceneMs,4);
+  assert.equal(moving.snapshots,40);
+  return moving;
+}
+
+async function verifyPerformance(sender,other) {
+  const {revision} = sender.snapshot;
+  assert.equal(sender.performanceIntervalMs,2000);
+  const stats = await samplePerformance(sender.performanceIntervalMs);
+  sender.send({type:'performance',seq:7,stats});
+  await sender.until(() => sender.performanceAck === 7);
+  const tool = 'inspect_live_performance';
+  const report = await remoteCall(tool);
+  assert.equal(report.revision,revision);
+  assert.equal(report.players.length,2); // The two MCP guests have no browsers.
+  assert.deepEqual(report.players.find(p => p.playerId === other.id).samples,[]);
+  const {samples} = report.players.find(p => p.playerId === sender.id);
+  assert.equal(samples.length,1);
+  assert.deepEqual(samples[0].stats,stats);
+  assert.deepEqual(samples[0].position,sender.self().position);
+  assert.equal(samples[0].revision,revision);
+  assert.ok(samples[0].ageMs >= 0 && samples[0].tick <= report.tick);
+  const filtered = await call(tool,{playerId:sender.id,samples:3});
+  assert.deepEqual(filtered.players.map(p => p.playerId),[sender.id]);
+  assert.deepEqual(filtered.players[0].samples[0].stats,stats);
+  for (const client of [sender,other]) {
+    await client.until(s => s.tick > report.tick);
+    assert.equal(client.snapshot.revision,revision);
+    assert.doesNotMatch(JSON.stringify(client.snapshot),/"(?:stats|performance|trianglesPerSecond)":/);
+  }
+  assert.equal(other.performanceAck,undefined);
+  console.log('Both MCP transports read per-browser performance without publishing it to players.');
+}
+
+async function verifyLivePlayers(observer,other) {
   const {revision} = observer.snapshot;
   const movement = [0,1], steps = 15;
   const guests = [];
@@ -222,6 +294,7 @@ async function verifyLivePlayers(observer) {
   assert.notEqual(guests[0].joined.playerId,guests[1].joined.playerId);
   await observer.until(s => s.online === 4 && guests.every(({joined}) =>
     s.players.some(p => p.id === joined.playerId && p.distance === 0)));
+  await verifyPerformance(observer,other);
 
   for (const {request,joined} of guests) {
     const {playerId,player} = joined;
@@ -376,7 +449,7 @@ try {
   await rpc('notifications/initialized',{},true);
   await verifyRemoteEditor();
   const a = await player(), b = await player();
-  await verifyLivePlayers(a);
+  await verifyLivePlayers(a,b);
   await compareChunks(b);
   const first = await inspect();
   assert.equal(first.players.length,2);
@@ -418,6 +491,8 @@ try {
   assert.equal((await postMcp(ping,auth)).status,404);
   const resumed = await player(a.token);
   assert.deepEqual(resumed.self().position,position);
+  const resumedStats = await call('inspect_live_performance',{playerId:resumed.id});
+  assert.deepEqual(resumedStats.players[0].samples,[]);
   assert.equal(resumed.snapshot.revision,result.revision);
   assert.deepEqual(resumed.changes,a.changes);
   assert.equal(doorOpen(await inspect()),false);
