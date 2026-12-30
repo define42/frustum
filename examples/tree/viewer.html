@@ -210,20 +210,24 @@ function prepare(bytes, expected) {
 // A long window's centre may be closer than a brick in front of one end.
 // Split once per layer selection along gaps between bounding boxes. With
 // orthographic projection the viewing direction orders entire disjoint bands.
-function partitionGlass(pieces, axes=[0,2,1]) {
-  if(pieces.length<2) return pieces;
-  for(const axis of axes) {
+function partitionGlass(pieces, parentAxis=-1, depth=0) {
+  // Limit work on layouts where each split peels off just one piece.
+  if(pieces.length<2 || depth>=32) return pieces;
+  for(const axis of [0,2,1]) {
+    if(axis===parentAxis) continue;
     pieces.sort((a,b)=>a.min[axis]-b.min[axis]);
     let end=-Infinity;
     const bands=[];
     for(const piece of pieces) {
-      if(piece.min[axis]>=end) bands.push([]);
+      // Single-precision GLB bounds can extend just past a touching tile's
+      // translation. Allow 0.1 micrometres of rounding in metre coordinates.
+      if(piece.min[axis]>=end-1e-7) bands.push([]);
       bands.at(-1).push(piece);
       end=Math.max(end,piece.max[axis]);
     }
     if(bands.length>1) {
-      const rest=axes.filter(i=>i!==axis);
-      return {axis,bands:bands.map(band=>partitionGlass(band,rest))};
+      // Splitting on a different axis can expose a previously bridged gap.
+      return {axis,bands:bands.map(band=>partitionGlass(band,axis,depth+1))};
     }
   }
   // Intersecting bounds have no separating plane. Sort those by depth.

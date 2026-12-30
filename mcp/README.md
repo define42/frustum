@@ -511,7 +511,7 @@ Sessions sharing the same `--output-dir` can reuse prefabs by name. `save_prefab
 - `get_inventory` counts exact design IDs, including colour and orientation.
 - `analyze_support` treats the lowest occupied layer as the base and follows seated studs downward. It flags unsupported pieces and overhangs beyond the outer rows and columns carrying each part. Internal gaps and loads are outside this check.
 - `simulate_gravity` suggests downward grid moves for a collision-free assembly. Seated connections stay rigid. The floor defaults to the lowest occupied layer. Inspect the returned `changes` with `preview_edits` or pass them to `update_bricks`. This calculation ignores rotation, friction and tipping.
-- `optimize_bricks` proposes full-edge merges of standard bricks or tiles at the same layer with matching colour, material codes, height and shape. It preserves studs and pockets, skips named groups and keeps the lowest ID per merge. Supply `instanceIds` to limit the search. Review `replacements` before using `apply:true` to commit one undoable edit. The greedy search can leave further possible savings.
+- `optimize_bricks` proposes full-edge merges of standard bricks or tiles at the same layer with matching colour, material codes, height and shape. It preserves studs and pockets, skips named groups and keeps the lowest ID per merge. Merging transparent bricks removes internal faces and can change their apparent tint. Use `instanceIds` to limit the search or group panes that should stay separate. Review `replacements` before using `apply:true` to commit one undoable edit. The greedy search can leave further possible savings.
 
 ### Check the result and save
 

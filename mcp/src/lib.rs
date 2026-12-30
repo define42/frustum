@@ -434,7 +434,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Propose rectangular brick and tile merges with identical colour and material. Grouped placements are protected. Supply apply=true to commit as one undoable edit.",
+        description = "Propose rectangular brick and tile merges with identical colour and material. Merging transparent parts removes internal faces and can change their tint. Grouped placements are protected. Supply apply=true to commit as one undoable edit.",
         annotations(open_world_hint = false)
     )]
     async fn optimize_bricks(

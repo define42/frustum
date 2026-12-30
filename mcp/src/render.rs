@@ -584,6 +584,11 @@ pub fn camera(model: &Model, args: Camera) -> Result<Vec<u8>, String> {
     render(model, width, height, yaw, pitch)
 }
 
+fn opaque(model: &Model, t: &Triangle) -> bool {
+    let finish = model.parts[t.part as usize].finish;
+    finish.opacity == 7 && finish.transmission == 0
+}
+
 /// Rasterize only the requested pixel; nearest depth wins even on a partially covered edge.
 pub fn pick(model: &Model, args: Pick) -> Result<Value, String> {
     let frame = args.camera.frame()?;
@@ -598,6 +603,7 @@ pub fn pick(model: &Model, args: Pick) -> Result<Value, String> {
     let view = frame.view(&scene);
     let (sx, sy) = (args.x as usize * 2, args.y as usize * 2);
     let mut depth = f32::NEG_INFINITY;
+    let mut hit_opaque = false;
     let mut hit = None;
     for t in &scene {
         if dot(t.normal, view.axes[2]) > 0. {
@@ -606,8 +612,11 @@ pub fn pick(model: &Model, args: Pick) -> Result<Value, String> {
                 sx..sx + 2,
                 sy..sy + 2,
                 |x, y, z| {
-                    if z > depth {
+                    // The blend pass only draws glass strictly in front of an
+                    // opaque sample. Match that rule for overlapping drafts.
+                    if z > depth || (z == depth && !hit_opaque && opaque(model, t)) {
                         depth = z;
+                        hit_opaque = opaque(model, t);
                         hit = Some((t.part, [x as f32, y as f32, z]));
                     }
                 },
@@ -857,17 +866,13 @@ fn draw(scene: &[Triangle], frame: Frame, model: &Model) -> Result<Vec<u8>, Stri
         // A nonempty model containing only hidden parts has no bounds to fit.
         return rgb_png((w / 2) as u32, (h / 2) as u32, &vec![248; w * h * 3 / 4]);
     }
-    let opaque = |t: &Triangle| {
-        let finish = model.parts[t.part as usize].finish;
-        finish.opacity == 7 && finish.transmission == 0
-    };
     let camera = frame.view(scene);
     let shadow = Shadow::new(
         scene,
         w.max(h).clamp(512, 2048),
         frame.yaw,
         frame.pitch,
-        opaque,
+        |t| opaque(model, t),
     );
     let bottom = scene
         .iter()
@@ -901,7 +906,7 @@ fn draw(scene: &[Triangle], frame: Frame, model: &Model) -> Result<Vec<u8>, Stri
                 previous = Some(key);
             }
             let paint = (paints.len() - 1) as u32;
-            if !opaque(t) {
+            if !opaque(model, t) {
                 glass.add(index, paint);
                 continue;
             }
@@ -1021,6 +1026,19 @@ mod tests {
         model.parts[0].finish.opacity = 0;
         assert!(front_pick(&model)["instanceId"].is_null());
         assert_eq!(center(render(&model, 96, 80, 0., 0.).unwrap()), [248; 3]);
+    }
+
+    #[test]
+    fn coincident_opaque_faces_win_over_glass_in_both_picking_and_rendering() {
+        let mut model = sample();
+        model.parts[0].pos = model.parts[1].pos;
+        model.parts[0].finish.opacity = 3;
+        for _ in 0..2 {
+            let [red, _, blue] = center(render(&model, 96, 80, 0., 0.).unwrap());
+            assert!(blue > red);
+            assert_eq!(front_pick(&model)["instanceId"], 782);
+            model.parts.reverse();
+        }
     }
 
     #[test]

@@ -44,6 +44,31 @@ test('a short pane in front of one end of a long pane stays in front as the came
   assert.deepEqual(draw(0,glass,[-.45,.35,-.82]),[[120,6],[30,30],[0,30]]);
 });
 
+test('touching tiles stay in separate bands despite GLB float rounding', () => {
+  const {partitionGlass,draw} = viewer();
+  // The GLB accessor bounds are single precision, while node translations are doubles.
+  const lower = pane(0,[0,0,0],[.32,.013333334,.01]);
+  const upper = pane(30,[0,4/300,0],[.01,8/300,.01]);
+  const glass = partitionGlass([upper,lower]);
+  assert.deepEqual(draw(0,glass,[.45,.35,.82]).slice(1),[[0,30],[30,30]]);
+  assert.deepEqual(draw(0,glass,[-.45,-.35,-.82]).slice(1),[[30,30],[0,30]]);
+});
+
+test('a later split can expose a gap along an earlier axis', () => {
+  const {partitionGlass,draw} = viewer();
+  const tall = pane(0,[.01,0,.01],[.99,1,31.99]);
+  const short = pane(30,[1.01,0,.01],[1.99,1,.99]);
+  const bridge = pane(60,[.01,0,33.01],[1.99,1,33.99]);
+  const far = pane(90,[3.01,0,.01],[3.99,1,.99]);
+  // The bridge spans both X intervals but separates along Z. An unrelated
+  // fourth pane must not change the order of the original pair.
+  for (const pieces of [[tall,short,bridge],[tall,short,bridge,far]]) {
+    const glass = partitionGlass(pieces);
+    const order = draw(0,glass,[.45,.35,.82]).slice(1).map(([start])=>start);
+    assert.ok(order.indexOf(0)<order.indexOf(30));
+  }
+});
+
 test('separated bands can use different axes and overlapping bounds fall back to depth', () => {
   const {partitionGlass,draw} = viewer();
   const glass = partitionGlass([

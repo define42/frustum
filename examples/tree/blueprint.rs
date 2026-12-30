@@ -559,7 +559,13 @@ pub(crate) fn brick_from_id(
         f.hair_style = encoded.hair_style;
         f.hair_color = encoded.hair_color;
         let sitting = |pose: Pose| pose.left_leg == 90 && pose.right_leg == 90;
-        if sitting(f.pose) != sitting(encoded.pose) {
+        // A single lowered leg can clear the sitting bit. Keep the opposite
+        // leg at its current angle if the edit already establishes the posture.
+        let lowers_leg = matches!(
+            figure.as_ref().and_then(|spec| spec.pose.as_ref()),
+            Some(PoseSpec::Angles(a)) if [a.left_leg, a.right_leg].into_iter().flatten().any(|angle| angle != 90)
+        );
+        if sitting(f.pose) != sitting(encoded.pose) && !lowers_leg {
             f.pose.left_leg = encoded.pose.left_leg;
             f.pose.right_leg = encoded.pose.right_leg;
         }

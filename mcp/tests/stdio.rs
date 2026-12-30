@@ -753,6 +753,39 @@ fn same_colour_different_materials_remain_separate_across_edits_and_merges() {
 }
 
 #[test]
+fn a_partial_pose_can_clear_the_sitting_bit_without_resetting_the_other_leg() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let seated = "0x156315AB62498462";
+    let moving = "0x156315AB62498062";
+    s.run(
+        "add_bricks",
+        json!({"bricks":[{"at":[0,0,0],"brickId":seated}]}),
+    );
+    for (changed, kept) in [("leftLeg", "rightLeg"), ("rightLeg", "leftLeg")] {
+        s.run(
+            "update_bricks",
+            json!({"changes":[{"instanceId":1,"brickId":moving,
+            "figure":{"pose":{(changed):30}}}]}),
+        );
+        let figure = s.run("get_minifigure", json!({"instanceId":1}));
+        assert_eq!(figure["brickId"], moving);
+        assert_eq!(figure["angles"][changed], 30);
+        assert_eq!(figure["angles"][kept], 90);
+        s.run("undo", json!({}));
+    }
+
+    // With no explicit leg change, the new ID supplies the new posture.
+    s.run(
+        "update_bricks",
+        json!({"changes":[{"instanceId":1,"brickId":moving}]}),
+    );
+    let figure = s.run("get_minifigure", json!({"instanceId":1}));
+    assert_eq!(figure["angles"]["leftLeg"], 0);
+    assert_eq!(figure["angles"]["rightLeg"], 0);
+}
+
+#[test]
 fn replacing_a_figure_id_keeps_independent_joint_angles_and_colours() {
     let mut s = Server::start(false);
     initialize(&mut s);
