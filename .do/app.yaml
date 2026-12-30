@@ -13,6 +13,13 @@ services:
       - key: FRUSTUM_MCP_TOKEN
         scope: RUN_TIME
         type: SECRET
+      # Use a separate persistent secret to enable OAuth for ChatGPT.
+      - key: FRUSTUM_OAUTH_SIGNING_KEY
+        scope: RUN_TIME
+        type: SECRET
+      - key: FRUSTUM_OAUTH_ISSUER
+        scope: RUN_TIME
+        value: https://frustum.oo7.dk
     health_check:
       http_path: /health
     # One shared simulation. App Platform discards local saves on replacement.

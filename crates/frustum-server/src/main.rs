@@ -58,7 +58,8 @@ const HELP: &str = "frustum-server [--bind 127.0.0.1:8080] [--assets target/worl
     [--mcp-content examples/world/content]
 
 Run npm run world before starting the server. An existing database retains its world.
-Set FRUSTUM_MCP_TOKEN to enable the authenticated MCP server at /mcp.";
+Set FRUSTUM_MCP_TOKEN to enable the authenticated MCP server at /mcp.
+Add FRUSTUM_OAUTH_SIGNING_KEY and FRUSTUM_OAUTH_ISSUER for ChatGPT OAuth.";
 
 // Read the version from the exact document served at /. A server restart
 // or a world edit must not change the version of an existing client build.

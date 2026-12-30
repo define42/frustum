@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Authorize MCP access · Frustum</title>
+<style>
+  :root { color-scheme: dark; font: 100%/1.5 system-ui, sans-serif; color: #f9fff9; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 1rem;
+    background: radial-gradient(ellipse at top, #26453c, #091618 75%);
+  }
+  main {
+    width: min(100%, 30rem); padding: clamp(1.25rem, 5vw, 2rem);
+    background: #101e21; border: 1px solid #ffffff24; border-radius: 1rem;
+    box-shadow: 0 1rem 3rem #06111266; overflow-wrap: anywhere;
+  }
+  header { display: flex; align-items: center; gap: .55rem; font-size: 1.3rem; letter-spacing: -.04em; }
+  h1 { margin: 1.5rem 0 .5rem; font-size: 1.7rem; line-height: 1.2; letter-spacing: -.035em; }
+  p { color: #cbd9d5; margin: 0 0 1.25rem; }
+  code { font-size: .9em; }
+  .address { display: block; color: #f9fff9; margin-top: .25rem; }
+  .warning { color: #ffe0ad; border-left: 3px solid #efb85e; padding-left: .8rem; }
+  label { display: block; font-weight: 600; }
+  small { color: #cbd9d5; }
+  input, button { font: inherit; border: 1px solid #ffffff50; border-radius: .65rem; min-height: 3rem; }
+  input { width: 100%; margin-top: .5rem; padding: .6rem .8rem; background: #091618; }
+  input:focus, button:focus-visible { outline: 3px solid #c7fa90; outline-offset: 3px; }
+  footer { margin-top: 1.5rem; display: flex; flex-wrap: wrap; gap: .75rem; }
+  button { flex: 1 1 6rem; color: inherit; background: transparent; font-weight: 650; cursor: pointer; }
+  button:hover { background: #ffffff18; }
+  button[value="allow"] { color: #101e21; background: #c7fa90; flex-grow: 2; }
+  button[value="allow"]:hover { background: #daffb4; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg width="32" height="32" viewBox="0 0 36 36" aria-hidden="true">
+      <path fill="#d4ffa0" d="M2 12 18 3l16 9-16 9z"/><path fill="#b3ee71" d="M2 14l15 8.5v11L2 25z"/>
+      <path fill="#80c55a" d="M34 14 19 22.5v11L34 25z"/><path fill="#629b44" d="M12 8v3l6 3.5 6-3.5V8z"/>
+      <path fill="#ebffd5" d="M12 8l6-3.4L24 8l-6 3.5z"/>
+    </svg>
+    <strong>Frustum</strong>
+  </header>
+  <h1>Allow administrator access?</h1>
+  <p>ChatGPT will have full access to all Frustum MCP tools. It can edit models, change or reset the live world, and read player diagnostics.</p>
+  <p>@@DURATION@@</p>
+  <p>Return address <code class="address">@@REDIRECT@@</code></p>
+  <p class="warning">Only approve if you started this sign-in and recognize the return address. Otherwise, choose Deny.</p>
+  <form method="post" action="/oauth/authorize">
+    <input type="hidden" name="request" value="@@REQUEST@@">
+    <label for="token">Administrator token</label>
+    <small id="hint">Enter the server’s <code>FRUSTUM_MCP_TOKEN</code> to approve.</small>
+    <input type="password" id="token" name="token" aria-describedby="hint" autocomplete="off" spellcheck="false">
+    <footer>
+      <button type="submit" name="decision" value="allow">Allow access</button>
+      <button type="submit" name="decision" value="deny">Deny</button>
+    </footer>
+  </form>
+</main>
+</body>
+</html>

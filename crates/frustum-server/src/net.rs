@@ -2,6 +2,7 @@
 //! on one simulation thread. A watch channel coalesces missed frames for slow
 //! sockets without losing a region update or blocking another player.
 mod mcp;
+mod oauth;
 pub use mcp::RemoteMcp;
 
 use crate::game::{AdminReply, Command, Game};
@@ -160,18 +161,14 @@ fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error":message}))).into_response()
 }
 
-fn authorized(headers: &HeaderMap, token: &str) -> bool {
+fn bearer(headers: &HeaderMap) -> Option<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let Some((scheme, value)) = values
-        .next()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split_once(' '))
-    else {
-        return false;
-    };
-    values.next().is_none()
-        && scheme.eq_ignore_ascii_case("Bearer")
-        && bool::from(value.as_bytes().ct_eq(token.as_bytes()))
+    let (scheme, value) = values.next()?.to_str().ok()?.split_once(' ')?;
+    (values.next().is_none() && scheme.eq_ignore_ascii_case("Bearer")).then_some(value)
+}
+
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    bearer(headers).is_some_and(|value| bool::from(value.as_bytes().ct_eq(token.as_bytes())))
 }
 
 async fn live(

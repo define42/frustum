@@ -17,6 +17,14 @@ The endpoint exposes all 85 tools, including model editing, architecture, minifi
 
 The editor remains available across requests and reconnects. Restarting the process clears its model, checkpoints and draft world. Use `render_model` for a remote preview and `export_model` with `"embed": true` to receive the file directly. The browser viewer is local to the stdio process.
 
+### ChatGPT OAuth
+
+After [configuring the hosted server](../crates/frustum-server/README.md#chatgpt-oauth), create a ChatGPT MCP connection to `https://frustum.oo7.dk/mcp` using **OAuth** with **dynamic client registration**. Leave manual client credentials empty. If you host Frustum elsewhere, use that server's public MCP URL.
+
+Check that the approval page is on your own Frustum origin and returns to `https://chatgpt.com/connector_platform_oauth_redirect`. Enter the administrator token only on that page and choose **Allow access**. The signing key stays on the server. Approve only a connection you started. ChatGPT gets the same full tool access as an administrator using the direct bearer token.
+
+ChatGPT can renew its 15-minute access token for up to 30 days when registered for the refresh grant. Existing credentials survive redeployments with the same issuer and signing key, even if the multiplayer world resets. After expiry or signing key rotation, reconnect to authorize again.
+
 ### Local stdio
 
 Build from the Frustum repository root with a current stable Rust toolchain. The server has its own Cargo manifest and lockfile. The core `frustum-brick` library keeps its original dependency set.

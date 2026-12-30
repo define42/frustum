@@ -10,13 +10,16 @@ repository = "https://github.com/define42/frustum"
 frustum-world = { path = "../frustum-world" }
 frustum-content = { path = "../frustum-content" }
 frustum-mcp = { path = "../../mcp" }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "ws", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "ws", "tokio", "form", "query"] }
 base64 = "0.22"
+form_urlencoded = "1"
 getrandom = "0.3"
+hmac = "0.12"
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 subtle = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 

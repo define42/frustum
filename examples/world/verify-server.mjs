@@ -15,6 +15,7 @@ const dir = await mkdtemp(join(tmpdir(), 'frustum-live-'));
 const tokenFile = join(dir,'live.token');
 const env = {...process.env};
 delete env.FRUSTUM_MCP_TOKEN;
+delete env.FRUSTUM_OAUTH_SIGNING_KEY;
 const remoteToken = randomBytes(32).toString('hex');
 const auth = {authorization:'Bearer '+remoteToken};
 const init = {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'live-test',version:'1'}};

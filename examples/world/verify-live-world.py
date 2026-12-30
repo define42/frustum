@@ -27,7 +27,7 @@ def serve(directory):
             "--db", directory / "world.sqlite3", "--token-file", directory / "live.token",
         ],
         cwd=ROOT, stdout=subprocess.PIPE, text=True,
-        env={**os.environ, "FRUSTUM_MCP_TOKEN": token},
+        env={**os.environ, "FRUSTUM_MCP_TOKEN": token, "FRUSTUM_OAUTH_SIGNING_KEY": ""},
     )
     try:
         line = server.stdout.readline()

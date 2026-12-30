@@ -24,7 +24,31 @@ The named volume keeps the SQLite world, checkpoints and private token when you 
 
 This configuration is for testing. App Platform [uses temporary local storage](https://docs.digitalocean.com/products/app-platform/details/limits/#storage-limits). Replacing the container or deploying again resets the world, checkpoints, MCP workspace and local token file. Anyone with the game URL can join as a guest.
 
-To enable remote MCP, set `FRUSTUM_MCP_TOKEN` in the **frustum-server** component's environment variables as an **encrypted, runtime-only** secret. Save and deploy. Connect to `https://<your-app-domain>/mcp` with the same secret. App Platform keeps the configured secret across deployments. The repository spec leaves its value empty. Preserve the encrypted value if replacing the spec.
+To enable remote MCP, set `FRUSTUM_MCP_TOKEN` in the **frustum-server** component's environment variables as an **encrypted, runtime-only** secret. Save and deploy. Connect to `https://<your-app-domain>/mcp` with the same secret or enable [ChatGPT OAuth](#chatgpt-oauth). App Platform keeps configured secrets across deployments. The repository spec leaves their values empty. Preserve encrypted values when replacing the spec.
+
+## ChatGPT OAuth
+
+The hosted MCP server can authorize ChatGPT as the single Frustum administrator. The game and local stdio credentials stay separate. OAuth works without a persistent database. Use the same public HTTPS origin and signing key on every deployment.
+
+| Runtime variable | App Platform setting | Purpose |
+| --- | --- | --- |
+| `FRUSTUM_MCP_TOKEN` | Encrypted secret | Existing direct bearer credential. Enter it on Frustum's approval page to grant access. |
+| `FRUSTUM_OAUTH_SIGNING_KEY` | Separate encrypted secret | Signs client registrations and tokens. Generate it once with `openssl rand -hex 32`. The server requires at least 32 visible ASCII characters and rejects reuse of the admin token. |
+| `FRUSTUM_OAUTH_ISSUER` | Public value | The spec uses `https://frustum.oo7.dk`. For another host, set its lowercase HTTPS origin without `/mcp`. Forward the original Host header through the TLS proxy. |
+
+1. Configure the variables on **frustum-server**. Generate a fresh random admin token if the existing one has been shared. Keep both secrets out of Git, image builds and URLs.
+2. Deploy and check `https://frustum.oo7.dk/.well-known/oauth-protected-resource/mcp` and `https://frustum.oo7.dk/.well-known/oauth-authorization-server`. Both should identify the configured issuer.
+3. [Connect ChatGPT](../../mcp/README.md#chatgpt-oauth) using OAuth and dynamic client registration. Approval grants full MCP access, including world resets and player diagnostics.
+
+An empty or absent admin token disables HTTP MCP and OAuth. An empty or absent signing key keeps HTTP MCP in direct bearer mode. When both secrets are present, invalid signing or issuer configuration stops startup.
+
+### Credential lifetime
+
+The server accepts confidential clients at `/oauth/register` using `client_secret_basic` or `client_secret_post`. The only allowed redirect is [ChatGPT's stable callback](https://developers.openai.com/plugins/build/auth#redirect-url), `https://chatgpt.com/connector_platform_oauth_redirect`. The authorization response includes the issuer. The flow requires S256 PKCE and a resource matching the public `/mcp` URL. The administrator approves the request at `/oauth/authorize`. The client exchanges a single-use code at `/oauth/token` within 60 seconds. Only those pending codes require in-memory state. Restart an interrupted sign-in if a deployment happens during code exchange.
+
+Access tokens expire after **15 minutes**. Clients registered for `refresh_token` receive a refresh token at approval that works with their client credentials for up to **30 days**. Renewal returns a new access token and keeps the original refresh token and expiry. Reauthorize at the end of that period. Signing uses HMAC-SHA256 with separate purposes for each credential, bound to the issuer, MCP resource and callback.
+
+Individual tokens cannot be revoked early. Rotate the signing key and redeploy to invalidate **all OAuth tokens and registered clients**. Reconnect ChatGPT with a fresh registration. Rotating only the admin token changes direct bearer access and future approvals. It leaves issued OAuth tokens valid. Rotate both secrets if the administrator credential was compromised.
 
 ## Try it in two tabs
 
@@ -128,7 +152,10 @@ npm run world
 cargo build --locked -p frustum-server
 cargo build --locked --manifest-path mcp/Cargo.toml
 node examples/world/verify-server.mjs
+node examples/world/verify-oauth.mjs
 ```
+
+The OAuth test uses loopback only. It checks discovery, consent, both confidential client authentication methods, PKCE, callback and resource checks, and code replay protection. It replaces the database and token file between server starts to verify credential survival and key rotation.
 
 The end-to-end check compares all HTTP and stdio tool names and input schemas. It exercises authentication, model editing, rendering, exports, the content library and a draft world. It also checks native and Wasm plots, all five biomes, a door, two independent MCP guests walking alongside two WebSocket players, live MCP edits, rollback and a restart with remote MCP disabled.
 
