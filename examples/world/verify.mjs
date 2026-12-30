@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { ARCH_BRICK, MINIFIGURE, ROUND_BRICK, encodeBrickId } from '../../src/brick-id.mjs';
+import { ARCH_BRICK, MINIFIGURE, ROUND_BRICK, decodeBrickId, encodeBrickId } from '../../src/brick-id.mjs';
 
 const pack = await readFile('target/world/world.frcp');
 const binary = await readFile('target/wasm32-unknown-unknown/release/frustum_world.wasm');
@@ -115,6 +115,7 @@ async function compare(chunk, changes) {
   const native = await call('inspect_chunk', { chunk, details: true, includeChanges: true });
   const tiles = output(wasm.read_chunk(...chunk));
   const scene = output(wasm.read_scene_chunk(...chunk));
+  assert.equal(scene.length, tiles.length);
   const templates = new Map();
   for (const [i, tile] of scene.entries()) {
     const {feature, plates, parts, elevation, water} = tile;
@@ -126,11 +127,19 @@ async function compare(chunk, changes) {
       assert.equal(tile.shore.heights.length, 16);
       assert.ok(tile.shore.heights.every(y => Number.isInteger(y) && y !== 0));
       assert.equal(parts.length, 0);
-      assert.equal(plates.length, 16);
-      for (const [j, [, x, z]] of plates.entries()) {
-        assert.deepEqual([x,z], [2*(j%4), 2*Math.floor(j/4)]);
-      }
-    } else assert.equal(plates.length, water || building || feature?.startsWith('paving.') || local.length > 1518 ? 1 : 6);
+    } else {
+      // One cap above the buried fill, or a single bed beneath the water.
+      const fill = Math.floor(elevation/4) + elevation%4;
+      assert.equal(tile.count, fill + 1 + local.length);
+    }
+    const side = tile.shore ? 2 : 8;
+    const columns = 8 / side;
+    assert.equal(plates.length, columns * columns);
+    for (const [j, [id, x, z]] of plates.entries()) {
+      const {studsX, studsZ, height} = decodeBrickId(BigInt(id));
+      assert.deepEqual([studsX, studsZ, height], [side, side, 'quad']);
+      assert.deepEqual([x, z], [side * (j % columns), side * Math.floor(j / columns)]);
+    }
     assert.deepEqual(plates, tiles[i].plates);
     assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(water ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
       tiles[i].parts);
@@ -143,6 +152,21 @@ async function compare(chunk, changes) {
     surface, basin, beach, shore, feature, partCount: count,
   })), native.plots);
   return tiles;
+}
+
+async function verifyShores(changes, chunks) {
+  assert.deepEqual(init(changes), changes);
+  await call('create_world', {changes});
+  const flat = [];
+  for (const [kind, chunk] of Object.entries(chunks)) {
+    const tiles = await compare(chunk, changes);
+    flat.push(...tiles.filter(tile => !tile.shore));
+    assert.ok(tiles.some(({shore}) => shore?.kind === kind &&
+      shore.heights.some(h => h > 0) && shore.heights.some(h => h < 0)), kind);
+    const validation = await call('validate_world', {chunk});
+    assert.ok(validation.valid, JSON.stringify(validation.failures));
+  }
+  assert.ok(flat.some(tile => tile.water) && flat.some(tile => !tile.water));
 }
 
 try {
@@ -324,16 +348,9 @@ try {
   const river = await run(60,false,1);
   assert.equal(river.respawns, 0);
   assert.ok(river.position[1] < 0);
-  assert.deepEqual(init(reef),reef);
-  await call('create_world', {changes:reef});
+  await verifyShores({...original, seed:201}, {ocean:[-3,-4], lake:[0,-1], river:[0,6]});
+  await verifyShores(reef, {ocean:[0,-1], lake:[6,5], river:[2,-2]});
   await compare([-1,-1], reef);
-  for (const [chunk, kind] of [[[0,-1],'ocean'], [[6,5],'lake'], [[2,-2],'river']]) {
-    const tiles = await compare(chunk, reef);
-    assert.ok(tiles.some(({shore}) => shore?.kind === kind &&
-      shore.heights.some(h => h > 0) && shore.heights.some(h => h < 0)), kind);
-    const validation = await call('validate_world', {chunk});
-    assert.ok(validation.valid, JSON.stringify(validation.failures));
-  }
   const valid = await call('validate_world', {chunk:[-1,-1]});
   assert.ok(valid.valid, JSON.stringify(valid.failures));
   samePlayer(output(wasm.spawn_player(28,-60)), await call('spawn_player',{near:[28,-60]}));
