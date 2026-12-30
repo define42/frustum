@@ -1,6 +1,6 @@
 //! Only outward swings can leave the site validated by the building generator.
 //! Both directions need clearance from players while a leaf moves.
-use crate::{physics::Query, DoorLayout, DoorLeaf, Structure, World, PLOT_STUDS};
+use crate::{physics::Query, DoorLayout, DoorLeaf, Plan, Structure, World, PLOT_STUDS};
 use frustum_brick::{id::BrickId, Shape, DOOR_INSET};
 use frustum_content::Placement;
 use frustum_physics::{Collider, RADIUS};
@@ -11,6 +11,7 @@ const REACH: f64 = 4. - DOOR_INSET;
 pub(super) struct StreetDoor {
     leaf: DoorLeaf,
     open_outward: bool,
+    sill: i32,
     closed: Collider,
     street: Collider,
     room: Collider,
@@ -18,13 +19,18 @@ pub(super) struct StreetDoor {
 }
 
 impl StreetDoor {
-    pub fn from_part(building: &Structure, part: &Placement) -> Option<Self> {
+    pub fn from_part(
+        plan: &Plan,
+        part: &Placement,
+        plot: [i32; 2],
+        elevation: i32,
+    ) -> Option<Self> {
         let id = BrickId::try_from(part.brick_id).ok()?.decode();
         if id.shape_type != Shape::Door as u8 {
             return None;
         }
-        let left = id.direction == building.plan.direction;
-        let leaf = if building.plan.door_layout != DoorLayout::Double {
+        let left = id.direction == plan.direction;
+        let leaf = if plan.door_layout != DoorLayout::Double {
             DoorLeaf::Both
         } else if left {
             DoorLeaf::Left
@@ -32,17 +38,11 @@ impl StreetDoor {
             DoorLeaf::Right
         };
         let [x, y, z] = part.at;
-        let [u, v] = building.plot.map(|p| f64::from(p) * f64::from(PLOT_STUDS));
+        let [u, v] = plot.map(|p| f64::from(p) * f64::from(PLOT_STUDS));
         let mut pose = part.clone();
         let mut bounds = |swing| {
             pose.swing = swing;
-            crate::physics::body(
-                &pose,
-                u + f64::from(x),
-                building.elevation + y,
-                v + f64::from(z),
-                Query::Solids,
-            )
+            crate::physics::door_body(&pose, u + f64::from(x), elevation + y, v + f64::from(z))
         };
         let outward = if left { 1 } else { -1 };
         let panel = bounds(outward);
@@ -59,6 +59,7 @@ impl StreetDoor {
         Some(Self {
             leaf,
             open_outward: part.swing == outward,
+            sill: elevation + y + 1, // The bottom Quad is reserved for the threshold.
             closed,
             street: panel,
             room: bounds(-outward),
@@ -132,21 +133,42 @@ impl World {
         })
     }
 
+    fn door_at_spawn(
+        &self,
+        position: [f64; 3],
+        blocks: impl Fn(&StreetDoor, [f64; 3]) -> bool,
+    ) -> bool {
+        if self.street_doors().any(|(_, d)| blocks(d, position)) {
+            return true;
+        }
+        // A natural house and its approach fit entirely within one chunk.
+        // The shared design stores the same leaves relative to its site.
+        let [x, y, z] = position;
+        let chunk = [x, z].map(|n| (n / f64::from(crate::STUDS)).floor() as i32);
+        let Some(home) = self.home_in(chunk, None) else {
+            return false;
+        };
+        let [u, v] = home.plot.map(|p| f64::from(p) * f64::from(PLOT_STUDS));
+        let local = [x - u, y - f64::from(home.elevation) / 3., z - v];
+        home.leaves().iter().any(|d| blocks(d, local))
+    }
+
     /// Screen permanent spawn points against all three door positions,
     /// even when the current pose leaves the player clear.
     pub fn door_blocks_respawn(&self, position: [f64; 3]) -> bool {
-        self.street_doors().any(|(_, d)| {
+        self.door_at_spawn(position, |d, p| {
             [d.closed, d.street, d.room]
                 .iter()
-                .any(|c| c.blocks_player(position))
+                .any(|c| c.blocks_player(p))
         })
     }
 
     // Choose new starts where the player can operate the door immediately.
     // Existing checkpoints may lie in a clear part of the arc after an edit.
     pub(super) fn door_sweeps_spawn(&self, position: [f64; 3]) -> bool {
-        self.street_doors()
-            .any(|(_, d)| d.hits_player(d.room, position) || d.hits_player(d.street, position))
+        self.door_at_spawn(position, |d, p| {
+            d.hits_player(d.room, p) || d.hits_player(d.street, p)
+        })
     }
 
     /// Check moving leaves between two world revisions. Only current bodies
@@ -216,7 +238,8 @@ impl World {
             let [x, _, z] = sweep.min;
             let [u, _, v] = sweep.max;
             let mut blocked = false;
-            self.contacts([x, z], [u, v], Query::Door(id), &mut |c, _| {
+            let sill = door.sill;
+            self.contacts([x, z], [u, v], Query::Door { id, sill }, &mut |c, _| {
                 blocked |= door.intersects(sweep, c);
             });
             blocked.then_some((id, door.leaf))

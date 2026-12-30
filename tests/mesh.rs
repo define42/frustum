@@ -87,6 +87,50 @@ fn check_modes(brick: &Brick, studs: usize, pockets: usize, compact: usize, prin
 }
 
 #[test]
+fn stud_cells_match_rotated_mesh_tips() {
+    for code in 0..=Shape::Door as u8 {
+        let shape = Shape::try_from(code).unwrap();
+        for (w, d) in [(1, 1), (4, 1), (1, 3), (3, 4)] {
+            if shape == Shape::Door && (w, d) != (4, 1) {
+                continue;
+            }
+            for direction in 0..4 {
+                let brick = Brick {
+                    shape,
+                    direction,
+                    ..Brick::new(w, d)
+                };
+                let mesh = brick.mesh().unwrap();
+                let dims = brick.dimensions;
+                let tip = f64::from(brick.height_layers()) * dims.pitch / 3. + dims.stud_height;
+                let (width, depth) = if direction % 2 == 0 { (w, d) } else { (d, w) };
+                // Map centred mesh coordinates in millimetres back to grid cells.
+                let cell =
+                    |v: f32, n: u8| (f64::from(v) / dims.pitch + f64::from(n) / 2.).floor() as i32;
+                let tips: HashSet<_> = mesh
+                    .positions
+                    .iter()
+                    .filter(|p| (f64::from(p[1]) - tip).abs() < 1e-4)
+                    .map(|&[x, _, z]| (cell(x, width), cell(z, depth)))
+                    .collect();
+                assert_eq!(tips.len(), mesh.stud_count);
+                for x in 0..w {
+                    for z in 0..d {
+                        let turned = brick.rotate_cell(i32::from(x), i32::from(z));
+                        assert_eq!(
+                            brick.has_stud(x, z),
+                            tips.contains(&turned),
+                            "{shape:?} {w}×{d} turn {direction}, cell {x},{z}"
+                        );
+                    }
+                }
+                assert!(!brick.has_stud(w, 0) && !brick.has_stud(0, d));
+            }
+        }
+    }
+}
+
+#[test]
 fn all_shapes_have_matching_compact_and_print_volumes() {
     for (shape, studs, pockets, compact, print) in [
         (Shape::Brick, 8, 8, 220, 268),

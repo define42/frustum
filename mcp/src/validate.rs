@@ -22,22 +22,21 @@ struct Joint {
 fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
     let rear = b.studs_z > 1 && z == i32::from(b.studs_z) - 1;
     let side = b.studs_x > 1 && x == i32::from(b.studs_x) - 1;
-    let (stud, seat) = match b.shape {
-        Shape::Brick => (true, true),
-        Shape::Door => (false, false),
-        Shape::ArchBrick => (true, b.studs_x >= 3 && (x == 0 || side)),
-        Shape::RoundBrick => {
-            let fits = b.round_connector(x as u8, z as u8);
-            (fits, fits)
-        }
-        Shape::Tile | Shape::RidgeTile => (false, true),
+    let stud = b.has_stud(x as u8, z as u8);
+    let seat = match b.shape {
+        Shape::Door => false,
+        Shape::ArchBrick => b.studs_x >= 3 && (x == 0 || side),
+        Shape::RoundBrick => stud,
+        Shape::InvertedSlope => rear,
+        Shape::ConvexInvertedSlope => rear && side,
+        Shape::InvertedInnerCorner => rear || side,
         Shape::Minifigure => unreachable!("articulated feet are handled in figure_cells"),
-        Shape::Slope => (rear, true),
-        Shape::InnerCorner => (rear || side, true),
-        Shape::ConvexCorner => (rear && side, true),
-        Shape::InvertedSlope => (true, rear),
-        Shape::ConvexInvertedSlope => (true, rear && side),
-        Shape::InvertedInnerCorner => (true, rear || side),
+        Shape::Brick
+        | Shape::Tile
+        | Shape::RidgeTile
+        | Shape::Slope
+        | Shape::InnerCorner
+        | Shape::ConvexCorner => true,
     };
     (stud, seat && b.dimensions.include_bottom_pockets)
 }
@@ -124,7 +123,7 @@ fn figure_cells(b: Brick) -> Result<Vec<Cell>, String> {
             && [pose.right_leg, pose.left_leg]
                 .iter()
                 .enumerate()
-                .any(|(x, angle)| *angle == 0 && rotate_cell(b, x as i32, 0) == (dx, dz));
+                .any(|(x, angle)| *angle == 0 && b.rotate_cell(x as i32, 0) == (dx, dz));
         let blocks_stud =
             !pocket && (lo - f64::from(bottom) / 3.) * pitch < b.dimensions.stud_height;
         result.push(Cell {
@@ -138,16 +137,6 @@ fn figure_cells(b: Brick) -> Result<Vec<Cell>, String> {
         });
     }
     Ok(result)
-}
-
-fn rotate_cell(b: Brick, x: i32, z: i32) -> (i32, i32) {
-    let (w, l) = (i32::from(b.studs_x), i32::from(b.studs_z));
-    match b.direction {
-        0 => (x, z),
-        1 => (l - 1 - z, x),
-        2 => (w - 1 - x, l - 1 - z),
-        _ => (z, w - 1 - x),
-    }
 }
 
 /// Process cells from the bottom up, including elevated limbs. A brick
@@ -186,7 +175,7 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
             if b.shape == Shape::RoundBrick && !round_intersects(b, x, z, b.dimensions.pitch) {
                 continue;
             }
-            let (dx, dz) = rotate_cell(b, x, z);
+            let (dx, dz) = b.rotate_cell(x, z);
             let (stud, pocket) = connectors(b, x, z);
             let blocks_stud = !pocket
                 && match b.shape {
@@ -214,90 +203,109 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
     Ok(result)
 }
 
-// Side clips require solid wall faces at the bottom and top of the hinge.
-// Query just these cells and the underside and ends of any lintel. Rebuild
-// the links even when the editor reused its vertical contacts.
+// Keep only the columns occupied by a door, its hinge and the possible
+// lintel ends. Rebuild them even if the editor reused its vertical contacts.
 pub(crate) fn door_links(model: &Model, mut link: impl FnMut(usize, usize)) {
-    let mut probes = HashMap::new();
+    let parts = &model.parts;
+    let mut columns = HashMap::<_, Vec<usize>>::new();
     let mut doors = Vec::new();
-    for (i, p) in model.parts.iter().enumerate() {
+    for (i, p) in parts.iter().enumerate() {
         if p.brick.shape != Shape::Door {
             continue;
         }
-        let [x, y, z] = p.pos.map(i64::from);
-        let at = |u, h, v| {
-            let (dx, dz) = rotate_cell(p.brick, u, v);
-            [x + i64::from(dx), y + i64::from(h), z + i64::from(dz)]
+        let [x, _, z] = p.pos.map(i64::from);
+        let at = |u, v| {
+            let (dx, dz) = p.brick.rotate_cell(u, v);
+            [x + i64::from(dx), z + i64::from(dz)]
         };
-        let keys = [
-            at(-1, 1, 0),
-            at(-1, DOOR_HEIGHT - 1, 0),
-            at(0, DOOR_HEIGHT, 0),
-        ];
+        let row = [0, 1, 2, 3].map(|u| at(u, 0));
         // The door can occupy either row beneath the two-stud-deep beam.
-        let supports = [-1, 0, 1].map(|v| at(-1, DOOR_HEIGHT, v));
-        for key in keys.into_iter().chain(supports) {
-            probes.insert(key, None);
+        let supports = [-1, 0, 1].map(|v| at(-1, v));
+        for key in row.into_iter().chain(supports) {
+            columns.entry(key).or_default();
         }
-        doors.push((i, keys));
+        doors.push((i, row, at(-1, 0)));
     }
     if doors.is_empty() {
         return;
     }
-    for (i, p) in model.parts.iter().enumerate() {
-        if !matches!(p.brick.shape, Shape::Brick | Shape::Tile) {
-            continue;
-        }
-        let [x, y, z] = p.pos.map(i64::from);
-        let [w, d] = crate::editor::footprint(p.brick).map(i64::from);
-        for u in x..x + w {
-            for v in z..z + d {
-                for h in y..y + i64::from(p.brick.height_layers()) {
-                    if let Some(slot) = probes.get_mut(&[u, h, v]) {
-                        *slot = Some(i);
-                    }
+    for (i, p) in parts.iter().enumerate() {
+        let [x, _, z] = p.pos.map(i64::from);
+        let b = p.brick;
+        for u in 0..i32::from(b.studs_x) {
+            for v in 0..i32::from(b.studs_z) {
+                let (dx, dz) = b.rotate_cell(u, v);
+                let Some(column) = columns.get_mut(&[x + i64::from(dx), z + i64::from(dz)]) else {
+                    continue;
+                };
+                // An empty corner can share a hinge cell without masking it.
+                if b.shape != Shape::RoundBrick || round_intersects(b, u, v, b.dimensions.pitch) {
+                    column.push(i);
                 }
             }
         }
     }
+    let base = |i: usize| i64::from(parts[i].pos[1]);
+    for column in columns.values_mut() {
+        column.sort_unstable_by_key(|&i| base(i));
+    }
+    let above = |key, y| {
+        let column = columns.get(&key)?;
+        column
+            .get(column.partition_point(|&i| base(i) < y))
+            .copied()
+    };
+    let clip = |key, y| {
+        let column = columns.get(&key)?;
+        let &i = column[..column.partition_point(|&i| base(i) <= y)].last()?;
+        let b = parts[i].brick;
+        (matches!(b.shape, Shape::Brick | Shape::Tile)
+            && y < base(i) + i64::from(b.height_layers()))
+        .then_some(i)
+    };
 
     let mut lintels = HashMap::new();
-    for (i, keys) in doors {
-        let [Some(lower), Some(upper), beam] = keys.map(|key| probes[&key]) else {
+    for (i, row, hinge) in doors {
+        let top = base(i) + i64::from(DOOR_HEIGHT);
+        let (Some(lower), Some(upper)) = (clip(hinge, base(i) + 1), clip(hinge, top - 1)) else {
             continue;
         };
         link(i, lower);
         link(i, upper);
-        // A double entrance can span an entire eight-stud plot. Each end
-        // of the lintel attaches to the floor beams in its own course.
-        let Some(j) = beam else { continue };
-        let beam = &model.parts[j];
-        let dir = model.parts[i].brick.direction;
-        let axis = 2 * usize::from(dir % 2);
-        let [w, d] = crate::editor::footprint(beam.brick);
+
+        // A hinged leaf and its posts can settle independently of the floor
+        // above. Only the first piece over every cell of both leaves can be
+        // the lintel. An unrelated higher course must not gain side links.
+        let Some(j) = above(row[0], top) else {
+            continue;
+        };
+        let beam = &parts[j];
+        let dir = parts[i].brick.direction;
+        let axis = usize::from(dir % 2);
         let end = usize::from(dir / 2);
+        let [w, d] = crate::editor::footprint(beam.brick);
+        let origin = [i64::from(beam.pos[0]), i64::from(beam.pos[2])];
         if beam.brick.shape != Shape::Brick
             || beam.brick.height != Height::Full
             || [w, d] != if axis == 0 { [8, 2] } else { [2, 8] }
-            || keys[2][1] != i64::from(beam.pos[1])
-            || keys[2][axis] - i64::from(beam.pos[axis]) != 7 * end as i64
+            || row[0][axis] - origin[axis] != 7 * end as i64
+            || row[1..].iter().any(|&cell| above(cell, top) != Some(j))
         {
             continue;
         }
         let support = |offset| {
-            let mut key = beam.pos.map(i64::from);
+            let mut key = origin;
             key[axis] += [-1, 8][end];
-            key[2 - axis] += offset;
-            let k = probes[&key]?;
-            let p = &model.parts[k];
+            key[1 - axis] += offset;
+            let k = above(key, base(j))?;
+            let p = &parts[k];
             (p.pos[1] == beam.pos[1]
                 && p.brick.shape == Shape::Brick
                 && p.brick.height == Height::Full)
                 .then_some(k)
         };
         if let [Some(a), Some(b)] = [0, 1].map(support) {
-            let row = keys[2][2 - axis];
-            lintels.entry((j, row)).or_insert([None; 2])[end] = Some([a, b]);
+            lintels.entry((j, row[0][1 - axis])).or_insert([None; 2])[end] = Some([a, b]);
         }
     }
     for ((beam, _), ends) in lintels {
@@ -542,6 +550,68 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_unobstructed_span_over_a_hinged_pair_can_be_a_lintel() {
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let mut scene = model(vec![
+            part([0, 0, 0], door),
+            part(
+                [4, 0, 0],
+                Brick {
+                    direction: 2,
+                    ..door
+                },
+            ),
+        ]);
+        for x in [-1, 8] {
+            for y in [0, 16] {
+                scene.parts.push(part([x, y, 0], Brick::new(1, 1)));
+            }
+        }
+        for y in [24, 32] {
+            scene.parts.push(part([0, y, 0], Brick::new(8, 2)));
+            for x in [-1, 8] {
+                scene.parts.push(part([x, y, 0], Brick::new(1, 2)));
+            }
+        }
+        let spans = |m: &Model| {
+            let mut links = Vec::new();
+            door_links(m, |a, b| {
+                if m.parts[a].brick.shape == Shape::Brick {
+                    links.push((a, b));
+                }
+            });
+            links
+        };
+        assert_eq!(spans(&scene), [(6, 7), (6, 8)]);
+        // One corner of a round brick's bounding box can
+        // overlap an upper clip without occupying its cell.
+        let round = Brick {
+            shape: Shape::RoundBrick,
+            ..Brick::new(8, 8)
+        };
+        scene.parts.push(part([-8, 17, -7], round));
+        assert_eq!(spans(&scene), [(6, 7), (6, 8)]);
+        scene.parts.pop();
+        // A piece behind the doors is fine, but an intervening course
+        // in even one of the eight cells breaks the clear span.
+        scene.parts.push(part([2, 20, 1], Brick::new(1, 1)));
+        assert_eq!(spans(&scene), [(6, 7), (6, 8)]);
+        scene.parts.last_mut().unwrap().pos[2] = 0;
+        assert!(spans(&scene).is_empty());
+        scene.parts.pop();
+        scene.parts[8].pos[1] += 1;
+        assert!(spans(&scene).is_empty());
+        scene.parts[8].pos[1] -= 1;
+        scene.parts.remove(5); // Missing upper clip.
+        assert!(spans(&scene).is_empty());
+        scene.parts.drain(..2); // Ordinary bricks do not connect at their sides.
+        assert!(spans(&scene).is_empty());
+    }
+
+    #[test]
     fn index_tracks_layer_reordering_removal_and_rollback_by_id() {
         let brick = Brick::new(1, 1);
         let mut scene = model(vec![
@@ -628,8 +698,8 @@ mod tests {
                     .filter(|c| c.pocket)
                     .map(|c| (c.dx, c.dz))
                     .collect();
-                let right = rotate_cell(figure, 0, 0);
-                let left = rotate_cell(figure, 1, 0);
+                let right = figure.rotate_cell(0, 0);
+                let left = figure.rotate_cell(1, 0);
                 let expected = match name {
                     "sitting" => HashSet::new(),
                     "walking" => HashSet::from([right]),

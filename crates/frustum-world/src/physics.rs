@@ -1,7 +1,7 @@
 //! World coordinates in studs. Query borrowed plot data directly so walking
 //! never builds a chunk, expands a stack of ground bricks or generates a mesh.
 use crate::{homestead, World, PLOT_STUDS};
-use frustum_brick::{architecture::Piece, id::BrickId, Dimensions, Height, Shape};
+use frustum_brick::{architecture::Piece, id::BrickId, Brick, Shape};
 use frustum_content::Placement;
 use frustum_physics::{Collider, Player, Scene, Uphill};
 
@@ -18,34 +18,51 @@ const OVERHANG: f64 = 1.125; // Seated feet past the front of a 2 × 1 mounting 
 pub(super) enum Query<'a> {
     Solids,
     Player,
-    Door(&'a str),
+    Door { id: &'a str, sill: i32 },
 }
 
 impl Query<'_> {
-    // Feet and cameras use the flat deck. A swinging panel needs to
-    // clear the stud tips too. A smooth Quad above them covers them fully.
-    fn studs(self) -> f64 {
-        if matches!(self, Self::Door(_)) {
-            let d = Dimensions::default();
-            d.stud_height / d.pitch
-        } else {
-            0.
+    // Studs are shorter than a Quad. Only decks level with the sill can
+    // catch a moving panel without their solid body already blocking it.
+    fn check_studs(self, top: i32) -> bool {
+        matches!(self, Self::Door { sill, .. } if top == sill)
+    }
+}
+
+// Use the square base of each tapered stud. A corner can catch the leaf
+// even when the centre misses it. Positions are relative to the turned deck.
+fn studs(brick: &Brick, x: f64, y: f64, z: f64, emit: &mut impl FnMut(Collider, Option<Uphill>)) {
+    let d = brick.dimensions;
+    let half = d.base_size / (2. * d.pitch);
+    let tip = y + d.stud_height / d.pitch;
+    for i in 0..brick.studs_x {
+        for j in 0..brick.studs_z {
+            if !brick.has_stud(i, j) {
+                continue;
+            }
+            let (dx, dz) = brick.rotate_cell(i32::from(i), i32::from(j));
+            let u = x + f64::from(dx) + 0.5;
+            let v = z + f64::from(dz) + 0.5;
+            emit(
+                Collider::solid([u - half, y, v - half], [u + half, tip, v + half]),
+                None,
+            );
         }
     }
 }
 
-pub(super) fn body(part: &Placement, x: f64, layer: i32, z: f64, query: Query) -> Collider {
-    let brick = BrickId::try_from(part.brick_id)
-        .expect("validated pack ID")
-        .brick()
-        .expect("validated pack shape");
+pub(super) fn door_body(part: &Placement, x: f64, layer: i32, z: f64) -> Collider {
+    let (lo, hi) = part.door_bounds().expect("valid door");
+    let translate = |[u, h, v]: [f64; 3]| [x + u, f64::from(layer) / 3. + h, z + v];
+    Collider::solid(translate(lo), translate(hi))
+}
+
+fn body(part: &Placement, brick: Brick, x: f64, layer: i32, z: f64) -> Collider {
+    if brick.shape == Shape::Door {
+        return door_body(part, x, layer, z);
+    }
     let [w, d] = Piece::new([0; 3], brick).footprint().map(f64::from);
     let y = f64::from(layer) / 3.;
-    if brick.shape == Shape::Door {
-        let (lo, hi) = part.door_bounds().expect("valid door");
-        let translate = |[u, h, v]: [f64; 3]| [x + u, y + h, z + v];
-        return Collider::solid(translate(lo), translate(hi));
-    }
     if brick.shape == Shape::Minifigure {
         // Conservative bounds for all ID hair styles, in clockwise edge order
         // starting at −X. A single rotation also handles the seated pose.
@@ -59,11 +76,7 @@ pub(super) fn body(part: &Placement, x: f64, layer: i32, z: f64, query: Query) -
             [x + w + extra[2], y + height, z + d + extra[3]],
         );
     }
-    let layers = if brick.height == Height::Full { 4 } else { 1 };
-    let mut top = f64::from(layer + layers) / 3.;
-    if brick.shape == Shape::Brick {
-        top += query.studs();
-    }
+    let top = f64::from(layer + brick.height_layers()) / 3.;
     Collider::solid([x, y, z], [x + w, top, z + d])
 }
 
@@ -170,7 +183,7 @@ impl World {
                 {
                     continue;
                 }
-                if let Query::Door(id) = query {
+                if let Query::Door { id, .. } = query {
                     if self.lots.get(&[px, pz]).is_some_and(|lot| lot.id() == id) {
                         continue;
                     }
@@ -178,16 +191,21 @@ impl World {
                 let column = self
                     .column([px, pz])
                     .expect("validated world biome and feature");
-                let mut ground = |x: f64, z: f64, side: f64, top: i32| {
+                let mut ground = |x: f64, z: f64, cells: u8, top: i32| {
+                    let side = f64::from(cells);
                     let floor = f64::from(top) / 3.;
                     // Seal the sides of each column below the deepest adjacent bed.
                     visible(
                         Collider::solid(
                             [x, f64::from(crate::BEDROCK) / 3., z],
-                            [x + side, floor + query.studs(), z + side],
+                            [x + side, floor, z + side],
                         ),
                         None,
                     );
+                    if query.check_studs(top) {
+                        // Ground and shoreline cells have full stud grids.
+                        studs(&Brick::new(cells, cells), x, floor, z, &mut visible);
+                    }
                     if top < 0 {
                         visible(
                             Collider::water([x, floor, z], [x + side, 0., z + side]),
@@ -197,12 +215,12 @@ impl World {
                 };
                 if let Some(shore) = &column.shore {
                     for [dx, top, dz] in shore.cells() {
-                        ground(x + f64::from(dx), z + f64::from(dz), 2., top);
+                        ground(x + f64::from(dx), z + f64::from(dz), 2, top);
                     }
                     continue;
                 }
                 let top = column.floor();
-                ground(x, z, SIDE, top);
+                ground(x, z, PLOT_STUDS as u8, top);
                 if let Some(feature) = column.feature {
                     let [ox, oz] = feature.offset;
                     let flights = if matches!(query, Query::Player) {
@@ -221,13 +239,16 @@ impl World {
                     }
                     for p in feature.parts {
                         let [dx, dy, dz] = p.at;
-                        let c = body(
-                            p,
-                            x + f64::from(ox + dx),
-                            top + dy,
-                            z + f64::from(oz + dz),
-                            query,
-                        );
+                        let brick = BrickId::try_from(p.brick_id)
+                            .expect("validated pack ID")
+                            .brick()
+                            .expect("validated pack shape");
+                        let u = x + f64::from(ox + dx);
+                        let v = z + f64::from(oz + dz);
+                        let c = body(p, brick, u, top + dy, v);
+                        if query.check_studs(top + dy + brick.height_layers()) {
+                            studs(&brick, u, c.max[1], v, &mut visible);
+                        }
                         // Only the enclosed tread courses are replaced.
                         // Leave the deck, newels and any ceilings as exact boxes.
                         if flights.iter().flatten().any(|(f, _)| {

@@ -196,7 +196,14 @@ impl World {
         lots.get_mut(&building.plot).unwrap().doors = design
             .parts
             .iter()
-            .filter_map(|p| crate::door::StreetDoor::from_part(&building, p))
+            .filter_map(|p| {
+                crate::door::StreetDoor::from_part(
+                    &building.plan,
+                    p,
+                    building.plot,
+                    building.elevation,
+                )
+            })
             .collect();
         for mut part in design.parts {
             let [x, _, z] = part.at;

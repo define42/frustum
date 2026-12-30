@@ -176,6 +176,7 @@ See `examples/tree/README.md` for the blueprint format.
 ## Meshes
 
 - `Brick::new(x, z)` selects a Full brick with pockets. Each local side accepts 1 through 32 cells. Use `Brick::default()` for a 2 × 4.
+- `brick.has_stud(x, z)` checks for a stud in a zero-based local cell. Use `brick.rotate_cell(x, z)` to map a local cell to the rotated footprint, measured from its minimum corner.
 - `Shape::InvertedInnerCorner` keeps a full stud grid above two sloping underside faces. A 2 × 2 has four studs and three pockets along the +X and +Z edges.
 - `Shape::RidgeTile` has two smooth roof faces meeting at local Z = 0. Each face spans half the body length. A 3 × 3 has no studs and nine underside pockets by default.
 - `Shape::RoundBrick` is circular for equal side counts and elliptical otherwise. Use `brick.round_connector(x, z)` to check where a full square connector fits before rotation. With pockets enabled, straight-sided recesses clear studs that overlap the rim. Only full tapered pockets provide a connection.

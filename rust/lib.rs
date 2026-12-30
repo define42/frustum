@@ -184,6 +184,40 @@ impl Brick {
         }
     }
 
+    /// Is there a stud on this cell of the full-detail top surface?
+    /// Indices start at zero in the local grid, before rotation.
+    pub fn has_stud(&self, x: u8, z: u8) -> bool {
+        if x >= self.studs_x || z >= self.studs_z {
+            return false;
+        }
+        let rear = self.studs_z > 1 && z == self.studs_z - 1;
+        let side = self.studs_x > 1 && x == self.studs_x - 1;
+        match self.shape {
+            Shape::Brick
+            | Shape::ArchBrick
+            | Shape::InvertedSlope
+            | Shape::InvertedInnerCorner
+            | Shape::ConvexInvertedSlope => true,
+            Shape::Slope => rear,
+            Shape::InnerCorner => rear || side,
+            Shape::ConvexCorner => rear && side,
+            Shape::RoundBrick => self.round_connector(x, z),
+            Shape::Tile | Shape::RidgeTile | Shape::Door | Shape::Minifigure => false,
+        }
+    }
+
+    /// Rotate a local grid cell relative to the minimum corner of the turned
+    /// brick. Signed indices allow checking neighbouring wall and hinge cells.
+    pub fn rotate_cell(&self, x: i32, z: i32) -> (i32, i32) {
+        let (w, d) = (i32::from(self.studs_x), i32::from(self.studs_z));
+        match self.direction {
+            0 => (x, z),
+            1 => (d - 1 - z, x),
+            2 => (w - 1 - x, d - 1 - z),
+            _ => (z, w - 1 - x),
+        }
+    }
+
     /// Build the compact display mesh. Flat regions may contain T-junctions.
     pub fn mesh(&self) -> Result<Mesh, Error> {
         self.mesh_lod(Lod::Full)

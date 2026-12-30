@@ -168,6 +168,65 @@ fn entrance_point(direction: u8, across: f64, toward_street: f64) -> [f64; 2] {
     [12. + x, 12. + z]
 }
 
+#[test]
+fn generated_door_clearance_matches_saved_houses_in_every_rotation() {
+    for (seed, version) in [(26_289, 1), (201, 2)] {
+        let world = World::new_with_version(seed, pack(), version).unwrap();
+        let mut seen = [false; 4];
+        for chunk in (-8..=8).flat_map(|z| (-8..=8).map(move |x| [x, z])) {
+            let Some(home) = world.building_at(origin(chunk).unwrap().map(|n| n + 3)) else {
+                continue;
+            };
+            let direction = home.plan.direction;
+            if seen[usize::from(direction)] {
+                continue;
+            }
+            seen[usize::from(direction)] = true;
+            let [u, v] = home.plot.map(|p| f64::from(p * PLOT_STUDS));
+            let y = f64::from(home.elevation) / 3.;
+            let at = |across, distance| {
+                let [x, z] = entrance_point(direction, across, distance);
+                [u + x, y, v + z]
+            };
+            let mut saved = world.clone();
+            saved.set_door(&home.id, false).unwrap();
+            for side in [-1., 1.] {
+                // A dormant checkpoint may be in the arc if all resting poses fit.
+                let arc = at(side * 2., 13.75);
+                let street = at(side * 3.85, 14.);
+                let room = at(side * 3.85, 8.);
+                let closed = at(side * 2., 10.5);
+                for w in [&world, &saved] {
+                    assert!(!w.door_blocks_respawn(arc));
+                    for pose in [street, room, closed] {
+                        assert!(w.door_blocks_respawn(pose));
+                    }
+                }
+                // A new player should be able to close and pull immediately,
+                // even when the first interaction creates the saved plan.
+                let near = [arc[0], arc[2]];
+                let player = world.spawn_player(near).unwrap();
+                assert_ne!(player.state().position, arc);
+                assert_eq!(player.state(), saved.spawn_player(near).unwrap().state());
+                let mut live = world.clone();
+                assert!(!live.use_door(&player).unwrap().plan.open);
+                assert!(
+                    live.use_door_leaf(&player, DoorLeaf::Both, true)
+                        .unwrap()
+                        .plan
+                        .outward
+                );
+                live.remove_building(&home.id).unwrap();
+                assert!(!live.door_blocks_respawn(street));
+            }
+            if seen.iter().all(|v| *v) {
+                break;
+            }
+        }
+        assert!(seen.iter().all(|v| *v));
+    }
+}
+
 fn closed_house(plan: Plan) -> (World, Player, Player) {
     let mut world = World::new(201, pack()).unwrap();
     let at = |distance| entrance_point(plan.direction, 0., distance);

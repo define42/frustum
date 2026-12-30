@@ -1,6 +1,6 @@
 //! At most one natural house per chunk. Only door changes, removals and
 //! player-built structures need storage in a save or a streamed region.
-use crate::{chunk_of, origin, terrain, Structure, World, PLOT_STUDS};
+use crate::{chunk_of, door::StreetDoor, origin, terrain, Structure, World, PLOT_STUDS};
 use frustum_architecture::{generate, Palette, Plan};
 use frustum_brick::DOOR_DESIGNS;
 use frustum_content::{Feature, Placement};
@@ -37,6 +37,7 @@ pub(super) struct Home {
 
 struct Design {
     door: [i32; 2],
+    leaves: Vec<StreetDoor>,
     lots: [Vec<Placement>; 9],
 }
 
@@ -71,9 +72,15 @@ impl Home {
         static DESIGNS: [OnceLock<Design>; COUNT] = [const { OnceLock::new() }; COUNT];
         let variant = usize::from(self.door_design) * PALETTES.len() + self.palette;
         DESIGNS[variant * 4 + usize::from(self.direction)].get_or_init(|| {
-            let model = generate(&self.plan()).expect("valid house plan");
+            // Share clearance geometry in house coordinates across sites.
+            let plan = self.plan();
+            let model = generate(&plan).expect("valid house plan");
+            let mut leaves = Vec::with_capacity(2);
             let mut lots = [const { Vec::new() }; 9];
             for mut part in model.parts {
+                if let Some(leaf) = StreetDoor::from_part(&plan, &part, [0; 2], 0) {
+                    leaves.push(leaf);
+                }
                 let [x, _, z] = part.at;
                 let index = 3 * (z / PLOT_STUDS) + x / PLOT_STUDS;
                 part.at[0] %= PLOT_STUDS;
@@ -82,6 +89,7 @@ impl Home {
             }
             Design {
                 door: model.door,
+                leaves,
                 lots,
             }
         })
@@ -89,6 +97,10 @@ impl Home {
 
     pub fn door(self) -> [i32; 2] {
         self.design().door
+    }
+
+    pub fn leaves(self) -> &'static [StreetDoor] {
+        &self.design().leaves
     }
 
     pub fn feature(self, [x, z]: [i32; 2]) -> Feature<'static> {

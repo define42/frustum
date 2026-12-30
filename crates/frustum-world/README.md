@@ -132,7 +132,7 @@ fn build(world: &mut World) -> Result<(), String> {
 
 The anchor is the northwest plot of the rotated footprint. A building levels the site, covers any water and replaces generated vegetation. It reserves every plot, including those in adjacent chunks. Each brick belongs to exactly one plot. The world rejects any overlap with another saved building or an explicit plot edit before changing the site. Reuse an ID to relocate a building or change its plan. `remove_building` restores the generated terrain. Regenerating a chunk also removes whole buildings touching it.
 
-An outward-opening door can reach 2.35 studs into the next plot. Opening it checks the full swing against surrounding solids, including terrain and other doors across chunk boundaries. At threshold height a smooth tile clears the panel, but exposed studs on a ground brick reach into its path. Walking and camera heights still use the flat deck. A blocked request leaves both leaves unchanged. Close the door before placing an obstacle in its path. Loading an older save closes any obstructed leaves and keeps their designs, handles and swing directions. A multiplayer region uses the poses checked by the server, since the region can omit neighbouring edits.
+An outward-opening door can reach 2.35 studs into the next plot. Opening it checks the full swing against surrounding solids, including terrain and other doors across chunk boundaries. At threshold height the panel clears a smooth tile. For studded surfaces the swing checks each stud’s square base in its rotated position, including partial rows on slopes and corners. Walking and camera heights still use the flat deck. A blocked request leaves both leaves unchanged. Close the door before placing an obstacle in its path. Loading an older save closes any obstructed leaves and keeps their designs, handles and swing directions. A multiplayer region uses the poses checked by the server, since the region can omit neighbouring edits.
 
 A street is an inclusive strip between two plots sharing X or Z. Each paving pattern adds one Quad above the chosen elevation. Join several strips at a common endpoint to turn a corner. An intersection takes the latest paving. The entire edit fails if part of the street crosses a saved building.
 
@@ -140,7 +140,7 @@ A street is an inclusive strip between two plots sharing X or Z. Each paving pat
 
 ## Walking through a world
 
-`World::spawn_player` chooses a clear, dry location near an absolute X/Z position in **studs**. New starts avoid the swing of saved doors in both directions. An existing respawn point only needs clearance in the closed and both open positions. If the requested position is underwater or occupied, the search checks up to 128 plots outward and tests at most 4,096 candidates. A failed search returns an error.
+`World::spawn_player` chooses a clear, dry location near an absolute X/Z position in **studs**. New starts avoid both swing directions of doors in generated and saved buildings. An existing respawn point only needs clearance in the closed and both open positions. If the requested position is underwater or occupied, the search checks up to 128 plots outward and tests at most 4,096 candidates. A failed search returns an error.
 
 ```rust
 use frustum_world::{Input, World};

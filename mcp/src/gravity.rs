@@ -248,6 +248,81 @@ mod tests {
     }
 
     #[test]
+    fn falling_doors_leave_the_lintel_seated_on_its_own_end_beams() {
+        use frustum_brick::architecture::Piece;
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        for turns in 0..4 {
+            for row in [0, 1] {
+                for falling in [1, 2] {
+                    let mut parts = Vec::new();
+                    let mut add = |x, y, z, brick| {
+                        let p = Piece::new([x, y, z], brick).turned(turns);
+                        let mut item = part(parts.len() as u64 + 1, x, y, p.brick);
+                        item.pos = p.at;
+                        parts.push(item);
+                    };
+                    add(0, 4, row, door);
+                    add(
+                        4,
+                        4,
+                        row,
+                        Brick {
+                            direction: 2,
+                            ..door
+                        },
+                    );
+                    add(0, 24, 0, Brick::new(8, 2));
+                    for x in [-1, 8] {
+                        // The rear pillar seats the end beam. A smooth upper
+                        // clip lets the post and leaf underneath it fall.
+                        for y in (0..24).step_by(4) {
+                            add(x, y, 1 - row, Brick::new(1, 1));
+                        }
+                        for y in (4..24).step_by(4) {
+                            let mut post = Brick::new(1, 1);
+                            if y == 20 && (x == 8 || falling == 2) {
+                                post.shape = Shape::Tile;
+                            }
+                            add(x, y, row, post);
+                        }
+                        add(x, 24, 0, Brick::new(1, 2));
+                    }
+                    let mut editor = Editor::new(model(parts)).unwrap();
+                    let before = editor.validate().unwrap();
+                    assert_eq!(before["connectedComponents"], 1 + falling);
+                    let fall = run(&editor.model).unwrap();
+                    assert_eq!(fall["moveCount"], 6 * falling);
+                    editor
+                        .update(from_value(json!({"changes":fall["changes"]})).unwrap())
+                        .unwrap();
+                    let after = editor.validate().unwrap();
+                    assert_eq!(after["collisions"], json!([]));
+                    assert_eq!(after["connectedComponents"], 1 + falling);
+                    assert_eq!(run(&editor.model).unwrap()["moveCount"], 0);
+
+                    // A partial or missing end leaves the lintel free to
+                    // settle onto the pair once both leaves have dropped.
+                    if falling == 2 {
+                        let mut loose = editor.model.clone();
+                        let narrow = Piece::new([8, 24, 1 - row], Brick::new(1, 1)).turned(turns);
+                        let support = loose.parts.last_mut().unwrap();
+                        support.pos = narrow.at;
+                        support.brick = narrow.brick;
+                        let at = Piece::new([0, 20, 0], Brick::new(8, 2)).turned(turns).at;
+                        let drop = json!([{"instanceId":3, "at":at}]);
+                        assert_eq!(run(&loose).unwrap()["changes"], drop);
+                        loose.parts.pop();
+                        assert_eq!(run(&loose).unwrap()["changes"], drop);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bridge_carries_a_hanging_brick_while_a_loose_tile_falls() {
         let one = Brick::new(1, 1);
         let tile = Brick {
