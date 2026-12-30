@@ -34,7 +34,9 @@ Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1
 
 <img src="../docs/harbor-window.png" alt="The view from the upstairs window across the water to the lookout tower and ferry house" width="640">
 
-The [camera](../crates/frustum-camera/README.md) moves closer when a wall blocks the view. In a tight space it switches temporarily to eye level. Drag to rotate. On a phone, use the joystick and tap the current camera name or the door button.
+The [camera](../crates/frustum-camera/README.md) moves closer when a wall blocks the view. In a tight space it switches temporarily to eye level. Drag to rotate.
+
+On touchscreens, steer with the joystick and tap the camera name to switch views. If you approach a wall at an angle, the minifigure slides along it while the chase camera keeps pointing where you steer.
 
 | Control | Action |
 | --- | --- |

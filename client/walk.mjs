@@ -211,7 +211,10 @@ function advancePlayer(elapsed, time, right, down) {
     const turn = Math.atan2(Math.sin(target-facing),Math.cos(target-facing));
     facing += turn*(1-Math.exp(-20*ticks*dt));
     if (!firstPerson && !pointers.size && course) {
-      const diff = target - Math.PI - view.yaw*rad;
+      // The avatar faces along a wall slide. Keep the chase camera on
+      // the stick's world heading even when collisions deflect movement.
+      const chaseYaw = stick.x || stick.z ? basis + heading : target - Math.PI;
+      const diff = chaseYaw - view.yaw*rad;
       const angle = Math.atan2(Math.sin(diff),Math.cos(diff));
       view.yaw += angle*(1-Math.exp(-7*ticks*dt))/rad;
     }
