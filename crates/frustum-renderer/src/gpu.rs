@@ -23,6 +23,13 @@ struct Mesh {
     vertices: u32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum WorldPass {
+    Shadow,
+    Solid,
+    Water,
+}
+
 struct Poses {
     mesh: Mesh,
     atlas: w::Texture,
@@ -132,7 +139,7 @@ pub struct Renderer {
     landscape: Option<(w::Buffer, scene::Landscape)>,
     brick_center: IVec2,
     pages: HashMap<IVec2, (w::Buffer, page::Page)>,
-    shadow_dirty: bool,
+    shadow_center: Option<Vec3>,
     shadow_extent: f32,
     solar_tick: u32,
     sun_shadows: bool,
@@ -235,7 +242,7 @@ impl Renderer {
             brick_center: IVec2::ZERO,
             pages: HashMap::new(),
             lost,
-            shadow_dirty: true,
+            shadow_center: None,
             shadow_extent: 110.,
             solar_tick: DAY / 4,
             sun_shadows: true,
@@ -406,7 +413,11 @@ impl Renderer {
     /// Rebase all pages using just the camera uniform. No GPU buffers move.
     #[wasm_bindgen(js_name = brickCenter)]
     pub fn brick_center(&mut self, cx: i32, cz: i32) {
-        self.brick_center = IVec2::new(cx, cz);
+        let center = IVec2::new(cx, cz);
+        if self.chunked && self.brick_center != center {
+            self.shadow_center = None;
+        }
+        self.brick_center = center;
         self.frame.brick_origin = page::origin(self.brick_center).extend(page::REACH).into();
         self.frame.brick_origin[1] = f32::from(self.chunked);
     }
@@ -457,13 +468,12 @@ impl Renderer {
         chunk.dirty = true;
     }
 
-    /// Change which ranges will draw. No geometry crosses the GPU boundary.
+    /// Only the camera's ranges change. The shadow casters stay fixed.
     #[wasm_bindgen(js_name = sceneDetail)]
     pub fn scene_detail(&mut self, cx: i32, cz: i32, levels: &[u8]) {
         if let Some(chunk) = self.chunks.get_mut(&IVec2::new(cx, cz)) {
             chunk.levels = levels.try_into().unwrap_or([0; 64]);
             chunk.scene.select(&chunk.levels);
-            self.shadow_dirty = true;
         }
     }
 
@@ -756,13 +766,37 @@ impl Renderer {
             1 => 220.,
             _ => 110.,
         };
-        self.shadow_dirty = true;
+        // Even a same-window edit can change a caster without changing a column.
+        self.shadow_center = None;
     }
 
     fn update_lighting(&mut self) {
         let light = Lighting::new(self.solar_tick, self.sun_shadows, self.cloud_shadows);
-        self.shadow_dirty |= self.frame.lighting.sun != light.sun;
+        if self.frame.lighting.sun != light.sun {
+            self.shadow_center = None;
+        }
         self.frame.lighting = light;
+    }
+
+    fn shadow_refresh(&self) -> Option<Vec3> {
+        if !self.sun_shadows || self.frame.lighting.cycle[3] <= 0. {
+            return None;
+        }
+        if !self.chunked || self.frame.eye[3] == 0. {
+            let center = Vec3::new(32., 0., 32.);
+            return (self.shadow_center != Some(center)).then_some(center);
+        }
+        // A fixed sun can outlast a long walk. At sea level this leaves
+        // 110 * 0.92 - 32 = 69 studs around the eye before shadows fade.
+        let eye = Vec3::new(self.frame.eye[0], 0., self.frame.eye[2]);
+        if self
+            .shadow_center
+            .is_some_and(|c| c.distance_squared(eye) <= 32. * 32.)
+        {
+            return None;
+        }
+        // Snap to the same world grid on both sides of a signed chunk rebase.
+        Some((eye / 8. + Vec3::splat(0.5)).floor() * 8.)
     }
 
     fn add_mesh(&mut self, vertices: &[Vertex]) -> u32 {
@@ -789,19 +823,23 @@ impl Renderer {
         &self,
         pass: &mut w::RenderPass,
         shader: &pipeline::Pass,
-        matrix: [[f32; 4]; 4],
-        water: bool,
+        kind: WorldPass,
     ) -> u64 {
+        let matrix = if kind == WorldPass::Shadow {
+            self.frame.light
+        } else {
+            self.frame.view_proj
+        };
         let planes = scene::planes(Mat4::from_cols_array_2d(&matrix));
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
         let mut last = None;
         let mut triangles = 0;
         for (chunk, offset) in self.local_chunks() {
-            let batches = if water {
-                &chunk.scene.water
-            } else {
-                &chunk.scene.batches
+            let batches = match kind {
+                WorldPass::Shadow => chunk.scene.casters(),
+                WorldPass::Solid => &chunk.scene.batches,
+                WorldPass::Water => &chunk.scene.water,
             };
             for batch in batches {
                 if !batch.bounds.translated(offset).visible(&planes) {
@@ -816,7 +854,11 @@ impl Renderer {
                 // the start of the buffer instead, without a second upload.
                 pass.set_vertex_buffer(1, chunk.instances.0.slice(batch.start..));
                 // A two-sided sheet uses only the first quad of the shared cube.
-                let vertices = if water { 6 } else { mesh.vertices };
+                let vertices = if kind == WorldPass::Water {
+                    6
+                } else {
+                    mesh.vertices
+                };
                 pass.draw(0..vertices, 0..batch.count);
                 triangles += u64::from(vertices / 3) * u64::from(batch.count);
             }
@@ -916,16 +958,8 @@ impl Renderer {
         } else {
             f32::from(self.water_visible)
         };
-        let refresh_shadow =
-            self.shadow_dirty && self.sun_shadows && self.frame.lighting.cycle[3] > 0.;
-        if refresh_shadow {
-            // The same world eye gets the same shadow projection on either
-            // side of a rebase. Snap in units that divide a chunk evenly.
-            let center = if self.chunked && self.frame.eye[3] > 0. {
-                (Vec3::new(self.frame.eye[0], 0., self.frame.eye[2]) / 8.).round() * 8.
-            } else {
-                Vec3::new(32., 0., 32.)
-            };
+        let refresh_shadow = self.shadow_refresh();
+        if let Some(center) = refresh_shadow {
             self.frame.light = self.frame.lighting.projection(center, self.shadow_extent);
         }
         self.queue
@@ -937,14 +971,14 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let pipelines = &self.pipelines;
         let mut triangles = 0;
-        if refresh_shadow {
+        if let Some(center) = refresh_shadow {
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("Sun"),
                 depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),
                 ..Default::default()
             });
-            triangles += self.world_pass(&mut pass, &pipelines.shadow, self.frame.light, false);
-            self.shadow_dirty = false;
+            triangles += self.world_pass(&mut pass, &pipelines.shadow, WorldPass::Shadow);
+            self.shadow_center = Some(center);
         }
         let shadow_triangles = triangles;
         {
@@ -961,7 +995,7 @@ impl Renderer {
                     },
                 },
             );
-            triangles += self.world_pass(&mut pass, &pipelines.solid, self.frame.view_proj, false);
+            triangles += self.world_pass(&mut pass, &pipelines.solid, WorldPass::Solid);
             if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
                 pass.set_pipeline(&pipelines.people.pipeline);
                 pass.set_bind_group(0, &pipelines.people.group, &[]);
@@ -997,7 +1031,7 @@ impl Renderer {
                     pass.draw(0..3, 0..1);
                     triangles += 1;
                 }
-                triangles += self.world_pass(&mut pass, &water.surface, self.frame.view_proj, true);
+                triangles += self.world_pass(&mut pass, &water.surface, WorldPass::Water);
             }
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&self.pipelines.label);

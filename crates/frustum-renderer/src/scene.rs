@@ -173,6 +173,7 @@ impl Landscape {
     }
 }
 
+#[derive(Clone)]
 pub struct Batch {
     pub mesh: usize,
     pub start: u64,
@@ -202,6 +203,7 @@ struct Variants {
 #[derive(Default)]
 pub struct Scene {
     pub batches: Vec<Batch>,
+    casters: Option<Vec<Batch>>,
     pub water: Vec<Batch>,
     pub instances: Vec<Instance>,
     pub columns: Vec<Bounds>,
@@ -362,6 +364,13 @@ impl Prepared {
             }
         }
         scene.static_count = scene.batches.len();
+        if !scene.variants.is_empty() {
+            // With all detail flags off, each plot contributes its solid
+            // silhouette and full-height terrain columns. Keep these ranges
+            // in the same instance buffer even as the camera selects studs.
+            scene.select(&[]);
+            scene.casters = Some(scene.batches.clone());
+        }
         scene
     }
 }
@@ -369,6 +378,11 @@ impl Prepared {
 impl Scene {
     pub fn build(records: &[f32], meshes: &[Bounds], walking: bool) -> Self {
         Prepared::new(records, meshes, walking).finish(meshes, &[])
+    }
+
+    pub fn casters(&self) -> &[Batch] {
+        // Static scenes (including Explorer) already have a fixed draw list.
+        self.casters.as_deref().unwrap_or(&self.batches)
     }
 
     /// Change the opaque draw list even after the instances have moved to
@@ -482,19 +496,24 @@ mod tests {
             .finish(&meshes, &[]);
         let upload = std::mem::take(&mut scene.instances);
         assert_eq!(upload.len(), 8);
-        let mut check = |levels: &[u8], draws, expected: &[u8]| {
-            scene.select(levels);
-            assert!(scene.instances.is_empty());
-            assert_eq!(scene.batches.len(), draws);
+        let positions = |batches: &[Batch]| {
             let mut shown = Vec::new();
-            for batch in &scene.batches {
+            for batch in batches {
                 let i = batch.start as usize / size_of::<Instance>();
                 for cube in &upload[i..i + batch.count as usize] {
                     shown.push(cube.offset[0] as u8);
                 }
             }
             shown.sort();
-            assert_eq!(shown, expected);
+            shown
+        };
+        let mut check = |levels: &[u8], draws, expected: &[u8]| {
+            scene.select(levels);
+            assert!(scene.instances.is_empty());
+            assert_eq!(scene.batches.len(), draws);
+            assert_eq!(positions(&scene.batches), expected);
+            // Both static cubes and one solid variant per plot cast shadows.
+            assert_eq!(positions(scene.casters()), [1, 3, 5, 7, 64]);
         };
         check(&[1; 64], 2, &[2, 4, 6, 7, 64]);
         let mut levels = [1; 64];
@@ -542,6 +561,13 @@ mod tests {
             scene.select(&[0, level]);
             assert_eq!(scene.columns.len(), 2);
             assert_eq!(scene.pick(vp, 0., 0.), Some([1, 0]));
+            // Cast the entire column once, without the separate cap or water.
+            let [caster] = scene.casters() else {
+                panic!("expected one terrain caster");
+            };
+            assert_eq!((caster.mesh, caster.count), (0, 1));
+            let column = upload[caster.start as usize / size_of::<Instance>()];
+            assert_eq!(column.scale[1], 12.);
             assert_eq!(scene.batches.len(), 1 + level as usize);
             let base = upload[scene.batches[0].start as usize / size_of::<Instance>()];
             if level == 0 {

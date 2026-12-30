@@ -114,6 +114,54 @@ def check_wall(page, args, backend):
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
     check_sky(renderer, wall)
+    check_walking_shadows(renderer)
+
+
+def check_walking_shadows(renderer):
+    """Only the colour pass should switch between a box and two detailed pieces."""
+    renderer.evaluate("""r => {
+      const near = new Uint8Array(64).fill(1), far = new Uint8Array(64);
+      function install(door) {
+        const rows = [
+          0,28,0,20, 8,2,8, 1,1,1,0,
+          0,28,0,20, 8,1,8, 1,1,1,0,
+          0,28,1,20, 8,1,8, 1,1,1,0,
+        ];
+        const selectors = [1<<16, 1<<8, 1<<8];
+        if (door) {
+          rows.push(0,30,2,23, 4,6,1, 1,0,0,0);
+          selectors.push(0);
+        }
+        r.sceneChunk(0,0,new Float32Array(rows),true,new Uint32Array(selectors),near);
+        r.sceneWindow(0,0,0,3);
+      }
+      const walk = z => r.walk([32,8,z],[32,2,24],1.2,1.5,0,[0,-100,0]);
+      function expect(camera, shadows) {
+        // Each box has 12 triangles. The walking sky adds one.
+        if (!r.render() || r.shadowTriangles !== 12*shadows ||
+            r.triangles !== 12*(camera+shadows)+1)
+          throw Error('Unexpected walking draw: '+r.triangles+' / '+r.shadowTriangles);
+      }
+      r.setSolarTick(2400);
+      r.setShadows(true,false);
+      install(true);
+      walk(48);
+      expect(3,2);
+      r.sceneDetail(0,0,far);
+      expect(2,0);
+      r.setSolarTick(2401);
+      expect(2,2);
+      r.sceneDetail(0,0,near);
+      walk(64);
+      expect(3,0);
+      walk(88); // Beyond the cached map's margin, even with a fixed sun.
+      expect(3,2);
+      expect(3,0);
+      install(false); // Same origin and column bounds, different casters.
+      expect(2,1);
+      expect(2,0);
+    }""")
+    print("Verified walking shadow reuse, coverage and same-window edits", flush=True)
 
 
 def check_sky(renderer, wall):

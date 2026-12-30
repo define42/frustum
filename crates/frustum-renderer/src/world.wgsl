@@ -180,8 +180,8 @@ fn studded(finish: Finish, p: vec2f, px: vec2f, sunlight: vec3f, view: vec3f) ->
     let wall = sign(st) * max(base-cap,vec2f(0.0)) * width.yx * visible;
     let normal = normalize(finish.normal + 2.75 * vec3f(wall.x,0.0,wall.y));
 
-    // Project the cap onto the deck. Real mesh studs cast these shadows
-    // in the close view, but the medium plate is a box in the shadow map.
+    // Project the cap onto the deck. The medium plate's shadow caster
+    // has a flat top regardless of the visible stud detail.
     let projected = abs(st + 0.22 * sunlight.xz / max(sunlight.y,0.07));
     let shade = 1.0 - smoothstep(vec2f(0.26)-half_pixel,vec2f(0.26)+half_pixel,projected);
     let deck = 1.0 - max(base.x*base.y,cap.x*cap.y);
