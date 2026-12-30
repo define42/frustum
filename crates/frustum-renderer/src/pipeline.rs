@@ -88,6 +88,8 @@ pub struct Pass {
 pub struct Pipelines {
     pub solid: Pass,
     #[cfg(target_arch = "wasm32")]
+    pub water: Pass,
+    #[cfg(target_arch = "wasm32")]
     pub pages: Pass,
     #[cfg(target_arch = "wasm32")]
     pub faces: Pass,
@@ -251,6 +253,14 @@ impl Pipelines {
         };
         Self {
             solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
+            #[cfg(target_arch = "wasm32")]
+            water: shaded(create(
+                "water_vertex",
+                Some("water_surface"),
+                &bricks,
+                false,
+                Some(w::BlendState::ALPHA_BLENDING),
+            )),
             #[cfg(target_arch = "wasm32")]
             pages: simple(create(
                 "page_brick",

@@ -177,8 +177,8 @@ function createLandscape(module) {
     },
     move(cx, cz, walking) {
       center = walking ? {cx, cz} : null;
-      if (!walking || failed) return clear();
       renderer.brickCenter(cx, cz);
+      if (!walking || failed) return clear();
       if (shown && offset(shown) > drift) clearSky();
       if (shown) renderer.landscapeOffset(shown.cx-cx, shown.cz-cz);
       const pages = walkingPages(cx, cz, width, reach);

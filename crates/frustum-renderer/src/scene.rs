@@ -1,7 +1,10 @@
 use crate::page;
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec3, Vec4};
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -40,7 +43,8 @@ pub struct Instance {
     /// 0 for default plastic, -1 - roughness for standard IOR.
     /// Other dielectrics use -3 - roughness_percent - normal_reflectance.
     /// Terrain uses 1 for a whole column, 2 under separate plates and
-    /// 3 for a box plate with shader studs at medium distance.
+    /// 3 for a box plate with shader studs at medium distance. 4–6 select
+    /// ocean, lake and river surfaces. 7 is a vertical sheet of falling water.
     pub material: f32,
 }
 
@@ -171,6 +175,7 @@ pub struct Batch {
 #[derive(Default)]
 pub struct Scene {
     pub batches: Vec<Batch>,
+    pub water: Vec<Batch>,
     pub instances: Vec<Instance>,
     columns: Vec<Bounds>,
 }
@@ -185,9 +190,21 @@ impl Scene {
             let mesh = row[0] as usize;
             let mut instance = *bytemuck::from_bytes::<Instance>(bytemuck::cast_slice(&row[1..]));
             let [x, _, z] = instance.offset;
-            let cell = if walking && mesh != 0 { 16. } else { 64. };
-            let key = (mesh, (x / cell).floor() as i32, (z / cell).floor() as i32);
-            if instance.material == 1. || instance.material == 2. {
+            let water = mesh == 0 && (4.0..=7.0).contains(&instance.material);
+            let cell = if walking && (mesh != 0 || water) {
+                16.
+            } else {
+                64.
+            };
+            let key = (
+                water,
+                mesh,
+                (x / cell).floor() as i32,
+                (z / cell).floor() as i32,
+            );
+            let pool =
+                water && instance.material != 7. && instance.offset[1] + instance.scale[1] == 0.;
+            if instance.material == 1. || instance.material == 2. || pool {
                 let mut bounds = Bounds::EMPTY;
                 bounds.extend(meshes[0], instance);
                 scene.columns.push(bounds);
@@ -202,12 +219,47 @@ impl Scene {
             }
             groups.entry(key).or_default().push(instance);
         }
-        for ((mesh, _, _), instances) in groups {
+        // Only a known dry neighbour generates foam. Treating a missing
+        // chunk as a beach would draw a white line around the local window.
+        let mut shore = BTreeSet::new();
+        if groups.keys().any(|key| key.0) {
+            shore.extend(
+                scene
+                    .columns
+                    .iter()
+                    .filter(|b| b.max.y > 0.)
+                    .map(|b| (b.min.x as i32, b.min.z as i32)),
+            );
+        }
+        for ((water, mesh, _, _), mut instances) in groups {
             let mut bounds = Bounds::EMPTY;
-            for &instance in &instances {
-                bounds.extend(meshes[mesh], instance);
+            for instance in &mut instances {
+                let mut visible = *instance;
+                if water && instance.material != 7. {
+                    // Batch only the top plane. Picking retains the full
+                    // column, and the shader needs its depth for absorption.
+                    visible.offset[1] += visible.scale[1];
+                    visible.scale[1] = 0.;
+                    if visible.offset[1] == 0. {
+                        let [x, _, z] = visible.offset;
+                        for (bit, (dx, dz)) in [(-8., 0.), (8., 0.), (0., -8.), (0., 8.)]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            if shore.contains(&((x + dx) as i32, (z + dz) as i32)) {
+                                instance.material += (8 << bit) as f32;
+                            }
+                        }
+                    }
+                }
+                bounds.extend(meshes[mesh], visible);
             }
-            scene.batches.push(Batch {
+            let batches = if water {
+                &mut scene.water
+            } else {
+                &mut scene.batches
+            };
+            batches.push(Batch {
                 mesh,
                 start: (scene.instances.len() * size_of::<Instance>()) as u64,
                 count: instances.len() as u32,
@@ -282,6 +334,64 @@ mod tests {
         assert!(scene.batches.is_empty());
         let (vp, _) = explorer(Vec3::new(4., 0., 4.), 0., 1.4, 32., 32.);
         assert_eq!(scene.pick(vp, 0., 0.), Some([0, 0]));
+    }
+
+    #[test]
+    fn water_uses_the_cubes_first_face_but_never_enters_shadow_batches() {
+        let vertices = cube();
+        let uv: Vec<_> = vertices[..6].iter().map(|v| v.position).collect();
+        assert_eq!(
+            uv,
+            [
+                [0., 0., 1.],
+                [1., 0., 1.],
+                [1., 1., 1.],
+                [1., 1., 1.],
+                [0., 1., 1.],
+                [0., 0., 1.],
+            ]
+        );
+        let scene = Scene::build(
+            [
+                // Lake, river, two beds and a raised bank on the west.
+                [0., 0., -6., 0., 8., 6., 8., 0., 0., 1., 5.],
+                [0., 8., -3., 0., 8., 3., 8., 0., 0., 1., 6.],
+                [0., 0., -9., 0., 8., 3., 8., 1., 1., 1., 1.],
+                [0., 8., -9., 0., 8., 6., 8., 1., 1., 1., 1.],
+                [0., -8., -9., 0., 8., 12., 8., 1., 1., 1., 1.],
+            ]
+            .as_flattened(),
+            &[Bounds::from_vertices(&vertices)],
+            true,
+        );
+        assert_eq!(scene.batches.iter().map(|b| b.count).sum::<u32>(), 3);
+        assert_eq!(scene.water.len(), 1);
+        let batch = &scene.water[0];
+        assert_eq!((batch.start, batch.count), (120, 2));
+        assert_eq!((batch.bounds.min.y, batch.bounds.max.y), (0., 0.));
+        // West shore bit only. Neither adjacent water nor unloaded plots foam.
+        assert_eq!(scene.instances[3].material, 5. + 8.);
+        assert_eq!(scene.instances[3].scale[1], 6.);
+        assert_eq!(scene.instances[4].material, 6.);
+        let (vp, _) = explorer(Vec3::new(4., 0., 4.), 0., 0.6, 32., 32.);
+        assert_eq!(scene.pick(vp, 0., 0.), Some([0, 0]));
+    }
+
+    #[test]
+    fn waterfall_and_spring_do_not_steal_plot_selection() {
+        let scene = Scene::build(
+            [
+                [0., 0., 0., 2., 0.2, 4., 3., 0., 1., 1., 7.],
+                [0., -2., 3.9, 2., 2., 0.1, 3., 0., 1., 1., 6.],
+            ]
+            .as_flattened(),
+            &[Bounds::from_vertices(&cube())],
+            false,
+        );
+        assert!(scene.columns.is_empty() && scene.batches.is_empty());
+        assert_eq!(scene.water.len(), 2);
+        assert_eq!(scene.water[0].bounds.min.y, 4.);
+        assert_eq!(scene.water[1].bounds.min.y, 0.);
     }
 
     #[test]

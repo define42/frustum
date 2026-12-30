@@ -529,7 +529,7 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
         let foundation: Vec<_> = placements
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| (p.at[1] == plot.surface.elevation - 1).then_some(i))
+            .filter_map(|(i, p)| (p.at[1] == placements[0].at[1]).then_some(i))
             .collect();
         let validation = content::grid_validation(&model, placements, &foundation)?;
         if validation["valid"] != true {
@@ -732,7 +732,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Advance the session player by 1–600 fixed 1/60-second steps. Hold movement, jump and sprint for every step. Entering water respawns the player at the spawn point.",
+        description = "Advance the session player by 1–600 fixed 1/60-second steps. Hold movement, jump and sprint for every step. In deep water, sprint dives and jump rises. Release both to float.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn step_player(&self, Parameters(args): Parameters<Step>) -> CallToolResult {

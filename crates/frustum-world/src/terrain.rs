@@ -58,33 +58,204 @@ fn mountains(seed: u32, x: i64, z: i64) -> i64 {
     height
 }
 
-// One meandering channel per oblique strip. Distance to the bank is in
-// 64ths of a plot. The valley tapers out before reaching a strip boundary.
-fn river(seed: u32, x: i64, z: i64) -> i64 {
-    const STRIP: i64 = 52 * 64;
-    let across = x * 64 + z * 16;
-    let strip = across.div_euclid(STRIP);
-    let bend = noise(seed, strip * 29, z, 29, 2) / 2 + noise(seed, strip * 11, z, 11, 3) / 6;
-    (across.rem_euclid(STRIP) - STRIP / 2 - bend).abs() - 84
+// Keep the signed distances that define a water body's outline and the
+// ones used to shape its bed in exactly the same coordinate system.
+struct Site {
+    seed: u32,
+    x: i64,
+    z: i64,
+    rotated: bool,
+}
+
+impl Site {
+    fn new(seed: u32, plot: [i32; 2]) -> Self {
+        let phase = hash(seed, 0, 0, 0);
+        Self {
+            seed,
+            x: i64::from(plot[0]) + (phase & 255) as i64,
+            z: i64::from(plot[1]) + ((phase >> 8) & 255) as i64,
+            rotated: phase & (1 << 16) != 0,
+        }
+    }
+
+    fn axes(&self) -> (i64, i64) {
+        (2 * self.x + self.z, 2 * self.z - self.x)
+    }
+
+    fn coast(&self) -> i64 {
+        let (a, b) = self.axes();
+        470 + noise(self.seed, a, b, 112, 4)
+            + noise(self.seed, self.x, self.z, 20, 5) / 3
+            + noise(self.seed, a, b, 14, 6) / 9
+    }
+
+    fn lake(&self) -> i64 {
+        let (a, b) = self.axes();
+        780 - noise(self.seed, a, b, 30, 7) - noise(self.seed, self.x, self.z, 5, 8) / 4
+    }
+
+    // One meandering channel per oblique strip. Units are 64ths of a plot
+    // across the strip and whole plots along it.
+    fn river(&self) -> Channel {
+        let (u, v) = if self.rotated {
+            (self.z, -self.x)
+        } else {
+            (self.x, self.z)
+        };
+        let across = u * 64 + v * 16;
+        Channel {
+            seed: self.seed,
+            strip: across.div_euclid(STRIP),
+            offset: across.rem_euclid(STRIP) - STRIP / 2,
+            v,
+        }
+    }
+
+    fn margins(&self) -> [i64; 3] {
+        [self.coast(), self.lake(), self.river().bank()]
+    }
+
+    fn elevation(&self, [coast, lake, bank]: [i64; 3]) -> i64 {
+        // Lower the foothills towards each shore rather than cutting vertical
+        // walls where a river, lake or coastline meets a mountain.
+        let (a, b) = self.axes();
+        let hills = 24
+            + (coast - 470) / 90
+            + noise(self.seed, self.x, self.z, 15, 9) / 86
+            + noise(self.seed, a, b, 13, 10) / 150;
+        let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
+        (hills + mountains(self.seed, self.x, self.z))
+            .min(shore)
+            .clamp(1, 144)
+    }
+}
+
+const STRIP: i64 = 52 * 64;
+
+struct Channel {
+    seed: u32,
+    strip: i64,
+    offset: i64,
+    v: i64,
+}
+
+impl Channel {
+    fn bend(&self, v: i64) -> i64 {
+        noise(self.seed, self.strip * 29, v, 29, 2) / 2
+            + noise(self.seed, self.strip * 11, v, 11, 3) / 6
+    }
+
+    fn bank(&self) -> i64 {
+        (self.offset - self.bend(self.v)).abs() - 84
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WaterProfile {
+    /// Positive distance from sea level to the bed, in Quad layers.
+    pub depth: i32,
+    /// Downstream X/Z drift in studs per second.
+    pub current: [f64; 2],
+}
+
+/// Two shallow terraces lead into a sloping bed. The shelf widths and
+/// slopes use each field's own units, including 64ths of a plot on rivers.
+fn bed(inward: i64, terrace: i64, slope: i64, deepest: i64) -> i32 {
+    let inward = inward.max(0);
+    if inward < 2 * terrace {
+        (2 + inward / terrace) as i32
+    } else {
+        (4 + (inward - 2 * terrace) / slope).min(deepest) as i32
+    }
+}
+
+pub(crate) fn water_profile(seed: u32, plot: [i32; 2], kind: &str) -> WaterProfile {
+    let site = Site::new(seed, plot);
+    let mut current = [0.; 2];
+    let depth = match kind {
+        "ocean" => bed(-site.coast(), 24, 10, i64::from(crate::MAX_WATER_DEPTH)),
+        "lake" => bed(-site.lake(), 36, 9, 30),
+        "river" => {
+            let channel = site.river();
+            let inward = -channel.bank();
+            // The centre line moves -16/64 plots per step before the bend.
+            // Use a centred difference in the same strip at both samples.
+            let du = (channel.bend(channel.v + 1) - channel.bend(channel.v - 1) - 32) as f64 / 128.;
+            let speed = 0.5 + 2. * inward.clamp(0, 84) as f64 / 84.;
+            let dv = speed / (1. + du * du).sqrt();
+            current = if site.rotated {
+                [-dv, du * dv]
+            } else {
+                [du * dv, dv]
+            };
+            // Sandbars widen the shallow shelf along short stretches of bank.
+            let bar = noise(seed, site.x, site.z, 5, 17).max(0) / 42;
+            bed(inward - bar, 12, 3, 18)
+        }
+        _ => unreachable!("unknown water kind"),
+    };
+    WaterProfile { depth, current }
+}
+
+/// The dry strip of sand continues onto river banks beside sandbars.
+pub(crate) fn beach(seed: u32, plot: [i32; 2]) -> bool {
+    let site = Site::new(seed, plot);
+    let [coast, lake, bank] = site.margins();
+    coast > 0
+        && lake > 0
+        && bank > 0
+        && (coast < 72 || bank < 18 && noise(seed, site.x, site.z, 5, 17) > 160)
+}
+
+/// Leave two layers of clear water above even the tallest piece of scenery.
+pub(crate) fn underwater(
+    seed: u32,
+    plot: [i32; 2],
+    kind: &str,
+    depth: i32,
+) -> Option<&'static str> {
+    let [x, z] = plot.map(i64::from);
+    let roll = hash(seed, x, z, 18) % 100;
+    if depth >= 6 && roll < 6 {
+        return Some("rocks");
+    }
+    if kind != "ocean" || depth < 7 || roll >= 34 {
+        return None;
+    }
+    // Shallow reefs give way to stands of kelp in deeper water.
+    let patch = noise(seed, x, z, 4, 19);
+    if depth <= 24 && patch > 90 {
+        Some("coral")
+    } else if (13..=40).contains(&depth) && patch < -90 {
+        Some("kelp")
+    } else {
+        None
+    }
+}
+
+/// On a river plot, point to a dry bank high enough to feed a waterfall.
+/// The caller can suppress the spring if an edit has replaced that bank.
+pub(crate) fn waterfall(seed: u32, [x, z]: [i32; 2]) -> Option<[i32; 2]> {
+    if hash(seed, i64::from(x), i64::from(z), 20) & 7 != 0 {
+        return None;
+    }
+    [[1, 0], [-1, 0], [0, 1], [0, -1]]
+        .into_iter()
+        .find(|&[dx, dz]| {
+            let (Some(u), Some(v)) = (x.checked_add(dx), z.checked_add(dz)) else {
+                return false;
+            };
+            let site = Site::new(seed, [u, v]);
+            let margins = site.margins();
+            margins.iter().all(|&m| m > 0) && site.elevation(margins) >= 6
+        })
 }
 
 /// Sample a signed world plot. Coordinates widen before any shifts or turns
 /// so the entire i32 grid has the same behaviour in native and Wasm builds.
 pub(crate) fn sample(seed: u32, plot: [i32; 2], pack: &Pack) -> Surface {
-    let phase = hash(seed, 0, 0, 0);
-    let x = i64::from(plot[0]) + (phase & 255) as i64;
-    let z = i64::from(plot[1]) + ((phase >> 8) & 255) as i64;
-    let (a, b) = (2 * x + z, 2 * z - x);
-    let coast = 470
-        + noise(seed, a, b, 112, 4)
-        + noise(seed, x, z, 20, 5) / 3
-        + noise(seed, a, b, 14, 6) / 9;
-    let lake = 780 - noise(seed, a, b, 30, 7) - noise(seed, x, z, 5, 8) / 4;
-    let bank = if phase & (1 << 16) == 0 {
-        river(seed, x, z)
-    } else {
-        river(seed, z, -x)
-    };
+    let site = Site::new(seed, plot);
+    let [coast, lake, bank] = site.margins();
     for (margin, kind) in [(coast, "ocean"), (lake, "lake"), (bank, "river")] {
         if margin <= 0 {
             return Surface {
@@ -94,13 +265,9 @@ pub(crate) fn sample(seed: u32, plot: [i32; 2], pack: &Pack) -> Surface {
             };
         }
     }
-
-    // Lower the foothills towards each shore rather than cutting vertical
-    // walls where a river, lake or coastline meets a mountain.
-    let hills =
-        24 + (coast - 470) / 90 + noise(seed, x, z, 15, 9) / 86 + noise(seed, a, b, 13, 10) / 150;
-    let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
-    let elevation = (hills + mountains(seed, x, z)).min(shore).clamp(1, 144);
+    let Site { x, z, .. } = site;
+    let (a, b) = site.axes();
+    let elevation = site.elevation([coast, lake, bank]);
     let warmth = noise(seed, a, b, 69, 11) + noise(seed, x, z, 14, 12) / 3;
     // Temperature falls one degree per three Quad layers. Warm air
     // increases evaporation, and the floodplain retains extra moisture.
@@ -125,7 +292,7 @@ pub(crate) fn sample(seed: u32, plot: [i32; 2], pack: &Pack) -> Surface {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{Pack, Surface};
+    use super::{beach, underwater, water_profile, waterfall, Pack, Surface};
     use frustum_content::Registry;
     use std::{collections::BTreeSet, path::Path, sync::OnceLock};
 
@@ -157,6 +324,47 @@ mod tests {
     }
 
     #[test]
+    fn beds_descend_from_the_sand_and_leave_clear_water_over_reefs() {
+        assert!(beach(42, [3, -8]));
+        for (plot, kind, depth) in [
+            ([3, -7], "ocean", 3),
+            ([0, 0], "ocean", 29),
+            ([-26, -12], "ocean", 54),
+            ([22, 6], "lake", 2),
+            ([20, 9], "lake", 8),
+        ] {
+            assert_eq!(sample(42, plot).water, Some(kind));
+            assert!(!beach(42, plot));
+            let basin = water_profile(42, plot, kind);
+            assert_eq!(basin.depth, depth);
+            assert_eq!(basin.current, [0.; 2]);
+        }
+        for (plot, feature, height) in [
+            ([-1, -2], "coral", 5),
+            ([-5, -1], "kelp", 11),
+            ([-2, 1], "rocks", 4),
+        ] {
+            let depth = water_profile(42, plot, "ocean").depth;
+            assert_eq!(underwater(42, plot, "ocean", depth), Some(feature));
+            assert_eq!(underwater(42, plot, "ocean", height + 1), None);
+        }
+    }
+
+    #[test]
+    fn rivers_follow_bends_and_receive_springs_from_dry_banks() {
+        let bar = water_profile(42, [20, -3], "river");
+        assert_eq!(bar.depth, 2);
+        let bend = water_profile(42, [19, -15], "river");
+        assert!(bar.current[0] < 0. && bend.current[0] > 0.);
+        assert!(bar.current[1] > 0. && bend.current[1] > 0.);
+        assert!(water_profile(17_427, [0, 1], "river").current[0] < 0.);
+        assert_eq!(sample(42, [19, -15]).water, Some("river"));
+        assert_eq!(waterfall(42, [19, -15]), Some([-1, 0]));
+        let bank = sample(42, [18, -15]);
+        assert_eq!((bank.water, bank.elevation), (None, 11));
+    }
+
+    #[test]
     fn distant_regions_have_varied_terrain_and_level_water() {
         let mut kinds = BTreeSet::new();
         for x in 0..128 {
@@ -165,6 +373,11 @@ mod tests {
                 let s = sample(u32::MAX, p);
                 if let Some(water) = s.water {
                     assert_eq!((s.biome, s.elevation), ("ocean", 0));
+                    let basin = water_profile(u32::MAX, p, water);
+                    assert!((2..=54).contains(&basin.depth));
+                    let [u, v] = basin.current;
+                    assert_eq!(u.hypot(v) > 0., water == "river");
+                    assert!(u.hypot(v) <= 2.5 + 1e-12);
                     kinds.insert(water);
                 } else {
                     assert!((1..=144).contains(&s.elevation));

@@ -49,20 +49,21 @@ fn spawn_is_deterministic_clear_and_stable_including_ocean_starts() {
 #[test]
 fn stacked_ground_and_water_reflect_edits_and_regeneration() {
     let mut w = world(42);
-    let sea = Collider::water([0., -1. / 3., 0.], [8., 0., 8.]);
-    assert_eq!(at(&w, 4., 4.), [sea]);
+    let sea = Collider::water([0., -29. / 3., 0.], [8., 0., 8.]);
+    let bed = Collider::solid([0., -55. / 3., 0.], [8., -29. / 3., 8.]);
+    assert_eq!(at(&w, 4., 4.), [bed, sea]);
     assert!(Player::spawn(&w, [4., 0., 4.]).is_err());
     w.edit_terrain([0, 0], 144).unwrap();
     assert_eq!(
         at(&w, 4., 4.),
-        [Collider::solid([0., -1. / 3., 0.], [8., 48., 8.])]
+        [Collider::solid([0., -55. / 3., 0.], [8., 48., 8.])]
     );
     assert_eq!(
         w.spawn_player([4., 4.]).unwrap().state().position,
         [4., 48., 4.]
     );
     w.regenerate_chunk([0, 0]).unwrap();
-    assert_eq!(at(&w, 4., 4.), [sea]);
+    assert_eq!(at(&w, 4., 4.), [bed, sea]);
 }
 
 #[test]
@@ -222,4 +223,41 @@ fn signed_grid_edges_block_sprints_and_reject_invalid_spawns() {
     w.visit([-edge; 2], [edge; 2], &mut |c| hits.push(c));
     assert_eq!(hits.len(), 1);
     assert!(!hits[0].water && hits[0].max[1] > 48.);
+}
+
+#[test]
+fn walk_into_the_reef_dive_surface_and_get_back_to_dry_land() {
+    let w = world(42);
+    let mut p = w.spawn_player([28., -60.]).unwrap();
+    let mut go = |dz, dive, ticks| {
+        for _ in 0..ticks {
+            p.step(
+                &w,
+                Input {
+                    movement: [0., dz],
+                    sprint: dive,
+                    jump: false,
+                },
+            );
+            assert!(p.has_clearance(&w));
+            assert_eq!(p.state().respawns, 0);
+        }
+        p.state()
+    };
+    let shallow = go(1., false, 75);
+    assert!(shallow.grounded && shallow.position[1] < 0., "{shallow:?}");
+    let swimming = go(1., false, 300);
+    assert!(
+        !swimming.grounded && swimming.position[1] < -3.8,
+        "{swimming:?}"
+    );
+    let submerged = go(0., true, 100);
+    assert!(submerged.position[1] < -4.65, "{submerged:?}");
+    let afloat = go(0., false, 220);
+    assert!((afloat.position[1] + 4.).abs() < 0.01, "{afloat:?}");
+    let dry = go(-1., false, 400);
+    assert!(dry.grounded && dry.position[1] > 0., "{dry:?}");
+    assert_eq!(w.current([28., -36.]), [0., 0.]);
+    let [x, z] = w.current([164., -116.]);
+    assert!(x.hypot(z) > 1.);
 }

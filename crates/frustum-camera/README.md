@@ -26,8 +26,8 @@ returns to chase. First person hides the local figure and places the eye
 
 Chase aims at chest height, 3.25 studs above the feet. It sweeps a box with
 0.4 studs of clearance from there to the requested eye, so even thin walls
-between the player and camera pull the view inward. Water also blocks the
-camera. In a tunnel or near the ground the camera tries a shallower angle,
+between the player and camera pull the view inward. Water blocks the camera while the player is on dry ground. Once the
+feet submerge, the camera can follow the player through the surface. In a tunnel or near the ground the camera tries a shallower angle,
 keeping the original horizontal reach when clear. Each call visits the scene
 at most twice and allocates no storage. The maximum reach is 64 studs.
 Below 4.5 studs of usable distance the camera switches to first person.

@@ -71,6 +71,7 @@ pub struct Renderer {
     backend: String,
     triangles: u64,
     shadow_triangles: u64,
+    water_visible: bool,
     device: w::Device,
     queue: w::Queue,
     surface: w::Surface<'static>,
@@ -171,6 +172,7 @@ impl Renderer {
             backend: backend.into(),
             triangles: 0,
             shadow_triangles: 0,
+            water_visible: false,
             surface,
             config,
             pipelines,
@@ -218,6 +220,18 @@ impl Renderer {
         self.shadow_triangles as f64
     }
 
+    /// True if the last frame submitted water or had a submerged camera.
+    #[wasm_bindgen(getter = waterVisible)]
+    pub fn water_visible(&self) -> bool {
+        self.water_visible
+    }
+
+    /// All water frequencies are integer harmonics of this 128-second cycle.
+    #[wasm_bindgen(js_name = waterTime)]
+    pub fn water_time(&mut self, seconds: f64) {
+        self.frame.viewport[2] = (seconds.rem_euclid(128.) * std::f64::consts::TAU / 128.) as f32;
+    }
+
     #[wasm_bindgen(getter)]
     pub fn samples(&self) -> u32 {
         self.pipelines.samples
@@ -243,7 +257,7 @@ impl Renderer {
         let pixels = |n: u32| ((n as f32 * ratio).round() as u32).clamp(1, max);
         self.config.width = pixels(width);
         self.config.height = pixels(height);
-        self.frame.viewport = [width as f32, height as f32, 0., 0.];
+        self.frame.viewport[..2].copy_from_slice(&[width as f32, height as f32]);
         self.surface.configure(&self.device, &self.config);
         self.targets = Targets::new(&self.device, &self.config, self.pipelines.samples);
     }
@@ -328,6 +342,7 @@ impl Renderer {
 
     pub fn scene(&mut self, records: &[f32], lod: u32) {
         self.scene = Scene::build(records, &self.bounds, lod == 3);
+        self.frame.viewport[3] = f32::from(!self.scene.water.is_empty());
         self.instances = vertex_buffer(
             &self.device,
             "World instances",
@@ -545,13 +560,19 @@ impl Renderer {
         pass: &mut w::RenderPass,
         shader: &pipeline::Pass,
         matrix: [[f32; 4]; 4],
+        water: bool,
     ) -> u64 {
         let planes = scene::planes(Mat4::from_cols_array_2d(&matrix));
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
         let mut last = None;
         let mut triangles = 0;
-        for batch in &self.scene.batches {
+        let batches = if water {
+            &self.scene.water
+        } else {
+            &self.scene.batches
+        };
+        for batch in batches {
             if !batch.bounds.visible(&planes) {
                 continue;
             }
@@ -563,8 +584,10 @@ impl Renderer {
             // WebGL 2 cannot draw with a non-zero first instance. Rebase
             // the start of the buffer instead, without a second upload.
             pass.set_vertex_buffer(1, self.instances.slice(batch.start..));
-            pass.draw(0..mesh.vertices, 0..batch.count);
-            triangles += u64::from(mesh.vertices / 3) * u64::from(batch.count);
+            // A two-sided sheet uses only the first quad of the shared cube.
+            let vertices = if water { 6 } else { mesh.vertices };
+            pass.draw(0..vertices, 0..batch.count);
+            triangles += u64::from(vertices / 3) * u64::from(batch.count);
         }
         triangles
     }
@@ -644,7 +667,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),
                 ..Default::default()
             });
-            triangles += self.world_pass(&mut pass, &pipelines.shadow, self.frame.light);
+            triangles += self.world_pass(&mut pass, &pipelines.shadow, self.frame.light, false);
             self.shadow_dirty = false;
         }
         let shadow_triangles = triangles;
@@ -673,7 +696,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(depth(&self.targets.depth, w::StoreOp::Discard)),
                 ..Default::default()
             });
-            triangles += self.world_pass(&mut pass, &pipelines.solid, self.frame.view_proj);
+            triangles += self.world_pass(&mut pass, &pipelines.solid, self.frame.view_proj, false);
             if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
                 pass.set_pipeline(&pipelines.people.pipeline);
                 pass.set_bind_group(0, &pipelines.people.group, &[]);
@@ -689,6 +712,15 @@ impl Renderer {
                 pass.set_bind_group(0, &self.pipelines.sky.group, &[]);
                 pass.draw(0..3, 0..1);
                 triangles += 1;
+            }
+            // Composite once after all opaque geometry and sky. The water
+            // never writes depth or obscures the bed in the shadow map.
+            self.water_visible = false;
+            if !self.scene.water.is_empty() {
+                let count =
+                    self.world_pass(&mut pass, &self.pipelines.water, self.frame.view_proj, true);
+                self.water_visible = count > 0 || self.frame.eye[1] < 0.;
+                triangles += count;
             }
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&self.pipelines.label);

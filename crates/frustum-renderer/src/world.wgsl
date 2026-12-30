@@ -5,7 +5,7 @@ struct Frame {
     inverse: mat4x4f,
     eye: vec4f,     // w switches on the walking sky and fog
     foot: vec4f,    // w selects explicit sRGB encoding
-    viewport: vec4f,
+    viewport: vec4f, // width, height, water phase, local water present
     landscape: vec4f, // xyz are chunk offsets, w is fog reach (zero until ready)
     brick_origin: vec4f, // xyz are wrapped studs, w is the brick radius
 }
@@ -165,7 +165,36 @@ fn environment(elevation: f32) -> vec3f {
     return mix(vec3f(0.12,0.085,0.06),sky_color(elevation),smoothstep(-0.40,0.18,elevation));
 }
 
+// A 256-stud period and integer harmonics preserve phase as the chunk
+// origin advances, even across the 16,384-stud GPU coordinate wrap.
+fn water_phase(xz: vec2f) -> vec2f {
+    return (xz + frame.brick_origin.xz % vec2f(256.0)) * (6.2831853/256.0);
+}
+
+const DEEP = vec3f(0.007,0.125,0.19);
+fn immersion(color: vec3f, point: vec3f, to_eye: vec3f) -> vec3f {
+    // Clip the line of sight against sea level. Submerged parts of the
+    // player and the bed share the same light falloff from either side.
+    let ends = vec2f(frame.eye.y, point.y);
+    let below = max(-ends, vec2f(0.0));
+    let path = length(to_eye)*(below.x+below.y)/max(0.0001,abs(ends.x)+abs(ends.y));
+    let transmission = exp(-path*vec3f(0.115,0.046,0.031));
+    var radiance = color;
+    if point.y < 0.0 && path < 48.0 {
+        let p = water_phase(point.xz - point.y*SUN.xz/SUN.y);
+        let t = frame.viewport.z;
+        let rays = sin(73.0*p.x + 13.0*t + sin(51.0*p.y - 17.0*t)) +
+                   cos(64.0*p.y - 20.0*t + sin(34.0*p.x + 12.0*t));
+        let focus = 1.0-smoothstep(0.0,0.27,abs(rays));
+        radiance *= 1.0 + 0.52*focus*(1.0-smoothstep(12.0,48.0,path));
+    }
+    return mix(DEEP, radiance, transmission);
+}
+
 fn haze(color: vec3f, to_eye: vec3f, depth: f32) -> vec3f {
+    if frame.viewport.w > 0.0 && (frame.eye.y < 0.0 || to_eye.y > frame.eye.y) {
+        return immersion(color, frame.eye.xyz-to_eye, to_eye);
+    }
     if frame.eye.w == 0.0 { return color; }
     if frame.landscape.w == 0.0 {
         return mix(color,HORIZON,smoothstep(56.0,128.0,depth));
@@ -352,6 +381,95 @@ fn distant_color(v: Distant, albedo: vec3f) -> vec4f {
     return distant_color(v,linear * water);
 }
 
+struct Water {
+    @builtin(position) clip: vec4f,
+    @location(0) point: vec3f,
+    @location(1) albedo: vec3f,
+    @location(2) edges: vec4f,
+    @location(3) @interpolate(flat) kind_depth: vec2f,
+}
+
+@vertex fn water_vertex(v: Brick) -> Water {
+    // The cube's first face spans [0,1]² in XY. Only these six vertices
+    // are drawn, with backface culling disabled for underwater viewing.
+    let uv = v.position.xy;
+    let mask = u32(v.material) >> 3u;
+    let kind = f32(u32(v.material) & 7u);
+    var local = vec3f(uv.x,1.0,uv.y);
+    let border = vec4f(uv.x,1.0-uv.x,uv.y,1.0-uv.y) * v.scale.xxzz;
+    let land = (vec4u(mask) & vec4u(1,2,4,8)) != vec4u(0);
+    var edges = select(vec4f(1024.0),border,land);
+    if kind == 7.0 {
+        local = select(vec3f(uv,0.5),vec3f(0.5,uv.y,uv.x),v.scale.x < v.scale.z);
+        edges = vec4f(uv,1.0-uv)*vec2f(max(v.scale.x,v.scale.z),v.scale.y).xyxy;
+    }
+    let point = v.offset + v.scale * local;
+    return Water(frame.view_proj * vec4f(point,1.0),point,v.paint,edges,vec2f(kind,v.scale.y));
+}
+
+@fragment fn water_surface(v: Water) -> @location(0) vec4f {
+    let to_eye = frame.eye.xyz - v.point;
+    let ortho = vec3f(frame.view_proj[0].z,frame.view_proj[1].z,frame.view_proj[2].z);
+    let view = normalize(select(-ortho,to_eye,frame.eye.w > 0.5));
+    let pixel = length(fwidth(v.point));
+    let light = (frame.light * vec4f(v.point,1.0)).xyz;
+    let lit = textureSampleCompare(shadow,shadow_sampler,light.xy*vec2f(0.5,-0.5)+0.5,light.z-0.00015);
+    let sun = mix(lit,1.0,smoothstep(0.92,1.0,max(abs(light.x),abs(light.y))));
+    let t = frame.viewport.z;
+    let white = vec3f(0.85,0.97,1.0)*(0.57+0.43*sun);
+    if v.kind_depth.x == 7.0 {
+        // Falling streaks, with a denser white boil at the foot.
+        let u = v.edges.x;
+        let y = v.edges.y;
+        let ripple = sin(2.9*y + 318.0*t + sin(9.0*u + 19.0*t));
+        let jets = 0.5 + 0.5*sin(14.0*u + ripple + 0.6*sin(5.0*u - t*23.0));
+        let foam = 1.0-smoothstep(0.1,1.3,y+0.28*ripple);
+        let fall = mix(v.albedo,white,0.23 + 0.7*max(jets,foam));
+        return vec4f(encode(haze(fall,to_eye,1.0/v.clip.w)),0.64+0.32*max(jets,foam));
+    }
+
+    // Intersecting wave trains. Fade short ripples before they alias and
+    // leave the top plane at the same height as the physics waterline.
+    let p = water_phase(v.point.xz);
+    let swell = sin(vec2f(12.0*p.x+7.0*p.y, 9.0*p.y-5.0*p.x)-vec2f(23.0,17.0)*t);
+    let ripple = sin(vec2f(43.0*p.y+29.0*p.x, 62.0*p.x-33.0*p.y)+swell+vec2f(39.0,-54.0)*t);
+    let detail = 1.0-smoothstep(0.12,1.0,pixel);
+    // Fine capillary ripples break broad grazing reflections into fragments.
+    // Warp their phase with both larger trains so the highlights don't tile.
+    let chop = sin(vec2f(326.0*p.x+48.0*p.y, 61.0*p.x-358.0*p.y)
+                 + 2.7*ripple + 3.0*swell.yx + vec2f(-76.0,94.0)*t);
+    let fine = 1.0-smoothstep(0.085,0.55,pixel);
+    let cross_wave = sin(212.0*p.x+246.0*p.y + 4.0*ripple.x - 103.0*t);
+    let slope = (0.064*swell + 0.052*detail*ripple + fine*(0.050*chop+0.032*cross_wave))
+              * select(0.65,1.0,v.kind_depth.x == 4.0);
+    let n = normalize(vec3f(slope.x,1.0,slope.y));
+    let reflected = reflect(-view,n);
+    let glint = pow(max(0.0,dot(reflected,normalize(SUN))),180.0)*sun;
+    let depth = smoothstep(0.0,14.0,v.kind_depth.y);
+    let tint = mix(vec3f(0.016,0.52,0.55),v.albedo*0.68,depth)*(0.55+0.45*sun);
+    let nearest = min(min(v.edges.x,v.edges.y),min(v.edges.z,v.edges.w));
+    let wash = nearest - (0.33+0.19*swell.x+0.12*ripple.y+0.085*fine*chop.x);
+    let foam = (1.0-smoothstep(0.04,0.30,abs(wash))) * (0.69+0.19*ripple.x+0.12*fine*chop.y)*detail;
+    let fresnel = schlick(clamp(dot(n,view),0.0,1.0),0.035,0.85);
+    let reflection = mix(sky_color(reflected.y),white,glint);
+    var color = mix(mix(tint,reflection,fresnel),white,max(foam,glint));
+    var opacity = mix(0.32+0.31*depth,1.0,max(fresnel,max(foam,glint)));
+    if view.y < 0.0 {
+        // Total internal reflection beyond the cone of light from above.
+        let mirror = 1.0-smoothstep(0.61,0.71,-dot(n,view));
+        color = mix(vec3f(0.12,0.65,0.74),DEEP,mirror);
+        opacity = mix(0.23,0.97,mirror);
+    } else if frame.eye.w > 0.5 {
+        // Match the opaque distant brick layer before its nearest boundary.
+        let far = smoothstep(60.0,112.0,length(to_eye));
+        let gloss = schlick(view.y,0.04,0.56);
+        let base = v.albedo * daylight(vec3f(0,1,0),normalize(SUN).y);
+        color = mix(color,mix(base,environment(view.y),gloss),far);
+        opacity = mix(opacity,1.0,far);
+    }
+    return vec4f(encode(haze(color,to_eye,1.0/v.clip.w)),opacity);
+}
+
 struct Sky {
     @builtin(position) clip: vec4f,
     @location(0) ray: vec3f,
@@ -362,7 +480,14 @@ struct Sky {
     return Sky(vec4f(xy,1.0,1.0),point.xyz/point.w - frame.eye.xyz);
 }
 @fragment fn atmosphere(v: Sky) -> @location(0) vec4f {
-    return vec4f(encode(sky_color(normalize(v.ray).y)),1.0);
+    let elevation = normalize(v.ray).y;
+    var color = sky_color(elevation);
+    if frame.viewport.w > 0.0 && frame.eye.y < 0.0 {
+        // The distant surface has no geometry underneath it. Fill any
+        // horizon gap with the same deep colour as the submerged landscape.
+        color = mix(DEEP,color,smoothstep(0.0,0.64,elevation));
+    }
+    return vec4f(encode(color),1.0);
 }
 
 struct Label {

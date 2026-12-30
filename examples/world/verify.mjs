@@ -76,15 +76,15 @@ async function compare(chunk, changes) {
     const local = templates.get(feature) ?? parts;
     assert.equal(plates.length, water || building || feature?.startsWith('paving.') || local.length > 1518 ? 1 : 6);
     assert.deepEqual(plates, tiles[i].plates);
-    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+elevation, z+Math.floor(i/8)*8]),
+    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(water ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
       tiles[i].parts);
   }
   assert.deepEqual(native.changes, changes);
   assert.equal(tiles.length, 64);
   assert.equal(tiles.reduce((sum, tile) => sum + tile.count, 0), native.brickCount);
-  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, parts, ...surface }, i) => ({
+  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, parts, basin, beach, ...surface }, i) => ({
     coord: [chunk[0] * 8 + i % 8, chunk[1] * 8 + Math.floor(i / 8)],
-    surface, feature, partCount: count,
+    surface, basin, beach, feature, partCount: count,
   })), native.plots);
   return tiles;
 }
@@ -195,7 +195,7 @@ try {
     const report = await call('validate_world', { chunk: key.split(',').map(Number) });
     assert.ok(report.valid, JSON.stringify(report.failures));
   }
-  for (let frame = 0; frame < 14; frame++) {
+  for (let frame = 0; frame < 16; frame++) {
     const ptr = wasm.avatar_mesh(frame);
     const data = new Float32Array(wasm.memory.buffer, ptr, wasm.output_len()/4);
     assert.ok(data.length && data.length % 27 === 0 && data.every(Number.isFinite));
@@ -234,11 +234,29 @@ try {
   assert.ok(end.grounded && end.position[2] < -64 && end.respawns === 0);
   samePlayer(end, await call('get_player', {}));
   await spawnPlayer();
-  assert.equal((await run(60,false,1)).respawns, 1);
+  const river = await run(60,false,1);
+  assert.equal(river.respawns, 0);
+  assert.ok(river.position[1] < 0);
+  const reef = {...original,seed:42};
+  init(reef);
+  await call('create_world', {seed:42});
+  await compare([-1,-1], reef);
+  const valid = await call('validate_world', {chunk:[-1,-1]});
+  assert.ok(valid.valid, JSON.stringify(valid.failures));
+  samePlayer(output(wasm.spawn_player(28,-60)), await call('spawn_player',{near:[28,-60]}));
+  for (const [direction, sprint, steps, depth] of [[1,false,375,3.8],[0,true,100,4.65],[0,false,220,3.9]]) {
+    const heading = 145 * Math.PI / 180;
+    const movement = [-Math.sin(heading)*direction, -Math.cos(heading)*direction];
+    const state = samePlayer(output(wasm.step_player(...movement,false,sprint,steps)),
+      await call('step_player',{movement,jump:false,sprint,steps}));
+    assert.equal(state.respawns,0);
+    assert.ok(state.position[1] < -depth);
+    if (!direction && !sprint) assert.ok(state.position[1] > -4.1);
+  }
   init();
   const result = wasm.step_player(0,0,false,false,1);
   assert.match(JSON.parse(Buffer.from(wasm.memory.buffer,result,wasm.output_len()).toString()).error,/player/i);
-  console.log('Player replay matches across two boulders, signed chunk borders and a water respawn.');
+  console.log('Player replay matches across two boulders, signed chunk borders and a reef dive.');
 
   // The generated house west of the grassland spawn faces east. Interacting
   // with its door creates the first saved plan in this otherwise empty world.

@@ -2,6 +2,7 @@
 // and animation are local to the viewer.
 let player, avatar, spawnXZ, orbit, jumpPending, accumulator, lastPose, facing;
 let firstPerson = false, paused, armLength = 19, lens = 1, course, manualTurn = false;
+let diveHeld = false, riseHeld = false;
 const stick = { x: 0, z: 0, pointer: null };
 
 function releaseControls() {
@@ -11,6 +12,7 @@ function releaseControls() {
   online?.stop();
   course = null;
   jumpPending = false;
+  diveHeld = riseHeld = false;
   stick.x = stick.z = 0;
   stick.pointer = null;
   $('stick').firstElementChild.style.transform = '';
@@ -174,7 +176,18 @@ function setupWalking(trail,harbor) {
   };
   // A second finger can jump while the first is steering. Browsers only
   // synthesize clicks for the primary pointer. Keep keyboard activation too.
-  $('leap').onpointerdown = () => { jumpPending = true; };
+  for (const id of ['leap','dive']) {
+    const button = $(id);
+    button.onpointerdown = e => {
+      button.setPointerCapture(e.pointerId);
+      if (id === 'leap') riseHeld = jumpPending = true;
+      else diveHeld = true;
+    };
+    button.onpointerup = button.onpointercancel = button.onlostpointercapture = () => {
+      if (id === 'leap') riseHeld = false;
+      else diveHeld = false;
+    };
+  }
   $('leap').onclick = e => { if (!e.detail) jumpPending = true; };
 }
 
@@ -197,8 +210,9 @@ function advancePlayer(elapsed, time, right, down) {
   const basis = course?.basis ?? 0;
   const c = Math.cos(basis)/magnitude, s = Math.sin(basis)/magnitude;
   const dx = clamp(c*u+s*v,-1,1), dz = clamp(c*v-s*u,-1,1);
-  const sprint = keys.has('shift') || Math.hypot(stick.x,stick.z) > .9;
-  const jump = jumpPending || keys.has(' ');
+  // Full stick travel should never make a swimmer dive involuntarily.
+  const sprint = keys.has('shift') || diveHeld || (player.position[1] >= 0 && Math.hypot(stick.x,stick.z) > .9);
+  const jump = jumpPending || riseHeld || keys.has(' ');
   const next = online ? online.move(dx,dz,jump,sprint,time) : read(api.step_player(dx,dz,jump,sprint,ticks));
   jumpPending = false;
   if (player.respawns !== next.respawns) {
@@ -223,7 +237,7 @@ function advancePlayer(elapsed, time, right, down) {
   view.z = next.position[2];
   if (dirty) {
     lastPose = time;
-    avatar.update(player.distance,player.grounded,player.velocity[1],moving);
+    avatar.update(player.distance,player.grounded,player.velocity[1],moving,player.position[1],time);
   }
 }
 

@@ -84,7 +84,11 @@ impl Column<'_> {
         [x, z]: [i32; 2],
     ) -> Result<Vec<(u64, i32, i32)>, String> {
         if self.plate_count() == 1 {
-            return Ok(vec![(self.ground, 0, 0)]);
+            return Ok(vec![(
+                self.basin.map_or(self.ground, crate::Basin::bed),
+                0,
+                0,
+            )]);
         }
         let base = BrickId::try_from(self.ground_tone(seed, [x, z])?)
             .map_err(|e| e.to_string())?
@@ -146,6 +150,8 @@ mod tests {
                 elevation: 143,
                 water: None,
             },
+            basin: None,
+            beach: false,
             ground: 0,
             feature: Some(Feature {
                 id: "dense",

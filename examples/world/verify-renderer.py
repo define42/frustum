@@ -104,8 +104,38 @@ def check_wall(page, args, backend):
     assert contrast((16, 16, 176, 112)) < 6, f"Unexpected interior edge in {path}"
     print(path, "brick joints and flat face verified", flush=True)
     check_plastic(renderer, wall)
+    check_water(renderer, wall)
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
+
+
+def check_water(renderer, wall):
+    """The same animated sheet must be visible from above and below."""
+    renderer.evaluate("""r => {
+      r.scene(new Float32Array([
+        0, -8,-10,-8, 16,4,16, .73,.64,.34,1,   // sandy bed
+        0, -8, -6,-8, 16,6,16, .02,.25,.57,4,   // ocean
+        0, -1, -6,-1,  2,3, 2, .95,.05,.01,0,   // red coral
+      ]), 3);
+    }""")
+
+    def sample(time, height):
+        renderer.evaluate("""(r, [time, height]) => {
+          r.waterTime(time);
+          r.walk([0,height,5], [0,-3,0], 1, 1.5, 0, [0,-100,0]);
+          if (!r.render() || !r.waterVisible) throw Error('Missing water surface');
+        }""", [time, height])
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    above = sample(0, 4)
+    # The coral must remain visible through the surface.
+    red, _, blue = above.getpixel((192, 128))
+    assert red > blue, (red, blue)
+    waves = ImageChops.difference(above, sample(1, 4))
+    assert max(ImageStat.Stat(waves).mean) > 0.2, "Surface stayed still"
+    below = sample(1, -2)
+    assert max(ImageStat.Stat(ImageChops.difference(above, below)).mean) > 5
+    print("Verified animated water, visible coral and a submerged camera", flush=True)
 
 
 def check_landscape(renderer, wall):
@@ -453,6 +483,8 @@ def exercise(page, args, backend):
     page.locator("#mapView").click()
 
     if not args.url:
+        # Reduced motion freezes waves so even a river scene can go idle.
+        page.emulate_media(reduced_motion="reduce")
         page.locator("#seed").fill("17427")
         page.locator("#seed").press("Enter")
         page.wait_for_function("document.querySelector('#coords').textContent === 'Plot 0, 0'")
