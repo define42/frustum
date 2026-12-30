@@ -13,7 +13,9 @@ RUN rustup target add wasm32-unknown-unknown \
     && node examples/world/build.mjs \
     && install -D target/release/frustum-server /out/frustum-server \
     && install -Dm0644 -t /out/target/world target/world/index.html target/world/world.frcp \
-    && install -Dm0644 examples/world/harbor.json /out/examples/world/harbor.json
+    && install -Dm0644 examples/world/harbor.json /out/examples/world/harbor.json \
+    && cp -R examples/world/content /out/examples/world/content \
+    && chmod -R a+rX /out/examples/world/content
 
 FROM debian:bookworm-slim
 WORKDIR /app

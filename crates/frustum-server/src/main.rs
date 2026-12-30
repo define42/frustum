@@ -51,8 +51,10 @@ fn token_file(path: &Path) -> Result<String, String> {
 const HELP: &str = "frustum-server [--bind 127.0.0.1:8080] [--assets target/world]
     [--db frustum-data/world.sqlite3] [--token-file frustum-data/live.token]
     [--world examples/world/harbor.json | --seed N] [--spawn X Z]
+    [--mcp-content examples/world/content]
 
-Run npm run world before starting the server. An existing database retains its world.";
+Run npm run world before starting the server. An existing database retains its world.
+Set FRUSTUM_MCP_TOKEN to enable the authenticated MCP server at /mcp.";
 
 // Read the version from the exact document served at /. A server restart
 // or a world edit must not change the version of an existing client build.
@@ -74,6 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bind = "127.0.0.1:8080".to_owned();
     let mut assets = PathBuf::from("target/world");
     let mut db = PathBuf::from("frustum-data/world.sqlite3");
+    let mut mcp_content = PathBuf::from("examples/world/content");
     let mut token = PathBuf::from("frustum-data/live.token");
     let (mut world, mut seed, mut spawn) = (None::<PathBuf>, None, None);
     let mut args = env::args().skip(1);
@@ -86,6 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--bind" => bind = value()?,
             "--assets" => assets = value()?.into(),
             "--db" => db = value()?.into(),
+            "--mcp-content" => mcp_content = value()?.into(),
             "--token-file" => token = value()?.into(),
             "--world" => world = Some(value()?.into()),
             "--seed" => seed = Some(value()?.parse()?),
@@ -143,14 +147,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let listener = tokio::net::TcpListener::bind(bind).await?;
+    let remote = net::RemoteMcp::from_env(&db, &mcp_content)?;
     let admin_token = token_file(&token)?;
     let game = game::Game::open(&db, pack, initial, spawn)?;
     println!(
-        "Frustum listening on http://{}\nClient {version}\nDatabase {}\nMCP token file {}",
+        "Frustum listening on http://{}\nClient {version}\nDatabase {}\nLocal MCP token file {}",
         listener.local_addr()?,
         db.display(),
         token.display()
     );
-    net::serve(listener, html, version, admin_token, game).await?;
+    if remote.is_some() {
+        println!("Remote MCP enabled at /mcp (bearer authentication required)");
+    }
+    net::serve(listener, html, version, admin_token, remote, game).await?;
     Ok(())
 }

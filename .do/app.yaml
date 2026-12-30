@@ -8,6 +8,11 @@ services:
     source_dir: /
     dockerfile_path: Dockerfile
     http_port: 8080
+    envs:
+      # Set the encrypted value in App Platform to enable /mcp.
+      - key: FRUSTUM_MCP_TOKEN
+        scope: RUN_TIME
+        type: SECRET
     health_check:
       http_path: /health
     # One shared simulation. App Platform discards local saves on replacement.

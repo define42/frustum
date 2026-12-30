@@ -127,7 +127,7 @@ The [`frustum-physics` crate](crates/frustum-physics/README.md) runs the same fi
 
 The [Frustum MCP server](mcp/README.md) lets a connected assistant create, inspect and edit individual bricks. Use [procedural generators](mcp/README.md#generate-architecture) to build a single structure or an entire assembly in one undoable operation. The server returns PNGs directly to the client and updates a read-only browser preview as edits arrive. Pick a brick from a PNG, find free studs, mirror a named group or reuse it as a JSON prefab. Inspect sections, preview changes, check support and review proposed brick merges before exporting JSON, GLB or STL.
 
-Build it with `cargo build --release --locked --manifest-path mcp/Cargo.toml`. Follow the [client setup and tool examples](mcp/README.md#connect-a-client) to start with an empty model, a saved blueprint or the built-in maple.
+Build it with `cargo build --release --locked --manifest-path mcp/Cargo.toml`. Follow the [client setup and tool examples](mcp/README.md#connect-a-client) to start with an empty model, a saved blueprint or the built-in maple. To use the full tool catalog over HTTPS, set [`FRUSTUM_MCP_TOKEN` on the multiplayer server](crates/frustum-server/README.md#live-mcp-editing) and connect to `/mcp`.
 
 ## Run Brick Studio
 

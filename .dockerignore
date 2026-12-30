@@ -6,6 +6,10 @@
 !src/brick-id.mjs
 !src/figure-settings.mjs
 !crates/**
+!mcp/Cargo.toml
+!mcp/src/**
+!examples/tree/**
 !examples/world/**
+examples/world/content/.frustum
 !web/inter.woff2
 !web/Inter-LICENSE.txt

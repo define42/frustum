@@ -96,6 +96,7 @@ async fn movement_regions_and_reconnect_are_authoritative() {
         .unwrap();
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_frustum-server"))
+            .env_remove("FRUSTUM_MCP_TOKEN")
             .current_dir(dir.path())
             .arg("--bind")
             .arg(addr.to_string())

@@ -1,7 +1,8 @@
-// Exercise the real game process, two WebSockets, Wasm, MCP stdio and a restart.
+// Exercise the real game process, two WebSockets, Wasm, both MCP transports and a restart.
 // Run the debug builds and npm run world first. Uses only a temporary database.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,11 +12,18 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const dir = await mkdtemp(join(tmpdir(), 'frustum-live-'));
 const tokenFile = join(dir,'live.token');
+const env = {...process.env};
+delete env.FRUSTUM_MCP_TOKEN;
+const remoteToken = randomBytes(32).toString('hex');
+const auth = {authorization:'Bearer '+remoteToken};
+const init = {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'live-test',version:'1'}};
 let game, mcp, url, lines, sequence = 0;
 
-async function start() {
+async function start(token) {
   game = spawn('target/debug/frustum-server', ['--bind',url?.host ?? '127.0.0.1:0',
-    '--db', join(dir,'test.sqlite3'), '--token-file',tokenFile], { stdio:['ignore','pipe','inherit'] });
+    '--db', join(dir,'test.sqlite3'), '--token-file',tokenFile], {
+    stdio:['ignore','pipe','inherit'], env:token === undefined ? env : {...env,FRUSTUM_MCP_TOKEN:token},
+  });
   const reader = createInterface({input:game.stdout});
   const [line] = await once(reader,'line',{signal:AbortSignal.timeout(10000)});
   url = new URL(line.match(/http:\/\/\S+/)[0]);
@@ -40,15 +48,80 @@ async function rpc(method,params,notify = false) {
   return response.result;
 }
 
-async function call(name,args,expectedError) {
-  const result = await rpc('tools/call',{name,arguments:args});
+function postMcp(request,headers) {
+  return fetch(new URL('mcp',url), {
+    method:'POST', body:JSON.stringify({jsonrpc:'2.0',...request}),
+    headers:{accept:'application/json, text/event-stream','content-type':'application/json',
+      'mcp-protocol-version':init.protocolVersion,...headers},
+    signal:AbortSignal.timeout(5000),
+  });
+}
+
+async function remoteRpc(method,params,notify = false) {
+  const id = notify ? undefined : ++sequence;
+  const response = await postMcp({id,method,params},auth);
+  assert.equal(response.status,notify ? 202 : 200);
+  if (notify) return;
+  const body = await response.text();
+  assert.ok(!body.includes(remoteToken));
+  const reply = JSON.parse(body);
+  assert.equal(reply.jsonrpc,'2.0');
+  assert.equal(reply.id,id);
+  assert.ifError(reply.error);
+  return reply.result;
+}
+
+async function invoke(request,name,args = {},expectedError) {
+  const result = await request('tools/call',{name,arguments:args});
   if (expectedError) {
     assert.ok(result.isError);
     assert.match(result.content[0].text,expectedError);
   } else {
     assert.ok(!result.isError,result.content[0]?.text);
-    return result.structuredContent;
   }
+  return result;
+}
+
+const call = async (...args) => (await invoke(rpc,...args)).structuredContent;
+const remoteCall = async (...args) => (await invoke(remoteRpc,...args)).structuredContent;
+
+async function listTools(request) {
+  const tools = [];
+  let cursor;
+  do {
+    const page = await request('tools/list',{cursor});
+    tools.push(...page.tools.map(({name,inputSchema}) => ({name,inputSchema})));
+    cursor = page.nextCursor;
+  } while (cursor);
+  return tools.sort((a,b) => a.name.localeCompare(b.name));
+}
+
+async function verifyRemoteEditor() {
+  const tools = await listTools(rpc);
+  assert.ok(tools.length >= 78);
+  assert.deepEqual(await listTools(remoteRpc),tools);
+
+  const model = await remoteCall('create_model',{template:'sapling'});
+  assert.ok(model.brickCount > 0);
+  assert.deepEqual(await remoteCall('get_statistics'),model);
+  const render = await invoke(remoteRpc,'render_model',{width:96,height:96});
+  const image = render.content.find(c => c.type === 'image');
+  assert.equal(image.mimeType,'image/png');
+  assert.match(image.data,/^iVBORw0KGgo/);
+  const exported = await invoke(remoteRpc,'export_model',{format:'json',name:'sapling',embed:true});
+  const {resource} = exported.content.find(c => c.type === 'resource');
+  assert.equal(resource.mimeType,'application/json');
+  assert.equal(resource.text,await readFile(join(dir,'mcp','exports','sapling.json'),'utf8'));
+  assert.equal(JSON.parse(resource.text).parts.length,model.brickCount);
+
+  assert.deepEqual((await remoteCall('list_content')).assets,(await call('list_content')).assets);
+  const seed = 17427;
+  await remoteCall('create_world',{seed});
+  const chunk = await remoteCall('inspect_chunk',{chunk:[0,0],includeChanges:true});
+  assert.equal(chunk.changes.seed,seed);
+  assert.ok(chunk.brickCount > 0);
+  assert.notEqual((await remoteCall('inspect_live_world')).seed,seed);
+  console.log(`All ${tools.length} HTTP MCP tools match stdio. Model, render, export, content and session world verified.`);
 }
 
 async function player(token) {
@@ -108,14 +181,27 @@ const inspect = () => call('inspect_live_world',{includeChanges:true});
 const edit = (revision,edits,err) => call('edit_live_world',{revision,edits},err);
 const doorOpen = c => c.changes.buildings.find(b => b.id === 'harbor-house').plan.open;
 try {
-  await start();
+  await start(remoteToken);
   assert.equal((await fetch(new URL('api/live',url),{method:'POST',body:'{}'})).status,401);
+  assert.equal((await fetch(new URL('api/live',url),{method:'POST',body:'{}',headers:auth})).status,401);
   assert.equal((await fetch(new URL('live.token',url))).status,404);
+  const ping = {id:0,method:'ping'};
+  const localToken = (await readFile(tokenFile,'utf8')).trim();
+  assert.ok(!(await (await fetch(url)).text()).includes(remoteToken));
+  const denied = await postMcp(ping);
+  assert.equal(denied.status,401);
+  assert.match(denied.headers.get('www-authenticate'),/^Bearer /);
+  assert.equal((await fetch(new URL('mcp',url))).status,401);
+  assert.equal((await postMcp(ping,{authorization:'Bearer '+localToken})).status,401);
+  assert.equal((await postMcp(ping,{...auth,origin:'https://example.org'})).status,403);
+  assert.equal((await remoteRpc('initialize',init)).protocolVersion,init.protocolVersion);
+  await remoteRpc('notifications/initialized',{},true);
   mcp = spawn('mcp/target/debug/frustum-mcp',['--no-preview','--live-server',url.origin,
-    '--live-token-file',tokenFile],{stdio:['pipe','pipe','inherit']});
+    '--live-token-file',tokenFile,'--content-dir','examples/world/content'],{stdio:['pipe','pipe','inherit'],env});
   lines = createInterface({input:mcp.stdout})[Symbol.asyncIterator]();
-  await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'live-test',version:'1'}});
+  await rpc('initialize',init);
   await rpc('notifications/initialized',{},true);
+  await verifyRemoteEditor();
   const a = await player(), b = await player();
   await compareChunks(b);
   const first = await inspect();
@@ -139,14 +225,23 @@ try {
   await edit(current.revision,[tree,{kind:'door',id:'missing',open:true}],/422/);
   await edit(current.revision,[{kind:'terrain',plot:[0,4],elevation:144}],/block a player/);
   assert.deepEqual((await inspect()).changes,current.changes);
-  const result = await edit(current.revision,[tree]);
+  const remote = await remoteCall('inspect_live_world',{includeChanges:true});
+  assert.deepEqual(remote.changes,current.changes);
+  assert.equal(remote.revision,current.revision);
+  const args = {revision:remote.revision,edits:[{...tree,plot:[-6,2]}]};
+  const edited = await remoteCall('edit_live_world',args);
+  assert.equal(edited.revision,current.revision+1);
+  await remoteCall('edit_live_world',args,/stale/i);
+  const result = await edit(edited.revision,[tree]);
   for (const client of [a,b]) {
     await client.until(s => s.revision === result.revision);
     assert.ok(client.changes.edits.some(e => String(e.plot)==='-6,1' && e.template==='maple'));
+    assert.ok(client.changes.edits.some(e => String(e.plot)==='-6,2' && e.template==='maple'));
   }
-  console.log('Both players received the door and MCP changes. Unsafe, stale and partial edits were rejected.');
+  console.log('Both players received the door, HTTP MCP and stdio MCP changes. Unsafe, stale and partial edits were rejected.');
   await stop();
   await start();
+  assert.equal((await postMcp(ping,auth)).status,404);
   const resumed = await player(a.token);
   assert.deepEqual(resumed.self().position,position);
   assert.equal(resumed.snapshot.revision,result.revision);
@@ -156,6 +251,10 @@ try {
   await resumed.until(() => resumed.self().respawns === 1);
   assert.deepEqual(resumed.self().position,[4,10/3,36]);
   console.log('Server restart restored the edit revision, world, player checkpoint and original spawn.');
+  await stop();
+  await start('');
+  assert.equal((await postMcp(ping,auth)).status,404);
+  console.log('Missing and empty FRUSTUM_MCP_TOKEN both disable HTTP MCP.');
 } finally {
   mcp?.stdin.end();
   await stop();

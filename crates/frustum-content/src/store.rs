@@ -67,6 +67,14 @@ pub(crate) fn load(root: &Path) -> Result<Registry, String> {
 // Compare the full set of sources before writing so two editors cannot
 // silently clobber one another. Only expand the graph for the proposed edit.
 fn read_sources(root: &Path, replacing: Option<&str>) -> Result<(Vec<Asset>, usize), String> {
+    read_sources_into(root, replacing, None)
+}
+
+fn read_sources_into(
+    root: &Path,
+    replacing: Option<&str>,
+    staging: Option<&Path>,
+) -> Result<(Vec<Asset>, usize), String> {
     if !directory(root, false)? {
         return Err(format!("No content directory at {}", root.display()));
     }
@@ -79,7 +87,8 @@ fn read_sources(root: &Path, replacing: Option<&str>) -> Result<(Vec<Asset>, usi
             continue;
         }
         for entry in fs::read_dir(&dir).map_err(at(&dir))? {
-            let path = entry.map_err(at(&dir))?.path();
+            let entry = entry.map_err(at(&dir))?;
+            let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
@@ -99,6 +108,11 @@ fn read_sources(root: &Path, replacing: Option<&str>) -> Result<(Vec<Asset>, usi
             }
             if Some(asset.id()) == replacing {
                 replaced_bytes = bytes.len();
+            }
+            if let Some(staging) = staging {
+                let dest = staging.join(format!("{kind}s"));
+                directory(&dest, true)?;
+                install(&dest.join(entry.file_name()), &bytes, false)?;
             }
             assets.push(asset);
         }
@@ -137,6 +151,30 @@ pub struct Store {
 }
 
 impl Store {
+    /// Seed a missing workspace from the original JSON definitions. Runtime
+    /// packs flatten template references, so they cannot be used for authoring.
+    /// Once the workspace exists its drafts and releases take precedence.
+    pub fn open_or_seed(root: impl AsRef<Path>, source: impl AsRef<Path>) -> Result<Self, String> {
+        let root = root.as_ref();
+        if directory(root, false)? {
+            return Self::open(root);
+        }
+        let parent = root.parent().ok_or("Missing content parent")?;
+        fs::create_dir_all(parent).map_err(at(parent))?;
+        let staging = tempfile::tempdir_in(parent).map_err(at(parent))?;
+        // Copy only the bytes we validate, never unrelated files or release
+        // state. Publish the entire graph in a single rename after validation.
+        let (assets, _) = read_sources_into(source.as_ref(), None, Some(staging.path()))?;
+        let registry = Registry::new(assets)?;
+        fs::rename(staging.path(), root).map_err(at(root))?;
+        let _ = staging.keep();
+        Ok(Self {
+            root: root.canonicalize().map_err(at(root))?,
+            registry,
+            published: None,
+        })
+    }
+
     pub fn open(root: impl AsRef<Path>) -> Result<Self, String> {
         let root = root.as_ref();
         fs::create_dir_all(root).map_err(at(root))?;
@@ -328,5 +366,50 @@ impl Pack {
         }
         let path = root.join(STATE).join(format!("{release}.frcp"));
         Pack::from_bytes(&read(&path, MAX_BYTES)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeding_preserves_the_graph_and_never_resets_drafts_or_releases() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("mcp/content");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let original = Registry::load(&source).unwrap();
+        let mut store = Store::open_or_seed(&root, &source).unwrap();
+        assert!(store.registry().iter().eq(original.iter()));
+        let release = store.publish().unwrap();
+        let mut draft = original.get("forest").unwrap().clone();
+        let Asset::Biome { version, .. } = &mut draft else {
+            panic!("expected a biome");
+        };
+        *version += 1;
+        store
+            .update(draft.clone(), original.get("forest").unwrap().version())
+            .unwrap();
+
+        let reopened = Store::open_or_seed(&root, temp.path().join("missing")).unwrap();
+        assert_eq!(reopened.registry().get("forest"), Some(&draft));
+        assert_eq!(reopened.published(), Some(release));
+        assert!(Registry::load(source).unwrap().iter().eq(original.iter()));
+    }
+
+    #[test]
+    fn failed_seed_leaves_no_partial_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let root = temp.path().join("content");
+        fs::create_dir_all(source.join("templates")).unwrap();
+        fs::write(
+            source.join("templates/test.json"),
+            r#"{"kind":"template","id":"test","version":1,"parts":[{"key":"a","asset":"missing","at":[0,0,0]}]}"#,
+        )
+        .unwrap();
+        assert!(Store::open_or_seed(&root, &source).is_err());
+        assert!(!root.exists());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 }

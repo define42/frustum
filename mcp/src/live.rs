@@ -5,7 +5,7 @@ use axum::{
     body::{to_bytes, Body},
     http::{header, HeaderValue, Request},
 };
-use frustum_world::WorldAction;
+use frustum_world::live::{Edit, Inspect, Operation};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use rmcp::{
@@ -13,45 +13,41 @@ use rmcp::{
     model::{CallToolResult, ContentBlock},
     tool, tool_router,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{fs, io::Read, net::SocketAddr, path::Path, time::Duration};
+use std::{
+    fs, future::Future, io::Read, net::SocketAddr, path::Path, pin::Pin, sync::Arc, time::Duration,
+};
 use tokio::{net::TcpStream, sync::Mutex, time::timeout};
 
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(5);
 
-#[derive(Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Inspect {
-    /// Include plots and a brick count for this signed [chunkX,chunkZ].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    chunk: Option<[i32; 2]>,
-    /// Include the server's saved world changes.
-    #[serde(default)]
-    include_changes: bool,
+type Reply = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+pub(crate) type Handler = Arc<dyn Fn(Operation) -> Reply + Send + Sync>;
+
+impl Frustum {
+    /// Use the same live tools for an embedded simulation or a loopback client.
+    pub fn with_live<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(Operation) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        self.live = Some(Arc::new(move |op| Box::pin(handler(op))));
+        self.tool_router.merge(Self::live_router());
+        self
+    }
+
+    pub fn with_live_server(self, url: &str, path: &Path) -> Result<Self, &'static str> {
+        let client = Arc::new(Client::new(url, path)?);
+        Ok(self.with_live(move |op| {
+            let client = client.clone();
+            async move { client.call(op).await }
+        }))
+    }
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Edit {
-    /// Current server revision from inspect_live_world.
-    revision: u64,
-    /// Ordered live world edits. Coordinates are plots, elevations are Quad layers.
-    #[schemars(length(min = 1, max = 64))]
-    edits: Vec<WorldAction>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
-enum Operation {
-    Inspect(Inspect),
-    Edit(Edit),
-}
-
-pub(crate) struct Client {
+struct Client {
     address: SocketAddr,
     token: String,
     gate: Mutex<()>,
@@ -170,7 +166,7 @@ impl Client {
 impl Frustum {
     async fn live_request(&self, op: Operation) -> CallToolResult {
         let result = match &self.live {
-            Some(client) => client.call(op).await,
+            Some(handler) => handler(op).await,
             None => Err("Live tools are disabled".into()),
         };
         match result {

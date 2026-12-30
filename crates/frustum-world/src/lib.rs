@@ -5,6 +5,7 @@
 mod action;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
+pub mod live;
 mod physics;
 mod settlement;
 mod terrain;

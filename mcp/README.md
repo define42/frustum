@@ -4,6 +4,21 @@ Connect an MCP client to the Frustum brick engine to build a model, inspect it f
 
 ## Connect a client
 
+### Remote Streamable HTTP
+
+Set [`FRUSTUM_MCP_TOKEN` on the multiplayer server](../crates/frustum-server/README.md#live-mcp-editing) and supply the same secret in the client environment. Use HTTPS and keep the token private. This Codex CLI example reads the bearer token from the environment.
+
+```sh
+codex mcp add frustum-remote --url https://your-app.example/mcp \
+  --bearer-token-env-var FRUSTUM_MCP_TOKEN
+```
+
+The endpoint exposes all 78 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
+
+The editor remains available across requests and reconnects. Restarting the process clears its model, checkpoints and draft world. Use `render_model` for a remote preview and `export_model` with `"embed": true` to receive the file directly. The browser viewer is local to the stdio process.
+
+### Local stdio
+
 Build from the Frustum repository root with a current stable Rust toolchain. The server has its own Cargo manifest and lockfile. The core `frustum-brick` library keeps its original dependency set.
 
 ```sh
@@ -74,7 +89,7 @@ A **brickId** is a 64-bit design ID represented as a hex string. Two identical b
 
 ### Edit a live multiplayer world
 
-With [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
+The [remote server](#remote-streamable-http) enables both live tools automatically. For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
 
 ```sh
 codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
@@ -82,7 +97,7 @@ codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
   --live-token-file "$PWD/frustum-data/live.token"
 ```
 
-The two live tools are disabled by default and work independently of `--content-dir`. They operate on the shared multiplayer world. The MCP session’s model, world and undo history stay separate. Keep the token private. MCP reads the file at startup, so restart the MCP process after rotating the token.
+In the stdio process the two live tools are disabled by default and work independently of `--content-dir`. The MCP session’s model, world and undo history stay separate. MCP reads the file at startup, so restart the process after rotating the local token.
 
 | Tool | Example arguments |
 | --- | --- |
@@ -103,11 +118,11 @@ Send 1–64 ordered actions in `edits`. **Live changes affect connected players.
 | `pave` | `from`, `to`, `elevation`, `paving` |
 | `regenerate` | `chunk` |
 
-After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The client connects directly to the configured numeric IPv4 or IPv6 loopback address, bypasses proxies and rejects redirects. Calls have a five-second deadline, a 64 KiB request limit and a 1 MiB response limit.
+After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The remote HTTP request limit is 16 MiB. The local stdio client connects directly to the configured numeric IPv4 or IPv6 loopback address, bypasses proxies and rejects redirects. Local live calls have a five-second deadline, a 64 KiB request limit and a 1 MiB response limit.
 
 ### Manage a content library
 
-Add `--content-dir /absolute/path/to/content` to the server arguments to enable these tools. Without it the server omits them and leaves the library untouched. The directory holds editable JSON definitions in `bricks/`, `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
+Remote MCP starts with a private copy of the game’s source library. For stdio, add `--content-dir /absolute/path/to/content` to enable these tools. The directory holds editable JSON definitions in `bricks/`, `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
 
 Try these calls in an empty library. Create the two bricks first, then the template and biome that refer to them.
 
@@ -142,7 +157,7 @@ All previews accept an optional `camera` with the same fields as `render_model`.
 
 ### Explore a world
 
-Start with `--content-dir /absolute/path/to/frustum/examples/world/content` to try the [sample library](../examples/world/content). The world needs five biome IDs named `forest`, `grassland`, `desert`, `alpine` and `ocean`. Each `create_world` takes a snapshot of the loaded library and replaces the session’s previous world on success. Later library changes take effect when you create another world. World edits leave the open model, its revision and undo history unchanged.
+For stdio, start with `--content-dir /absolute/path/to/frustum/examples/world/content` to try the [sample library](../examples/world/content). The world needs five biome IDs named `forest`, `grassland`, `desert`, `alpine` and `ocean`. Each `create_world` takes a snapshot of the loaded library and replaces the session’s previous world on success. Later library changes take effect when you create another world. World edits leave the open model, its revision and undo history unchanged.
 
 A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 studs. Both use signed `[x,z]` coordinates. Plot `[-1,0]` lies in chunk `[-1,0]`, which spans plots −8 through −1 on X and 0 through 7 on Z. Try raising this plot and building a cottage.
 

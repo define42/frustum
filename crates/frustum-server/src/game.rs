@@ -1,6 +1,7 @@
 //! Single owner of the simulation, edit revision and database. No client clocks
 //! or positions are used to advance a player.
 use crate::store::{Checkpoint, Store};
+use frustum_world::live::{Edit, Inspect, Operation};
 use frustum_world::{chunk_of, origin, Changes, Input, Player, State, World, WorldAction, STUDS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,20 +29,6 @@ pub enum Command {
     View {
         chunk: Option<[i32; 2]>,
         radius: i32,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
-pub enum Admin {
-    Inspect {
-        chunk: Option<[i32; 2]>,
-        #[serde(default, rename = "includeChanges")]
-        include_changes: bool,
-    },
-    Edit {
-        revision: u64,
-        edits: Vec<WorldAction>,
     },
 }
 
@@ -389,13 +376,13 @@ impl Game {
         Ok(())
     }
 
-    pub fn admin(&mut self, op: Admin) -> Result<Value, String> {
+    pub fn admin(&mut self, op: Operation) -> Result<Value, String> {
         let mut result = json!({});
         match op {
-            Admin::Inspect {
+            Operation::Inspect(Inspect {
                 chunk,
                 include_changes,
-            } => {
+            }) => {
                 if let Some(coord) = chunk {
                     let chunk = self.world.chunk(coord)?;
                     result["chunk"] =
@@ -405,7 +392,7 @@ impl Game {
                     result["changes"] = json!(self.world.changes());
                 }
             }
-            Admin::Edit { revision, edits } => {
+            Operation::Edit(Edit { revision, edits }) => {
                 result["applied"] = json!(edits.len());
                 self.edit(revision, edits)?;
             }

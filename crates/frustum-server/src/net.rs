@@ -1,7 +1,10 @@
 //! HTTP and WebSocket transport. The bounded mailbox serializes world access
 //! on one simulation thread. A watch channel coalesces missed frames for slow
 //! sockets without losing a region update or blocking another player.
-use crate::game::{Admin, Command, Game};
+mod mcp;
+pub use mcp::RemoteMcp;
+
+use crate::game::{Command, Game};
 use axum::{
     body::Bytes,
     extract::{
@@ -13,8 +16,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use frustum_world::live::Operation;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
+use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot, watch},
@@ -26,7 +31,7 @@ type Task = Box<dyn FnOnce(&mut Game) + Send>;
 struct Server {
     html: Bytes,
     client_version: String,
-    bearer: String,
+    local_token: String,
     sender: mpsc::Sender<Task>,
     frames: watch::Receiver<u64>,
 }
@@ -88,7 +93,8 @@ pub async fn serve(
     listener: TcpListener,
     html: String,
     client_version: String,
-    token: String,
+    local_token: String,
+    remote: Option<RemoteMcp>,
     game: Game,
 ) -> Result<(), String> {
     let (sender, work) = mpsc::channel(128);
@@ -100,11 +106,11 @@ pub async fn serve(
     let server = Arc::new(Server {
         html: html.into(),
         client_version,
-        bearer: format!("Bearer {token}"),
+        local_token,
         sender,
         frames: receiver,
     });
-    let app = Router::new()
+    let mut app = Router::new()
         .route(
             "/",
             get(|State(s): State<Arc<Server>>| async move {
@@ -123,7 +129,10 @@ pub async fn serve(
             "/api/live",
             post(live).layer(DefaultBodyLimit::max(64 * 1024)),
         )
-        .with_state(server);
+        .with_state(server.clone());
+    if let Some(mcp) = remote {
+        app = app.merge(mcp.router(server));
+    }
     let result = tokio::select! {
         r=axum::serve(listener,app.into_make_service_with_connect_info::<std::net::SocketAddr>())=>r.map_err(|e|e.to_string()),
         _=shutdown()=>Ok(()),
@@ -138,6 +147,20 @@ fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error":message}))).into_response()
 }
 
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let Some((scheme, value)) = values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+    else {
+        return false;
+    };
+    values.next().is_none()
+        && scheme.eq_ignore_ascii_case("Bearer")
+        && bool::from(value.as_bytes().ct_eq(token.as_bytes()))
+}
+
 async fn live(
     State(s): State<Arc<Server>>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
@@ -148,16 +171,14 @@ async fn live(
     // browser requests or player session tokens.
     if !peer.ip().is_loopback()
         || headers.contains_key(header::ORIGIN)
-        || headers
-            .get(header::AUTHORIZATION)
-            .is_none_or(|value| value.as_bytes() != s.bearer.as_bytes())
+        || !authorized(&headers, &s.local_token)
     {
         return error(
             StatusCode::UNAUTHORIZED,
             "Live editing requires the server token",
         );
     }
-    let Ok(operation) = serde_json::from_slice::<Admin>(&body) else {
+    let Ok(operation) = serde_json::from_slice::<Operation>(&body) else {
         return error(StatusCode::BAD_REQUEST, "Invalid live operation");
     };
     let Some(result) = s.run(move |game| game.admin(operation)).await else {
