@@ -106,6 +106,7 @@ def check_wall(page, args, backend):
     assert contrast((48, 116, 144, 140)) >= 10, f"Missing horizontal joint in {path}"
     assert contrast((16, 16, 176, 112)) < 6, f"Unexpected interior edge in {path}"
     print(path, "brick joints and flat face verified", flush=True)
+    check_terrain_joints(renderer, wall)
     check_plastic(renderer, wall)
     check_water(renderer, wall)
     check_water_optics(renderer, wall)
@@ -175,6 +176,37 @@ def check_sky(renderer, wall):
     ground(2402, True, True, refresh=True)
     ground(4800, True, True)
     print("Verified solar cycle, cloud anchoring, moving shade and shadow cache", flush=True)
+
+
+def check_terrain_joints(renderer, wall):
+    """Four merged columns with zero to three Quads above three Full bricks."""
+    renderer.evaluate("""r => {
+      const records = [];
+      for (let extra = 0; extra <= 3; extra++) {
+        // The physical stack starts at -1 Quad. Only the top piece is
+        // separate from the support, which extends down to bedrock.
+        const x = 2*extra, top = 11+extra, cap = extra ? 1 : 4;
+        records.push(-(12+extra), x,-55/3,-8, 2,(55+top)/3,8, .22,.56,.11,-1.25,
+                      0, x,(top-cap)/3,-8, 2,cap/3,8, .22,.56,.11,-1.25);
+      }
+      r.scene(new Float32Array(records), 3);
+      r.explore([4,7/3,0], 0, 0, 8, 16/3);
+      if (!r.render()) throw Error('Missing terrain column');
+    }""")
+    image = Image.open(io.BytesIO(wall.screenshot())).convert("L")
+
+    # Each column spans 96 pixels. Sea level is row 240, with 16 pixels
+    # per Quad. Check every possible interior joint, including the cap.
+    for extra in range(4):
+        x = 48 + 96 * extra
+        for y in range(11 + extra):
+            row = 240 - 16 * y
+            low, high = image.crop((x - 24, row - 5, x + 24, row + 5)).getextrema()
+            if y in (3, 7) or y >= 11:
+                assert high - low >= 10, f"Missing joint at Quad {y} in stack of {12 + extra}"
+            else:
+                assert high - low < 6, f"Extra joint at Quad {y} in stack of {12 + extra}"
+    print("Verified terrain joints with zero to three Quads on top", flush=True)
 
 
 def check_water(renderer, wall):

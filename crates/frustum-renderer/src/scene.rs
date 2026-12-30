@@ -44,6 +44,8 @@ pub struct Instance {
     /// Terrain uses 1 for a whole column, 2 under separate plates and
     /// 3 for a box plate with shader studs at medium distance. 4–6 select
     /// ocean, lake and river surfaces. 7 is a vertical sheet of falling water.
+    /// Input material 8 marks a bounds-only shoreline sample. It is removed
+    /// before draw batching. Opaque supports use [crate::stack_material].
     pub material: f32,
 }
 
@@ -182,11 +184,15 @@ pub struct Scene {
 impl Scene {
     /// Each packed record contains the design index and one Instance. Group by
     /// mesh and spatial cell so walking past a wall doesn't draw every stud.
+    /// A negative index selects the unit cube under a separate terrain cap.
+    /// Its magnitude gives the physical stack height, excluding the skirt
+    /// down to bedrock but including the cap.
     pub fn build(records: &[f32], meshes: &[Bounds], walking: bool) -> Self {
         let mut groups = BTreeMap::<_, Vec<Instance>>::new();
         let mut scene = Self::default();
         for row in records.as_chunks::<11>().0 {
-            let mesh = row[0] as usize;
+            let layers = (-row[0]).max(0.);
+            let mesh = row[0].max(0.) as usize;
             let mut instance = *bytemuck::from_bytes::<Instance>(bytemuck::cast_slice(&row[1..]));
             let [x, _, z] = instance.offset;
             let water = mesh == 0 && (4.0..=7.0).contains(&instance.material);
@@ -203,14 +209,28 @@ impl Scene {
             );
             let pool =
                 water && instance.material != 7. && instance.offset[1] + instance.scale[1] == 0.;
-            if instance.material == 1. || instance.material == 2. || pool {
+            // Physical bricks can span multiple heights and plots. Retain the
+            // original sampled columns solely for picking and bank depth.
+            let sample = row[0] == 0. && instance.material == 8.;
+            if sample || layers > 0. || instance.material == 1. || instance.material == 2. || pool {
                 let mut bounds = Bounds::EMPTY;
                 bounds.extend(meshes[0], instance);
                 scene.columns.push(bounds);
-                // Pick the whole plot, even where several separate surface
-                // plates (exact meshes or shaded boxes) replace its top Quad.
-                if instance.material == 2. {
-                    instance.scale[1] -= 1. / 3.;
+                if sample {
+                    continue;
+                }
+                // Picking and optical depth need the original surface. Only
+                // shorten the draw instance by the height of the real cap.
+                if layers > 0. || instance.material == 2. {
+                    let cap = if layers > 0. && layers % 4. == 0. {
+                        4.
+                    } else {
+                        1.
+                    };
+                    if layers > 0. {
+                        instance.material = crate::stack_material(layers - cap, instance.material);
+                    }
+                    instance.scale[1] -= cap / 3.;
                     if instance.scale[1] <= 0. {
                         continue;
                     }
@@ -307,6 +327,54 @@ mod tests {
         assert_eq!(scene.pick(vp, 0., 0.), Some([-1, 0]));
         assert_eq!(scene.pick(vp, 0.5, 0.), Some([0, 0]));
         assert_eq!(scene.pick(vp, -0.5, 0.), None);
+    }
+
+    #[test]
+    fn shore_samples_pick_and_mask_foam_without_drawing_extra_boxes() {
+        let scene = Scene::build(
+            [
+                [0., 8., -3., 0., 6., 4., 8., 1., 1., 1., 8.],
+                [0., 0., -3., 0., 8., 3., 8., 1., 1., 1., 5.],
+            ]
+            .as_flattened(),
+            &[Bounds::from_vertices(&cube())],
+            true,
+        );
+        assert!(scene.batches.is_empty());
+        assert_eq!(scene.columns.len(), 2);
+        assert_eq!(scene.instances.len(), 1);
+        assert_eq!(scene.instances[0].material, 5. + 16.);
+        let (vp, _) = explorer(Vec3::new(11., 1., 4.), 0., 1.4, 32., 32.);
+        assert_eq!(scene.pick(vp, 0., 0.), Some([1, 0]));
+    }
+
+    #[test]
+    fn merged_supports_end_at_the_cap_but_pick_the_whole_stack() {
+        let scene = Scene::build(
+            [
+                [-13., 0., -1., 0., 8., 5., 8., 1., 1., 1., -1.25],
+                [-3., 8., -1., 0., 6., 2., 2., 1., 1., 1., -28.04],
+                [-12., 0., -1., 8., 8., 5., 8., 1., 1., 1., -1.25],
+                [-4., 8., 0., 2., 6., 4. / 3., 2., 1., 1., 1., -1.25],
+            ]
+            .as_flattened(),
+            &[Bounds::from_vertices(&cube())],
+            true,
+        );
+        assert_eq!(scene.columns.len(), 4);
+        assert_eq!(scene.columns[0].max, Vec3::new(8., 4., 8.));
+        assert_eq!(scene.columns[1].max, Vec3::new(14., 1., 2.));
+        assert_eq!(scene.instances.len(), 3);
+        // 13 layers leave a Quad on top. Exactly 12 finish with a Full.
+        let remainder = scene.instances[0];
+        assert_eq!(remainder.scale[1], 5. - 1. / 3.);
+        assert_eq!(remainder.material, 8. + 128. * 12. + 1.25);
+        let full = scene.instances[2];
+        assert_eq!(full.scale[1], 5. - 4. / 3.);
+        assert_eq!(full.material, 8. + 128. * 8. + 1.25);
+        let quad = scene.instances[1];
+        assert_eq!(quad.scale[1], 2. - 1. / 3.);
+        assert_eq!(quad.material, 8. + 128. * 2. + 28.04);
     }
 
     #[test]

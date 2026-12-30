@@ -134,23 +134,30 @@ pub extern "C" fn read_meshed_brick_page(cx: i32, cz: i32) -> *const u8 {
     })
 }
 
+// Design ID, local X, absolute Y, local Z, any top studs exposed.
+type Layer = (String, i32, i32, i32, bool);
+
 #[derive(Serialize)]
 struct Tile {
     #[serde(flatten)]
     surface: crate::Surface,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<i32>,
     basin: Option<crate::Basin>,
     shore: Option<crate::Shore>,
     beach: bool,
     ground: String,
     tone: String,
     plates: Vec<(String, i32, i32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layers: Option<Vec<Layer>>,
     feature: Option<String>,
     count: usize,
     parts: Vec<(String, i32, i32, i32)>,
 }
 
-/// Send the exact visible feature parts, but represent an entire filled
-/// terrain column by its height and surface design. Positions are chunk-local.
+/// Send chunk-local features and terrain samples. Shore tiles also carry
+/// the physical bricks they own, using plot-local X/Z and absolute Y.
 #[no_mangle]
 pub extern "C" fn read_chunk(cx: i32, cz: i32) -> *const u8 {
     chunk_tiles(cx, cz, false)
@@ -166,51 +173,68 @@ pub extern "C" fn read_scene_chunk(cx: i32, cz: i32) -> *const u8 {
 fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
     output(|s| {
         let world = s.world.as_ref().ok_or("Missing world")?;
-        let [x, z] = crate::origin([cx, cz])?;
-        let mut tiles = Vec::new();
+        let layout = world.chunk_columns([cx, cz])?;
+        let mut tiles = Vec::with_capacity(layout.columns.len());
         let mut seen = std::collections::BTreeSet::new();
-        for dz in 0..PLOTS {
-            for dx in 0..PLOTS {
-                let plot = [x + dx, z + dz];
-                let col = world.column(plot)?;
-                let mut parts = Vec::new();
-                if let Some(feature) = col
-                    .feature
-                    .filter(|f| !compact || f.id.starts_with("building.") || seen.insert(f.id))
-                {
-                    let [ox, oz] = feature.offset;
-                    let [u, y, v] = if compact {
-                        [0; 3]
-                    } else {
-                        [dx * PLOT_STUDS, col.floor(), dz * PLOT_STUDS]
-                    };
-                    for p in feature.parts {
-                        parts.push((
-                            format!("0x{:016X}", p.brick_id),
-                            u + ox + p.at[0],
-                            y + p.at[1],
-                            v + oz + p.at[2],
-                        ));
-                    }
+        for (plot, col, tone) in layout.columns {
+            let [dx, dz] = plot.map(|p| p.rem_euclid(PLOTS));
+            let mut parts = Vec::new();
+            if let Some(feature) = col
+                .feature
+                .filter(|f| !compact || f.id.starts_with("building.") || seen.insert(f.id))
+            {
+                let [ox, oz] = feature.offset;
+                let [u, y, v] = if compact {
+                    [0; 3]
+                } else {
+                    [dx * PLOT_STUDS, col.floor(), dz * PLOT_STUDS]
+                };
+                for p in feature.parts {
+                    parts.push((
+                        format!("0x{:016X}", p.brick_id),
+                        u + ox + p.at[0],
+                        y + p.at[1],
+                        v + oz + p.at[2],
+                    ));
                 }
-                let tone = col.ground_tone(world.seed(), plot)?;
-                tiles.push(Tile {
-                    surface: col.surface,
-                    basin: col.basin,
-                    shore: col.shore,
-                    beach: col.beach,
-                    ground: format!("0x{:016X}", col.ground),
-                    tone: format!("0x{tone:016X}"),
-                    plates: col
-                        .plates(tone)?
-                        .into_iter()
-                        .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
-                        .collect(),
-                    feature: col.feature_id(plot),
-                    count: col.count(),
-                    parts,
-                });
             }
+            let owned = layout.layers.owned(plot);
+            let layers = col.shore.map(|shore| {
+                let mut pieces = Vec::with_capacity(1 + owned.len());
+                pieces.push((
+                    format!("0x{:016X}", shore.support()),
+                    0,
+                    shore.base() - 1,
+                    0,
+                    false,
+                ));
+                for brick in owned {
+                    let [x, y, z] = brick.at;
+                    pieces.push((format!("0x{:016X}", brick.brick_id), x, y, z, brick.exposed));
+                }
+                pieces
+            });
+            tiles.push(Tile {
+                surface: col.surface,
+                base: compact.then(|| {
+                    col.shore
+                        .map_or_else(|| col.basin.map_or(-1, |b| -b.depth - 1), |s| s.base())
+                }),
+                basin: col.basin,
+                shore: col.shore,
+                beach: col.beach,
+                ground: format!("0x{:016X}", col.ground),
+                tone: format!("0x{tone:016X}"),
+                plates: col
+                    .plates(tone)?
+                    .into_iter()
+                    .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
+                    .collect(),
+                feature: col.feature_id(plot),
+                count: col.count(owned),
+                layers,
+                parts,
+            });
         }
         serde_json::to_vec(&tiles).map_err(|e| e.to_string())
     })

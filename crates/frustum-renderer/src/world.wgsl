@@ -63,7 +63,8 @@ fn box_rims(v: Brick) -> vec4f {
 const PLASTIC = vec3f(0.25, 0.04, 0.0);
 const COLUMN = 1.0;
 const PLATE = 3.0;
-fn material(code: f32) -> vec3f {
+const STACK = 8.0;
+fn plastic(code: f32) -> vec3f {
     if code == PLATE { return vec3f(PLASTIC.xy, PLATE); }
     if code > 0.0 { return vec3f(0.44, PLASTIC.y, COLUMN); }
     if code <= -3.0 {
@@ -72,6 +73,15 @@ fn material(code: f32) -> vec3f {
     }
     if code < 0.0 { return vec3f(-1.0 - code, PLASTIC.y, 0.0); }
     return PLASTIC;
+}
+
+fn material(code: f32) -> vec3f {
+    if code < STACK { return plastic(code); }
+    // The merged wall carries the same plastic as the cap and the number
+    // of physical Quad layers left below it (see Scene::build).
+    let layers = floor((code - STACK) / 128.0);
+    let finish = plastic(STACK + layers * 128.0 - code);
+    return vec3f(finish.xy, STACK + layers);
 }
 
 @vertex fn brick(v: Brick) -> Surface {
@@ -95,7 +105,25 @@ fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
     let sx = dpdx(v.rims);
     let sy = dpdy(v.rims);
     let recess = v.rims < vec4f(-0.5);
-    let d = select(v.rims, -v.rims - 1.0, recess);
+    var d = select(v.rims, -v.rims - 1.0, recess);
+    let wall = v.material.z >= STACK && abs(face.y) < 0.5;
+    if wall {
+        // Measure up from the base so all thin courses sit above the Full bricks.
+        // Fold the distances *after* taking derivatives so both sides of
+        // every joint get the same bevel and glint as a real brick edge.
+        let layers = v.material.z - STACK;
+        let depth = max(0.0, v.rims.w) * 3.0;
+        let rise = layers - depth;
+        if rise > 0.0 {
+            let pitch = select(1.0, 4.0, rise <= 4.0 * floor(layers / 4.0));
+            let within = rise - pitch * floor(rise / pitch);
+            d.z = within / 3.0;
+            d.w = (pitch - within) / 3.0;
+        } else {
+            // The skirt closing a cliff to bedrock has no extra courses.
+            d.w = -rise / 3.0;
+        }
+    }
     let plate = v.material.z == PLATE;
     let limit = select(0.20,0.65,plate);
     if (!plate && detail <= 0.0) || all(d > vec4f(RADIUS + 0.5*limit)) {
@@ -112,7 +140,13 @@ fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
     let x = cross(dy, face);
     let y = cross(face, dx);
     let area = dot(x, dx);
-    let tilt = (x*dot(sx,weight) + y*dot(sy,weight)) * sign(area)/max(abs(area),1e-12);
+    // A pixel centered on a joint sees both opposing slopes. Blend
+    // their normals across that pixel without losing the joint shadow.
+    var slope = weight;
+    if wall {
+        slope *= min(vec4f(1.0), 2.0 * d / max(span, vec4f(0.00001)));
+    }
+    let tilt = (x*dot(sx,slope) + y*dot(sy,slope)) * sign(area)/max(abs(area),1e-12);
     let normal = normalize(face - 0.91 * tilt);
     // At medium range the bevel normal can no longer be resolved, but
     // the joint still shades a fraction of a pixel along each plate edge.
@@ -323,8 +357,7 @@ fn courses(p: vec3f, normal: vec3f, px: f32) -> f32 {
         return (1.0 + (0.09-0.29*relief)*stud*(1.0-smoothstep(0.15,0.55,px))) *
                (1.0 - 0.14*smoothstep(3.92-px*0.4,4.0,max(edge.x,edge.y)));
     }
-    let seam = abs(fract((p.y*3.0+1.0)/4.0+0.5)-0.5);
-    return 0.91 - 0.13*(1.0-smoothstep(0.0,0.075,seam));
+    return 1.0;
 }
 
 // Pack 0..255 studs of camera distance into the resolved scenery alpha.
@@ -383,7 +416,7 @@ fn opaque_color(color: vec3f, to_eye: vec3f, depth: f32) -> vec4f {
         }
     }
     color *= finish.occlusion;
-    if frame.viewport.w > 0.0 && v.point.y < 0.0 && v.material.z == COLUMN {
+    if frame.viewport.w > 0.0 && v.point.y < 0.0 && (v.material.z == COLUMN || v.material.z >= STACK) {
         color = mix(color,0.92*v.albedo*ambient_tint(),0.65*overhead());
     }
     let gap = frame.foot.y - v.point.y;

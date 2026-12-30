@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { ARCH_BRICK, MINIFIGURE, ROUND_BRICK, decodeBrickId, encodeBrickId } from '../../src/brick-id.mjs';
+import { ARCH_BRICK, MINIFIGURE, ROUND_BRICK, encodeBrickId } from '../../src/brick-id.mjs';
+import { verifyTerrain } from './verify-terrain.mjs';
 
 const pack = await readFile('target/world/world.frcp');
 const binary = await readFile('target/wasm32-unknown-unknown/release/frustum_world.wasm');
@@ -115,39 +116,19 @@ async function compare(chunk, changes) {
   const native = await call('inspect_chunk', { chunk, details: true, includeChanges: true });
   const tiles = output(wasm.read_chunk(...chunk));
   const scene = output(wasm.read_scene_chunk(...chunk));
-  assert.equal(scene.length, tiles.length);
+  verifyTerrain(tiles, scene);
   const templates = new Map();
   for (const [i, tile] of scene.entries()) {
-    const {feature, plates, parts, elevation, water} = tile;
+    const {feature, parts, elevation, water} = tile;
     const building = feature?.startsWith('building.');
     if (feature && !building && !templates.has(feature)) templates.set(feature, parts);
     const local = templates.get(feature) ?? parts;
-    assert.deepEqual(tile.shore, tiles[i].shore);
-    if (tile.shore) {
-      assert.equal(tile.shore.heights.length, 16);
-      assert.ok(tile.shore.heights.every(y => Number.isInteger(y) && y !== 0));
-      assert.equal(parts.length, 0);
-    } else {
-      // One cap above the buried fill, or a single bed beneath the water.
-      const fill = Math.floor(elevation/4) + elevation%4;
-      assert.equal(tile.count, fill + 1 + local.length);
-    }
-    const side = tile.shore ? 2 : 8;
-    const columns = 8 / side;
-    assert.equal(plates.length, columns * columns);
-    for (const [j, [id, x, z]] of plates.entries()) {
-      const {studsX, studsZ, height} = decodeBrickId(BigInt(id));
-      assert.deepEqual([studsX, studsZ, height], [side, side, 'quad']);
-      assert.deepEqual([x, z], [side * (j % columns), side * Math.floor(j / columns)]);
-    }
-    assert.deepEqual(plates, tiles[i].plates);
     assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(water ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
       tiles[i].parts);
   }
   assert.deepEqual(native.changes, changes);
-  assert.equal(tiles.length, 64);
   assert.equal(tiles.reduce((sum, tile) => sum + tile.count, 0), native.brickCount);
-  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, parts, basin, beach, shore, ...surface }, i) => ({
+  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, layers, parts, basin, beach, shore, ...surface }, i) => ({
     coord: [chunk[0] * 8 + i % 8, chunk[1] * 8 + Math.floor(i / 8)],
     surface, basin, beach, shore, feature, partCount: count,
   })), native.plots);
@@ -158,14 +139,17 @@ async function verifyShores(changes, chunks) {
   assert.deepEqual(init(changes), changes);
   await call('create_world', {changes});
   const flat = [];
+  let merged = false;
   for (const [kind, chunk] of Object.entries(chunks)) {
     const tiles = await compare(chunk, changes);
     flat.push(...tiles.filter(tile => !tile.shore));
+    merged ||= tiles.some(tile => tile.shore && tile.plates.length < 16);
     assert.ok(tiles.some(({shore}) => shore?.kind === kind &&
       shore.heights.some(h => h > 0) && shore.heights.some(h => h < 0)), kind);
     const validation = await call('validate_world', {chunk});
     assert.ok(validation.valid, JSON.stringify(validation.failures));
   }
+  assert.ok(merged, 'adjacent level shore cells should share logical plates');
   assert.ok(flat.some(tile => tile.water) && flat.some(tile => !tile.water));
 }
 
@@ -348,7 +332,18 @@ try {
   const river = await run(60,false,1);
   assert.equal(river.respawns, 0);
   assert.ok(river.position[1] < 0);
-  await verifyShores({...original, seed:201}, {ocean:[-3,-4], lake:[0,-1], river:[0,6]});
+  const lake = {...original, seed:201};
+  await verifyShores(lake, {ocean:[-3,-4], lake:[0,-1], river:[0,6]});
+  // The bottom sand Quad at world (70, 0, -42) crosses the x=72 plot boundary.
+  // Successively narrower Quads share its row, leaving part of each top exposed.
+  const shore = await compare([1,-1], lake);
+  for (const [x, y, width] of [[70,0,8], [72,1,6], [76,2,2]]) {
+    const owner = 16 + Math.floor((x - 64) / 8);
+    const sand = encodeBrickId(width, 2, 'quad', 0xf3da9f);
+    assert.ok(shore[owner].layers.some(([id, dx, bottom, dz, exposed]) =>
+      BigInt(id) === sand && dx === x % 8 && bottom === y && dz === 6 && exposed),
+      `missing ${width}×2 sand Quad at (${x}, ${y}, -42)`);
+  }
   await verifyShores(reef, {ocean:[0,-1], lake:[6,5], river:[2,-2]});
   await compare([-1,-1], reef);
   const valid = await call('validate_world', {chunk:[-1,-1]});

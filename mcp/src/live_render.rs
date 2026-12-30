@@ -4,9 +4,16 @@ use crate::render::live;
 pub use crate::render::Triangle;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_brick::{architecture::Piece, id::BrickId, Brick, Height, Shape};
-use frustum_world::{avatar_brick, camera, live::Render, origin, State, World, PLOTS, PLOT_STUDS};
+use frustum_world::{
+    avatar_brick, camera, chunk_of, live::Render, origin, ShoreBrick, State, World, PLOTS,
+    PLOT_STUDS,
+};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Instant,
+};
 
 #[path = "../../crates/frustum-renderer/src/fabric.rs"]
 mod fabric;
@@ -22,6 +29,8 @@ const REACH: i32 = 12;
 pub const COLUMN: u32 = 1;
 pub const BOX: u32 = 2;
 pub const PLATE: u32 = 3;
+/// A terrain wall encodes its uncut thickness in Quads as `STACK + layers`.
+pub const STACK: u32 = 8;
 
 /// Shared local coordinates and camera for the server's native renderer.
 /// A backend returns packed RGB8, or None to use the CPU renderer.
@@ -137,6 +146,7 @@ impl Snapshot {
                 }
             }
         }
+        scene.shore_layers(&self.world)?;
         let mut avatars = 0;
         for player in self.players {
             if Some(player.id) == viewer {
@@ -188,11 +198,28 @@ impl Snapshot {
     }
 }
 
+// One bit per requested shore plot in this chunk. The owner of a brick
+// can be outside the camera wedge even when part of its top is visible.
+struct ShoreView {
+    offset: [i32; 2],
+    visible: u64,
+}
+
+impl ShoreView {
+    fn touches(&self, x: i32, z: i32, w: i32, d: i32) -> bool {
+        (z / PLOT_STUDS..=(z + d - 1) / PLOT_STUDS).any(|row| {
+            (x / PLOT_STUDS..=(x + w - 1) / PLOT_STUDS)
+                .any(|col| self.visible & (1 << (row * PLOTS + col)) != 0)
+        })
+    }
+}
+
 struct Scene {
     deadline: Instant,
     submerged: bool,
     faces: Vec<Triangle>,
     meshes: HashMap<u64, Vec<Triangle>>,
+    shores: BTreeMap<[i32; 2], ShoreView>,
 }
 
 impl Scene {
@@ -202,6 +229,7 @@ impl Scene {
             submerged,
             faces: Vec::new(),
             meshes: HashMap::new(),
+            shores: BTreeMap::new(),
         }
     }
 
@@ -230,49 +258,17 @@ impl Scene {
             };
             srgb(fabric::rgb(rgb).map(|c| c * tint))
         };
-        if let Some(shore) = tile.shore {
-            let water = water_color(shore.water, shore.kind);
-            let bottom = if self.submerged {
-                frustum_world::BEDROCK
-            } else {
-                -1
-            };
-            for ((raw, dx, dz), height) in tile.plates.into_iter().zip(shore.heights) {
-                let (u, v) = ((x + dx) as f32, (z + dz) as f32);
-                if height < 0 {
-                    if !self.submerged {
-                        self.check(2)?;
-                        self.face([u, 0., v], [2., 0., 2.], 1, true, water, BOX);
-                        continue;
-                    }
-                    self.check(2)?;
-                    self.face([u, 0., v], [2., 0., 2.], 1, false, 0x68d4df, BOX);
-                }
-                let paint = BrickId::try_from(raw)
-                    .map_err(|e| e.to_string())?
-                    .decode()
-                    .color;
-                self.cuboid(
-                    [u, bottom as f32 / 3., v],
-                    [2., (height - bottom) as f32 / 3., 2.],
-                    paint,
-                    None,
-                )?;
-                self.check(2)?;
-                self.face(
-                    [u, height as f32 / 3., v],
-                    [2., 0., 2.],
-                    1,
-                    true,
-                    paint,
-                    PLATE,
-                );
-            }
-            return Ok(());
-        }
         let mut y = tile.surface.elevation;
-        let mut ground = tile.tone;
-        if let Some(basin) = tile.basin {
+        let mut base = -1;
+        if let Some(shore) = tile.shore {
+            base = shore.base();
+            let [u, v] = plot.map(|p| p.rem_euclid(PLOTS));
+            let view = self.shores.entry(chunk_of(plot)).or_insert(ShoreView {
+                offset: [x - u * PLOT_STUDS, z - v * PLOT_STUDS],
+                visible: 0,
+            });
+            view.visible |= 1 << (v * PLOTS + u);
+        } else if let Some(basin) = tile.basin {
             let at = [x as f32, 0., z as f32];
             if !self.submerged {
                 let rgb = BrickId::try_from(tile.tone)
@@ -294,37 +290,62 @@ impl Scene {
             self.check(2)?;
             self.face(at, [side, 0., side], 1, false, 0x68d4df, BOX);
             y = -basin.depth;
-            ground = tile.plates[0].0;
+            base = y - 1;
         }
-        // Close cliffs and the sides of shallower beds down to the deepest
-        // water column. Keep region framing unchanged for surface views.
+        // Keep the region's surface framing. Divers also see the sides of
+        // shallower beds and the shared Quad beneath each detailed shore.
         let bottom = if self.submerged {
             frustum_world::BEDROCK
         } else {
             -1
         };
-        let tone = BrickId::try_from(ground)
-            .map_err(|e| e.to_string())?
-            .decode()
-            .color;
-        self.cuboid(
-            [x as f32, bottom as f32 / 3., z as f32],
-            [side, (y - bottom) as f32 / 3., side],
-            tone,
-            None,
-        )?;
+        if bottom < base {
+            let paint = tile.shore.map_or_else(|| tile.plates[0].0, |s| s.support());
+            let color = BrickId::try_from(paint)
+                .map_err(|e| e.to_string())?
+                .decode()
+                .color;
+            let seal = base - i32::from(tile.shore.is_some());
+            if bottom < seal {
+                self.cuboid(
+                    [x as f32, bottom as f32 / 3., z as f32],
+                    [side, (seal - bottom) as f32 / 3., side],
+                    color,
+                    None,
+                )?;
+            }
+            if seal < base {
+                self.walls([x as f32, z as f32], [side, side], seal, base, color)?;
+            }
+        }
         for (raw, dx, dz) in tile.plates {
             let id = BrickId::try_from(raw).map_err(|e| e.to_string())?;
-            let design = id.decode();
             let brick = id.brick().map_err(|e| e.to_string())?;
-            let [w, d] = Piece::new([0; 3], brick).footprint();
+            let [w, d] = Piece::new([0; 3], brick).footprint().map(|n| n as f32);
+            let (u, v) = ((x + dx) as f32, (z + dz) as f32);
+            if let Some(shore) = tile.shore {
+                // Water follows the logical heights. Solid walls and tops
+                // come from the physical layers once all visible plots are known.
+                if shore.heights[(4 * (dz / 2) + dx / 2) as usize] < 0 {
+                    self.check(2)?;
+                    let water = if self.submerged {
+                        0x68d4df
+                    } else {
+                        water_color(shore.water, shore.kind)
+                    };
+                    self.face([u, 0., v], [w, 0., d], 1, !self.submerged, water, BOX);
+                }
+                continue;
+            }
+            let color = id.decode().color;
+            self.walls([u, v], [w, d], base, y, color)?;
             self.check(2)?;
             self.face(
-                [(x + dx) as f32, y as f32 / 3., (z + dz) as f32],
-                [w as f32, 0., d as f32],
+                [u, y as f32 / 3., v],
+                [w, 0., d],
                 1,
                 true,
-                design.color,
+                color,
                 if brick.shape == Shape::Brick {
                     PLATE
                 } else {
@@ -370,6 +391,105 @@ impl Scene {
                         ..*t
                     }
                 }));
+            }
+        }
+        Ok(())
+    }
+
+    // Resolve each visible chunk once and release it before the next.
+    // Draw the full footprint of every touching piece to preserve its rims.
+    fn shore_layers(&mut self, world: &World) -> Result<(), String> {
+        for (chunk, view) in std::mem::take(&mut self.shores) {
+            self.check(0)?;
+            let layers = world.shore_layers(chunk)?;
+            let [cx, cz] = origin(chunk)?;
+            for v in 0..PLOTS {
+                for u in 0..PLOTS {
+                    self.shore_bricks(
+                        &view,
+                        [u * PLOT_STUDS, v * PLOT_STUDS],
+                        layers.owned([cx + u, cz + v]),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn shore_bricks(
+        &mut self,
+        view: &ShoreView,
+        [u, v]: [i32; 2],
+        parts: &[ShoreBrick],
+    ) -> Result<(), String> {
+        // Contiguous courses with the same design and footprint
+        // can share their walls. Keep all exposed tops.
+        let mut ordered: Vec<_> = parts.iter().collect();
+        ordered.sort_unstable_by_key(|p| (p.at[0], p.at[2], p.brick_id, p.at[1]));
+        let mut pieces = ordered.into_iter().peekable();
+        while let Some(p) = pieces.next() {
+            let [dx, base, dz] = p.at;
+            let id = BrickId::try_from(p.brick_id).map_err(|e| e.to_string())?;
+            let brick = id.brick().map_err(|e| e.to_string())?;
+            let [w, d] = Piece::new([0; 3], brick).footprint();
+            let x = u + dx;
+            let z = v + dz;
+            if !view.touches(x, z, w, d) {
+                continue;
+            }
+            let h = if brick.height == Height::Full { 4 } else { 1 };
+            let mut top = base + h;
+            let mut exposed = p.exposed;
+            while !exposed && (h == 4 || top - base < 3) {
+                let Some(next) =
+                    pieces.next_if(|q| q.brick_id == p.brick_id && q.at == [dx, top, dz])
+                else {
+                    break;
+                };
+                exposed = next.exposed;
+                top += h;
+            }
+            if !self.submerged && top <= -1 {
+                continue;
+            }
+            let x = (view.offset[0] + x) as f32;
+            let z = (view.offset[1] + z) as f32;
+            let size = [w as f32, d as f32];
+            let color = id.decode().color;
+            self.walls([x, z], size, base, top, color)?;
+            if exposed {
+                self.check(2)?;
+                self.face(
+                    [x, top as f32 / 3., z],
+                    [size[0], 0., size[1]],
+                    1,
+                    true,
+                    color,
+                    PLATE,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    // One face per side. Both renderers shade joints down from the top,
+    // preserving the original stack even where sea level hides its base.
+    fn walls(
+        &mut self,
+        [x, z]: [f32; 2],
+        [w, d]: [f32; 2],
+        base: i32,
+        top: i32,
+        color: u32,
+    ) -> Result<(), String> {
+        let bottom = if self.submerged { base } else { base.max(-1) };
+        let kind = STACK + (top - base) as u32;
+        let at = [x, bottom as f32 / 3., z];
+        let size = [w, (top - bottom) as f32 / 3., d];
+        self.check(8)?;
+        for axis in [0, 2] {
+            for high in [false, true] {
+                self.face(at, size, axis, high, color, kind);
             }
         }
         Ok(())
@@ -575,17 +695,85 @@ mod tests {
         below.faces.clear();
         let bank = [3, -8];
         below.plot(&world, bank, [0, 0]).unwrap();
-        let heights = world.visible_plot(bank).unwrap().shore.unwrap().heights;
-        let tops = below
-            .faces
-            .iter()
-            .filter(|t| t.part == PLATE)
-            .map(|t| t.points[0][1]);
-        assert!(tops.eq(heights.into_iter().flat_map(|h| [h as f32 / 3.; 2])));
+        let tile = world.visible_plot(bank).unwrap();
+        let shore = tile.shore.unwrap();
+        above.faces.clear();
+        above.plot(&world, bank, [0, 0]).unwrap();
+        for scene in [&mut above, &mut below] {
+            scene.shore_layers(&world).unwrap();
+            // The top of a spanning piece can be covered in some cells.
+            // Compare the highest face at each logical 2×2 cell centre.
+            let mut covered = [i32::MIN; 16];
+            for t in scene.faces.iter().filter(|t| t.normal[1] > 0.).step_by(2) {
+                let [[x, y, z], [_, _, end_z], [end_x, _, _]] = t.points;
+                let top = (y * 3.).round() as i32;
+                assert_eq!(t.part, if top == 0 { BOX } else { PLATE });
+                for (i, highest) in covered.iter_mut().enumerate() {
+                    let [u, v] = [i % 4, i / 4].map(|p| (p * 2 + 1) as f32);
+                    if (x..end_x).contains(&u) && (z..end_z).contains(&v) {
+                        *highest = (*highest).max(top);
+                    }
+                }
+            }
+            assert_eq!(
+                covered,
+                shore
+                    .heights
+                    .map(|h| if scene.submerged { h } else { h.max(0) })
+            );
+        }
+        let seal = (shore.base() - 1) as f32 / 3.;
         assert!(below.faces.iter().any(|t| t.part == COLUMN
             && t.normal[1] == 0.
             && t.points.iter().any(|p| p[1] < bed)
-            && t.points.iter().any(|p| p[1] > 0.)));
+            && t.points.iter().any(|p| (p[1] - seal).abs() < 1e-5)));
+    }
+
+    #[test]
+    fn spanning_shore_bricks_draw_once_even_with_the_owner_culled() {
+        let mut design = frustum_brick::id::Parameters::new(2, 4, 0xacebee);
+        design.direction = 1;
+        design.height = Height::Full;
+        let brick_id = BrickId::encode(design).unwrap().raw();
+        let pieces = [-4, 0, 4].map(|y| ShoreBrick {
+            brick_id,
+            at: [6, y, 2],
+            exposed: y == 4,
+        });
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), true);
+        for visible in [2, 3, 4] {
+            scene.faces.clear();
+            let view = ShoreView {
+                offset: [-8, 0],
+                visible,
+            };
+            scene.shore_bricks(&view, [0, 0], &pieces).unwrap();
+            if visible == 4 {
+                assert!(scene.faces.is_empty());
+            } else {
+                assert_eq!(scene.faces.len(), 10);
+                assert!(scene.faces[..8].iter().all(|t| t.part == STACK + 12));
+                let top = scene.faces[8];
+                assert_eq!(top.part, PLATE);
+                assert_eq!(top.points[0], [-2., 8. / 3., 2.]);
+                assert_eq!(top.points[2], [2., 8. / 3., 2.]);
+            }
+        }
+    }
+
+    #[test]
+    fn terrain_walls_encode_all_layers_even_when_clipped() {
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        for (base, top) in [(-1, 1), (-1, 142), (-19, 3)] {
+            scene.faces.clear();
+            scene.walls([0.; 2], [8.; 2], base, top, 0).unwrap();
+            assert_eq!(scene.faces.len(), 8);
+            for t in &scene.faces {
+                assert_eq!(t.part, STACK + (top - base) as u32);
+                let ys = t.points.map(|p| (3. * p[1]).round() as i32);
+                assert!(ys.contains(&-1) && ys.contains(&top));
+            }
+        }
     }
 
     #[test]

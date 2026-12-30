@@ -1,6 +1,6 @@
-//! Exposed ground uses the same physical plates in native chunks and Wasm.
-//! On a contoured shore each cell has its own top Quad and physics height.
-use crate::{terrain, Column};
+//! Native and Wasm surface samples share a terrain finish.
+//! Level shoreline cells can share one brick while retaining individual physics heights.
+use crate::{cap_layers, terrain, Column, Height};
 use frustum_brick::id::BrickId;
 
 // One RGB666 increment is about four sRGB units. Shift greens a little
@@ -47,17 +47,26 @@ impl Column<'_> {
         Ok(BrickId::encode(design).map_err(|e| e.to_string())?.raw())
     }
 
-    /// A flat plot has one studded 8×8 Quad at the surface or on the bed.
-    pub(super) fn flat_plate(&self, tone: u64) -> u64 {
-        self.basin.map_or(tone, crate::Basin::bed)
+    /// A single studded 8×8 piece spans the plot. The content pack supplies
+    /// the Quad design, including its material and rotation.
+    pub(super) fn flat_plate(&self, tone: u64) -> Result<u64, String> {
+        if let Some(basin) = self.basin {
+            return Ok(basin.bed());
+        }
+        if cap_layers(self.surface.elevation + 1) == 1 {
+            return Ok(tone);
+        }
+        let mut cap = BrickId::try_from(tone).map_err(|e| e.to_string())?.decode();
+        cap.height = Height::Full;
+        Ok(BrickId::encode(cap).map_err(|e| e.to_string())?.raw())
     }
 
-    /// Design IDs and minimum plot-local stud coordinates for the top Quad.
+    /// Design IDs and minimum plot-local stud coordinates for exposed bricks.
     pub(super) fn plates(&self, tone: u64) -> Result<Vec<(u64, i32, i32)>, String> {
         if let Some(shore) = &self.shore {
             return shore.plates(self.surface.water.is_none().then_some(tone));
         }
-        Ok(vec![(self.flat_plate(tone), 0, 0)])
+        Ok(vec![(self.flat_plate(tone)?, 0, 0)])
     }
 }
 
@@ -81,7 +90,7 @@ mod tests {
             blend: None,
             surface: Surface {
                 biome: "forest",
-                elevation: 143,
+                elevation: 142,
                 water: None,
             },
             basin: None,
@@ -94,7 +103,7 @@ mod tests {
                 parts: &parts,
             }),
         };
-        assert_eq!(column.count(), 35 + 3 + 1 + MAX_FEATURE_PARTS);
-        assert!(column.count() * (PLOTS * PLOTS) as usize <= MAX_PARTS);
+        assert_eq!(column.count(&[]), 35 + 3 + MAX_FEATURE_PARTS);
+        assert!(column.count(&[]) * (PLOTS * PLOTS) as usize <= MAX_PARTS);
     }
 }

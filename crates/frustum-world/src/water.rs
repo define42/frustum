@@ -112,69 +112,116 @@ impl Shore {
         self.heights[4 * z + x]
     }
 
-    pub(super) fn plates(&self, land: Option<u64>) -> Result<Vec<(u64, i32, i32)>, String> {
-        let dry = if let Some(id) = land {
-            let mut plate = BrickId::try_from(id).map_err(|e| e.to_string())?.decode();
-            plate.studs_x = 2;
-            plate.studs_z = 2;
-            BrickId::encode(plate).map_err(|e| e.to_string())?.raw()
-        } else {
-            brick(2, 2, bed_color(0), Height::Quad)
-        };
-        Ok(self
-            .cells()
-            .map(|[dx, top, dz]| {
-                let id = if top > 0 {
-                    dry
-                } else {
-                    brick(2, 2, bed_color(-top), Height::Quad)
-                };
-                (id, dx, dz)
-            })
-            .collect())
+    // The dry cells share one paint and depth fixes the wet bed color,
+    // so cells with equal tops always share the same finish.
+    // At each unused cell, take the largest level rectangle starting there.
+    // Each extra row can only narrow it. Ties keep the wider footprint.
+    pub(super) fn rectangles(&self) -> impl Iterator<Item = (usize, [u8; 2])> + '_ {
+        let mut used = [false; 16];
+        (0..16).filter_map(move |i| {
+            if used[i] {
+                return None;
+            }
+            let mut width = 4 - i % 4;
+            let mut best = [1, 1];
+            for (row, start) in (i..16).step_by(4).enumerate() {
+                width = (0..width)
+                    .take_while(|&x| !used[start + x] && self.heights[start + x] == self.heights[i])
+                    .count();
+                if width == 0 {
+                    break;
+                }
+                let depth = row + 1;
+                if width * depth > best[0] * best[1] {
+                    best = [width, depth];
+                }
+            }
+            for row in 0..best[1] {
+                let start = i + 4 * row;
+                used[start..start + best[0]].fill(true);
+            }
+            Some((i, best.map(|n| (2 * n) as u8)))
+        })
     }
 
-    // One shared 8×8 support below even the lowest exposed 2×2 cap.
-    fn base(&self) -> i32 {
+    pub(super) fn dry_design(land: Option<u64>) -> Result<Parameters, String> {
+        Ok(if let Some(id) = land {
+            BrickId::try_from(id).map_err(|e| e.to_string())?.decode()
+        } else {
+            Parameters::new(8, 8, bed_color(0))
+        })
+    }
+
+    pub(super) fn cell_design(dry: Parameters, top: i32) -> Parameters {
+        if top > 0 {
+            Parameters {
+                studs_x: 2,
+                studs_z: 2,
+                ..dry
+            }
+        } else {
+            Parameters::new(2, 2, bed_color(-top))
+        }
+    }
+
+    // Level rectangles are compact sampling regions for picking, water and
+    // the minimap. Physical bricks are packed independently in shore_layers.
+    pub(super) fn plates(&self, land: Option<u64>) -> Result<Vec<(u64, i32, i32)>, String> {
+        let dry = Self::dry_design(land)?;
+        let base = self.base();
+        self.rectangles()
+            .map(|(i, [w, d])| {
+                let top = self.heights[i];
+                let mut cap = Self::cell_design(dry, top);
+                [cap.studs_x, cap.studs_z] = if cap.direction % 2 == 0 {
+                    [w, d]
+                } else {
+                    [d, w]
+                };
+                cap.height = if super::cap_layers(top - base) == 4 {
+                    Height::Full
+                } else {
+                    Height::Quad
+                };
+                let id = BrickId::encode(cap).map_err(|e| e.to_string())?.raw();
+                let i = i as i32;
+                Ok((id, 2 * (i % 4), 2 * (i / 4)))
+            })
+            .collect()
+    }
+
+    /// Top of the shared 8×8 support in Quad layers. All shoreline stacks
+    /// start here, at least one layer below the lowest exposed surface.
+    pub fn base(&self) -> i32 {
         self.heights.iter().copied().min().unwrap().min(1) - 1
     }
 
-    pub(super) fn count(&self) -> usize {
-        let base = self.base();
-        1 + self
-            .heights
-            .iter()
-            .map(|&top| {
-                let fill = (top - 1 - base) as usize;
-                fill / 4 + fill % 4 + 1
-            })
-            .sum::<usize>()
+    /// Brick beneath the packed shoreline stacks.
+    pub fn support(&self) -> u64 {
+        brick(8, 8, bed_color(-self.base()), Height::Quad)
     }
 
     pub(super) fn append(
         &self,
         prefix: &str,
         [u, v]: [i32; 2],
-        plates: Vec<(u64, i32, i32)>,
+        layers: &[crate::ShoreBrick],
         out: &mut Vec<Placement>,
-    ) -> Result<(), String> {
-        let base = self.base();
+    ) {
         out.push(Placement {
             key: format!("{prefix}/ground"),
-            at: [u, base - 1, v],
-            brick_id: brick(8, 8, bed_color(-base), Height::Quad),
+            at: [u, self.base() - 1, v],
+            brick_id: self.support(),
         });
-        for (i, (cap, dx, dz)) in plates.into_iter().enumerate() {
-            let top = self.heights[i];
-            let key = format!("{prefix}/shore/{i}");
-            super::append_fill(&key, [u + dx, base, v + dz], top - 1, cap, out)?;
+        for brick in layers {
+            let [dx, y, dz] = brick.at;
+            let cell = 4 * (dz / 2) + dx / 2;
             out.push(Placement {
-                key,
-                at: [u + dx, top - 1, v + dz],
-                brick_id: cap,
+                key: format!("{prefix}/shore/{cell}/{y}"),
+                at: [u + dx, y, v + dz],
+                brick_id: brick.brick_id,
             });
         }
-        Ok(())
     }
 }
 
@@ -241,4 +288,99 @@ pub(super) fn reef(seed: u32, plot: [i32; 2], kind: &str, depth: i32) -> Option<
         parts,
         offset: [0, 0],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Height::{Full, Quad};
+
+    fn shore(heights: [i32; 16]) -> Shore {
+        Shore {
+            kind: "lake",
+            heights,
+            water: 0x318ece,
+        }
+    }
+
+    #[test]
+    fn level_rectangles_preserve_rotated_land_finish_and_bed_colors() {
+        let bank = shore([5, 5, 5, -2, 1, 1, 2, -2, 1, 1, 2, -2, -1, -1, -1, -1]);
+        let mut land = Parameters::new(8, 8, 0x68a13c);
+        land.height = Quad;
+        land.direction = 3;
+        land.roughness = 2;
+        let id = BrickId::encode(land).unwrap().raw();
+        let dry = |studs_x, studs_z, height| {
+            BrickId::encode(Parameters {
+                studs_x,
+                studs_z,
+                height,
+                ..land
+            })
+            .unwrap()
+            .raw()
+        };
+        // The quarter turn makes the local 2×6 design span 6 studs in X.
+        assert_eq!(bank.base(), -3);
+        assert_eq!(
+            bank.plates(Some(id)).unwrap(),
+            [
+                (dry(2, 6, Full), 0, 0),
+                (brick(2, 6, bed_color(2), Quad), 6, 0),
+                (dry(4, 4, Full), 0, 2),
+                (dry(4, 2, Quad), 4, 2),
+                (brick(8, 2, bed_color(1), Quad), 0, 6),
+            ]
+        );
+        assert_eq!(bank.cells().count(), 16);
+    }
+
+    #[test]
+    fn largest_level_rectangle_can_be_narrower_than_the_first_row() {
+        let bank = shore([1, 1, 1, 1, 1, 1, 1, -3, 1, 1, 1, -3, 1, 1, 1, -3]);
+        assert_eq!(
+            bank.rectangles().collect::<Vec<_>>(),
+            [(0, [6, 8]), (3, [2, 2]), (7, [2, 6])]
+        );
+        let island = shore([4; 16]);
+        assert_eq!(island.base(), 0);
+        assert_eq!(
+            island.plates(None).unwrap(),
+            [(brick(8, 8, bed_color(0), Full), 0, 0)]
+        );
+    }
+
+    #[test]
+    fn merged_layers_align_above_the_support_and_keep_unique_keys() {
+        let bank = shore([-1, -1, 9, 9, -1, -1, 9, 9, 2, 2, 2, 2, 2, 2, 2, 2]);
+        let mut builder = crate::shore_layers::Builder::default();
+        builder.add([1, 2], bank, None).unwrap();
+        let layers = builder.finish([0, 0]);
+        let mut parts = Vec::new();
+        bank.append("p", [8, 16], layers.owned([1, 2]), &mut parts);
+        let mut courses: Vec<_> = parts
+            .iter()
+            .map(|part| {
+                let b = BrickId::try_from(part.brick_id).unwrap().brick().unwrap();
+                (part.at, Piece::new(part.at, b).footprint(), b.height)
+            })
+            .collect();
+        courses.sort_by_key(|&(at, _, _)| at);
+        assert_eq!(
+            courses,
+            [
+                ([8, -3, 16], [8, 8], Quad),
+                ([8, -2, 16], [4, 4], Quad),
+                ([8, -2, 20], [8, 4], Full),
+                ([12, -2, 16], [4, 4], Full),
+                ([12, 2, 16], [4, 4], Full),
+                ([12, 6, 16], [4, 4], Quad),
+                ([12, 7, 16], [4, 4], Quad),
+                ([12, 8, 16], [4, 4], Quad),
+            ]
+        );
+        assert_eq!(parts[0].key, "p/ground");
+        assert_eq!(parts.last().unwrap().key, "p/shore/2/8");
+    }
 }

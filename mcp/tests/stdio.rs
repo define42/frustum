@@ -1349,6 +1349,54 @@ fn restoring_a_legacy_world_keeps_its_terrain_and_generator_on_save() {
     assert_eq!(s.run("inspect_chunk", query), edited);
 }
 
+// These chunks contain no buildings extending beyond the chunk boundary.
+fn assert_checked_bricks(survey: &Value, report: &Value) {
+    assert_eq!(report["checkedPlots"], 64);
+    // Check every exposed brick and feature. Detailed shores include
+    // all physical layers and their supports, counted once per owner.
+    let fill: u64 = survey["plots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|plot| plot["shore"].is_null())
+        .map(|plot| {
+            let layers = plot["surface"]["elevation"].as_u64().unwrap() + 1;
+            layers / 4 + layers % 4 - 1
+        })
+        .sum();
+    assert_eq!(
+        report["checkedBricks"],
+        survey["brickCount"].as_u64().unwrap() - fill
+    );
+    assert_eq!(report["brickCount"], survey["brickCount"]);
+}
+
+#[test]
+fn shoreline_validation_shares_support_across_plots_at_different_depths() {
+    let mut s = world_server();
+    let chunk = json!({"chunk":[0,-1]});
+    let mut save = s.run(
+        "inspect_chunk",
+        json!({"chunk":[0,0],"includeChanges":true}),
+    )["changes"]
+        .take();
+    save["seed"] = json!(42);
+    save["generatorVersion"] = json!(1);
+    s.run("create_world", json!({"changes":save}));
+    let survey = s.run("inspect_chunk", json!({"chunk":[0,-1],"details":true}));
+    let levels: std::collections::BTreeSet<_> = survey["plots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["shore"]["heights"].as_array())
+        .map(|hs| hs.iter().map(|h| h.as_i64().unwrap()).min().unwrap().min(1) - 1)
+        .collect();
+    assert!(levels.len() > 1);
+    let report = s.run("validate_world", chunk);
+    assert_eq!(report["valid"], true, "{report}");
+    assert_checked_bricks(&survey, &report);
+}
+
 #[test]
 fn world_edits_round_trip_and_keep_content_and_model_independent() {
     let mut s = world_server();
@@ -1370,23 +1418,7 @@ fn world_edits_round_trip_and_keep_content_and_model_independent() {
     assert_eq!(saved["plots"][7]["surface"]["elevation"], 144);
     let good = s.run("validate_world", json!({"chunk":[-1,0]}));
     assert_eq!(good["valid"], true);
-    // Every plate and feature should be checked. On a detailed shore
-    // even the 2×2 stacks above the shared foundation must be connected.
-    let fill: u64 = saved["plots"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|plot| plot["shore"].is_null())
-        .map(|plot| {
-            let height = plot["surface"]["elevation"].as_u64().unwrap();
-            height / 4 + height % 4
-        })
-        .sum();
-    assert_eq!(
-        good["checkedBricks"],
-        saved["brickCount"].as_u64().unwrap() - fill
-    );
-    assert_eq!(good["brickCount"], saved["brickCount"]);
+    assert_checked_bricks(&saved, &good);
 
     s.run(
         "place_structure",

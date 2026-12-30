@@ -82,7 +82,7 @@ Choose **? → Swim the reef** or open [the beach on seed 42](http://127.0.0.1:4
 
 To find the river waterfall on the same seed, switch to Explore and use **? → Jump to a plot** with `[19,-15]`. The spring is on the west bank. Deep channels carry swimmers downstream. Aim at a low bank to get out, or hold **Space** while moving toward a higher ledge. **R** returns to the dry spawn.
 
-For a lake with a small island, jump to `[53,41]` from the reef tour. The shoreline, minimap and depth readout follow 2 × 2 stud plates on the banks. Dry patches support a player even where the surrounding plot is mostly water.
+For a lake with a small island, jump to `[53,41]` from the reef tour. The shoreline, minimap and depth readout follow 2 × 2 stud height samples on the banks, even where one brick spans several samples. Dry patches support a player even where the surrounding plot is mostly water.
 
 The [water shader](../crates/frustum-renderer/README.md#water) blends turquoise shallows into deeper blue water. Walk mode adds reflections of nearby scenery and refraction over the reef. Explore uses sky reflections. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
 
@@ -105,7 +105,7 @@ The strip identifies the active graphics backend and updates the following measu
 - **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
 - **tri/s** counts submitted triangles per second after culling, including instances, distant landscape, characters, sky, labels and any shadow map refresh.
 
-The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines buried stacks into columns. Each exposed flat plot uses one 8 × 8 plate. Detailed shores use sixteen 2 × 2 plates to follow the waterline. The renderer draws exact meshes up close and shades studs and joints at medium range. Each chunk sends repeated tree templates to the viewer once. Distant trees use a trunk and simplified foliage tiers. It rebases the camera at chunk boundaries to maintain precision far from the origin.
+The readout counts physical bricks in all cached chunks, including buried courses. Each flat land plot starts with as many 8 × 8 Full bricks as fit. The remaining zero to three Quad plates go on top. A flat water bed uses one Quad. On detailed shores, each layer uses rectangular bricks up to 8 × 8 studs. A piece can run under a step or across a plot boundary within a chunk. The minimap and water keep the original 2 × 2 height samples. Nearby exposed bricks use exact meshes. Flat terrain combines the pieces underneath into a single column and shades the joints at the original brick boundaries. Studs and bevels fade with distance. Each chunk sends repeated tree templates to the viewer once. Distant trees use a trunk and simplified foliage tiers. It rebases the camera at chunk boundaries to maintain precision far from the origin.
 
 In multiplayer, the game shares [performance diagnostics](../mcp/README.md#inspect-live-performance) with server admins by default. To stop sharing, uncheck **? → Diagnostics → Share performance stats with server admins**. The browser remembers this setting when local storage is available. **H** controls only the local display. Hidden tabs pause reporting, and the offline viewer sends nothing.
 
@@ -127,7 +127,7 @@ The worker [removes hidden faces](../crates/frustum-world/README.md#brick-pages)
 
 To inspect the horizon, open [the riverside trail](http://127.0.0.1:4173/web/world.html#walk), jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
 
-The browser selects a [brick mesh level](../rust/README.md#levels-of-detail) for each plot based on its distance from the centre of the current chunk. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain plates and groups of distant trees use the separate optimizations described above.
+The browser selects a [brick mesh level](../rust/README.md#levels-of-detail) for each plot based on its distance from the centre of the current chunk. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain bricks and groups of distant trees use the separate optimizations described above.
 
 The viewer caches each mesh by design and detail level. Rust batches instances in spatial groups and culls groups outside the camera view. The [WGSL shaders](../crates/frustum-renderer/src/world.wgsl) draw the sky, fog, brick relief, shadows and player labels. The renderer refreshes the shadow map when the light moves or the scene changes, and reuses it between updates. Animated players share one mesh and a texture containing the animation poses. The vertex shader blends the poses for each player.
 

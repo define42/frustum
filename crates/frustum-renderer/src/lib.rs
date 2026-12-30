@@ -26,6 +26,14 @@ mod pipeline;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod scene;
 
+/// Pack the remaining thickness and finish in the opaque instance material.
+/// Each plastic code is between -104 and 0, so it fits within a 128-wide
+/// interval. The vertex shader unpacks this once per vertex in world.wgsl.
+#[cfg(any(test, target_arch = "wasm32", feature = "headless"))]
+fn stack_material(layers: f32, finish: f32) -> f32 {
+    8. + 128. * layers - finish
+}
+
 /// Leave two chunks between the skyline and the far clip plane.
 #[cfg(any(test, target_arch = "wasm32", feature = "headless"))]
 const HORIZON: f32 = 4096.;

@@ -13,6 +13,7 @@ pub mod live;
 mod physics;
 mod plates;
 mod settlement;
+mod shore_layers;
 mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -25,6 +26,7 @@ pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use settlement::{Paving, Structure, MAX_BUILDINGS};
+pub use shore_layers::{ShoreBrick, ShoreLayers};
 pub use terrain::Surface;
 pub use water::{Basin, Shore};
 
@@ -56,7 +58,7 @@ pub const LOCAL_REACH: i32 = 1016;
 pub const PAGE_CHUNKS: i32 = 4;
 pub const MAX_PARTS: usize = frustum_content::MAX_PARTS;
 pub const MAX_EDITS: usize = 4096;
-// Reserve 35 Full bricks, three Quad fillers and a top plate per plot.
+// Keep the existing feature budget, including room for the tallest ground stacks.
 // Checking before accepting a pack or edit keeps every generated chunk readable.
 pub const MAX_FEATURE_PARTS: usize = MAX_PARTS / (PLOTS * PLOTS) as usize - 39;
 
@@ -122,7 +124,9 @@ pub struct Plot {
     pub shore: Option<Shore>,
     pub beach: bool,
     pub feature: Option<String>,
-    /// Bottom-up stack followed by the feature. X and Z relative to this plot.
+    /// Owned bricks followed by the feature. X and Z relative to this plot.
+    /// A shore brick belongs to the plot of its minimum corner and can extend
+    /// into another plot in the same chunk. Use World::chunk for complete coverage.
     pub parts: Vec<Placement>,
 }
 
@@ -135,8 +139,10 @@ pub struct VisiblePlot<'a> {
     pub beach: bool,
     /// Ground brick ID including the low-frequency terrain tint.
     pub tone: u64,
-    /// Top plates as (brick ID, minimum local X, minimum local Z) in studs.
-    /// One 8×8 plate on flat plots or a 2×2 plate per entry in `shore.heights`.
+    /// Level surface samples as (ID, minimum local X, minimum local Z) in studs.
+    /// One 8×8 on flat plots. On shores these rectangles are for sampling
+    /// height and finish. Use World::shore_layers for physical brick boundaries.
+    /// Read that height at `shore.heights[(z / 2 * 4 + x / 2) as usize]`.
     pub plates: Vec<(u64, i32, i32)>,
     pub feature: Option<Feature<'a>>,
 }
@@ -482,7 +488,18 @@ impl World {
     pub fn plot(&self, coord: [i32; 2]) -> Result<Plot, String> {
         let mut parts = Vec::new();
         let column = self.column(coord)?;
-        column.append(self.seed(), coord, [0; 2], &mut parts)?;
+        let layers = if column.shore.is_some() {
+            Some(self.shore_layers(chunk_of(coord))?)
+        } else {
+            None
+        };
+        column.append(
+            column.ground_tone(self.seed(), coord)?,
+            coord,
+            [0; 2],
+            layers.as_ref().map_or(&[], |l| l.owned(coord)),
+            &mut parts,
+        )?;
         Ok(Plot {
             surface: column.surface,
             basin: column.basin,
@@ -493,32 +510,52 @@ impl World {
         })
     }
 
-    /// Generate one chunk in isolation. Its neighbors never need to be resident.
-    pub fn chunk(&self, coord: [i32; 2]) -> Result<Chunk, String> {
-        let [x, z] = origin(coord)?;
-        let mut plots = Vec::with_capacity((PLOTS * PLOTS) as usize);
-        let mut parts = Vec::new();
+    // Sample all plots before assigning bricks. Native exports and both Wasm
+    // views use this same layout, including the owner of every spanning piece.
+    fn chunk_columns(&self, chunk: [i32; 2]) -> Result<ChunkColumns<'_>, String> {
+        let [x, z] = origin(chunk)?;
+        let mut builder = shore_layers::Builder::default();
+        let mut columns = Vec::with_capacity((PLOTS * PLOTS) as usize);
         for dz in 0..PLOTS {
             for dx in 0..PLOTS {
-                let coord = [x + dx, z + dz];
-                let column = self.column(coord)?;
-                let start = parts.len();
-                column.append(
-                    self.seed(),
-                    coord,
-                    [dx * PLOT_STUDS, dz * PLOT_STUDS],
-                    &mut parts,
-                )?;
-                plots.push(PlotInfo {
-                    coord,
-                    surface: column.surface,
-                    basin: column.basin,
-                    shore: column.shore,
-                    beach: column.beach,
-                    feature: column.feature_id(coord),
-                    part_count: parts.len() - start,
-                });
+                let plot = [x + dx, z + dz];
+                let col = self.column(plot)?;
+                let tone = col.ground_tone(self.seed(), plot)?;
+                if let Some(shore) = col.shore {
+                    builder.add(plot, shore, col.surface.water.is_none().then_some(tone))?;
+                }
+                columns.push((plot, col, tone));
             }
+        }
+        Ok(ChunkColumns {
+            columns,
+            layers: builder.finish(chunk),
+        })
+    }
+
+    /// Generate one chunk in isolation. Its neighbors never need to be resident.
+    pub fn chunk(&self, coord: [i32; 2]) -> Result<Chunk, String> {
+        let layout = self.chunk_columns(coord)?;
+        let mut plots = Vec::with_capacity(layout.columns.len());
+        let mut parts = Vec::new();
+        for (coord, column, tone) in layout.columns {
+            let start = parts.len();
+            column.append(
+                tone,
+                coord,
+                coord.map(|p| p.rem_euclid(PLOTS) * PLOT_STUDS),
+                layout.layers.owned(coord),
+                &mut parts,
+            )?;
+            plots.push(PlotInfo {
+                coord,
+                surface: column.surface,
+                basin: column.basin,
+                shore: column.shore,
+                beach: column.beach,
+                feature: column.feature_id(coord),
+                part_count: parts.len() - start,
+            });
         }
         Ok(Chunk {
             coord,
@@ -528,13 +565,18 @@ impl World {
     }
 }
 
+struct ChunkColumns<'a> {
+    columns: Vec<([i32; 2], Column<'a>, u64)>,
+    layers: ShoreLayers,
+}
+
 struct Blend {
     ground: u64,
     weight: u8,
 }
 
 /// A stack of 8 × 8 bricks starting at Y = -1 on land or at the bed in water.
-/// Only contoured shores need separate stacks for the 2 × 2 cells.
+/// Detailed shores use layer placements shared across plots in the chunk.
 struct Column<'a> {
     blend: Option<Blend>,
     surface: Surface,
@@ -562,35 +604,40 @@ impl Column<'_> {
         })
     }
 
-    fn count(&self) -> usize {
-        if let Some(shore) = &self.shore {
-            return shore.count();
+    fn count(&self, layers: &[ShoreBrick]) -> usize {
+        if self.shore.is_some() {
+            return 1 + layers.len();
         }
-        let height = self.surface.elevation as usize;
-        height / 4 + height % 4 + 1 + self.feature.map_or(0, |f| f.parts.len())
+        // Flat water has one bed piece and a surface elevation of zero.
+        stack_count(self.surface.elevation + 1) + self.feature.map_or(0, |f| f.parts.len())
     }
 
     fn append(
         &self,
-        seed: u32,
+        tone: u64,
         [x, z]: [i32; 2],
         [u, v]: [i32; 2],
+        layers: &[ShoreBrick],
         out: &mut Vec<Placement>,
     ) -> Result<(), String> {
-        if out.len() + self.count() > MAX_PARTS {
+        if out.len() + self.count(layers) > MAX_PARTS {
             return Err(format!("Chunk exceeds {MAX_PARTS} parts"));
         }
         let prefix = format!("tile/{x}/{z}");
-        let tone = self.ground_tone(seed, [x, z])?;
         if let Some(shore) = &self.shore {
-            return shore.append(&prefix, [u, v], self.plates(tone)?, out);
+            shore.append(&prefix, [u, v], layers, out);
+            return Ok(());
         }
         let top = self.floor();
-        append_fill(&prefix, [u, -1, v], top - 1, self.ground, out)?;
+        let start = top - cap_layers(self.surface.elevation + 1);
+        let brick_id = self.flat_plate(tone)?;
+        if self.basin.is_none() {
+            append_fill(&prefix, [u, -1, v], start, brick_id, out)?;
+        }
         out.push(Placement {
             key: format!("{prefix}/ground"),
-            at: [u, top - 1, v],
-            brick_id: self.flat_plate(tone),
+            at: [u, start, v],
+            brick_id,
         });
         if let Some(Feature {
             id: _,
@@ -612,30 +659,45 @@ impl Column<'_> {
     }
 }
 
-// Pack all courses below the visible Quad, whether the footprint is a
-// complete plot or an individual shoreline cell.
+// Build from the base in Full bricks, each four layers high. The remaining
+// zero to three Quads finish the stack at the walking surface.
+fn stack_count(layers: i32) -> usize {
+    debug_assert!(layers > 0);
+    (layers / 4 + layers % 4) as usize
+}
+
+fn cap_layers(layers: i32) -> i32 {
+    debug_assert!(layers > 0);
+    if layers % 4 == 0 {
+        4
+    } else {
+        1
+    }
+}
+
 fn append_fill(
     prefix: &str,
     [x, mut y, z]: [i32; 3],
     end: i32,
-    quad: u64,
+    cap: u64,
     out: &mut Vec<Placement>,
 ) -> Result<(), String> {
-    let full = if end - y >= 4 {
-        let mut design = BrickId::try_from(quad).map_err(|e| e.to_string())?.decode();
+    debug_assert!(end >= y);
+    let full_id = if end - y >= 4 {
+        let mut design = BrickId::try_from(cap).map_err(|e| e.to_string())?.decode();
         design.height = Height::Full;
         BrickId::encode(design).map_err(|e| e.to_string())?.raw()
     } else {
-        quad
+        cap
     };
     while y < end {
-        let tall = end - y >= 4;
+        let full = end - y >= 4;
         out.push(Placement {
             key: format!("{prefix}/fill/{y}"),
             at: [x, y, z],
-            brick_id: if tall { full } else { quad },
+            brick_id: if full { full_id } else { cap },
         });
-        y += if tall { 4 } else { 1 };
+        y += if full { 4 } else { 1 };
     }
     Ok(())
 }

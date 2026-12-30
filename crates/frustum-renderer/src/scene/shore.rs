@@ -14,15 +14,41 @@ struct Plot {
 #[derive(Default)]
 pub(super) struct Shore(BTreeMap<[i32; 2], Plot>);
 
-fn footprint(at: [f32; 3], size: [f32; 3]) -> Option<([i32; 2], usize)> {
+// One bit per 2×2 cell, in four rows from the plot's northwest corner.
+// The client merges equal-height ground, but water is still drawn as
+// individual cells or whole plots. Leave other sheets to the fallback.
+fn footprint(at: [f32; 3], size: [f32; 3], dry: bool) -> Option<([i32; 2], u16)> {
     let [x, _, z] = at;
-    let side = size[0];
-    if side != size[2] || (side != 8. && side != 2.) || x % side != 0. || z % side != 0. {
+    let [width, _, depth] = size;
+    if x % 2. != 0. || z % 2. != 0. {
         return None;
     }
-    let [u, v] = [x, z].map(|n| n as i32);
-    let cell = (v.rem_euclid(8) * 2 + u.rem_euclid(8) / 2) as usize;
-    Some(([u.div_euclid(8), v.div_euclid(8)], cell))
+    let [x, z] = [x, z].map(|n| n as i32);
+    let pos = [x.div_euclid(8), z.div_euclid(8)];
+    let (u, v) = (x.rem_euclid(8) / 2, z.rem_euclid(8) / 2);
+    if width == 8. && depth == 8. && u == 0 && v == 0 {
+        return Some((pos, u16::MAX));
+    }
+    if width == 2. && depth == 2. {
+        return Some((pos, 1 << (4 * v + u)));
+    }
+    if !dry
+        || ![width, depth]
+            .iter()
+            .all(|n| matches!(*n, 2. | 4. | 6. | 8.))
+    {
+        return None;
+    }
+    let (w, d) = (width as i32 / 2, depth as i32 / 2);
+    if u + w > 4 || v + d > 4 {
+        return None;
+    }
+    let row = ((1u16 << w) - 1) << u;
+    let mut mask = 0;
+    for r in v..v + d {
+        mask |= row << (4 * r);
+    }
+    Some((pos, mask))
 }
 
 impl Shore {
@@ -35,14 +61,15 @@ impl Shore {
                 continue;
             }
             let size = b.max - b.min;
-            let Some((pos, cell)) = footprint(b.min.into(), size.into()) else {
+            let dry = b.max.y > 0.;
+            let Some((pos, mask)) = footprint(b.min.into(), size.into(), dry) else {
                 continue;
             };
             let plot = shore.0.entry(pos).or_default();
-            let area = if size.x == 8. { 16 } else { 1 };
+            let area = mask.count_ones();
             plot.area += area;
-            if b.max.y > 0. {
-                plot.dry |= if area == 16 { u16::MAX } else { 1 << cell };
+            if dry {
+                plot.dry |= mask;
             } else {
                 plot.volume += size.y * area as f32;
             }
@@ -72,7 +99,7 @@ impl Shore {
     }
 
     pub fn emit(&self, mut water: Instance, out: &mut Vec<Instance>) {
-        let Some((pos, cell)) = footprint(water.offset, water.scale) else {
+        let Some((pos, cells)) = footprint(water.offset, water.scale, false) else {
             out.push(water);
             return;
         };
@@ -108,7 +135,8 @@ impl Shore {
                 return;
             }
         }
-        let count = if water.scale[0] == 8. { 16 } else { 1 };
+        let cell = cells.trailing_zeros() as usize;
+        let count = cells.count_ones() as usize;
         for index in cell..cell + count {
             let u = (index % 4) as i32;
             let v = (index / 4) as i32;
@@ -132,6 +160,80 @@ impl Shore {
                 }
             }
             out.push(tile);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    fn column(x: i32, z: i32, w: i32, d: i32, top: f32) -> Bounds {
+        Bounds {
+            min: Vec3::new(x as f32, -4., z as f32),
+            max: Vec3::new((x + w) as f32, top, (z + d) as f32),
+        }
+    }
+
+    #[test]
+    fn merged_bank_matches_individual_cells_in_every_position() {
+        for w in 1..=4 {
+            for d in 1..=4 {
+                for u in 0..=4 - w {
+                    for v in 0..=4 - d {
+                        let (x, z) = (-8 + u * 2, -16 + v * 2);
+                        let merged = Shore::from_columns(&[column(x, z, 2 * w, 2 * d, 1.)]);
+                        let mut cells = Vec::new();
+                        for row in 0..d {
+                            for col in 0..w {
+                                cells.push(column(x + 2 * col, z + 2 * row, 2, 2, 1.));
+                            }
+                        }
+                        let split = Shore::from_columns(&cells);
+                        let plot = &merged.0[&[-1, -2]];
+                        assert_eq!(plot.area, (w * d) as u32);
+                        assert_eq!(plot.dry, split.0[&[-1, -2]].dry);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn merged_bank_preserves_local_and_cross_plot_foam_and_depth() {
+        // A 6×4 bank reaches the east edge of the negative plot, covering
+        // only its middle two rows. All remaining cells have four studs of water.
+        let mut columns = vec![column(-6, -6, 6, 4, 1.), column(0, -8, 8, 8, 0.)];
+        for x in (-8..0).step_by(2) {
+            for z in (-8..0).step_by(2) {
+                if x == -8 || z == -8 || z == -2 {
+                    columns.push(column(x, z, 2, 2, 0.));
+                }
+            }
+        }
+        let shore = Shore::from_columns(&columns);
+        let plot = &shore.0[&[-1, -1]];
+        assert_eq!((plot.dry, plot.area, plot.volume), (0x0ee0, 16, 40.));
+        let sheet = |x, z, side| Instance {
+            offset: [x, -4., z],
+            scale: [side, 4., side],
+            material: 5.,
+            ..Instance::IDENTITY
+        };
+        let mut out = Vec::new();
+        shore.emit(sheet(-8., -6., 2.), &mut out);
+        assert_eq!(out[0].material, 5. + 16.); // east
+        let packed = (-out[0].offset[1] - 64.) as u32;
+        // 10 wet cells out of 16 on the west, 26 out of 32 on the east.
+        assert_eq!(packed, 8 | (10 << 6) | (8 << 12) | (10 << 18));
+        out.clear();
+        shore.emit(sheet(0., -8., 8.), &mut out);
+        assert_eq!(out.len(), 16);
+        for tile in out {
+            let [x, _, z] = tile.offset;
+            let west = x == 0. && (z == -6. || z == -4.);
+            assert_eq!(tile.material, if west { 5. + 8. } else { 5. });
         }
     }
 }

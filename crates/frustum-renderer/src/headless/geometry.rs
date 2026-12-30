@@ -22,6 +22,7 @@ pub struct Triangle {
     pub normal: [f32; 3],
     pub rgb: u32,
     /// 0 for detailed meshes, 1 for columns, 2 for boxes, 3 for studded plates.
+    /// Live terrain walls use 8 plus the number of Quad layers in the stack.
     pub kind: u32,
 }
 
@@ -79,11 +80,12 @@ pub(super) fn vertices(
             points.swap(1, 2);
         }
         let rims = match triangle.kind {
-            1..=3 => box_rims(points, normal),
+            1..=3 | 8.. => box_rims(points, normal),
             _ => [[i16::MAX; 4]; 3],
         };
         let material = match triangle.kind {
             1 | 3 => triangle.kind as f32,
+            8.. => crate::stack_material((triangle.kind - 8) as f32, 0.),
             _ => 0.,
         };
         let paint = rgb(triangle.rgb);
@@ -134,7 +136,7 @@ mod tests {
 
     #[test]
     fn both_halves_share_four_outer_rims() {
-        for (kind, material) in [(1, 1.), (2, 0.), (3, 3.)] {
+        for (kind, material) in [(1, 1.), (2, 0.), (3, 3.), (21, 8. + 128. * 13.)] {
             let first = Triangle { kind, ..FACE };
             let [a, _, c] = FACE.points;
             let second = Triangle {
