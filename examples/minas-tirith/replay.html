@@ -1,0 +1,787 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#e2ecf2">
+<title>Minas Tirith · Construction replay</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172f47;--quiet:#526980;--gold:#ab7b36;--paper:#fcfdfefa;--line:#cbd8e1;--space:clamp(16px,2.4vw,36px);--drop:0 12px 35px #233e5712,0 2px 6px #233e5709}
+html,body{height:100%;margin:0;overscroll-behavior:none;overflow:hidden}
+body{font:14px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;color:var(--ink);background:radial-gradient(ellipse at 42% 14%,#fcfcf8 0,#e5edf2 58%,#c2d3e2 100%)}
+[hidden]{display:none!important}
+button,select,input{font:inherit;color:inherit;cursor:pointer}
+button{border:0;background:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-width:36px;height:36px;padding:0;border-radius:10px;font-size:13px;font-weight:600;transition:background .15s,color .15s}
+button:hover{background:#e3edf3;color:#0c243b}
+button:active{background:#ccdae5}
+button[aria-pressed=true],button.brand{background:var(--ink);color:#fff}
+button:disabled,select:disabled{opacity:.36;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible,canvas:focus-visible,.choose:focus-within{outline:2px solid #bc812e;outline-offset:3px}
+svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+header,footer,.tools,#wait{position:fixed;z-index:2}
+header{left:var(--space);right:var(--space);top:max(20px,env(safe-area-inset-top));display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+header>*{pointer-events:auto}
+.close .identity:before{content:'';position:absolute;inset:-9px -16px;background:#fcfdffed;border-radius:12px;z-index:-1;box-shadow:var(--drop)}
+.close .identity{position:relative;isolation:isolate}
+.close .guide{background:#fcfdffed;border-radius:30px;width:fit-content;padding:3px 12px;margin:6px auto 0}
+.identity{display:flex;align-items:center;gap:13px;pointer-events:none}
+.crest{width:45px;height:58px;stroke-width:1.65;color:var(--ink);filter:drop-shadow(0 2px 3px #1a384c1c)}
+small{display:block;font:650 10px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;text-transform:uppercase;letter-spacing:1.8px;color:var(--quiet)}
+h1{font:normal clamp(31px,2.9vw,44px)/1.08 Georgia,"Times New Roman",serif;letter-spacing:-.04em;margin:2px 0 0}
+nav,.tools,#download{background:#fbfdffcf;border:1px solid #ffffffdf;border-radius:14px;box-shadow:var(--drop);padding:4px;display:flex;align-items:center;gap:2px}
+nav{position:absolute;left:50%;transform:translateX(-50%)}
+nav button{padding:0 14px}
+nav svg{width:17px}
+#download{padding:0 15px;gap:8px;height:42px}
+#download:hover{background:white}
+#download svg{width:17px}
+.tools{flex-direction:column;right:var(--space);top:46%;transform:translateY(-50%)}
+.tools i{height:1px;width:23px;background:var(--line);margin:3px auto}
+#stage{display:block;position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+#stage:active{cursor:grabbing}
+#stage.move{cursor:move}
+#stage:focus-visible{outline-offset:-3px}
+footer{width:min(852px,calc(100vw - 160px));bottom:max(17px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%)}
+.panel{display:flex;align-items:center;gap:24px;padding:20px 24px;border-radius:22px;border:1px solid white;background:var(--paper);box-shadow:0 16px 52px #152b411c,0 4px 8px #152b4108}
+.controls{display:flex;gap:6px;align-items:center}
+.controls button{border-radius:50%}
+.controls svg{width:21px;height:21px}
+#play{width:50px;height:50px;color:#fffbf3;box-shadow:0 4px 9px #0f243735}
+#play:hover{background:#2c5070}
+#play svg{stroke:none;fill:currentColor;width:23px;height:23px}
+#play[aria-pressed=false] .pause,#play[aria-pressed=true] .start{display:none}
+.details{flex:1;min-width:0}
+.info{display:flex;gap:20px;align-items:center;justify-content:space-between}
+.choose{display:inline-flex;align-items:center;gap:6px;position:relative;cursor:pointer}
+.choose small{font-size:10px;color:#946722;letter-spacing:1.4px}
+.choose svg{width:12px;height:12px;stroke-width:2.4;color:#946722}
+.choose select{position:absolute;inset:0;width:100%;height:100%;opacity:0}
+h2{font-size:17px;line-height:1.24;letter-spacing:-.02em;margin:3px 0 0;font-weight:600;text-wrap:pretty}
+#stats{flex:none;text-align:right;font-size:12px;color:var(--quiet);font-variant-numeric:tabular-nums}
+#stats strong{display:block;color:var(--ink);font-size:16px;letter-spacing:-.02em;margin-bottom:2px;font-weight:600}
+.line{position:relative;margin:8px 0 -7px;height:27px}
+#stops{position:absolute;top:50%;left:8px;right:8px;transform:translateY(-50%);height:3px;background:linear-gradient(to right,#c29a55 var(--pct),#d6e0e7 var(--pct));display:flex;align-items:center;justify-content:space-between}
+#stops i{height:7px;width:7px;margin:0 -3.5px;border-radius:50%;background:#c2d0db}
+#stops i.past{background:#c29a55}
+#layer{position:absolute;inset:0;margin:0;width:100%;height:100%;appearance:none;-webkit-appearance:none;background:transparent;touch-action:none}
+#layer::-webkit-slider-thumb{appearance:none;width:16px;height:16px;border:3px solid white;border-radius:50%;background:var(--ink);box-shadow:0 0 0 1px #38506b60,0 2px 4px #11263936}
+#layer::-moz-range-thumb{width:11px;height:11px;border:3px solid white;border-radius:50%;background:var(--ink);box-shadow:0 0 0 1px #38506b60,0 2px 4px #11263936}
+.guide{text-align:center;color:#41596c;font-size:12px;font-weight:500;letter-spacing:.08px;margin-top:12px}
+.guide b{font-weight:500;margin:0 8px;color:#91a5b6}
+.guide .touch{display:none}
+#wait{left:50%;top:44%;transform:translate(-50%,-50%);text-align:center;pointer-events:none}
+#wait strong{font:normal 25px Georgia,serif}
+#wait p{color:var(--quiet)}
+#wait:before{content:"";display:block;width:26px;height:26px;margin:0 auto 15px;border:2px solid #d5dee6;border-top-color:var(--gold);border-radius:50%;animation:turn 1.1s linear infinite}
+#wait.error:before{display:none}
+@keyframes turn{to{transform:rotate(360deg)}}
+@media (pointer:coarse){.guide .touch{display:inline}.guide .mouse{display:none}button{min-width:39px;height:39px}}
+@media(max-width:980px){
+  nav{position:static;transform:none}
+  nav button{padding:0 11px}
+  footer{width:min(795px,calc(100vw - 48px))}
+  .panel{gap:17px;padding:16px 20px}
+  .info{gap:10px}
+  h2{font-size:16px}
+}
+@media(max-width:830px){
+  #download span{display:none}
+  #download{padding:0;width:44px}
+  .identity{gap:9px}
+  .crest{width:38px;height:50px}
+  .identity small{font-size:9px}
+  .panel{padding:15px;gap:13px}
+  .controls{gap:0}
+}
+@media(max-width:675px) and (min-height:481px){
+  header{top:max(17px,env(safe-area-inset-top));flex-wrap:wrap;row-gap:14px}
+  nav{order:3;flex:0 0 100%;max-width:385px;margin:auto}
+  nav button{flex:1;padding:0 4px;gap:5px;font-size:12px}
+  nav svg{width:15px}
+  .tools{top:auto;bottom:calc(var(--foot,180px) + 10px);right:50%;transform:translateX(50%);flex-direction:row}
+  .tools i{width:1px;height:20px;margin:0 3px}
+  footer{width:calc(100vw - 24px);bottom:max(12px,env(safe-area-inset-bottom))}
+  .panel{flex-wrap:wrap;gap:5px;padding:14px 16px 10px;border-radius:18px}
+  .details{flex:0 0 100%;order:1}
+  .controls{order:2;width:100%;justify-content:center;gap:15px}
+  #play{width:42px;height:42px}
+  .choose small{font-size:10px}
+  .info{align-items:flex-start;min-height:57px}
+  h2{font-size:15px}
+  #stats{font-size:10px;padding-top:1px}
+  #stats strong{font-size:14px}
+  .line{margin:4px 0 -3px}
+  .guide{font-size:11px;margin-top:8px}
+}
+@media(max-width:369px){
+  nav svg{display:none}
+  #stats strong{font-size:13px}
+  .guide{display:none}
+}
+@media(max-height:605px) and (max-width:675px){.guide{display:none}}
+@media(max-height:480px){
+  :root{--space:12px}
+  header{top:8px}.close .identity:before{inset:-5px -7px}
+  .identity small,#download span,nav svg,.guide,.crest{display:none}
+  h1{font-size:24px}
+  nav button{font-size:12px;padding:0 9px;height:30px}
+  nav{position:static;transform:none}
+  #download{width:36px;padding:0;height:36px}
+  footer{bottom:8px;width:min(760px,calc(100vw - 24px))}
+  .panel{border-radius:14px;padding:7px 13px;gap:12px}
+  .tools{right:11px;top:45%;gap:0}
+  .tools button{min-width:30px;height:30px}
+  #play{width:38px;height:38px}
+  .info{gap:7px}
+  h2{font-size:13px;margin:0}
+  .choose small{font-size:9px}
+  .line{height:21px;margin:0 0 -3px}
+  #stats{font-size:10px}
+  #stats strong{font-size:12px}
+}
+@media(max-height:480px) and (max-width:560px){
+  h1{font-size:19px}
+  #download{display:none}
+  nav button{padding:0 4px;font-size:11px}
+  #stats{display:none}
+  .controls button{min-width:25px}
+}
+
+.waiting nav,.waiting .tools,.waiting footer,.waiting #download{visibility:hidden}
+.actions{display:flex;align-items:center;gap:8px}
+#visit{display:flex;align-items:center;justify-content:center;height:42px;padding:0 16px;background:var(--ink);color:#fff;font-size:13px;font-weight:600;border-radius:13px;text-decoration:none;box-shadow:var(--drop)}
+#visit:hover{background:#2c5070}
+#status{color:#246254}
+#status:before{content:'';background:#3d9477;border-radius:50%;width:6px;height:6px;display:inline-block;margin:0 5px 1px 0}
+#stops.sparse i{visibility:hidden}
+#stops.sparse i:nth-child(3n+1){visibility:visible}
+@media(min-width:831px) and (max-width:1070px){#download span{display:none}#download{width:42px;padding:0}}
+@media(max-width:830px){#visit{padding:0 9px;font-size:12px}.actions{gap:4px}}
+@media(min-width:676px) and (max-width:770px){nav svg{display:none}#visit{font-size:11px}}
+@media(max-width:389px){.actions #download{width:31px;height:33px}#visit{font-size:11px;height:33px;padding:0 7px}.identity .crest{display:none}}
+@media(max-height:480px) and (max-width:580px){#visit{padding:0 5px;height:32px;font-size:11px}}
+@media(max-width:1190px){
+  nav{position:static;transform:none}
+  nav button{padding-inline:10px}
+}
+@media(min-width:676px) and (max-width:885px){
+  nav button{padding-inline:7px;gap:4px;font-size:12px}
+  nav svg{display:none}
+}
+@media(max-width:675px){
+  nav button{gap:4px;padding-inline:3px}
+  nav svg{width:14px}
+}
+@media(max-width:389px){nav svg{display:none}}
+@media(max-height:480px) and (min-width:450px) and (max-width:675px){
+  nav button{padding-inline:5px;font-size:11px}
+}
+@media(max-height:480px) and (max-width:489px){
+  .identity{display:none}
+  nav{flex:1}
+  nav button{flex:1}
+  #visit{margin-left:4px}
+}
+</style>
+</head>
+<body class="waiting">
+<canvas id="stage" tabindex="0" aria-label="3D Minas Tirith. Drag to orbit, scroll to zoom, shift-drag or right-drag to pan. Arrow keys orbit. Press Home to reset."></canvas>
+<header>
+<div class="identity">
+  <svg class="crest" viewBox="0 0 50 62" aria-hidden="true">
+    <path d="M4 13 25 2l21 11v28L25 59 4 41Z" stroke="#ad853f" stroke-width="1.25"/>
+    <path d="M9 34v-9l4 4 4-4v12m24-3v-9l-4 4-4-4v12M9 39l16 14 16-14M12 38l13 11 13-11M21 39V23l4-7 4 7v16l-4 4-4-4M25 25v14" stroke-width="2.6"/>
+    <path d="m25 5 1.3 4.3 4 1.1-4 1.2L25 16l-1.3-4.4-4-1.2 4-1.1z" fill="#ad853f" stroke="none"/>
+  </svg>
+  <div><small>Frustum · <span id="status">Build replay</span></small><h1>Minas Tirith</h1></div>
+</div>
+<nav aria-label="Camera presets">
+  <button data-view="city" aria-pressed="true" title="City overview"><svg viewBox="0 0 24 24"><path d="m12 2 10 5.5V17L12 22 2 17V7.5ZM2 7.5l10 5 10-5m-10 5V22"/></svg>City</button>
+  <button data-view="front" aria-pressed="false" title="Front elevation"><svg viewBox="0 0 24 24"><path d="M3 20V8l9-5 9 5v12H3Zm6 0v-7h6v7"/></svg>Front</button>
+  <button data-view="above" aria-pressed="false" title="Overhead view"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Above</button>
+  <button data-view="gate" aria-pressed="false" title="Great Gate close-up"><svg viewBox="0 0 24 24"><path d="M2 21V7l3 2 3-2v14m8 0V7l3 2 3-2v14M8 11h8m-8 7a4 4 0 0 1 8 0M2 21h6m8 0h6M12 3v4m-2-2h4"/></svg>Gate</button>
+  <button data-view="crown" aria-pressed="false" title="White Tower, court and stone prow"><svg viewBox="0 0 24 24"><path d="M3 7l5 4 4-7 4 7 5-4-2 10H5zM6 20h12M12 12v2"/></svg>Crown</button>
+</nav>
+<div class="actions"><a id="visit" href="walk.html">City walk →</a><button id="download" title="Download complete 3D model (GLB)" aria-label="Download complete 3D model (GLB)" disabled><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>Download GLB</span></button></div>
+</header>
+<div id="wait" role="status"><strong>Opening the White City</strong><p>Preparing the construction stages…</p></div>
+<div class="tools" role="group" aria-label="Camera controls">
+  <button id="plus" title="Zoom in (+)" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+  <button id="minus" title="Zoom out (−)" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <i></i>
+  <button id="pan" title="Pan by dragging" aria-label="Pan by dragging" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M5 9l-3 3 3 3m4 10 3 3 3-3m4-10 3 3-3 3"/></svg></button>
+  <button id="spin" title="Auto orbit" aria-label="Auto orbit" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 19c-4-1-6-3-6-6 0-3.5 4-6 10-6s10 2.5 10 6q0 5-10 6m3-3-3 3 3 3"/><path d="M12 3v10" stroke-dasharray="2 3"/></svg></button>
+  <i></i>
+  <button id="reset" title="Reset camera (Home)" aria-label="Reset camera"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 1.4 6M4 5v6h6"/></svg></button>
+</div>
+<footer>
+  <div class="panel">
+    <div class="controls">
+      <button id="prev" title="Previous stage" aria-label="Previous stage"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+      <button id="play" class="brand" aria-pressed="false" aria-label="Replay construction" title="Replay construction"><svg viewBox="0 0 24 24"><path class="start" d="M6.5 3.8 21 12 6.5 20.2Z"/><path class="pause" d="M5 5h5v14H5zM14 5h5v14h-5z"/></svg></button>
+      <button id="next" title="Next stage" aria-label="Next stage"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+    </div>
+    <div class="details">
+      <div class="info">
+        <div>
+          <div class="choose">
+            <small id="number">Construction stage</small><svg viewBox="0 0 16 16"><path d="m3 6 5 5 5-5"/></svg>
+            <select id="jump" title="Choose any stage" aria-label="Choose a construction stage"></select>
+          </div>
+          <h2 id="name" aria-live="polite"></h2>
+        </div>
+        <div id="stats"><strong></strong><span></span></div>
+      </div>
+      <div class="line"><div id="stops" aria-hidden="true"></div><input id="layer" aria-label="Construction stage" type="range" min="1" step="1"></div>
+    </div>
+  </div>
+  <div class="guide"><span class="mouse">Drag to orbit <b>·</b> Scroll to zoom <b>·</b> Shift + drag to pan</span><span class="touch">Drag to orbit <b>·</b> Pinch to zoom <b>·</b> Two fingers to pan</span></div>
+</footer>
+<script id="data" type="application/octet-stream">__MODEL__</script>
+<script>
+'use strict';
+const steps=__STAGES__;
+const $=s=>document.querySelector(s), canvas=$('#stage');
+const gl=canvas.getContext('webgl2',{alpha:true,antialias:true});
+async function decompress(encoded=$('#data').textContent){
+  const data=atob(encoded), packed=new Uint8Array(data.length);
+  for(let i=0;i<packed.length;++i)packed[i]=data.charCodeAt(i);
+  return new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+function upload(buffer,steps) {
+  const buffers=[];
+  function makeBuffer(){
+    const b=gl.createBuffer();buffers.push(b);return b;
+  }
+  const end = 20 + new DataView(buffer).getUint32(12,true);
+  const city = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,20,end-20)));
+  const attr = id=>{
+    const ref=city.accessors[id], offset=end+8+city.bufferViews[ref.bufferView].byteOffset;
+    return new Float32Array(buffer,offset,ref.count*3);
+  };
+  if(!city.nodes.length || city.nodes.length!==steps.at(-1)?.n)throw Error('Waiting for complete data');
+  city.nodes.sort((a,b)=>a.extras.instanceId-b.extras.instanceId);
+  const groups=new Map(), hull=new Map();
+  let bottom=Infinity,stage=0;
+  // Share each mesh across materials by putting tint and translation in
+  // the instance buffer. Draw just the prefix visible at each build stage.
+  city.nodes.forEach(({mesh,translation:[x,y,z]},idx)=>{
+    while(steps[stage].n<=idx)++stage;
+    const {attributes:{POSITION:p,NORMAL:n,COLOR_0:c},material}=city.meshes[mesh].primitives[0];
+    const [r,g,b]=city.materials[material].pbrMetallicRoughness.baseColorFactor;
+    const key=p+':'+c;
+    if(!groups.has(key))groups.set(key,{p,n,c,parts:[],count:new Uint32Array(steps.length)});
+    const g0=groups.get(key);
+    g0.parts.push(x,y,z,r,g,b);g0.count[stage]++;
+    const {min:a,max:d}=city.accessors[p];
+    if(!('proxy' in g0)){
+      const id=BigInt(city.nodes[idx].extras.brickId);
+      const shape=Number((id>>34n)&63n);
+      g0.proxy = [0,1,3,4,5,6,8].includes(shape)?{shape,h:id&1024n?1/300:4/300}:null;
+    }
+    // For each x/z footprint corner keep only the y extrema for framing.
+    bottom=Math.min(bottom,y+a[1]);
+    for(const dx of [a[0],d[0]])for(const dz of [a[2],d[2]]){
+      const code=Math.round((x+dx)*100000)*1e6+Math.round((z+dz)*100000);
+      if(!hull.has(code))hull.set(code,[x+dx,z+dz,Infinity,-Infinity]);
+      const pt=hull.get(code);
+      pt[2]=Math.min(pt[2],y+a[1]);pt[3]=Math.max(pt[3],y+d[1]);
+    }
+  });
+  const aBuffer=(data,location)=>{
+    gl.bindBuffer(gl.ARRAY_BUFFER,makeBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+    gl.vertexAttribPointer(location,3,gl.FLOAT,false,0,0);
+    gl.enableVertexAttribArray(location);
+  };
+  const draws=[];
+  gl.vertexAttrib3f(2,1,1,1);
+  for(const {p,n,c,parts,count,proxy} of groups.values()){
+    const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+    // During orbit and touch gestures draw the shells of rectangular bricks.
+    // Settling returns to the exact studs and sockets of the exported meshes.
+    const positions=attr(p),normals=attr(n);
+    let above=positions.length;
+    if(proxy&&(proxy.shape===0||proxy.shape===3)){
+      // A rectangular brick's recessed sockets cannot be seen from above.
+      // Partition the original triangles in place once for faster top views.
+      const level=proxy.h-.00001;
+      above=0;
+      for(let j=0;j<positions.length;j+=9){
+        if(Math.max(positions[j+1],positions[j+4],positions[j+7])<level)continue;
+        if(above!==j)for(let k=0;k<9;k++){
+          let tmp=positions[j+k];positions[j+k]=positions[above+k];positions[above+k]=tmp;
+          tmp=normals[j+k];normals[j+k]=normals[above+k];normals[above+k]=tmp;
+        }
+        above+=9;
+      }
+    }
+    // Keep the original sides and pitched planes. Replace horizontal
+    // rectangular stud and socket fields with one rectangle apiece.
+    const shell=[],shellNormals=[];
+    if(proxy){
+      const decks=[[Infinity,Infinity,-Infinity,-Infinity],[Infinity,Infinity,-Infinity,-Infinity]];
+      for(let j=0;j<positions.length;j+=9){
+        const low=Math.min(positions[j+1],positions[j+4],positions[j+7]);
+        const high=Math.max(positions[j+1],positions[j+4],positions[j+7]);
+        if(low>=proxy.h-.000001 || high<=.00221){
+          const top=low>=proxy.h-.000001;
+          if(top?high>proxy.h+.000001:high>.000001)continue;
+          const d=decks[+top];
+          for(let k=j;k<j+9;k+=3){
+            const x=positions[k],z=positions[k+2];
+            d[0]=Math.min(d[0],x);d[1]=Math.min(d[1],z);
+            d[2]=Math.max(d[2],x);d[3]=Math.max(d[3],z);
+          }
+        }else for(let k=j;k<j+9;k++){
+          shell.push(positions[k]);shellNormals.push(normals[k]);
+        }
+      }
+      decks.forEach(([x,z,r,b],top)=>{
+        if(x>=r||z>=b)return;
+        const quad=[[x,z],[x,b],[r,b],[r,z]];
+        for(const point of top?[0,1,2,0,2,3]:[0,2,1,0,3,2]){
+          shell.push(quad[point][0],top*proxy.h,quad[point][1]);
+          shellNormals.push(0,top?(proxy.shape===3?1:2):-1,0);
+        }
+      });
+    }
+    function append(input,extra){
+      if(!extra.length)return input;
+      const data=new Float32Array(input.length+extra.length);
+      data.set(input);data.set(extra,input.length);
+      return data;
+    }
+    aBuffer(append(positions,shell),0);aBuffer(append(normals,shellNormals),1);
+    if(c!==undefined)aBuffer(attr(c),2);
+    const source=new Float32Array(parts),vbo=makeBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+    gl.bufferData(gl.ARRAY_BUFFER,source,gl.DYNAMIC_DRAW);
+    for(let i=3;i<5;i++){
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i,3,gl.FLOAT,false,24,(i-3)*12);
+      gl.vertexAttribDivisor(i,1);
+    }
+    for(let j=1;j<count.length;++j)count[j]+=count[j-1];
+    const {min:a,max:b}=city.accessors[p];
+    const radius=Math.hypot(...a.map((v,i)=>Math.max(Math.abs(v),Math.abs(b[i]))));
+    draws.push({vao,count,source,vbo,radius,filtered:false,vertices:city.accessors[p].count,basic:shell.length/3,above:above/3});
+  }
+  const floor=gl.createVertexArray();gl.bindVertexArray(floor);
+  const y=bottom-.0001;
+  aBuffer(new Float32Array([-6,y,-6,-6,y,6,6,y,6,-6,y,-6,6,y,6,6,y,-6]),0);
+  gl.vertexAttrib3f(1,0,1,0);gl.vertexAttrib3f(4,-1,0,0);
+  gl.bindVertexArray(null);
+  const points=new Float32Array(hull.size*4);
+  let u=0;
+  for(const entry of hull.values()){points.set(entry,u);u+=4}
+  return {draws,floor,hull:points,buffers};
+}
+
+function basis(yaw,pitch){
+  const c=Math.cos(yaw),s=Math.sin(yaw),v=Math.sin(pitch),h=Math.cos(pitch);
+  return [c,-s*v,s*h,0,h,v,-s,-c*v,c*h];
+}
+function renderer(){
+  let draws,floor,hull,buffers;
+  function replace(model){
+    if(draws){
+      for(const {vao} of draws)gl.deleteVertexArray(vao);
+      gl.deleteVertexArray(floor);
+      for(const buf of buffers)gl.deleteBuffer(buf);
+    }
+    ({draws,floor,hull,buffers}=model);
+    cached=-1;lastFrame="";
+    const [x,y,w,h]=fit(basis(-.97,.94));
+    for(const shader of [depth,paint]){
+      gl.useProgram(shader);
+      gl.uniform3f(gl.getUniformLocation(shader,'sunBox'),x,y,1.66/Math.max(w,h));
+    }
+  }
+  function program(vert,frag){
+    const p=gl.createProgram();
+    for(const [type,src] of [[gl.VERTEX_SHADER,vert],[gl.FRAGMENT_SHADER,frag]]){
+      const shader=gl.createShader(type);
+      gl.shaderSource(shader,'#version 300 es\nprecision highp float;\n'+src);
+      gl.compileShader(shader);
+      if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
+      gl.attachShader(p,shader);gl.deleteShader(shader);
+    }
+    gl.linkProgram(p);
+    if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+  const common=`
+    layout(location=0) in vec3 position;
+    layout(location=3) in vec3 translation;
+    uniform mat3 sun;
+    uniform vec3 sunBox;
+    vec3 lightSpace(vec3 q){vec3 s=sun*q;return vec3((s.xy-sunBox.xy)*sunBox.z,-.24*s.z);}
+  `;
+  const depth=program(common+'void main(){gl_Position=vec4(lightSpace(position+translation),1.);}','void main(){}');
+  const paint=program(common+`
+    layout(location=1) in vec3 normal;
+    layout(location=2) in vec3 color;
+    layout(location=4) in vec3 tint;
+    uniform mat3 view;
+    uniform vec4 rect;
+    out vec3 N,C,P,S;
+    void main(){
+      P=position+translation;
+      vec3 v=view*P;
+      gl_Position=vec4((v.xy-rect.xy)*rect.zw,-.24*v.z,1.);
+      N=normal;C=color*tint;
+      S=lightSpace(P+normalize(normal)*.0011/sunBox.z)*.5+.5;
+    }`,`
+    in vec3 N,C,P,S;
+    uniform highp sampler2DShadow shadows;
+    uniform mat3 view,sun;
+    out vec4 pixel;
+    float visibility(float width){
+      float t=0.;
+      for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++){
+        t+=texture(shadows,S+vec3(vec2(x,y)*width,-.00015));
+      }
+      return t/9.;
+    }
+    void main(){
+      if(C.x<0.){
+        float fade=1.-smoothstep(.41,.498,max(abs(S.x-.5),abs(S.y-.5)));
+        float shade=(1.-visibility(.006))*fade;
+        float contact=(1.-visibility(.018))*fade;
+        float alpha=.225*shade+.14*contact;pixel=vec4(vec3(.11,.18,.26)*alpha,alpha);
+        return;
+      }
+      vec3 n=normalize(N), l=transpose(sun)[2], v=transpose(view)[2];
+      float lit=visibility(.00043);
+      float diffuse=max(0.,dot(n,l))*lit;
+      float bounce=max(0.,dot(n,normalize(vec3(.82,.18,-.34))));
+      float shine=pow(max(0.,dot(n,normalize(l+v))),48.);
+      float rim=pow(1.-max(0.,dot(n,v)),4.);
+      vec3 a=vec3(.33,.385,.46)+.139*n.y+.136*lit+.184*bounce;
+      vec3 rgb=C*(a+vec3(.665,.584,.473)*diffuse);
+      // Distant rectangular bricks use a filtered square stud pattern.
+      // Near the camera, the full GLB geometry replaces this approximation.
+      vec2 grid=P.xz*100.;
+      vec2 footprint=fwidth(grid);
+      if(N.y>1.5){
+        float detail=1.-smoothstep(.2,.82,max(footprint.x,footprint.y));
+        vec2 st=abs(fract(grid)-.5);
+        float stud=1.-smoothstep(.18,.33,max(st.x,st.y));
+        rgb*=1.+detail*(.21*stud-.09);
+      }
+      rgb+=vec3(.10*shine*lit+.024*rim+.004);
+      pixel=vec4(pow(rgb,vec3(1./2.2)),1.);
+    }`);
+  gl.enable(gl.CULL_FACE);gl.enable(gl.DEPTH_TEST);
+  const debug=gl.getExtension('WEBGL_debug_renderer_info');
+  const software=debug&&/swiftshader|llvmpipe/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL));
+  const fbo=gl.createFramebuffer(), shadow=gl.createTexture(), size=Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),software?1536:innerWidth<700?2048:3072);
+  gl.bindTexture(gl.TEXTURE_2D,shadow);
+  gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,size,size);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadow,0);
+  gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);
+  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Shadow buffer unavailable');
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  for(const shader of [depth,paint]){
+    gl.useProgram(shader);
+    gl.uniformMatrix3fv(gl.getUniformLocation(shader,'sun'),false,basis(-.97,.94));
+  }
+  const view=gl.getUniformLocation(paint,'view'),rect=gl.getUniformLocation(paint,'rect');
+  // Keep the GPU copy of the complete instance list during overviews.
+  // On close views compact only the visible transforms into the same buffer.
+  let scratch=new Float32Array(0);
+  function draw(idx,quick=false,top=true,frustum=null){
+    for(const batch of draws){
+      const {vao,count,vertices,basic,above,source,vbo,radius}=batch;
+      const end=count[idx]*6;
+      if(!end)continue;
+      let used=end;
+      if(frustum){
+        const {m,cx,cy,hw,hh}=frustum;
+        const xLimit=hw+radius,yLimit=hh+radius;
+        if(scratch.length<end)scratch=new Float32Array(end);
+        used=0;
+        for(let i=0;i<end;i+=6){
+          const x=source[i],y=source[i+1],z=source[i+2];
+          if(Math.abs(x*m[0]+z*m[6]-cx)>xLimit
+            ||Math.abs(x*m[1]+y*m[4]+z*m[7]-cy)>yLimit)continue;
+          for(let k=0;k<6;k++)scratch[used++]=source[i+k];
+        }
+        if(!used)continue;
+      }
+      if(used<end||batch.filtered){
+        gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+        if(used<end)gl.bufferSubData(gl.ARRAY_BUFFER,0,scratch,0,used);
+        else gl.bufferSubData(gl.ARRAY_BUFFER,0,source);
+        batch.filtered=used<end;
+      }
+      gl.bindVertexArray(vao);
+      const simple=quick&&basic;
+      gl.drawArraysInstanced(gl.TRIANGLES,simple?vertices:0,simple?basic:top?above:vertices,used/6);
+    }
+  }
+  let cached=-1,lastFrame="";
+  function render(idx,m,cx,cy,scale,quick){
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    const pixels=software?(quick?260000:1200000):(quick?1100000:4000000);
+    const ratio=Math.min(devicePixelRatio,2,Math.sqrt(pixels/(w*h)));
+    const width=Math.round(w*ratio),height=Math.round(h*ratio);
+    const key=[idx,m,cx,cy,scale,quick,width,height].join();
+    if(key===lastFrame)return;
+    lastFrame=key;
+    if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
+    if(idx!==cached){
+      gl.useProgram(depth);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.viewport(0,0,size,size);
+      gl.clear(gl.DEPTH_BUFFER_BIT);draw(idx,true);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.useProgram(paint);
+      cached=idx;
+    }
+    gl.viewport(0,0,width,height);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix3fv(view,false,m);
+    gl.uniform4f(rect,cx,cy,2*scale/w,2*scale/h);
+    const closeup=scale>Math.min(w,h)*.6;
+    const frustum=closeup?{m,cx,cy,hw:w/(2*scale),hh:h/(2*scale)}:null;
+    const detailed=steps[idx].t<850000 || (closeup && scale>(software?1100:550));
+    draw(idx,quick||!detailed,m[5]>=0,frustum);
+    gl.bindVertexArray(floor);gl.drawArrays(gl.TRIANGLES,0,6);
+  }
+  function fit(m){
+    let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+    for(let j=0;j<hull.length;j+=4){
+      const x=hull[j]*m[0]+hull[j+1]*m[6], y=hull[j]*m[1]+hull[j+1]*m[7];
+      x0=Math.min(x,x0);x1=Math.max(x,x1);
+      y0=Math.min(y0,y+hull[j+2]*m[4]);y1=Math.max(y1,y+hull[j+3]*m[4]);
+    }
+    return [(x0+x1)/2,(y0+y1)/2,x1-x0,y1-y0];
+  }
+  return {render,fit,replace};
+}
+function controls({render,fit}){
+  const slider=$('#layer'),play=$('#play'),jump=$('#jump'),stops=$('#stops');
+  const buttons=[...document.querySelectorAll('nav button')],prev=$('#prev'),next=$('#next');
+  const asNum=n=>n.toLocaleString('en-US'), label=n=>String(n).padStart(2,'0');
+  function menu(){
+  jump.replaceChildren();stops.replaceChildren();
+  stops.classList.toggle("sparse",steps.length>38);
+  slider.max=steps.length;
+  steps.forEach((s,i)=>{
+    jump.add(new Option(label(i+1)+' · '+s.name,i));
+    stops.append(document.createElement('i'));
+  });
+    slider.disabled=play.disabled=jump.disabled=steps.length===1;
+  }
+  menu();
+  let last=steps.length-1;
+  const spin=$('#spin'),move=$('#pan');
+  let idx=last,timer,frame,turn=false,drag=false,previous=0;
+  let yaw=.43,pitch=.47,zoom=1,dx=0,dy=0,gate=false,crown=false;
+  let moving=false,settle,manual=false,framing,restore;
+  let autoGate=false;
+  let area={x:0,y:0,w:1,h:1};
+  const clamp=(n,a,b)=>Math.min(Math.max(a,n),b);
+  function layout(){
+    const w=innerWidth,h=innerHeight,lower=$('footer').getBoundingClientRect().top;
+    document.body.style.setProperty('--foot',(h-lower)+'px');
+    const tools=$('.tools').getBoundingClientRect(),row=tools.width>tools.height;
+    const top=$('header').getBoundingClientRect().bottom+7;
+    const bottom=(row?tools.top:lower)-8;
+    const left=Math.max(9,w*.026),right=row?w-left:tools.left-9;
+    area={x:(left+right)*.5,y:(top+bottom)*.5,w:Math.max(right-left,1),h:Math.max(bottom-top,1)};
+    schedule();
+  }
+  function schedule(){if(!frame)frame=requestAnimationFrame(paint)}
+  function paint(now){
+    frame=0;
+    if(turn){yaw+=Math.min(.11,(now-previous)/1000)*.32;schedule()}
+    previous=now;
+    const m=basis(yaw,pitch);
+    const [x,y,w,h]=gate?[-.26*m[0]+1.86*m[6],-.26*m[1]+.085*m[4]+1.86*m[7],.42,.24]:
+      crown?[.43*m[6],.90*m[4]+.43*m[7],1.68,.948]:fit(m);
+    const unit=Math.min(area.w/w,area.h/h)*.96;
+    if(restore){
+      zoom=restore.scale/unit;
+      dx=(x-restore.x)*restore.scale;
+      dy=(restore.y-y)*restore.scale;
+      restore=null;
+    }
+    const scale=zoom*unit;
+    framing={x:x-dx/scale,y:y+dy/scale,scale};
+    document.body.classList.toggle('close',gate||crown||zoom>1.05||Math.abs(dx)+Math.abs(dy)>18);
+    render(idx,m,x-(area.x-innerWidth/2+dx)/scale,y+(area.y-innerHeight/2+dy)/scale,scale,moving||turn);
+    $('#wait').hidden=true;
+  }
+  function playback(on){
+    clearTimeout(timer);timer=null;
+    play.setAttribute('aria-pressed',String(on));
+    play.title=on?'Pause construction':idx===last?'Replay construction':'Play construction';
+    play.setAttribute('aria-label',play.title);
+    if(on)timer=setTimeout(advance,1800);
+  }
+  function advance(){
+    if(!document.hidden&&idx<last)show(idx+1);
+    playback(idx<last);
+  }
+  function show(i){
+    idx=clamp(i,0,last);
+    const crownView=$('button[data-view=crown]');
+    crownView.disabled=idx<8;
+    if(crown&&crownView.disabled)preset('city');
+    if(!idx&&!manual&&!gate&&!turn&&/gate/i.test(steps[0].name)){preset('gate');autoGate=true}
+    else if(idx&&autoGate)preset('city');
+    const {name,n,t}=steps[idx];
+    $('#number').textContent='Stage '+label(idx+1)+' / '+label(last+1);
+    $('#name').textContent=name;
+    $('#stats strong').textContent=asNum(n)+' bricks';
+    $('#stats span').textContent=asNum(t)+' triangles';
+    slider.value=idx+1;slider.setAttribute('aria-valuetext','Stage '+(idx+1)+', '+name);
+    jump.value=idx;
+    prev.disabled=idx===0;next.disabled=idx===last;
+    stops.style.setProperty('--pct',(last?100*idx/last:100)+'%');
+    [...stops.children].forEach((el,j)=>el.classList.toggle('past',j<=idx));
+    schedule();
+  }
+  function goto(i){show(i);playback(false)}
+  play.onclick=()=>{
+    if(timer){playback(false);return}
+    if(idx===last)show(0);
+    playback(true);
+  };
+  if(!last){slider.disabled=play.disabled=jump.disabled=true}
+  prev.onclick=()=>goto(idx-1);next.onclick=()=>goto(idx+1);
+  jump.onchange=()=>goto(+jump.value);
+  slider.oninput=()=>{motion();goto(slider.valueAsNumber-1)};
+  function highlight(name){
+    for(const b of buttons)b.setAttribute('aria-pressed',String(name===b.dataset.view));
+  }
+  function rotate(on){
+    turn=on;spin.setAttribute('aria-pressed',String(on));
+    if(turn){previous=performance.now();highlight('');schedule()}
+  }
+  function pan(on){drag=on;canvas.classList.toggle('move',on);move.setAttribute('aria-pressed',String(on))}
+  function preset(name){
+    manual=false;autoGate=false;restore=null;
+    rotate(false);pan(false);highlight(name);
+    [yaw,pitch]={city:[.43,.47],front:[0,.042],above:[0,Math.PI/2],gate:[.245,.19],crown:[-2.46,.50]}[name];
+    gate=name==='gate';crown=name==='crown';zoom=1;dx=dy=0;schedule();
+  }
+  function motion(){
+    moving=true;clearTimeout(settle);
+    settle=setTimeout(()=>{moving=false;schedule()},170);
+  }
+  function orbit(x,y){
+    manual=true;autoGate=false;rotate(false);highlight('');
+    yaw-=x*.0065;pitch=clamp(pitch+y*.0065,-1.55,Math.PI/2);
+    schedule();
+  }
+  function magnify(ratio,x=area.x,y=area.y){
+    manual=true;autoGate=false;
+    const target=clamp(zoom*ratio,.36,gate?7:32);
+    dx+=(x-area.x-dx)*(1-target/zoom);
+    dy+=(y-area.y-dy)*(1-target/zoom);
+    zoom=target;schedule();
+  }
+  for(const b of buttons)b.onclick=()=>preset(b.dataset.view);
+  $('#reset').onclick=()=>preset('city');
+  $('#plus').onclick=()=>magnify(1.3);
+  $('#minus').onclick=()=>magnify(1/1.3);
+  spin.onclick=()=>{if(!turn&&(gate||crown))preset('city');rotate(!turn)};
+  move.onclick=()=>pan(!drag);
+  canvas.oncontextmenu=e=>e.preventDefault();
+  canvas.onwheel=e=>{
+    e.preventDefault();motion();
+    magnify(Math.exp(clamp(-e.deltaY*(e.deltaMode===0?.0015:.034),-.52,.52)),e.clientX,e.clientY);
+  };
+  const points=new Map();
+  function pair(){
+    const [a,b]=points.values();
+    return [(a.x+b.x)/2,(a.y+b.y)/2,Math.hypot(a.x-b.x,a.y-b.y)];
+  }
+  canvas.onpointerdown=e=>{
+    if(points.size>=2)return;
+    rotate(false);canvas.setPointerCapture(e.pointerId);points.set(e.pointerId,e);
+  };
+  canvas.onpointermove=e=>{
+    const old=points.get(e.pointerId);if(!old)return;motion();
+    manual=true;autoGate=false;
+    if(points.size===2){
+      const [x,y,d]=pair();points.set(e.pointerId,e);
+      const [a,b,t]=pair();
+      if(d&&t)magnify(t/d,x,y);
+      dx+=a-x;dy+=b-y;schedule();
+    }else{
+      const u=e.x-old.x,v=e.y-old.y;
+      if(drag||e.shiftKey||(e.buttons&6)){dx+=u;dy+=v;schedule()}
+      else if(u||v)orbit(u,v);
+      points.set(e.pointerId,e);
+    }
+  };
+  canvas.onpointerup=canvas.onlostpointercapture=canvas.onpointercancel=e=>points.delete(e.pointerId);
+  canvas.ondblclick=e=>magnify(1.8,e.clientX,e.clientY);
+  window.addEventListener('keydown',e=>{
+    if(e.ctrlKey||e.altKey||e.metaKey||e.target.matches('button, input, select'))return;
+    const action={Home:()=>preset('city'),ArrowLeft:()=>orbit(-18,0),ArrowRight:()=>orbit(18,0),
+      ArrowUp:()=>orbit(0,14),ArrowDown:()=>orbit(0,-14),' ':()=>play.click(),
+      '+':()=>magnify(1.25),'=':()=>magnify(1.25),'-':()=>magnify(.8),
+      PageUp:()=>goto(idx-1),PageDown:()=>goto(idx+1)}[e.key];
+    if(action){e.preventDefault();action()}
+  });
+  window.addEventListener('resize',layout);
+  const observer=new ResizeObserver(layout);
+  for(const el of [$('header'),$('footer')])observer.observe(el);
+  if(!last&&/gate/i.test(steps[0].name)){preset('gate');autoGate=true}
+  goto(last);layout();
+  if(location.hash==='#play')play.click();
+  return ()=>{
+    const follow=idx===last;
+    last=steps.length-1;
+    if(autoGate&&last>0)preset('city');
+    else if(manual&&!gate&&!crown&&!turn&&framing)restore=framing;
+    menu();show(follow?last:idx);layout();
+    if(timer&&idx===last)playback(false);
+  };
+}
+const download=$('#download');
+download.onclick=async()=>{
+  download.disabled=true;
+  try{
+    const url=URL.createObjectURL(new Blob([await decompress()],{type:'model/gltf-binary'}));
+    const a=document.createElement('a');a.href=url;a.download='minas-tirith.glb';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
+  }finally{download.disabled=false}
+};
+
+function wait(title,info){
+  $('#wait strong').textContent=title;
+  $('#wait p').textContent=info;
+}
+async function load() {
+  const scene=upload(await decompress(),steps);
+  const display=renderer();
+  display.replace(scene);
+  download.disabled=false;
+  document.body.classList.remove('waiting');
+  controls(display);
+}
+if (!gl || !window.DecompressionStream) {
+  $('#wait').classList.add('error');
+  wait('Unable to open the model','Use a current browser with WebGL 2 and gzip decompression enabled.');
+} else {
+  load().catch(error=>{
+    $('#wait').classList.add('error');
+    wait('Unable to open the model', error.message);
+    console.error(error);
+  });
+}
+</script>
+</body>
+</html>

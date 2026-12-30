@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>The White City · City walk</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172f47;--muted:#536879;--blue:#24597a;--gold:#ffcf77;--hair:#dbe4e4;font:14px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:var(--ink)}
+body{margin:0;overscroll-behavior:none;height:100dvh;overflow:hidden;background:radial-gradient(ellipse at 42% 42%,#fcfcf8 0,#e5edf2 58%,#c2d3e2 100%)}
+canvas,#map{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none}
+canvas{cursor:grab}canvas:active{cursor:grabbing}
+#map{pointer-events:none;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#map path,#map circle{vector-effect:non-scaling-stroke}
+#pin{filter:drop-shadow(0 2px 3px #162b4177)}
+[hidden]{display:none!important}
+button,select,input{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+button{border:0;background:transparent;display:flex;align-items:center;justify-content:center;gap:7px;min-height:40px;border-radius:11px;padding:0 12px;font-weight:600;white-space:nowrap}
+button svg,.station svg,.logo svg,#hint svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+button:hover{background:#dce7ea}
+button[aria-pressed=true]{background:var(--ink);color:#fff}
+button:disabled{opacity:.34;cursor:default}
+button:focus-visible,input:focus-visible,.station:focus-within{outline:3px solid #e8a442;outline-offset:3px}
+.glass{border-radius:16px;background:#fcfcf8f2;box-shadow:0 4px 18px #13344a15,0 1px 5px #18334909;border:1px solid #203a4c18;backdrop-filter:blur(16px)}
+header{display:flex;justify-content:space-between;align-items:flex-start;position:fixed;top:max(22px,env(safe-area-inset-top));left:24px;right:24px;pointer-events:none}
+header>*{pointer-events:auto}
+#identity{display:flex;align-items:center;gap:14px;padding:13px 20px 11px 15px}
+.logo{display:grid;place-items:center;width:34px;height:34px;border-radius:8px;color:var(--blue)}
+.logo svg{width:38px;height:42px;stroke-width:1.55}
+h1{font:normal 30px/1.02 Georgia,serif;letter-spacing:-.9px;margin:0}
+.caption{text-transform:uppercase;letter-spacing:1.6px;margin-bottom:3px;font-weight:660;font-size:10px;color:var(--muted)}
+nav,.floating{display:flex;align-items:center;gap:3px;padding:5px}
+.rule{height:20px;width:1px;background:var(--hair);margin:0 3px}
+#extra[aria-pressed=true]{color:#1e5677;background:#dcebf1}
+.floating{position:fixed;right:24px;top:44%;transform:translateY(-50%);flex-direction:column}
+.floating button{width:39px;padding:0}
+.floating .rule{height:1px;width:22px;margin:2px}
+footer{position:fixed;bottom:max(24px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(650px,calc(100% - 135px))}
+#routePanel{background:#122c41f5;color:#f7f8f8;border-radius:22px;padding:16px 21px 13px;box-shadow:0 6px 26px #0f233337;backdrop-filter:blur(14px);border:1px solid #ffffff20}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.station{position:relative;cursor:pointer;display:flex;align-items:center;gap:8px;min-width:0;border-radius:6px}
+.station svg{color:var(--gold);width:16px}
+#site{font-size:18px;letter-spacing:-.45px;font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.station select{position:absolute;inset:0;width:100%;height:100%;opacity:0;color:var(--ink);background:white;font-size:16px}
+output{font-variant-numeric:tabular-nums;font-size:13px;color:#c5d5de;white-space:nowrap}
+output b{color:#fff;font-size:16px}
+.details{color:#c3d6e1;font-size:12px;font-weight:500;display:flex;align-items:center;gap:8px;margin-top:3px;font-variant-numeric:tabular-nums}
+#level{color:#ffe0a6;font-weight:650;font-size:13px;white-space:nowrap}
+.dot{width:3px;height:3px;background:#93a9b5;border-radius:50%;margin:0 1px}
+#coords{white-space:pre}
+.track{margin-top:7px;gap:14px}
+.track button{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;background:#ffffff15;width:42px;height:42px;padding:0;flex-shrink:0}
+.track button svg{width:22px;height:22px}
+.track button:enabled:hover{background:#ffffff2e}
+#next{background:var(--gold);color:var(--ink)}
+#next:enabled:hover{background:#ffe0a7}
+#rail{flex:1;position:relative;height:34px}
+#rail:before{content:"";position:absolute;left:8px;right:8px;top:15px;height:4px;border-radius:4px;background:linear-gradient(to right,var(--gold) var(--progress),#617687 var(--progress))}
+#ticks{position:absolute;inset:0 8px;pointer-events:none}
+#ticks i{position:absolute;top:12px;margin-left:-3px;border-radius:4px;width:7px;height:9px;background:#e8f4fc;border:1px solid #718a9f}
+input{touch-action:none;display:block;width:100%;height:34px;margin:0;appearance:none;background:transparent;position:relative}
+input::-webkit-slider-thumb{appearance:none;width:16px;height:16px;background:var(--gold);border:2px solid #fff9eb;border-radius:50%;box-shadow:0 0 0 3px #102e4360}
+input::-moz-range-thumb{width:12px;height:12px;background:var(--gold);border:2px solid #fff9eb;border-radius:50%}
+#notice{position:fixed;top:47%;left:50%;transform:translate(-50%,-50%);padding:16px 21px;text-align:center;max-width:90vw;min-width:min(330px,90vw)}
+#hint{position:fixed;bottom:25px;left:24px;font-size:12px;color:#344f62;background:#fbfcf9ed;padding:11px 15px;border-radius:13px;line-height:1.8}
+@media(max-width:1050px){#hint{display:none}}
+@media(max-width:760px){
+ header{top:max(13px,env(safe-area-inset-top));left:13px;right:13px;justify-content:center}
+ #identity{display:none}nav{gap:2px;padding:4px}nav button{font-size:13px;min-height:38px;padding:0 10px;gap:6px}
+ .floating{right:12px;padding:4px}
+ .floating button{width:37px;min-height:37px}
+ footer{bottom:max(12px,env(safe-area-inset-bottom));width:min(560px,calc(100% - 24px))}
+ #routePanel{padding:14px 15px 11px;border-radius:19px}
+ #site{font-size:17px}.station{gap:5px}.row{gap:10px}output{font-size:12px}output b{font-size:14px}
+ .details{font-size:11.5px}.track{margin-top:8px}
+}
+@media(max-width:365px){
+ nav button{padding:0 7px;font-size:12px}nav button svg{width:15px}
+ output span{display:none}#site{font-size:16px}
+}
+@media(max-height:500px){
+ #identity,#hint{display:none}header{top:8px;right:8px;left:auto}
+ nav{padding:3px}nav button{min-height:32px;font-size:12px;padding:0 8px}
+ .floating{right:8px}.floating button{width:30px;min-height:32px}
+ footer{bottom:7px;width:min(510px,calc(100% - 124px))}
+ #routePanel{padding:8px 13px;border-radius:16px}.track{margin-top:4px}
+ .track button{width:35px;height:35px;min-height:35px}
+ #site{font-size:15px}.details{display:none}
+}
+#links{display:flex;align-items:center;justify-content:center;gap:7px;min-height:44px;margin:0 auto 10px;overflow-x:auto;scrollbar-width:none;max-width:100%;border-radius:14px}
+#links button{gap:7px;border-radius:13px;border:1px solid #fff9;background:#fafcfdf8;color:var(--ink);font-size:13px;min-width:0;padding:0 15px;box-shadow:0 2px 6px #14334b14}
+#links button.primary{background:#ffda8b;border-color:#fff6d8}
+#links button:enabled:hover{background:#e5f1fc}
+#links button:focus-visible{outline-offset:-3px}
+#links button span{overflow:hidden;text-overflow:ellipsis}
+#links button svg{width:17px}
+#links .compact{display:none}
+@media(max-width:600px){
+  #links .compact{display:block}#links .full{display:none}
+  #links:has(>button:nth-child(3)) svg{display:none}
+}
+#floorLabel{background:#ffffff13;min-height:32px;padding:0 9px;border-radius:9px;gap:4px;flex-shrink:0}
+#floorLabel svg{width:13px}
+#routesLabel{margin-right:auto;min-height:32px}
+#routesLabel:hover #site,#floorLabel:hover #level{color:#ffdc94}
+#routePanel{padding-top:13px}
+#coords{letter-spacing:.25px}
+#hint kbd{font:600 12px system-ui;padding:0 4px;color:#294560;background:#dfebf1;border-radius:4px}
+#hint p{margin:0}
+#hint p+p{margin-top:3px}
+#note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#heading{min-height:26px;margin-left:auto;border-radius:8px;font-size:12px;padding:0 8px;gap:4px;color:#e3edf3;background:#ffffff13}
+#heading svg{width:15px;height:15px}
+#heading:hover{background:#ffffff2e}
+#heading[aria-pressed=true]{color:#ffda8b;background:#ffda8b22}
+#note{flex-shrink:0}
+@media(max-width:424px){#coords,.dot{display:none}#heading{font-size:11px}}
+@media(max-height:500px){#routePanel .details{display:flex;font-size:11px;margin:0}#heading{min-height:22px}}
+#notice{font:22px Georgia,serif}
+#notice small{display:block;font:13px system-ui;color:#5a7387;margin:6px 0}
+#notice::before{content:'';display:block;margin:4px auto 15px;width:23px;height:23px;border:3px solid #d5e0e7;border-top-color:#ad8039;border-radius:50%;animation:turn .9s linear infinite}
+#notice.error::before{display:none}
+@keyframes turn{to{transform:rotate(360deg)}}
+@media(min-width:1051px) and (max-width:1150px){#hint{left:10px;padding:10px}}
+@media(max-width:760px){#links{gap:6px;margin-bottom:6px}#links button{font-size:12px;padding:0 10px}#floorLabel{padding:0 7px}#level{font-size:12px}#routePanel{padding-top:10px}#num{font-size:14px}}
+@media(max-width:510px){output span:first-child{display:none}.row{gap:9px}#links button{gap:5px}#links button svg{width:15px}.details{font-size:11px}}
+@media(max-width:375px){#links button{padding:0 8px}#floorLabel{padding:0 5px}#level{font-size:11px}#site{font-size:14px}#routePanel{padding-left:12px;padding-right:12px}}
+@media(max-height:500px){#links{margin:0 auto 3px;min-height:36px}#links button{min-height:32px;font-size:12px}#routePanel{padding-top:6px}#floorLabel,#routesLabel{min-height:26px}}
+</style>
+</head>
+<body>
+<canvas aria-label="Interactive city model. Drag to orbit and pinch or scroll to zoom."></canvas>
+<svg id="map" aria-hidden="true" hidden>
+ <path id="network" stroke="#1b344c" stroke-width="2.8" opacity=".54"/>
+ <path id="lanes" stroke="#eff9ff" stroke-width="1.25" opacity=".95"/>
+ <path id="lineShadow" stroke="#102b48" stroke-width="5.6" opacity=".9"/>
+ <path id="line" stroke="#ffe0a2" stroke-width="3.1"/>
+ <path id="done" stroke="#f59b31" stroke-width="3.1"/>
+ <g id="dots"></g>
+ <g id="pin"><path d="M0 0C-3-7-11-12-11-19a11 11 0 1 1 22 0C11-12 3-7 0 0Z" fill="#163956" stroke="#fff" stroke-width="2"/><circle cy="-19" r="4.5" fill="#ffca68"/></g>
+</svg>
+<header>
+ <div class="glass" id="identity"><div class="logo"><svg viewBox="0 0 40 48">
+  <path d="M4 35V20l4-5 4 5v8m16 0v-8l4-5 4 5v15M1 37h38M4 41h32M15 28V12l5-9 5 9v16M15 12h10M4 20h8m16 0h8M12 37v-9h16v9M20 17v4"/>
+  <path d="M17 37v-4q3-5 6 0v4M9 45h22" stroke="#ae813c" stroke-width="2.2"/>
+ </svg></div>
+ <div><div class="caption" id="meta">City walk</div><h1>The White City</h1></div></div>
+ <nav class="glass" aria-label="Camera" hidden>
+  <button id="follow" aria-pressed="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="6" r="3"/><path d="M6 21v-3a6 6 0 0 1 12 0v3M3 9V5M21 9V5"/></svg>Follow</button>
+  <button id="wide" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="m2 6 7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15M15 6v15"/></svg>Map</button>
+  <span class="rule"></span>
+  <button id="extra" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>Cutaway</span></button>
+ </nav>
+</header>
+<div id="hint" hidden>
+ <p><kbd>←</kbd> <kbd>→</kbd> Hold to walk</p>
+ <p><kbd>↑</kbd> Take a turn</p>
+ <p>Drag to orbit · Scroll to zoom</p>
+</div>
+<aside class="glass floating" aria-label="Zoom" hidden>
+ <button id="plus" aria-label="Zoom in" title="Zoom in"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5h0v14"/></svg></button>
+ <button id="minus" aria-label="Zoom out" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+ <span class="rule"></span>
+ <button id="reset" aria-label="Reset camera" title="Reset camera"><svg viewBox="0 0 24 24"><path d="M3 9V5h4M17 5h4v4M21 15v4h-4M7 19H3v-4"/><circle cx="12" cy="12" r="3"/></svg></button>
+</aside>
+<footer hidden>
+ <div id="links" role="group" aria-label="Connecting paths"></div>
+ <div id="routePanel">
+  <div class="row">
+   <label class="station" id="floorLabel"><span id="level"></span><svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg><select id="floor" aria-label="Choose level"></select></label>
+   <label class="station" id="routesLabel"><span id="site"></span><svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg><select id="jump" aria-label="Choose a path or enter a house"></select></label>
+   <output for="step"><span>Step </span><b id="num"></b> / <span id="total" style="display:inline"></span></output>
+  </div>
+  <div class="details"><span id="note"></span><i class="dot"></i><span id="coords" title="Minimum foot grid corner. X and Z in studs, Y in Quad layers."></span>
+   <button id="heading" aria-pressed="true" title="Face the direction of travel or return to the original pose" hidden><svg viewBox="0 0 24 24"><path d="M21 3 3 11l8 2 2 8z"/></svg>Face path</button>
+  </div>
+  <div class="row track"><button id="prev" title="Previous step · Hold to walk" aria-label="Previous step"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+   <div id="rail"><div id="ticks"></div><input type="range" min="1" value="1" id="step" aria-label="Position on path"></div>
+   <button id="next" title="Next step · Hold to walk" aria-label="Next step"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+  </div>
+ </div>
+</footer>
+<div class="glass" role="status" id="notice">Opening the city<small>Preparing the streets and houses…</small></div>
+<script id="model" type="application/octet-stream">__MODEL__</script>
+<script>
+'use strict';
+const {visitorId,routes}=__ROUTES__;
+const $=q=>document.querySelector(q), canvas=$('canvas'), notice=$('#notice');
+const clamp=(x,lo,hi)=>Math.max(lo,Math.min(x,hi));
+const vec=([x,y,z])=>[x+.5,y/3,z+1]; // Minimum foot grid corner → centre for a direction 1 figure.
+const mod=(a,n)=>(a%n+n)%n;
+const levels=[...new Set(routes.map(r=>r.level))].sort((a,b)=>a-b);
+const slots=new Map();
+// Join paths at coincident foot placements only. Where two paths share
+// several steps in a row, mark the point where they actually diverge.
+for(const [id,r] of routes.entries()){
+  r.id=id;
+  r.path=r.points.map(vec);
+  r.keys=r.points.map(p=>p.join(','));
+  r.last=r.points.length-1;
+  r.loop=r.kind==='ring';
+  r.links=new Map();
+  r.keys.forEach((key,i)=>{
+    if(!slots.has(key))slots.set(key,[]);
+    slots.get(key).push([r,i]);
+  });
+}
+function coordinate(r,i){
+  return r.keys[r.loop?mod(i,r.last+(r.keys[0]===r.keys[r.last]?0:1)):i];
+}
+for(const meeting of slots.values())if(meeting.length>1){
+  for(const [a,i] of meeting)for(const [b,j] of meeting){
+    if(a===b)continue;
+    const adjacent=[coordinate(a,i-1),coordinate(a,i+1)];
+    const dirs=[1,-1].filter(sign=>{
+      const next=coordinate(b,j+sign);
+      return next&&!adjacent.includes(next);
+    });
+    if(!dirs.length)continue;
+    if(!a.links.has(i))a.links.set(i,[]);
+    const links=a.links.get(i);
+    if(links.some(link=>link.route===b))continue;
+    links.push({route:b,index:j,dir:dirs[0],source:i});
+  }
+}
+for(const r of routes){
+  r.turns=[...r.links.keys()].sort((a,b)=>a-b);
+  r.exits=r.turns.flatMap(i=>r.links.get(i)).filter(link=>link.route.loop);
+  // The door path may follow the wall for a step before turning.
+  // Return to the marked junction where the reverse turn is available.
+  r.entry=r.exits.find(e=>e.route.links.get(e.index)?.some(back=>back.route===r))||r.exits[0];
+  r.inside=r.entry?.source>r.last/2?0:r.last;
+}
+// Mid-route branches such as the fountain court lead back through their parent.
+for(const r of routes)if(!r.loop&&!r.entry){
+  const links=r.turns.flatMap(i=>r.links.get(i));
+  r.entry=links.find(e=>e.route.entry)?.route.entry;
+}
+const turns=[0,1,2,3].map(d=>{
+  const c=[0,1,0,-1][d],s=[-1,0,1,0][d];
+  return [c,0,s,0,1,0,-s,0,c];
+});
+async function load(){
+  const gl=canvas.getContext('webgl2',{alpha:true,antialias:true,preserveDrawingBuffer:false});
+  if(!gl)throw Error('Open this file in a browser with WebGL 2 enabled.');
+  if(!window.DecompressionStream)throw Error('This file needs a recent browser with gzip support.');
+  const raw=atob($('#model').textContent), packed=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++) packed[i]=raw.charCodeAt(i);
+  $('#model').remove();
+  const stream=new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const bytes=await new Response(stream).arrayBuffer(), n=new DataView(bytes).getUint32(12,true);
+  const scene=JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,20,n)));
+  const gpu=graphics(gl,scene,new Uint8Array(bytes,28+n));
+  controls(gpu);
+}
+function basis(yaw,pitch){
+  const c=Math.cos(yaw), s=Math.sin(yaw),h=Math.cos(pitch),v=Math.sin(pitch);
+  return [c,-s*v,s*h, 0,h,v, -s,-c*v,c*h];
+}
+function graphics(gl,scene,binary){
+  const ext=gl.getExtension('WEBGL_debug_renderer_info');
+  const software=!!ext && /swiftshader|llvmpipe|software/i.test(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL));
+  const mapSize=software?1024:2048;
+  // Upload the original GLB only once. The second buffer contains the simple
+  // silhouettes used for distant bricks, shadows and the overview.
+  const groups=new Map(), buckets=new Map(), batches=[], low=[];
+  const vertex=gl.createBuffer(), shells=gl.createBuffer(), instances=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,vertex);gl.bufferData(gl.ARRAY_BUFFER,binary,gl.STATIC_DRAW);
+  function offset(a){return (scene.bufferViews[a.bufferView].byteOffset||0)+(a.byteOffset||0)}
+  function box(pos,height){
+    const address=low.length*4, a=pos.min,b=[pos.max[0],height,pos.max[2]];
+    const normals=[];
+    for(let axis=0;axis<3;++axis)for(const dir of [-1,1]){
+      const normal=[0,0,0];normal[axis]=dir;
+      for(const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]){
+        const p=normal.slice();
+        p[(axis+1)%3]=u;p[(axis+2)%3]=v*dir;
+        for(let i=0;i<3;i++)low.push(p[i]<0?a[i]:b[i]);
+        normals.push(...normal);
+      }
+    }
+    low.push(...normals);
+    return {buf:shells,position:address,normal:address+432,count:36,paint:null};
+  }
+  function batch(g){g.nodes=[];batches.push(g);return g}
+  let visitor;
+  const walls=[];
+  for(const node of scene.nodes){
+    const prim=scene.meshes[node.mesh].primitives[0], attr=prim.attributes;
+    const pos=scene.accessors[attr.POSITION], norm=scene.accessors[attr.NORMAL];
+    const isVisitor=node.extras.instanceId===visitorId;
+    const key=isVisitor?'visitor':attr.POSITION+'/'+(attr.COLOR_0??'');
+    if(!groups.has(key)){
+      const id=BigInt(node.extras.brickId),kind=Number((id>>34n)&63n);
+      const full=batch({buf:vertex,position:offset(pos),normal:offset(norm),count:pos.count,
+        paint:attr.COLOR_0==null?null:offset(scene.accessors[attr.COLOR_0]),isVisitor});
+      const quick=kind===0||kind===3?batch(box(pos,id&1024n?1/300:4/300)):full;
+      groups.set(key,{full,quick});
+    }
+    const p=node.translation.map(x=>100*x);
+    const color=scene.materials[prim.material].pbrMetallicRoughness.baseColorFactor;
+    const center=p.map((v,i)=>v+50*(pos.min[i]+pos.max[i]));
+    const half=pos.min.map((v,i)=>50*(pos.max[i]-v));
+    const brick={p,color,center,half,...groups.get(key)};
+    if(isVisitor){visitor=brick;continue}
+    const k=center.map(v=>Math.floor(v/12)).join(',');
+    if(!buckets.has(k))buckets.set(k,{min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity],nodes:[]});
+    const tile=buckets.get(k);
+    for(let i=0;i<3;i++){
+      tile.min[i]=Math.min(tile.min[i],center[i]-half[i]);
+      tile.max[i]=Math.max(tile.max[i],center[i]+half[i]);
+    }
+    tile.nodes.push(brick);
+    walls.push(brick);
+  }
+  if(!visitor)throw Error('The visitor is missing from this city model.');
+  // The houses have a single broad ceiling slab. Its footprint gives us the
+  // room to open as a unit without clipping adjacent buildings on the street.
+  const ceilings=walls.filter(b=>b.half[0]>3.75&&b.half[2]>3.75&&b.half[1]<.3);
+  for(const r of routes)if(r.kind==='house'){
+    const [x,y,z]=r.path[r.inside];
+    r.room=ceilings.find(b=>Math.abs(b.p[1]-y-10)<.01&&
+      Math.abs(b.center[0]-x)<b.half[0]&&Math.abs(b.center[2]-z)<b.half[2]);
+  }
+  batches.sort((a,b)=>Number(!!a.isVisitor)-Number(!!b.isVisitor));
+  for(const tile of buckets.values()){
+    tile.center=tile.min.map((v,i)=>(v+tile.max[i])/2);
+    tile.half=tile.min.map((v,i)=>(tile.max[i]-v)/2);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,shells);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(low),gl.STATIC_DRAW);low.length=0;
+  const data=new Float32Array(scene.nodes.length*6);
+  gl.bindBuffer(gl.ARRAY_BUFFER,instances);gl.bufferData(gl.ARRAY_BUFFER,data.byteLength,gl.DYNAMIC_DRAW);
+  for(let i=0;i<5;i++){gl.enableVertexAttribArray(i);gl.vertexAttribDivisor(i,i>=3?1:0)}
+  function program(vert,frag){
+    const p=gl.createProgram();
+    for(const [type,src] of [[gl.VERTEX_SHADER,vert],[gl.FRAGMENT_SHADER,frag]]){
+      const shader=gl.createShader(type);
+      gl.shaderSource(shader,'#version 300 es\nprecision highp float;\n'+src);gl.compileShader(shader);
+      if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
+      gl.attachShader(p,shader);
+    }
+    gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+    gl.useProgram(p);
+    const u={};for(const key of ['view','center','scale','lamp','lightCenter','shadowScale','sole','shift','body'])
+      u[key]=gl.getUniformLocation(p,key);
+    return {p,u};
+  }
+  const common=`
+    layout(location=0) in vec3 position;
+    layout(location=3) in vec3 origin;
+    uniform mat3 body,lamp;
+    uniform vec3 lightCenter;
+    uniform float shadowScale;
+    vec3 shadowPoint(vec3 p){ return (lamp*(p-lightCenter))*vec3(shadowScale,shadowScale,-.0024); }
+  `;
+  const depth=program(common+'void main(){gl_Position=vec4(shadowPoint(body*position*100.+origin),1.);}', 'void main(){}');
+  const draw=program(common+`
+    layout(location=1) in vec3 normal;
+    layout(location=2) in vec3 paint;
+    layout(location=4) in vec3 color;
+    uniform mat3 view;
+    uniform vec3 center;
+    uniform vec2 scale;
+    uniform float shift;
+    out vec3 N,C,P,S;
+    void main(){
+      P=body*position*100.+origin;
+      vec3 v=view*(P-center);
+      gl_Position=vec4(v.xy*scale+vec2(0.,shift),-v.z*.0024,1.);
+      N=body*normal; C=paint*color;
+      S=shadowPoint(P+N*min(.4,.0016/shadowScale))*.5+.5;
+    }`,`
+    in vec3 N,C,P,S;
+    uniform mat3 lamp,view;
+    uniform vec3 sole;
+    uniform highp sampler2DShadow shadow;
+    out vec4 pixel;
+    void main(){
+      vec3 n=normalize(N), l=transpose(lamp)[2], v=transpose(view)[2];
+      float lit=1.;
+      if(min(min(S.x,S.y),min(1.-S.x,1.-S.y))>.004){
+        float spread=.72/float(textureSize(shadow,0).x);
+        lit=.25*(texture(shadow,S+vec3(spread,spread,0.))+
+            texture(shadow,S+vec3(-spread,spread,0.))+
+            texture(shadow,S+vec3(-spread,-spread,0.))+
+            texture(shadow,S+vec3(spread,-spread,0.)));
+      }
+      float direct=max(0.,dot(n,l))*lit;
+      float bounce=max(0.,dot(n,normalize(vec3(.86,.3,-.48))));
+      float shine=pow(max(0.,dot(n,normalize(l+v))),58.);
+      float rim=pow(1.-clamp(dot(n,v),0.,1.),4.);
+      vec3 rgb=C*(vec3(.395,.447,.515)+.14*n.y+.09*lit+vec3(.57,.51,.41)*direct+.18*bounce);
+      rgb+=vec3(.115*shine*lit+.026*rim+.003);
+      if(P.y<sole.y+.29)rgb*=1.-.33*exp(-dot(P.xz-sole.xz,P.xz-sole.xz)*.95);
+      pixel=vec4(pow(max(rgb,vec3(0.)),vec3(1./2.2)),1.);
+    }`);
+  gl.enable(gl.DEPTH_TEST);gl.enable(gl.CULL_FACE);
+  const shadow=gl.createTexture(),fbo=gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D,shadow);
+  gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,mapSize,mapSize);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadow,0);
+  gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);
+  const lamp=basis(-.84,1.11);
+  // Calculate the exact projected extent of each axis-aligned brick envelope.
+  function project(b,m){
+    const [x,y,z]=b.center, [i,j,k]=b.half;
+    b.u=x*m[0]+z*m[6];b.v=x*m[1]+y*m[4]+z*m[7];
+    b.du=Math.abs(m[0])*i+Math.abs(m[6])*k;
+    b.dv=Math.abs(m[1])*i+Math.abs(m[4])*j+Math.abs(m[7])*k;
+  }
+  const u=(m,p)=>m[0]*p[0]+m[6]*p[2];
+  const v=(m,p)=>m[1]*p[0]+m[4]*p[1]+m[7]*p[2];
+  function pass(shading,section,heading){
+    for(const i of [1,2,4]){
+      if(shading)gl.disableVertexAttribArray(i);else gl.enableVertexAttribArray(i);
+    }
+    let filled=0;
+    for(const group of batches){
+      const start=filled;
+      for(const b of group.nodes){
+        data.set(b.p,filled);filled+=3;
+        data[filled++]=b.color[0];data[filled++]=b.color[1];data[filled++]=b.color[2];
+      }
+      group.offset=start*4;group.quantity=(filled-start)/6;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,instances);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,data,0,filled);
+    for(const g of batches){
+      if(!g.quantity)continue;
+      // Inspection mode keeps the figure visible through any remaining ledges.
+      if(g.isVisitor){
+        gl.uniformMatrix3fv((shading?depth:draw).u.body,false,turns[heading]);
+        if(section&&!shading)gl.clear(gl.DEPTH_BUFFER_BIT);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER,g.buf);
+      gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,g.position);
+      if(!shading){
+        gl.vertexAttribPointer(1,3,gl.FLOAT,false,0,g.normal);
+        if(g.paint!==null){
+          gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,3,gl.FLOAT,false,0,g.paint);
+        }else{
+          gl.disableVertexAttribArray(2);gl.vertexAttrib3f(2,1,1,1);
+        }
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER,instances);
+      gl.vertexAttribPointer(3,3,gl.FLOAT,false,24,g.offset);
+      if(!shading)gl.vertexAttribPointer(4,3,gl.FLOAT,false,24,g.offset+12);
+      gl.drawArraysInstanced(gl.TRIANGLES,0,g.count,g.quantity);
+    }
+  }
+  let cityShadow=false,cache=null,mapPoints=[];
+  const here=([x,y,z])=>[x,y+3.1,z];
+  const depthOf=(m,p)=>m[2]*p[0]+m[5]*p[1]+m[8]*p[2];
+  const extent=(a,d,m)=>Math.abs(a.u-m[0])<d[0]+a.du&&Math.abs(a.v-m[1])<d[1]+a.dv;
+  function fit(m){
+    let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+    for(const b of buckets.values()){
+      project(b,m);
+      x0=Math.min(x0,b.u-b.du);x1=Math.max(x1,b.u+b.du);
+      y0=Math.min(y0,b.v-b.dv);y1=Math.max(y1,b.v+b.dv);
+    }
+    const p=[0,1,2].map(i=>m[i*3]*(x1+x0)/2+m[i*3+1]*(y1+y0)/2);
+    return {p,width:x1-x0,height:y1-y0};
+  }
+  const light=fit(lamp);
+  function paint({route,index,wide,section,yaw,pitch,zoom,trace,fast,heading}){
+    const foot=route.path[index].slice();
+    if(heading%2===0){foot[0]+=.5;foot[2]-=.5}
+    const approach=!wide&&route.kind==='gate'?Math.max(0,1-index/10):0;
+    yaw+=.36*approach;pitch-=.06*approach;zoom*=1-.28*approach;
+    const m=basis(yaw,pitch),w=canvas.clientWidth,h=canvas.clientHeight;
+    const room=route.room;
+    const inside=room&&Math.abs(foot[0]-room.center[0])<room.half[0]+1.2&&
+      Math.abs(foot[2]-room.center[2])<room.half[2]+1.2;
+    const target=software?(fast?230000:1150000):(fast?1200000:3200000);
+    const ratio=Math.min(devicePixelRatio,software?1.25:1.9,Math.sqrt(target/(w*h)));
+    const width=Math.round(w*ratio),height=Math.round(h*ratio);
+    // Keep the map geometry cached while following its SVG location pin.
+    const top=$('header').getBoundingClientRect().bottom+8,bottom=$('footer').getBoundingClientRect().top-9;
+    const H=Math.max(60,bottom-top),lift=(h-bottom-top)/h;
+    const overview=wide?fit(m):null;
+    const focus=wide?overview.p:here(foot);focus[1]+=2.9*approach;
+    if(wide&&zoom>1)for(let i=0;i<3;i++)focus[i]+=(foot[i]-focus[i])*(1-1/zoom);
+    const pixels=zoom*(wide?Math.min((w-26)/overview.width,(H-19)/overview.height)*.97:
+      Math.min(w/(w<640?11.2:22),H/14.3));
+    const mx=u(m,focus),my=v(m,focus);
+    const key=wide?[w,h,width,height,lift,yaw,pitch,zoom,mx,my].join(':'):null;
+    $('#map').toggleAttribute('hidden',!wide);
+    if(wide){
+      if(key!==cache){
+        mapPoints=routes.map(r=>r.path.map(p=>[w/2+(u(m,p)-mx)*pixels,h*(1-lift)/2-(v(m,p)-my+.27)*pixels]));
+        for(const [id,r] of routes.entries()){
+          r.xy=mapPoints[id].map(p=>p.map(x=>x.toFixed(1)).join(' '));
+          r.line='M'+r.xy.join('L');
+        }
+      }
+      const network=trace?routes.map(r=>r.line).join(''):'';
+      $('#network').setAttribute('d',network);$('#lanes').setAttribute('d',network);
+      $('#line').setAttribute('d',route.line);$('#lineShadow').setAttribute('d',route.line);
+      $('#done').setAttribute('d','M'+route.xy.slice(0,index+1).join('L'));
+      $('#pin').setAttribute('transform','translate('+route.xy[index]+')');
+      $('#dots').innerHTML=route.turns.map(i=>{
+        const [x,y]=mapPoints[route.id][i];
+        return '<circle cx="'+x+'" cy="'+y+'" r="3.3" fill="#ffcd64" stroke="#1b344c" stroke-width="1.7"/>';
+      }).join('');
+      if(key===cache)return;
+    }
+    cache=key;
+    if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
+    const lightCenter=wide?light.p:focus;
+    const radius=wide?Math.max(light.width,light.height)*.52:Math.max(17,Math.min(50,w/pixels*.84));
+    const shadeCenter=[u(lamp,lightCenter),v(lamp,lightCenter)],shadeBounds=[radius,radius];
+    const viewCenter=[mx,my-lift*h*.5/pixels],viewBounds=[w*.5/pixels,h*.5/pixels];
+    const xAxis=Math.sin(yaw),zAxis=Math.cos(yaw);
+    visitor.p=foot;
+    function populate(shading){
+      for(const group of batches)group.nodes.length=0;
+      if(wide&&shading){
+        for(const b of walls)b.quick.nodes.push(b);
+        return;
+      }
+      const eye=shading?lamp:m;
+      const bounds=shading?shadeBounds:viewBounds;
+      const center=shading?shadeCenter:viewCenter;
+      const at=depthOf(eye,foot);
+      for(const tile of buckets.values()){
+        project(tile,eye);
+        if(!extent(tile,bounds,center))continue;
+        if(!wide){
+          const d=depthOf(eye,tile.center)-at;
+          if(d>(shading?94:60)||d<-(shading?44:105))continue;
+        }
+        for(const b of tile.nodes){
+          project(b,eye);
+          if(!extent(b,bounds,center))continue;
+          if(wide){b.quick.nodes.push(b);continue}
+          const [i,j,k]=b.half;
+          const x=b.center[0]-foot[0],y=b.center[1]-foot[1],z=b.center[2]-foot[2];
+          const near=Math.max(Math.abs(x)-i,Math.abs(y)-j,Math.abs(z)-k);
+          if(section&&y+j>.28){
+            const front=x*xAxis+z*zAxis;
+            const side=Math.abs(x*zAxis-z*xAxis)-Math.abs(zAxis)*i-Math.abs(xAxis)*k;
+            // Lift the whole room above the windows, preserving all other
+            // roofs. Keep the low parapet visible on an outdoor wall walk.
+            if(inside&&y-j>6.58&&Math.abs(b.center[0]-room.center[0])<=room.half[0]+.05&&
+               Math.abs(b.center[2]-room.center[2])<=room.half[2]+.05)continue;
+            const nearest=front-Math.abs(xAxis)*i-Math.abs(zAxis)*k;
+            if(front>1.6&&side<5.6&&y+j>1.98&&y+j>nearest*Math.tan(pitch)-1)continue;
+            if(!room&&y-j>5.95&&front>-3.1&&near<5.5)continue;
+          }
+          const precise=near<(shading?7.5:fast?8.5:17);
+          (precise?b.full:b.quick).nodes.push(b);
+        }
+      }
+      visitor.full.nodes.push(visitor);
+    }
+    function prepare(program){
+      const U=program.u;
+      gl.useProgram(program.p);gl.uniformMatrix3fv(U.body,false,turns[1]);
+      gl.uniformMatrix3fv(U.lamp,false,lamp);gl.uniform3fv(U.lightCenter,lightCenter);
+      gl.uniform1f(U.shadowScale,1/radius);
+    }
+    if(!wide||!cityShadow){
+      gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.viewport(0,0,mapSize,mapSize);
+      gl.clear(gl.DEPTH_BUFFER_BIT);prepare(depth);
+      gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1.3,1.6);
+      populate(true);pass(true,section,heading);gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);cityShadow=wide;
+    }
+    gl.viewport(0,0,width,height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    prepare(draw);
+    gl.uniformMatrix3fv(draw.u.view,false,m);
+    gl.uniform3fv(draw.u.center,focus);gl.uniform3fv(draw.u.sole,wide?[0,-100,0]:foot);
+    gl.uniform2f(draw.u.scale,2*pixels/w,2*pixels/h);gl.uniform1f(draw.u.shift,lift);
+    populate(false);pass(false,section,heading);
+  }
+  function pick(x,y,active,trace){
+    let best=16*16,hit;
+    for(const route of routes){
+      if(!trace&&route!==active)continue;
+      for(const [index,p] of mapPoints[route.id].entries()){
+        const d=(p[0]-x)**2+(p[1]-y)**2+(route===active?0:8);
+        if(d<best){best=d;hit={route,index}}
+      }
+    }
+    return hit;
+  }
+  return {paint,pick};
+}
+function controls({paint,pick}){
+  const step=$('#step'),jump=$('#jump'),floor=$('#floor'),extra=$('#extra'),prev=$('#prev'),next=$('#next');
+  const options=new URLSearchParams(location.hash.slice(1));
+  let index=0,route,dir=1,wide=['map','wide'].includes(options.get('view')),cutaway=true,trace=true;
+  let face=true,heading=1;
+  const faceButton=$('#heading');
+  faceButton.hidden=false;
+  const cameras=[{},{}];
+  const cam=()=>cameras[+wide];
+  let frame=0,settle=0,moving=false;
+  function schedule(fast=false){
+    if(fast){
+      moving=true;clearTimeout(settle);
+      settle=setTimeout(()=>{moving=false;schedule()},185);
+    }
+    if(!frame)frame=requestAnimationFrame(()=>{
+      frame=0;paint({route,index,wide,section:!wide&&cutaway,trace,fast:moving,heading:face?heading:1,...cam()});
+      notice.hidden=true;
+    });
+  }
+  function home(isWide){
+    Object.assign(cameras[+isWide],{yaw:isWide?.26:-.82,pitch:isWide?.95:.40,zoom:1});
+  }
+  home(true);home(false);
+  function camera(showAll){
+    wide=showAll;
+    $('#wide').setAttribute('aria-pressed',String(wide));
+    $('#follow').setAttribute('aria-pressed',String(!wide));
+    extra.setAttribute('aria-pressed',String(wide?trace:cutaway));
+    extra.querySelector('span').textContent=wide?'All paths':'Cutaway';
+    extra.title=wide?'Show the other paths across the city':'Hide local roof and foreground bricks to see inside';
+    faceButton.disabled=wide;
+    if(route)details();
+    schedule();
+  }
+  $('#wide').onclick=()=>camera(true);
+  $('#follow').onclick=()=>camera(false);
+  extra.onclick=()=>{if(wide)trace=!trace;else cutaway=!cutaway;camera(wide)};
+  const order=['ring','gate','court','stairs','house'];
+  const names={ring:'Wall',gate:'Gate',stairs:'Stair',house:'House',court:'Court'};
+  const paths=level=>routes.filter(r=>r.level===level).sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind));
+  for(const n of levels){
+    const choices=paths(n);
+    floor.add(new Option('Level '+n+' · '+choices[0].name,n));
+  }
+  $('#meta').textContent='City walk · '+levels.length+' levels';
+  function menu(level){
+    floor.value=level;
+    jump.replaceChildren();
+    const entries=paths(level);
+    for(const kind of order){
+      const available=entries.filter(r=>r.kind===kind);
+      if(!available.length)continue;
+      const group=document.createElement('optgroup');
+      group.label=kind==='house'?'Houses · enter a room':kind==='ring'?'Wall walk':names[kind];
+      for(const r of available)group.append(new Option(r.name,r.id));
+      jump.append(group);
+    }
+    $('#level').textContent='Level '+level;
+    $('#floorLabel').title='Choose a level';
+  }
+  const glyphs={
+    forward:'M4 12h16m-6-6 6 6-6 6',
+    back:'M20 12H4m6-6-6 6 6 6',
+    house:'M3 11 12 3l9 8M5 10v11h14V10M10 21v-7h4v7',
+    gate:'M4 21V10a8 8 0 0 1 16 0v11M8 21V10a4 4 0 0 1 8 0v11',
+    stairs:'M3 20h6v-5h5v-5h5V5h3M3 11l7-7M3 4h7v7',
+    ring:'M3 4v5h5V4h3v5h4V4h3v5h3v11H3V4z',
+    court:'M2 9 12 3l10 6H2zM5 12v6M12 12v6M19 12v6M3 21h18'
+  };
+  const links=$('#links');
+  function button(label,icon,fn,primary=false,title=label){
+    const b=document.createElement('button');
+    if(primary)b.className='primary';
+    b.title=title;
+    b.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+glyphs[icon]+'"/></svg><span></span>';
+    b.lastChild.className='full';b.lastChild.textContent=label;b.onclick=fn;
+    const compact=document.createElement('span');
+    compact.className='compact';
+    const short={'Walk to the point':'The point','King’s Hall and White Tree':'King’s Hall',
+      'Court of the Fountain':'Fountain','Go to the end':'To end','Back to level 7':'To wall'};
+    compact.textContent=short[label]||(label.startsWith('Next · ')?'Next turn':
+      label.replace(/^Enter .+ · /,'Enter house '));
+    b.append(compact);
+    links.append(b);
+  }
+  function enter(link){
+    const {route:r,index:i,dir:d}=link;
+    // Joining a ring retains the shared foot position. Entering a side
+    // path takes one step off that junction in the chosen direction.
+    select(r,r.loop?i:i+d,r.loop?1:d);
+  }
+  function distanceTurn(sign){
+    const {turns,last,keys}=route;
+    const length=last+(keys[0]===keys[last]?0:1);
+    let winner,shortest=Infinity;
+    for(const i of turns){
+      let d=(i-index)*sign;
+      if(route.loop)d=mod(d,length);
+      if(d>0&&d<shortest){winner=i;shortest=d}
+    }
+    return winner===undefined?null:{i:winner,d:shortest};
+  }
+  function exitLabel(link){
+    const r=link.route;
+    if(r.kind==='stairs')return (r.level>route.level?'Climb to level '+r.level:'Down to level '+(r.level-1));
+    if(r.kind==='ring')return 'Join '+r.name;
+    if(r.kind==='court')return r.name;
+    return (r.kind==='house'?'Enter ':'Visit ')+r.name;
+  }
+  function actions(){
+    links.replaceChildren();
+    const here=route.links.get(index)||[];
+    if(route.loop){
+      for(const link of here)button(exitLabel(link),link.route.kind,()=>enter(link),true);
+      for(const sign of here.length?[1]:[1,-1]){
+        const turn=distanceTurn(sign);
+        if(!turn)continue;
+        const to=route.links.get(turn.i)[0].route;
+        const label=sign>0?'Next · '+to.name:'Previous turn';
+        button(label,sign>0?'forward':'back',()=>setStop(turn.i),false,
+          'Jump '+turn.d+' steps to '+to.name);
+      }
+    }else{
+      const forwards=route.exits.find(e=>dir*(e.source-index)>=0&&e.source===(dir>0?route.last:0));
+      const back=route.exits.find(e=>dir*(e.source-index)<=0&&e.source===(dir>0?0:route.last));
+      const end=dir>0?route.last:0;
+      const house=route.kind==='house';
+      const companion=here.some(e=>e.route.loop)?[]:here.filter(e=>!e.route.loop);
+      if(house&&index!==route.inside){
+        button('Go inside','house',()=>setStop(route.inside),true);
+      }else if(forwards){
+        const label=route.kind==='gate'?'Join the outer wall':index===end?'Join '+forwards.route.name:'Go to level '+forwards.route.level;
+        button(label,'ring',()=>enter(forwards),index===end);
+      }else if(!house&&index!==end){
+        button('Go to the end','forward',()=>setStop(end));
+      }
+      for(const c of companion)button(exitLabel(c),c.route.kind,()=>enter(c),true);
+      if(back&&!house)button('Back to level '+back.route.level,'back',()=>enter(back));
+      if(house||(!back&&!forwards&&route.entry)){
+        const exit=route.entry;
+        if(exit)button('Back to wall','back',()=>enter(exit),!links.childElementCount);
+      }
+      if(!links.childElementCount&&route.last)button('Return to start','back',()=>setStop(dir>0?0:route.last));
+    }
+  }
+  function details(){
+    const [x,y,z]=route.points[index];
+    $('#coords').textContent='X '+x+'   Y '+y+'   Z '+z;
+    const tips={ring:'Hold arrows to walk',gate:'Hold arrows to walk',house:'House visit',court:'Court walk',stairs:dir>0?'Climbing the stair':'Descending the stair'};
+    $('#note').textContent=wide?'Tap a path to move':tips[route.kind];
+  }
+  function setStop(i,fast=false,sign=Math.sign(i-index)||dir){
+    const {last,keys}=route;
+    if(route.loop&&last>0&&(i<0||i>last))i=mod(i,last+(keys[0]===keys[last]?0:1));
+    index=clamp(Math.round(i)||0,0,last);
+    const p=route.points[index],a=route.points[index-sign]||p,b=a===p?route.points[index+sign]||p:p;
+    heading=b[0]<a[0]?1:b[0]>a[0]?3:b[2]<a[2]?2:0;
+    const n=(dir===1?index:last-index)+1;
+    step.value=n;$('#num').textContent=n;
+    step.setAttribute('aria-valuetext','Step '+n+' of '+(last+1)+', '+route.name);
+    $('#rail').style.setProperty('--progress',(n-1)*100/Math.max(1,last)+'%');
+    prev.disabled=!route.loop&&n===1;next.disabled=!route.loop&&n===last+1;
+    details();actions();schedule(fast);
+  }
+  function select(r,i,d=1){
+    if(!route||route.level!==r.level)menu(r.level);
+    route=r;dir=d;
+    $('#site').textContent=r.name;
+    $('#routesLabel').title='Choose a path · '+r.name;
+    jump.value=r.id;
+    step.max=r.last+1;$('#total').textContent=r.last+1;
+    const ticks=$('#ticks');ticks.replaceChildren();
+    for(const k of r.turns){
+      const tick=document.createElement('i');tick.style.left=(100*(d===1?k:r.last-k)/Math.max(1,r.last))+'%';ticks.append(tick);
+    }
+    setStop(i??(r.kind==='house'?r.inside:0),false,d);
+  }
+  function move(delta,fast=false){setStop(index+dir*delta,fast)}
+  function hold(button,delta){
+    let timer=0,repeat=false;
+    const clear=()=>{clearTimeout(timer);timer=0};
+    button.onpointerdown=e=>{
+      if(e.button!==0||!e.isPrimary)return;
+      button.setPointerCapture(e.pointerId);repeat=false;clear();
+      timer=setTimeout(function walk(){
+        repeat=true;move(delta,true);
+        if(!button.disabled)timer=setTimeout(walk,83);
+      },330);
+    };
+    button.onlostpointercapture=button.onpointercancel=button.onpointerup=clear;
+    window.addEventListener('blur',clear);
+    button.oncontextmenu=e=>e.preventDefault();
+    button.onclick=e=>{if(!repeat||e.detail===0)move(delta);repeat=false};
+  }
+  hold(prev,-1);hold(next,1);
+  faceButton.onclick=()=>{face=!face;faceButton.setAttribute('aria-pressed',String(face));schedule()};
+  step.oninput=()=>setStop(dir===1?step.valueAsNumber-1:route.last-step.valueAsNumber+1,!wide);
+  floor.onchange=()=>{select(paths(+floor.value)[0]);floor.blur()};
+  jump.onchange=()=>{select(routes[+jump.value]);jump.blur()};
+  document.addEventListener('keydown',e=>{
+    if(e.altKey||e.ctrlKey||e.metaKey||e.target===floor||e.target===jump)return;
+    const n=e.shiftKey?10:1;
+    if(e.key==='ArrowRight')move(n,e.repeat);
+    else if(e.key==='ArrowLeft')move(-n,e.repeat);
+    else if(e.key==='Home')setStop(dir>0?0:route.last);
+    else if(e.key==='End')setStop(dir>0?route.last:0);
+    else if(e.key==='ArrowUp'){if(!e.repeat)links.firstElementChild?.click()}
+    else if(e.key==='ArrowDown'){if(!e.repeat)links.lastElementChild?.click()}
+    else if(e.key==='Escape'){if(wide)camera(false);else if(!route.loop&&route.entry)enter(route.entry)}
+    else return;
+    e.preventDefault();
+  });
+  const zoom=factor=>{const c=cam();c.zoom=clamp(c.zoom*factor,.48,wide?4:2.5);schedule(true)};
+  $('#plus').onclick=()=>zoom(1.22);$('#minus').onclick=()=>zoom(1/1.22);
+  $('#reset').onclick=()=>{home(wide);schedule()};
+  canvas.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0012))},{passive:false});
+  const dragged=new Map();
+  let press=null;
+  function distance(){const [a,b]=dragged.values();return Math.hypot(a.x-b.x,a.y-b.y)}
+  canvas.onpointerdown=e=>{
+    canvas.setPointerCapture(e.pointerId);
+    press=wide&&dragged.size===0?e:null;
+    dragged.set(e.pointerId,e);
+  };
+  canvas.onpointermove=e=>{
+    const old=dragged.get(e.pointerId);if(!old)return;
+    if(press&&Math.hypot(e.x-press.x,e.y-press.y)<5)return;
+    press=null;
+    const gap=dragged.size===2?distance():0;
+    dragged.set(e.pointerId,e);
+    if(gap>0)zoom(distance()/gap);
+    else if(dragged.size===1){
+      const c=cam();c.yaw-=(e.x-old.x)*.008;
+      c.pitch=clamp(c.pitch+(e.y-old.y)*.007,.06,1.53);
+      schedule(true);
+    }
+  };
+  canvas.onpointerup=e=>{
+    if(press&&wide){
+      const to=pick(e.x,e.y,route,trace);
+      if(to)select(to.route,to.index);
+    }
+    press=null;
+  };
+  canvas.onlostpointercapture=e=>dragged.delete(e.pointerId);
+  addEventListener('resize',()=>schedule());
+  for(const node of document.querySelectorAll('nav,footer,aside,#hint')) node.hidden=false;
+  const chosen=routes[Number(options.get('route'))-1]||routes[0];
+  select(chosen,options.has('step')?Number(options.get('step'))-1:undefined);camera(wide);
+}
+load().catch(error=>{notice.textContent=error.message;notice.classList.add('error');console.error(error)});
+</script>
+</body>
+</html>
