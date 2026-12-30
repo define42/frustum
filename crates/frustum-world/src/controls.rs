@@ -35,6 +35,7 @@ impl WalkControls {
         [right, down]: [f64; 2],
         jump_held: bool,
         shift_held: bool,
+        in_water: bool,
     ) -> Option<(Input, u32)> {
         self.partial_tick += elapsed.clamp(0.0, 0.15) / DT;
         let ticks = self.partial_tick.floor() as u32;
@@ -52,7 +53,8 @@ impl WalkControls {
         let input = Input {
             movement: [c * u + s * v, c * v - s * u].map(|n| n.clamp(-1.0, 1.0)),
             jump: std::mem::take(&mut self.jump_pending) || jump_held,
-            sprint: shift_held || x.hypot(z) > 0.9,
+            // The physics controller uses the sprint button to dive in water.
+            sprint: shift_held || (!in_water && x.hypot(z) > 0.9),
         };
         Some((input, ticks))
     }
@@ -98,16 +100,24 @@ mod tests {
         let mut controls = WalkControls::default();
         for first in [false, true] {
             close(controls.set_stick(0.0, -55.0), [0.0, -1.0]);
-            let (forward, _) = controls.advance(DT, 0.0, [0.0; 2], false, false).unwrap();
+            let (forward, _) = controls
+                .advance(DT, 0.0, [0.0; 2], false, false, false)
+                .unwrap();
             close(forward.movement, [0.0, -1.0]);
             assert!(forward.sprint);
             let [yaw, _] = drag([0.0; 2], first, [325.0, 0.0], 1000.0);
-            let (turned, _) = controls.advance(DT, yaw, [0.0; 2], false, false).unwrap();
+            let (turned, _) = controls
+                .advance(DT, yaw, [0.0; 2], false, false, false)
+                .unwrap();
             close(turned.movement, [1.0, 0.0]);
-            let (diagonal, _) = controls.advance(DT, yaw, [1.0, 0.0], false, false).unwrap();
+            let (diagonal, _) = controls
+                .advance(DT, yaw, [1.0, 0.0], false, false, false)
+                .unwrap();
             close(diagonal.movement, [FRAC_1_SQRT_2; 2]);
             controls.set_stick(0.0, 0.0);
-            let (strafe, _) = controls.advance(DT, yaw, [1.0, 0.0], false, true).unwrap();
+            let (strafe, _) = controls
+                .advance(DT, yaw, [1.0, 0.0], false, true, false)
+                .unwrap();
             close(strafe.movement, [0.0, 1.0]);
             assert!(strafe.sprint);
         }
@@ -119,7 +129,9 @@ mod tests {
         close(controls.set_stick(2.0, 3.0), [0.0; 2]);
         for pixels in [4.0, 16.5, 29.6, 29.8, 33.0, 55.0] {
             controls.set_stick(pixels, 0.0);
-            let (input, _) = controls.advance(DT, 0.0, [0.0; 2], false, false).unwrap();
+            let (input, _) = controls
+                .advance(DT, 0.0, [0.0; 2], false, false, false)
+                .unwrap();
             close(input.movement, [(pixels / 33.0).min(1.0), 0.0]);
             assert_eq!(input.sprint, pixels > 29.7);
         }
@@ -129,7 +141,7 @@ mod tests {
     fn jump_waits_for_tick_and_releases_after_one_batch() {
         let mut controls = WalkControls::default();
         controls.queue_jump();
-        let mut step = |seconds, held| controls.advance(seconds, 0.0, [0.0; 2], held, false);
+        let mut step = |seconds, held| controls.advance(seconds, 0.0, [0.0; 2], held, false, false);
         assert!(step(DT / 2.0, false).is_none());
         let (input, ticks) = step(2.0 * DT, false).unwrap();
         assert_eq!(ticks, 2);

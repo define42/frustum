@@ -4,7 +4,7 @@ use frustum_brick::{Brick, Figure, Pose, Shape};
 // Head, left and right shoulders, left and right hips, in degrees. The hips
 // swing about a 1.625-stud pivot. From +43° to -43° a boot covers 2.2 studs.
 // The second half of the walking cycle exchanges the supporting leg.
-const FRAMES: [[i16; 5]; 14] = [
+const FRAMES: [[i16; 5]; 16] = [
     [0, -4, -4, 0, 0],      // rest
     [-6, -37, 39, 43, -43], // walk
     [-4, -23, 24, 20, -31],
@@ -19,9 +19,11 @@ const FRAMES: [[i16; 5]; 14] = [
     [4, 59, 71, 20, 5],      // descend
     [-18, 3, -9, 0, 0],      // idle glances
     [15, -9, 3, 0, 0],
+    [6, 80, 14, -25, 30], // alternate reaches and kicks while treading water
+    [-6, 14, 80, 30, -25],
 ];
 
-/// The explorer's type-42 figure. Frame 0 is rest, 1–8 walk and 9–11 jump.
+/// The explorer's type-42 figure. Frame 0 is rest, 1–8 walk and 9–11 jump. 12–13 glance and 14–15 swim.
 pub fn avatar_brick(frame: i32) -> Result<Brick, String> {
     let &[head, left_arm, right_arm, left_leg, right_leg] =
         FRAMES.get(frame as usize).ok_or("Unknown explorer pose")?;

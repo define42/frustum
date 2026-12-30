@@ -8,7 +8,7 @@ const jackets = [
 
 function createAvatar(api) {
   if (poseRenderer !== renderer) {
-    for (let frame = 0; frame < 14; frame++) {
+    for (let frame = 0; frame < 16; frame++) {
       const ptr = frame === 0 ? api.avatar_neutral() : api.avatar_mesh(frame);
       const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len());
       if (!bytes.length || bytes.length % (frame === 0 ? 120 : 108)) throw new Error('Invalid explorer mesh');
@@ -25,8 +25,8 @@ function createAvatar(api) {
     draw(remote) {
       if (body.visible) renderer.animated_avatar(id, body.x, body.y, body.z, body.yaw, gait, remote);
     },
-    update(distance, grounded, [vx, vy, vz], moving, time = performance.now()) {
-      body.settling = gait.update(id, body.yaw, distance, grounded, vx, vy, vz, moving, time);
+    update(distance, grounded, [vx, vy, vz], moving, feet, time = performance.now()) {
+      body.settling = gait.update(id, body.yaw, distance, grounded, vx, vy, vz, moving, feet, time);
     },
     free() { gait.free(); },
   };
@@ -43,7 +43,7 @@ function drawAvatars() {
     avatar.z = self.position[2] - 64 * Math.floor(view.z / 64);
     avatar.yaw = Math.PI + self.yaw;
     avatar.visible = Math.abs(avatar.x - 32) <= 176 && Math.abs(avatar.z - 32) <= 176;
-    avatar.update(self.distance, self.grounded, self.velocity, false);
+    avatar.update(self.distance, self.grounded, self.velocity, false, self.position[1]);
   }
   avatar?.draw(false);
   online?.crowd.render();
@@ -141,7 +141,8 @@ function createCrowd(api) {
         avatar.visible = false;
         continue;
       }
-      const y = lerp(from.position[1], to.position[1], t) + .14;
+      const feet = lerp(from.position[1], to.position[1], t);
+      const y = feet + .14;
       const turn = to.yaw - from.yaw;
       const yaw = Math.PI + from.yaw + Math.atan2(Math.sin(turn), Math.cos(turn)) * t;
       if (avatar.visible && avatar.x === x && avatar.y === y && avatar.z === z &&
@@ -156,7 +157,7 @@ function createCrowd(api) {
       velocity[1] = lerp(from.velocity[1], to.velocity[1], t);
       velocity[2] = state.velocity[2];
       const moving = Math.hypot(velocity[0], velocity[2]) > .1;
-      avatar.update(lerp(from.distance, to.distance, t), state.grounded, velocity, moving, now);
+      avatar.update(lerp(from.distance, to.distance, t), state.grounded, velocity, moving, feet, now);
       entry.lastPose = now;
       redraw = true;
     }

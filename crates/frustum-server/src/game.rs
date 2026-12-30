@@ -175,9 +175,11 @@ impl Guest {
                 walk.take_if(|job| job.done.is_closed());
                 if let Some(job) = walk {
                     self.last_input = tick;
-                    // Jump is a single press, including on back-to-back walks.
+                    // A land jump is one press. Swimmers can hold it to rise.
                     let input = job.input;
-                    job.input.jump = false;
+                    if self.player.state().position[1] >= 0. {
+                        job.input.jump = false;
+                    }
                     input
                 } else {
                     Input::default()
@@ -1182,6 +1184,46 @@ mod tests {
             }
             previous = next;
         }
+    }
+
+    #[test]
+    fn diving_does_not_replace_the_last_dry_checkpoint() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let bytes = Registry::load(path).unwrap().compile().unwrap();
+        let world = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
+        let mut game = Game::open(
+            Path::new(":memory:"),
+            &bytes,
+            || Ok(world.changes().clone()),
+            [28., -60.],
+        )
+        .unwrap();
+        let (id, token) = game.join(None, false).unwrap();
+        for (movement, sprint, ticks) in [([0., 1.], false, 375), ([0., 0.], true, 120)] {
+            for tick in 0..ticks {
+                if tick % 30 == 0 {
+                    game.play(
+                        id,
+                        Command::Input {
+                            movement,
+                            sprint,
+                            jump: false,
+                        },
+                    )
+                    .unwrap();
+                }
+                game.step();
+            }
+        }
+        let diver = &game.guests[&id];
+        let state = diver.player.state();
+        assert!(state.grounded && state.position[1] < -4.65, "{state:?}");
+        assert_eq!(state.respawns, 0);
+        let dry = diver.owner.checkpoint().unwrap().position;
+        assert!(dry[1] > 0.);
+        game.leave(id);
+        let (next, _) = game.join(Some(token), true).unwrap();
+        assert_eq!(game.guests[&next].player.state().position, dry);
     }
 
     #[test]

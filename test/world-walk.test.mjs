@@ -42,7 +42,7 @@ function walker(multiplayer = false) {
     renderer:{animated_avatar(...args) { calls.draw = args; }},
   };
   const controls = runInNewContext(source + `
-    player = {distance:0, respawns:0, grounded:true};
+    player = {position:[0,0,0], distance:0, respawns:0, grounded:true};
     poseRenderer = renderer;
     avatar = createAvatar(api);
     avatar.visible = true;
@@ -58,10 +58,10 @@ for (const multiplayer of [false,true]) {
     keys.add('shift');
     calls.result = [.1,-.9,1,1,2];
     advancePlayer(.035,100,1,-1);
-    assert.deepEqual(calls.input,[.035,-1,1,-1,false,true]);
+    assert.deepEqual(calls.input,[.035,-1,1,-1,false,true,false]);
     assert.deepEqual(calls.step,[.1,-.9,true,true,multiplayer ? 100 : 2]);
     assert.deepEqual(view,{x:4,z:0,yaw:-1,pitch:8});
-    assert.deepEqual(calls.gait,[1,Math.PI-rad,4,true,.8,0,0,true,100]);
+    assert.deepEqual(calls.gait,[1,Math.PI-rad,4,true,.8,0,0,true,0,100]);
     assert.equal(avatar.settling,true);
     keys.clear();
     calls.result = [0,0,0,0,1];
@@ -77,21 +77,21 @@ test('space queues a single jump and forwards held state until keyup', () => {
   walkKeys({...event,repeat:true},' ');
   assert.equal(calls.jumps,1);
   advancePlayer(.008,8,0,0);
-  assert.deepEqual(calls.input,[.008,-1,0,0,true,false]);
+  assert.deepEqual(calls.input,[.008,-1,0,0,true,false,false]);
   assert.equal(calls.step,undefined);
   assert.equal(calls.gait,undefined);
   keys.delete(' ');
   calls.result = [0,0,1,0,1];
   advancePlayer(.01,18,0,0);
-  assert.deepEqual(calls.input,[.01,-1,0,0,false,false]);
+  assert.deepEqual(calls.input,[.01,-1,0,0,false,false,false]);
   assert.deepEqual(calls.step,[0,0,true,false,1]);
 });
 
 test('each avatar draws with the same Wasm gait until it is freed', () => {
   const {calls, avatar} = walker();
   avatar.setPlayerId(7);
-  avatar.update(5,false,[1,3,2],true,750);
-  assert.deepEqual(calls.gait,[7,0,5,false,1,3,2,true,750]);
+  avatar.update(5,false,[1,3,2],true,-4,750);
+  assert.deepEqual(calls.gait,[7,0,5,false,1,3,2,true,-4,750]);
   avatar.draw(true);
   const gait = calls.draw[5];
   assert.deepEqual(calls.draw,[7,0,0,0,0,gait,true]);

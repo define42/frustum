@@ -45,24 +45,27 @@ function verifyControls() {
   wasm.reset_walk_input();
   checkWalk(wasm.walk_stick(2,2), [0,0]);
   checkWalk(wasm.walk_stick(16.5,0), [.5,0]);
-  checkWalk(wasm.walk_input(dt,0,0,0,false,false), [.5,0,0,0,1]);
+  checkWalk(wasm.walk_input(dt,0,0,0,false,false,false), [.5,0,0,0,1]);
   checkWalk(wasm.walk_stick(0,-66), [0,-1]);
   wasm.walk_jump();
-  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false), 0);
-  checkWalk(wasm.walk_input(dt/2,0,0,0,false,false), [0,-1,1,1,1]);
+  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false,false), 0);
+  checkWalk(wasm.walk_input(dt/2,0,0,0,false,false,false), [0,-1,1,1,1]);
   const [yaw] = checkWalk(wasm.walk_drag(0,0,false,325,400,1000), [-90,72]);
-  checkWalk(wasm.walk_input(dt,yaw,0,0,false,false), [1,0,0,1,1]);
+  checkWalk(wasm.walk_input(dt,yaw,0,0,false,false,false), [1,0,0,1,1]);
+  // Full stick travel in water must not act like holding the Dive button.
+  checkWalk(wasm.walk_input(dt,yaw,0,0,false,false,true), [1,0,0,0,1]);
+  checkWalk(wasm.walk_input(dt,yaw,0,0,false,true,true), [1,0,0,1,1]);
   checkWalk(wasm.walk_drag(yaw,0,true,-325,-400,1000), [0,-84]);
   assert.equal(wasm.walk_zoom(false,19,2), 32);
   assert.equal(wasm.walk_zoom(true,1,.25), .5);
 
   // Releasing all controls discards both a queued jump and a partial tick.
   wasm.walk_jump();
-  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false), 0);
+  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false,false), 0);
   wasm.reset_walk_input();
-  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false), 0);
-  checkWalk(wasm.walk_input(dt/2,0,0,0,false,false), [0,0,0,0,1]);
-  checkWalk(wasm.walk_input(2*dt,0,1,-1,true,true), [Math.SQRT1_2,-Math.SQRT1_2,1,1,2]);
+  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false,false), 0);
+  checkWalk(wasm.walk_input(dt/2,0,0,0,false,false,false), [0,0,0,0,1]);
+  checkWalk(wasm.walk_input(2*dt,0,1,-1,true,true,false), [Math.SQRT1_2,-Math.SQRT1_2,1,1,2]);
   wasm.reset_walk_input();
 }
 
@@ -113,15 +116,15 @@ async function compare(chunk, changes) {
     const local = templates.get(feature) ?? parts;
     assert.equal(plates.length, water || building || feature?.startsWith('paving.') || local.length > 1518 ? 1 : 6);
     assert.deepEqual(plates, tiles[i].plates);
-    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+elevation, z+Math.floor(i/8)*8]),
+    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(water ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
       tiles[i].parts);
   }
   assert.deepEqual(native.changes, changes);
   assert.equal(tiles.length, 64);
   assert.equal(tiles.reduce((sum, tile) => sum + tile.count, 0), native.brickCount);
-  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, parts, ...surface }, i) => ({
+  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, parts, basin, beach, ...surface }, i) => ({
     coord: [chunk[0] * 8 + i % 8, chunk[1] * 8 + Math.floor(i / 8)],
-    surface, feature, partCount: count,
+    surface, basin, beach, feature, partCount: count,
   })), native.plots);
   return tiles;
 }
@@ -181,10 +184,32 @@ try {
     for (let i=0; i<count; i++) mesh(wasm.read_mesh_lod(page.readBigUInt64LE(8+i*8),2));
     return page;
   }
+  function meshedPage(x, z) {
+    const raw = brickPage(x, z);
+    const ptr = wasm.read_meshed_brick_page(x, z);
+    const page = Buffer.from(new Uint8Array(wasm.memory.buffer, ptr, wasm.output_len()));
+    const table = page.readUInt32LE(0)*8;
+    const instances = page.readUInt32LE(8), faces = page.readUInt32LE(12);
+    const offset = 16 + table + instances*44;
+    assert.deepEqual(page.subarray(0,8),raw.subarray(0,8)); // physical and design counts
+    assert.deepEqual(page.subarray(16,16+table),raw.subarray(8,8+table));
+    assert.equal(page.length,offset+faces*16);
+    assert.ok(faces && 6*instances+faces < 6*(raw.length-8-table)/44);
+    let owner = -1;
+    for (let i=offset; i<page.length; i+=16) {
+      const flags = page.readUInt16LE(i+6);
+      assert.ok((flags>>3) >= owner && flags < 128 && (flags&7) < 6);
+      owner = flags>>3;
+      assert.ok(page.readUInt16LE(i+8) && page.readUInt16LE(i+10) && page[i+15] <= 4);
+    }
+    return page.subarray(offset);
+  }
   const west = brickPage(-4,0);
   brickPage(12,-4);
+  meshedPage(-(2**28),2**28-4);
   assert.ok(west.equals(brickPage(-4,0)));
   assert.throws(() => output(wasm.read_brick_page(2**28,0)), /outside/);
+  assert.throws(() => output(wasm.read_meshed_brick_page(2**28,0)), /outside/);
   console.log('Distant landscape covers the horizon and rebases across signed chunks.');
 
   // The plot immediately west of zero is the final column in chunk -1.
@@ -210,7 +235,7 @@ try {
     const report = await call('validate_world', { chunk: key.split(',').map(Number) });
     assert.ok(report.valid, JSON.stringify(report.failures));
   }
-  for (let frame = 0; frame < 14; frame++) {
+  for (let frame = 0; frame < 16; frame++) {
     const ptr = wasm.avatar_mesh(frame);
     const data = new Float32Array(wasm.memory.buffer, ptr, wasm.output_len()/4);
     assert.ok(data.length && data.length % 27 === 0 && data.every(Number.isFinite));
@@ -249,24 +274,42 @@ try {
   assert.ok(end.grounded && end.position[2] < -64 && end.respawns === 0);
   samePlayer(end, await call('get_player', {}));
   await spawnPlayer();
-  assert.equal((await run(60,false,1)).respawns, 1);
   // A small camera angle sends the held stick into the first boulder.
   // The collision blocks Z but leaves the player free to slide along X.
-  await spawnPlayer();
   const wall = await run(120);
   wasm.walk_stick(0,-33);
   const angle = Math.PI/180;
-  const input = checkWalk(wasm.walk_input(wasm.tick_duration(),-1,0,0,false,false),
+  const input = checkWalk(wasm.walk_input(wasm.tick_duration(),-1,0,0,false,false,false),
     [Math.sin(angle),-Math.cos(angle),0,1,1]);
   const slide = output(wasm.step_player(...input));
   assert.ok(slide.position[0] > wall.position[0]);
   assert.equal(slide.position[2], wall.position[2]);
   wasm.reset_walk_input();
   console.log('Wasm controls preserve touch jumps, rotate with the camera and slide along walls.');
+  await spawnPlayer();
+  const river = await run(60,false,1);
+  assert.equal(river.respawns, 0);
+  assert.ok(river.position[1] < 0);
+  const reef = {...original,seed:42};
+  init(reef);
+  await call('create_world', {seed:42});
+  await compare([-1,-1], reef);
+  const valid = await call('validate_world', {chunk:[-1,-1]});
+  assert.ok(valid.valid, JSON.stringify(valid.failures));
+  samePlayer(output(wasm.spawn_player(28,-60)), await call('spawn_player',{near:[28,-60]}));
+  for (const [direction, sprint, steps, depth] of [[1,false,375,3.8],[0,true,100,4.65],[0,false,220,3.9]]) {
+    const heading = 145 * Math.PI / 180;
+    const movement = [-Math.sin(heading)*direction, -Math.cos(heading)*direction];
+    const state = samePlayer(output(wasm.step_player(...movement,false,sprint,steps)),
+      await call('step_player',{movement,jump:false,sprint,steps}));
+    assert.equal(state.respawns,0);
+    assert.ok(state.position[1] < -depth);
+    if (!direction && !sprint) assert.ok(state.position[1] > -4.1);
+  }
   init();
   const result = wasm.step_player(0,0,false,false,1);
   assert.match(JSON.parse(Buffer.from(wasm.memory.buffer,result,wasm.output_len()).toString()).error,/player/i);
-  console.log('Player replay matches across two boulders, signed chunk borders and a water respawn.');
+  console.log('Player replay matches across two boulders, signed chunk borders and a reef dive.');
 
   // The generated house west of the grassland spawn faces east. Interacting
   // with its door creates the first saved plan in this otherwise empty world.
@@ -279,15 +322,20 @@ try {
   assert.ok(validation.valid, JSON.stringify(validation.failures));
   const near = [-12,28];
   samePlayer(output(wasm.spawn_player(...near)), await call('spawn_player',{near}));
+  const openFaces = meshedPage(-4,0);
   const closed = output(wasm.toggle_door());
   assert.equal(closed.plan.open,false);
+  const closedFaces = meshedPage(-4,0);
+  assert.ok(!openFaces.equals(closedFaces));
   assert.deepEqual(output(wasm.saved_buildings()), [closed]);
   await call('set_door',{id:closed.id,open:false});
   const saved = {...meadow, buildings:[closed]};
   assert.deepEqual(init(saved), saved);
   await compare([-1,0], saved);
+  assert.ok(closedFaces.equals(meshedPage(-4,0)));
   output(wasm.spawn_player(...near));
   assert.ok(output(wasm.toggle_door()).plan.open);
+  assert.ok(openFaces.equals(meshedPage(-4,0)));
   assert.deepEqual(output(wasm.saved_buildings()), []);
   console.log('Generated grassland house, terrain plates and door save match across MCP and Wasm.');
 

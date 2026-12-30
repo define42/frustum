@@ -19,6 +19,7 @@ function controls() {
   }
   const wasm = {
     memory,
+    walk_input(...args) { calls.input = args; return 0; },
     walk_stick(x,z) {
       calls.stick.push([x,z]);
       return x || z ? pair(.25,-.5) : pair(0,0);
@@ -50,9 +51,9 @@ function controls() {
   const state = runInNewContext(source + `
     api = wasm;
     setupWalking();
-    player = {};
-    ({stick, pointers, keys, view, checkCaptures, zoom:()=>armLength})
-  `, {document,addEventListener,TextDecoder,online:null,wasm});
+    player = {position:[4,-4,4]};
+    ({stick, pointers, keys, view, checkCaptures, advancePlayer, zoom:()=>armLength})
+  `, {document,addEventListener,TextDecoder,matchMedia:()=>({matches:false}),online:null,wasm});
   return {emit,node,down,captured,document,calls,...state};
 }
 
@@ -152,4 +153,28 @@ test('mouse drags survive touch cleanup and page transitions clear all held inpu
     assert.equal(pointers.size,0);
     assert.equal(keys.size,0);
   }
+});
+
+test('rise and dive release independently of the joystick while swimming', () => {
+  const {down,emit,node,captured,checkCaptures,advancePlayer,stick,calls} = controls();
+  const buttons = () => {
+    advancePlayer(1/60,100,0,0);
+    return calls.input.slice(4);
+  };
+  down('stick',1);
+  down('dive',2);
+  assert.deepEqual(buttons(),[false,true,true]);
+  down('leap',3);
+  assert.deepEqual(buttons(),[true,true,true]);
+  emit('pointercancel',{pointerId:2});
+  assert.deepEqual(buttons(),[true,false,true]);
+  captured.delete(3);
+  checkCaptures();
+  assert.deepEqual(buttons(),[false,false,true]);
+  assert.equal(stick.pointer,1);
+  down('dive',4);
+  const pad = {identifier:1,target:node('stick')};
+  emit('touchend',{touches:[pad]});
+  assert.deepEqual(buttons(),[false,false,true]);
+  assert.equal(stick.pointer,1);
 });

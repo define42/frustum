@@ -1,11 +1,14 @@
 //! Low-detail brick instances for walking beyond the close-up chunk window.
 //! Keep all positions page-local, even at the ends of the signed plot grid.
-use crate::{origin, World, PAGE_CHUNKS, PLOTS, PLOT_STUDS};
+mod greedy;
+
+use crate::{origin, World, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
 use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
 };
 use frustum_content::Placement;
+use greedy::Block;
 use std::{collections::BTreeMap, sync::LazyLock};
 
 // Bound worker memory even for a custom pack that fills every plot with
@@ -83,9 +86,43 @@ struct Page {
     ids: Vec<u64>,
     bricks: u32,
     records: Vec<u8>,
+    // Group by ownership, independently of the order of plot generation.
+    blocks: [Vec<Block>; (PAGE_CHUNKS * PAGE_CHUNKS) as usize],
+    pending: usize,
 }
 
 impl Page {
+    fn budget(&self) -> Result<(), String> {
+        // Charge a full instance for each candidate until we know how many
+        // merged faces it needs. This bounds scratch space for custom packs.
+        if 8 + self.ids.len() * 8 + self.records.len() + (self.pending + 1) * 44 > MAX_PAGE_BYTES {
+            return Err("Brick page exceeds 4 MiB".into());
+        }
+        Ok(())
+    }
+
+    fn instance(&mut self, b: Block) -> Result<(), String> {
+        let tint = [1., 1., 0.86, 1.16, 1.35][b.material as usize];
+        self.push(
+            0,
+            b.at,
+            b.size,
+            linear(b.color).map(|c| c * tint),
+            b.material != 0,
+        )
+    }
+
+    fn block(&mut self, b: Block, merge: bool) -> Result<(), String> {
+        if !merge || !b.fits() {
+            return self.instance(b);
+        }
+        self.budget()?;
+        let owner = b.at[0] / STUDS + PAGE_CHUNKS * (b.at[2] / STUDS);
+        self.blocks[owner as usize].push(b);
+        self.pending += 1;
+        Ok(())
+    }
+
     // All incoming Y values are integer Quad layers until this last step.
     fn push(
         &mut self,
@@ -95,9 +132,7 @@ impl Page {
         [r, g, b]: [f32; 3],
         ground: bool,
     ) -> Result<(), String> {
-        if 8 + self.ids.len() * 8 + self.records.len() + 11 * 4 > MAX_PAGE_BYTES {
-            return Err("Brick page exceeds 4 MiB".into());
-        }
+        self.budget()?;
         for value in [
             mesh as f32,
             x as f32,
@@ -116,33 +151,66 @@ impl Page {
         Ok(())
     }
 
-    fn part(&mut self, at: [i32; 3], id: u64) -> Result<(), String> {
+    fn part(&mut self, at: [i32; 3], id: u64, merge: bool) -> Result<(), String> {
         let p = design(id);
-        let (mesh, scale) =
-            if p.shape_type == Shape::Brick as u8 || p.shape_type == Shape::Tile as u8 {
-                (0, size(&p))
-            } else {
-                // Bits 0–10 encode dimensions or the figure pose and hair.
-                // Paint and finish can vary between instances sharing a mesh.
-                let key = (p.shape_type, p.direction, id & 0x7ff);
-                let mesh = self.meshes.entry(key).or_insert_with(|| {
-                    self.ids.push(id);
-                    self.ids.len() as u32
-                });
-                (*mesh, [1, 3, 1])
-            };
-        self.push(mesh, at, scale, linear(p.color), false)
+        if p.shape_type == Shape::Brick as u8 || p.shape_type == Shape::Tile as u8 {
+            return self.block(
+                Block {
+                    at,
+                    size: size(&p),
+                    color: p.color,
+                    material: 0,
+                },
+                merge,
+            );
+        }
+        // Bits 0–10 encode dimensions or the figure pose and hair.
+        // Paint and finish can vary between instances sharing a mesh.
+        let key = (p.shape_type, p.direction, id & 0x7ff);
+        let mesh = self.meshes.entry(key).or_insert_with(|| {
+            self.ids.push(id);
+            self.ids.len() as u32
+        });
+        let mesh = *mesh;
+        self.push(mesh, at, [1, 3, 1], linear(p.color), false)
     }
 
-    fn finish(mut self) -> Vec<u8> {
-        let mut header = Vec::with_capacity(8 + self.ids.len() * 8);
-        header.extend((self.ids.len() as u32).to_le_bytes());
-        header.extend(self.bricks.to_le_bytes());
-        for id in self.ids {
-            header.extend(id.to_le_bytes());
+    fn finish(mut self, compact: bool) -> Result<Vec<u8>, String> {
+        let mut faces = Vec::new();
+        if compact {
+            for (owner, blocks) in std::mem::take(&mut self.blocks).into_iter().enumerate() {
+                let start = faces.len();
+                self.pending -= blocks.len();
+                // Reserve room for ordinary instances in all remaining
+                // chunks, even if they turn out to be too sparse to merge.
+                let reserved = 16 + self.ids.len() * 8 + self.records.len() + self.pending * 44;
+                if !greedy::mesh(&blocks, owner as u8, &mut faces)
+                    || reserved + faces.len() > MAX_PAGE_BYTES
+                {
+                    faces.truncate(start);
+                    for block in blocks {
+                        self.instance(block)?;
+                    }
+                }
+            }
         }
-        self.records.splice(..0, header);
-        self.records
+        let mut bytes =
+            Vec::with_capacity(16 + self.ids.len() * 8 + self.records.len() + faces.len());
+        bytes.extend((self.ids.len() as u32).to_le_bytes());
+        bytes.extend(self.bricks.to_le_bytes());
+        if compact {
+            bytes.extend(((self.records.len() / 44) as u32).to_le_bytes());
+            bytes.extend(((faces.len() / 16) as u32).to_le_bytes());
+        }
+        for id in self.ids {
+            bytes.extend(id.to_le_bytes());
+        }
+        bytes.extend(self.records);
+        bytes.extend(faces);
+        if bytes.len() > MAX_PAGE_BYTES {
+            return Err("Brick page exceeds 4 MiB".into());
+        }
+        Ok(bytes)
     }
 }
 
@@ -154,6 +222,17 @@ impl World {
     /// linear RGB and material (1 = terrain column, 0 = feature).
     /// Returns an error for an invalid origin or output above 4 MiB.
     pub fn brick_page(&self, chunk: [i32; 2]) -> Result<Vec<u8>, String> {
+        self.build_page(chunk, false)
+    }
+
+    /// The walking worker's compact version of [Self::brick_page]. Add u32
+    /// instance and face counts after the two original counts. The design
+    /// table and instances are followed by 16-byte, chunk-ordered rectangles.
+    pub fn meshed_brick_page(&self, chunk: [i32; 2]) -> Result<Vec<u8>, String> {
+        self.build_page(chunk, true)
+    }
+
+    fn build_page(&self, chunk: [i32; 2], compact: bool) -> Result<Vec<u8>, String> {
         let [ox, oz] = origin(chunk)?;
         let mut page = Page {
             records: Vec::with_capacity(64 * 1024),
@@ -168,20 +247,25 @@ impl World {
                 page.bricks += col.count() as u32;
                 let [u, v] = [x - ox, z - oz].map(|a| a * PLOT_STUDS);
                 let y = col.surface.elevation;
-                let rgb = linear(design(col.ground_tone(self.seed(), plot)?).color);
-                let tint = match col.surface.water {
-                    Some("ocean") => 0.86,
-                    Some("lake") => 1.16,
-                    Some("river") => 1.35,
-                    _ => 1.,
+                let material = match col.surface.water {
+                    Some("ocean") => 2,
+                    Some("lake") => 3,
+                    Some("river") => 4,
+                    _ => 1,
                 };
-                page.push(
-                    0,
-                    [u, -1, v],
-                    [PLOT_STUDS, y + 1, PLOT_STUDS],
-                    rgb.map(|c| c * tint),
-                    true,
+                page.block(
+                    Block {
+                        at: [u, -1, v],
+                        size: [PLOT_STUDS, y + 1, PLOT_STUDS],
+                        color: design(col.ground_tone(self.seed(), plot)?).color,
+                        material,
+                    },
+                    compact,
                 )?;
+                // The distant surface is opaque. Reefs only appear in the near scene.
+                if col.basin.is_some() {
+                    continue;
+                }
                 let Some(f) = col.feature else { continue };
                 let [a, b] = f.offset;
                 let at = |[px, py, pz]: [i32; 3]| [u + a + px, y + py, v + b + pz];
@@ -192,13 +276,17 @@ impl World {
                         page.push(0, at(t.min), extent, linear(t.color), false)?;
                     }
                 } else {
+                    // Houses, paving and authored templates form solid runs.
+                    // Sparse seeded plants are cheaper as shared instances.
+                    let merge =
+                        compact && (f.id.starts_with("building.") || self.edit(plot).is_some());
                     for part in f.parts {
-                        page.part(at(part.at), part.brick_id)?;
+                        page.part(at(part.at), part.brick_id, merge)?;
                     }
                 }
             }
         }
-        Ok(page.finish())
+        page.finish(compact)
     }
 }
 

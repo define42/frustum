@@ -250,7 +250,7 @@ A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 s
 
 The terrain PNG shows relief, biomes and water. Reserved building footprints, roads, paths and squares use flat colours. Their legend entries appear only when visible. X increases to the right and Z down from the top-left `origin`. The default view covers 128 × 128 plots centred on `[0,0]`. Each axis accepts 1–256 plots. Use the returned `pixelsPerPlot` and `legend` to read the map. `inspect_chunk` counts bricks and features. Set `details` to include the surface and feature on each plot.
 
-`find_location` returns the nearest plot matching all supplied filters within a radius of 0–128 plots (default 64). Set `biome`, `water` (`dry`, `river`, `lake` or `ocean`), `minElevation` or `maxElevation`. Water is at layer 0. Land ranges from 1 to 144 Quad layers. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
+`find_location` returns the nearest plot matching all supplied filters within a radius of 0–128 plots (default 64). Set `biome`, `water` (`dry`, `river`, `lake` or `ocean`), `minElevation` or `maxElevation`. Water is at layer 0. Use `inspect_chunk` with `details: true` to read `basin.depth` in Quad layers and `basin.spring` on wet plots. Land ranges from 1 to 144 Quad layers. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
 
 `validate_world` checks top plates and features for grid collisions and stud connections. It skips buried fill. It checks each building touching the chunk once, treating its plates as one foundation and including parts across chunk boundaries. Other plots are independent. The result lists up to four failures with stable placement keys. `checkedPlots` can exceed 64 when a building extends beyond the chunk. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
 
@@ -293,7 +293,7 @@ With `--content-dir` and the [sample world library](../examples/world/content), 
 
 All three player tools return `position` at the feet in `[x,y,z]` studs, `velocity` in studs per second, `grounded`, horizontal `distance` in studs, `respawns` and the step duration `dt` in seconds. One stud of height equals three Quad layers.
 
-Each call holds the world-axis `movement` vector, `sprint` and `jump` for 1–600 steps at 60 Hz. Defaults are one step, `[0,0]` and both buttons released. Each axis accepts −1 through 1. Hold jump for a single takeoff, then release it before the next jump. Falling into water returns the player to the starting point and increments `respawns`.
+Each call holds the world-axis `movement` vector, `sprint` and `jump` for 1–600 steps at 60 Hz. Defaults are one step, `[0,0]` and both buttons released. Each axis accepts −1 through 1. Hold jump for a single takeoff, then release it before the next jump. In deep water, hold `sprint` to dive or `jump` to rise. Release both to float back up. A river current can carry a swimmer even when `movement` is zero.
 
 Invalid input or failure to find a dry start leaves the current player unchanged. Creating or restoring a world and any successful terrain, structure, street, door or chunk edit clear the player. Spawn again before inspecting or stepping. The world’s `changes` object excludes the player.
 

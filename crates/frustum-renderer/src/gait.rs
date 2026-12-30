@@ -36,6 +36,7 @@ impl AvatarGait {
         vy: f64,
         vz: f64,
         moving: bool,
+        feet: f64,
         time_ms: f64,
     ) -> bool {
         let now = time_ms / 1000.;
@@ -46,6 +47,20 @@ impl AvatarGait {
         let air = if grounded { 0. } else { 1. };
         self.stride += (stride - self.stride) * ease;
         self.air += (air - self.air) * ease;
+
+        self.weights.fill(0.);
+        let previous = self.previous_distance.replace(distance).unwrap_or(distance);
+
+        // Tread water even at rest, using the foot height shared by local and
+        // remote players. The viewer controls the redraw rate for idle swimmers.
+        if feet < -3.8 && (!grounded || feet < -4.) {
+            self.reversing = false;
+            self.hip_turn = 0.;
+            let stroke = 0.5 + 0.5 * (now * 3.5 + distance * 0.65 + f64::from(id)).sin();
+            self.weights[13] = stroke as f32;
+            self.weights[14] = (1. - stroke) as f32;
+            return false;
+        }
 
         // A wall slide can turn the hips independently of the gaze. Use
         // hysteresis near a strafe to avoid swapping feet on small corrections.
@@ -67,14 +82,12 @@ impl AvatarGait {
         self.hip_turn += (turn - self.hip_turn) * ease;
 
         // Two 2.2-stud steps per cycle. Reverse phase continuously when backing up.
-        let previous = self.previous_distance.replace(distance).unwrap_or(distance);
         let delta = (distance - previous).max(0.) % 4.4;
         let sign = if self.reversing { -1. } else { 1. };
         self.phase = (self.phase + sign * delta * 8. / 4.4 + 8.) % 8.;
         let i = self.phase as usize;
         let t = self.phase.fract();
         let walk = (1. - self.air) * self.stride;
-        self.weights.fill(0.);
         self.weights[i] = (walk * (1. - t)) as f32;
         self.weights[(i + 1) % 8] = (walk * t) as f32;
 
@@ -103,7 +116,7 @@ mod tests {
         for _ in 0..ticks {
             let time = (gait.last_time + 1. / 60.) * 1000.;
             let distance = gait.previous_distance.unwrap_or_default() + speed / 60.;
-            settling = gait.update(1, yaw, distance, true, x, 0., z, speed > 0., time);
+            settling = gait.update(1, yaw, distance, true, x, 0., z, speed > 0., 0., time);
         }
         settling
     }
@@ -155,7 +168,7 @@ mod tests {
         walk(&mut gait, PI, [1., 0.], 60);
         for (i, vy) in [24., 9.75, 0., -9.75, -24.].into_iter().enumerate() {
             let ms = 1100. + 100. * i as f64;
-            gait.update(1, PI, 1., false, 1., vy, 0., true, ms);
+            gait.update(1, PI, 1., false, 1., vy, 0., true, 0., ms);
             let weights = &gait.weights;
             let expected = [
                 [1., 0., 0.],
@@ -173,12 +186,33 @@ mod tests {
     }
 
     #[test]
+    fn swim_strokes_replace_land_poses_and_continue_when_stationary() {
+        let mut gait = AvatarGait::new();
+        walk(&mut gait, PI, [1., 0.], 60);
+        let mut stroke = None;
+        for ms in [1100., 1400.] {
+            assert!(!gait.update(1, PI, 1., false, 0., 0., 0., false, -4., ms));
+            assert_eq!(gait.hip_turn, 0.);
+            assert_eq!(&gait.weights[..13], &[0.; 13]);
+            assert_eq!(gait.weights[13] + gait.weights[14], 1.);
+            assert_ne!(stroke, Some(gait.weights[13]));
+            stroke = Some(gait.weights[13]);
+        }
+        // A swimmer can rest on the bottom. Shallow ground is still walkable.
+        gait.update(1, PI, 2., true, 1., 0., 0., true, -4.1, 1500.);
+        assert_eq!(gait.weights[13] + gait.weights[14], 1.);
+        gait.update(1, PI, 2., true, 1., 0., 0., true, -4., 1600.);
+        assert_eq!(&gait.weights[13..], &[0., 0.]);
+        assert!(gait.weights[..8].iter().sum::<f32>() > 0.9);
+    }
+
+    #[test]
     fn idle_glances_are_staggered_by_player_id() {
         let mut gait = AvatarGait::new();
         let ms = 1000. * FRAC_PI_2 / 0.85;
-        assert!(!gait.update(1, PI, 0., true, 0., 0., 0., false, ms));
-        assert_eq!(&gait.weights[11..], &[1., 0.]);
-        assert!(!gait.update(3, PI, 0., true, 0., 0., 0., false, ms));
+        assert!(!gait.update(1, PI, 0., true, 0., 0., 0., false, 0., ms));
+        assert_eq!(&gait.weights[11..13], &[1., 0.]);
+        assert!(!gait.update(3, PI, 0., true, 0., 0., 0., false, 0., ms));
         assert_eq!(gait.weights[11], 0.);
         assert!(gait.weights[12] > 0.8);
     }

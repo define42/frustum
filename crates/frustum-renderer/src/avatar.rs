@@ -1,4 +1,4 @@
-//! One neutral type-42 mesh and thirteen poses shared by the crowd.
+//! One neutral type-42 mesh and fifteen poses shared by the crowd.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
@@ -40,7 +40,7 @@ pub fn neutral(data: &[f32], stride: usize) -> Vec<Vertex> {
 // The shader fetches two adjacent RGBA texels per vertex. A single upload
 // for each pose serves every visible minifigure for the whole session.
 pub const WIDTH: usize = 512;
-pub const POSES: usize = 13;
+pub const POSES: usize = 15;
 
 pub fn texels(data: &[f32]) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn packs_every_active_pose_across_walk_jump_and_glance() {
-        let mut weights = [0.; 13];
+        let mut weights = [0.; POSES];
         for i in [0, 7, 9, 10, 12] {
             weights[i] = 0.125;
         }

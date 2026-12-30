@@ -127,3 +127,15 @@ fn invalid_controls_stay_finite_and_extremes_remain_bounded() {
     let high = first_person([0.; 3], 0., FRAC_PI_2);
     assert!(high.target[2] < 0. && high.target[1] < high.eye[1]);
 }
+
+#[test]
+fn submerged_chase_camera_can_cross_the_waterline_but_not_the_bed() {
+    let pool = [
+        Collider::water([-20., -10., -20.], [20., 0., 20.]),
+        Collider::solid([-20., -11., -20.], [20., -10., 20.]),
+    ];
+    let up = chase(&pool[..], [0., -5., 0.], 0., DEFAULT_PITCH, 14.);
+    assert!(up.show_avatar && up.eye[1] > 0.);
+    let down = chase(&pool[..], [0., -9., 0.], 0., -DEFAULT_PITCH, 14.);
+    assert!(down.show_avatar && down.eye[1] >= -9.6 && down.eye[1] < 0.);
+}

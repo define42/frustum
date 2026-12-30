@@ -45,6 +45,8 @@ fn signed_chunk_coordinates_and_local_parts_agree_with_plot_queries() {
             assert_eq!(world.sample(info.coord), plot.surface);
             assert_eq!(info.surface, plot.surface);
             assert_eq!(info.feature, plot.feature);
+            assert_eq!(info.basin, plot.basin);
+            assert_eq!(info.beach, plot.beach);
             assert_eq!(info.part_count, plot.parts.len());
             for mut part in plot.parts {
                 part.at[0] += dx * PLOT_STUDS;
@@ -63,16 +65,18 @@ fn stacks_start_at_minus_one_and_end_with_a_single_course_of_plates() {
     let pos = [0, 0];
     let sea = world.plot(pos).unwrap();
     assert_eq!(sea.surface.water, Some("ocean"));
-    assert_eq!(sea.parts.len(), 1);
-    assert_eq!(sea.parts[0].at, [0, -1, 0]);
+    let bed = sea.basin.unwrap();
+    assert_eq!(bed.depth, 29);
+    assert_eq!(sea.parts[0].at, [0, -bed.depth - 1, 0]);
     assert_eq!(
         sea.parts[0].brick_id,
-        world.pack().resolve("water").unwrap()[0].brick_id
+        world.visible_plot(pos).unwrap().plates[0].0
     );
     for top in 1..=144 {
         world.edit_terrain(pos, top).unwrap();
         let plot = world.plot(pos).unwrap();
         assert_eq!(plot.surface.elevation, top);
+        assert_eq!(plot.basin, None);
         assert_eq!(plot.surface.biome, "grassland");
         assert!(plot.surface.water.is_none() && plot.feature.is_none());
         let (fill, plates) = plot.parts.split_at((top / 4 + top % 4) as usize);
@@ -271,4 +275,66 @@ fn authored_climate_changes_land_biomes_without_moving_the_terrain() {
     let river = [0, 2];
     assert_eq!(original.sample(river).water, Some("river"));
     assert_eq!(original.sample(river), edited.sample(river));
+}
+
+#[test]
+fn placing_a_template_on_a_beach_preserves_the_sand_after_reload() {
+    let mut world = World::new(42, pack()).unwrap();
+    let shore = [42, -99];
+    let sand = world.plot(shore).unwrap();
+    assert!(sand.beach && sand.feature.is_none());
+    assert_eq!(sand.surface.biome, "forest");
+    world.place_structure(shore, "flowers").unwrap();
+    let planted = world.plot(shore).unwrap();
+    assert!(planted.beach);
+    assert_eq!(planted.feature.as_deref(), Some("flowers"));
+    assert!(planted.parts.starts_with(&sand.parts));
+    let restored = World::restore(world.changes().clone(), pack()).unwrap();
+    assert_eq!(restored.plot(shore).unwrap(), planted);
+}
+
+#[test]
+fn a_spring_needs_clear_space_only_at_the_bank_lip() {
+    let world = World::new(42, pack()).unwrap();
+    let bank = world.plot([79, -47]).unwrap();
+    assert_eq!(bank.feature.as_deref(), Some("hazel-bush"));
+    let river = world.plot([80, -47]).unwrap();
+    assert_eq!(river.surface.water, Some("river"));
+    assert_eq!(river.basin.unwrap().spring, None);
+    // A tree farther back from the lip leaves room for the spring.
+    assert!(world.plot([18, -15]).unwrap().feature.is_some());
+    let clear = world.plot([19, -15]).unwrap();
+    assert_eq!(clear.basin.unwrap().spring, Some([-1, 11, 0]));
+}
+
+#[test]
+fn reefs_rest_on_the_bed_and_springs_respect_edited_banks() {
+    let mut world = World::new(42, pack()).unwrap();
+    for (pos, name) in [
+        ([-1, -2], "reef.coral"),
+        ([-5, -1], "reef.kelp"),
+        ([-2, 1], "reef.rocks"),
+    ] {
+        let plot = world.plot(pos).unwrap();
+        assert_eq!(plot.feature.as_deref(), Some(name));
+        let floor = -plot.basin.unwrap().depth;
+        assert_eq!(plot.parts[0].at[1], floor - 1);
+        assert!(plot.parts.len() > 1);
+        for part in &plot.parts[1..] {
+            let b = BrickId::try_from(part.brick_id).unwrap().decode();
+            let top = part.at[1] + if b.height == Height::Full { 4 } else { 1 };
+            assert!(part.at[1] >= floor && top <= -2);
+        }
+    }
+    let shore = [3, -8];
+    assert!(world.plot(shore).unwrap().beach);
+    world.edit_terrain(shore, 1).unwrap();
+    assert!(!world.plot(shore).unwrap().beach);
+    let falls = [19, -15];
+    let natural = world.plot(falls).unwrap();
+    assert_eq!(natural.basin.unwrap().spring, Some([-1, 11, 0]));
+    world.edit_terrain([18, -15], 30).unwrap();
+    assert_eq!(world.plot(falls).unwrap().basin.unwrap().spring, None);
+    world.regenerate_chunk(chunk_of([18, -15])).unwrap();
+    assert_eq!(world.plot(falls).unwrap(), natural);
 }

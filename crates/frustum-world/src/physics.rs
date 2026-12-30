@@ -33,6 +33,15 @@ fn body(id: u64, x: f64, layer: i32, z: f64) -> Collider {
 }
 
 impl Scene for World {
+    fn current(&self, xz: [f64; 2]) -> [f64; 2] {
+        let plot = xz.map(|s| (s / SIDE).floor() as i32);
+        if self.sample(plot).water == Some("river") {
+            crate::terrain::water_profile(self.seed(), plot, "river").current
+        } else {
+            [0.; 2]
+        }
+    }
+
     /// Local collision queries only. Oversized requests fail closed as solid,
     /// as do the outer edges of the signed plot grid.
     fn visit(&self, min: [f64; 2], max: [f64; 2], emit: &mut dyn FnMut(Collider)) {
@@ -59,12 +68,16 @@ impl Scene for World {
                 let column = self
                     .column([px, pz])
                     .expect("validated world biome and feature");
-                let top = column.surface.elevation;
-                visible(Collider {
-                    min: [x, -1. / 3., z],
-                    max: [x + SIDE, f64::from(top) / 3., z + SIDE],
-                    water: column.surface.water.is_some(),
-                });
+                let top = column.floor();
+                let floor = f64::from(top) / 3.;
+                // Seal the sides of each column below the deepest adjacent bed.
+                visible(Collider::solid(
+                    [x, f64::from(crate::BEDROCK) / 3., z],
+                    [x + SIDE, floor, z + SIDE],
+                ));
+                if column.basin.is_some() {
+                    visible(Collider::water([x, floor, z], [x + SIDE, 0., z + SIDE]));
+                }
                 if let Some(feature) = column.feature {
                     let [ox, oz] = feature.offset;
                     for p in feature.parts {

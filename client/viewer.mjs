@@ -97,6 +97,7 @@ function linear(byte) {
 }
 
 function radarColor(t) {
+  if (t.basin?.depth <= 3) return '#48c7c7';
   if (t.feature?.startsWith('building.')) return '#d0784d';
   if (t.feature?.startsWith('paving.')) return '#f4ddae';
   const rgb = topColor(t).map(c => {
@@ -199,6 +200,7 @@ function sceneChunk(x, z) {
 function stream(cx, cz, radius, lod) {
   const start = performance.now();
   const records = [], live = new Set();
+  const bottom = api.bedrock();
   const mediumReach = lod === 3 ? 135 : lod ? 205 : 145;
   let bricks = 0;
   // Mesh 0 is the reusable unit cube. The ten remaining floats match
@@ -221,18 +223,35 @@ function stream(cx, cz, radius, lod) {
         const distance = Math.hypot(u + 4 - 32, v + 4 - 32);
         const exact = lod >= 2 && distance < 84;
         const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
-        const plate = !covered && (t.water ? exact && (lod !== 3 || distance < 54)
-          : lod > 0 && distance < 155);
+        const plate = !covered && (t.water ? exact : lod > 0 && distance < 155);
+        const floor = t.basin ? -t.basin.depth : t.elevation;
         const color = topColor(t);
-        // Preserve the full picking volume even where the top layer
-        // is rendered separately as individual plates (terrain 2).
-        instance(0, color, u, -1/3, v, 8, (t.elevation + 1)/3, 8, plate ? 2 : 1);
+        if (t.basin) {
+          const kind = { ocean:4, lake:5, river:6 }[t.water];
+          instance(0, color, u, floor/3, v, 8, -floor/3, 8, kind);
+          // A bank outside this window may have edits we haven't received.
+          // Draw the spring only when its source is loaded with the river.
+          const spring = t.basin.spring;
+          if (spring && Math.max(Math.abs(u + 4 + spring[0]*8 - 32),
+              Math.abs(v + 4 + spring[2]*8 - 32)) < radius*64 + 32) {
+            // A short spring crosses the bank lip and meets the falling sheet.
+            const [dx, height, dz] = spring;
+            const x = u+4+dx*3.86, z = v+4+dz*3.86, h = height/3+.21;
+            const w = dx ? .2 : 3, d = dz ? .2 : 3;
+            instance(0, color, x-w/2, 0, z-d/2, w, h, d, 7);
+            instance(0, color, x+(dx-1)*1.5, h-.2, z+(dz-1)*1.5, 3, .2, 3, 6);
+          }
+        }
+        // Keep walls closed down to the deepest bed across chunk boundaries.
+        // Material 2 replaces the top Quad with the individual plates below.
+        const base = t.basin ? design(t.plates[0][0]).color : color;
+        instance(0, base, u, bottom/3, v, 8, (floor - bottom)/3, 8, plate ? 2 : 1);
         if (plate) {
           for (const [hex, ox, oz] of t.plates) {
             const ground = design(hex);
-            const y = (t.elevation-1)/3;
+            const y = (floor-1)/3;
             if (exact) {
-              instance(geometry(ground), t.water ? color : ground.color, u+ox, y, v+oz, 1,1,1, ground.material);
+              instance(geometry(ground), ground.color, u+ox, y, v+oz, 1,1,1, ground.material);
             } else {
               instance(0, ground.color, u+ox, y, v+oz, ...ground.size, 3);
             }
@@ -249,7 +268,7 @@ function stream(cx, cz, radius, lod) {
         const detail = exact ? 0 : distance < mediumReach ? 1 : 2;
         for (const [hex, px, py, pz] of t.parts) {
           const info = design(hex);
-          const y = (t.elevation + py)/3;
+          const y = (floor + py)/3;
           // Rectangular bricks and tiles can share the scaled cube. Keep
           // the actual silhouettes of roofs, arches and figures at any range.
           const box = info.shape === 0 || info.shape === 3;
@@ -277,14 +296,27 @@ function location(x, z, yaw) {
   const y = player ? player.position[1] : plot.elevation/3;
   const position = [view.x,y,view.z].map(Math.round).join(', ');
   if ($('position').textContent !== position) $('position').textContent = position;
-  const name = plot.water || plot.biome;
+  const name = plot.beach ? 'beach' : plot.basin?.spring ? 'waterfall'
+    : plot.water === 'ocean' && plot.basin.depth <= 3 ? 'shallows' : plot.water || plot.biome;
   const site = /^building\.home--?\d+x-?\d+$/.test(plot.feature) ? name + ' house'
     : plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
   $('biome').textContent = site ? site.replaceAll(/[-_]/g,' ').replace(/\b\w/g,l=>l.toUpperCase()) : name[0].toUpperCase()+name.slice(1);
   $('coords').textContent = 'Plot ' + x + ', ' + z;
-  $('height').textContent = player ? player.position[1].toFixed(1) + ' studs · ' +
-    (player.grounded ? 'Grounded' : 'Airborne') : 'Height ' + plot.elevation + ' quads';
+  const wet = player && y < 0 && plot.basin;
+  const swim = Boolean(wet && plot.basin.depth > 3*api.float_depth());
+  const motion = wet ? (y < -4.65 ? 'Diving' : swim ? 'Swimming' : 'Wading')
+    : player?.grounded ? 'Grounded' : 'Airborne';
+  $('height').textContent = player ? y.toFixed(1) + ' studs · ' + motion
+    : plot.basin ? 'Depth ' + plot.basin.depth + ' quads' : 'Height ' + plot.elevation + ' quads';
+  if (swim !== document.body.classList.contains('swimming')) {
+    document.body.classList.toggle('swimming',swim);
+    $('sprintHint').textContent = swim ? 'Dive' : 'Sprint';
+    $('jumpHint').textContent = swim ? 'Rise' : 'Jump';
+    $('leap').ariaLabel = swim ? 'Rise' : 'Jump';
+    $('dive').hidden = !swim;
+    if (!swim) dive.pointer = null;
+  }
   const marker = [x,z,yaw].join();
   if (anchor.marker === marker) return;
   anchor.marker = marker;
@@ -315,6 +347,10 @@ function location(x, z, yaw) {
   $('compass').firstElementChild.style.transform = 'rotate(' + view.yaw + 'deg)';
 }
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let lastDraw = 0;
+reducedMotion.onchange = () => { dirty = true; };
+
 function draw() {
   const aspect = innerWidth / innerHeight;
   width = view.span * Math.min(aspect,1);
@@ -336,6 +372,7 @@ function draw() {
     renderer.explore([view.x - cx*64, tile(x,z).elevation/3, view.z - cz*64],yaw,pitch,width,height);
   }
   drawAvatars();
+  renderer.waterTime(reducedMotion.matches ? 0 : lastFrame/1000);
   if (!renderer.render()) return; // Retry a resized or temporarily unavailable surface.
   if (!canvas.dataset.backend) {
     canvas.dataset.backend = renderer.backend;
@@ -344,6 +381,7 @@ function draw() {
     $('graphics').textContent = backend;
     $('telemetry').hidden = !$('showStats').checked;
   }
+  lastDraw = lastFrame;
   location(x,z,yaw);
   dirty = false;
   return true;
@@ -409,11 +447,15 @@ function captureContact(element,e,point) {
 
 function cancelContact(id) {
   if (stick.pointer === id) releaseStick();
+  for (const point of swimButtons) if (point.pointer === id) point.pointer = null;
   if (pointers.delete(id)) clickAt = null;
 }
 
 function checkCaptures() {
   if (stick.pointer !== null && !$('stick').hasPointerCapture(stick.pointer)) releaseStick();
+  for (const point of swimButtons) {
+    if (point.pointer !== null && !$(point.id).hasPointerCapture(point.pointer)) point.pointer = null;
+  }
   for (const id of pointers.keys()) if (!canvas.hasPointerCapture(id)) cancelContact(id);
 }
 
@@ -440,6 +482,9 @@ function syncTouches(e) {
     return false;
   }
   if (stick.pointer !== null && ended($('stick'),stick)) releaseStick();
+  for (const point of swimButtons) {
+    if (point.pointer !== null && ended($(point.id),point)) point.pointer = null;
+  }
   for (const [id,point] of pointers) if (ended(canvas,point)) cancelContact(id);
 }
 for (const type of ['touchstart','touchend','touchcancel']) {
@@ -629,6 +674,7 @@ function advance(time) {
     pan(right*speed,down*speed);
   }
   if (online?.crowd.draw(Math.floor(view.x/64),Math.floor(view.z/64),time)) dirty = true;
+  if (!document.hidden && !reducedMotion.matches && renderer.waterVisible && time-lastDraw >= 1000/24) dirty = true;
   return dirty && current && draw();
 }
 
@@ -658,6 +704,16 @@ function startOffline(payload) {
     openWorld(26289);
     enterWalk(4,36);
   };
+  const swim = () => {
+    $('guide').close();
+    openWorld(42);
+    enterWalk(28,-60);
+    // Look southwest across the shallows toward the coral at [-1,-2].
+    view.yaw = 145;
+    view.pitch = 14;
+  };
+  $('swim').hidden = false;
+  $('swim').onclick = swim;
   $('grassland').hidden = false;
   $('grassland').onclick = grassland;
   if (payload.village) {
@@ -668,6 +724,7 @@ function startOffline(payload) {
     };
   }
   setupWalking(payload.trail,payload.harbor);
+  if (window.location.hash === '#swim') return swim();
   if (window.location.hash === '#grassland') return grassland();
   const harbor = window.location.hash === '#village' && payload.harbor;
   const trail = window.location.hash === '#walk' && payload.trail;

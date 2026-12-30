@@ -173,14 +173,11 @@ fn jump_onto_an_obstacle_then_fall_and_land() {
 }
 
 #[test]
-fn walking_off_land_into_water_only_teleports_once() {
-    let scene = &[
-        Collider::solid([-5., -1., -4.], [5., 2., 4.]),
-        Collider::water([5., -1., -4.], [20., 0., 4.]),
-    ][..];
+fn walking_off_land_into_the_void_only_teleports_once() {
+    let scene = &[Collider::solid([-5., -1., -4.], [5., 2., 4.])][..];
     let start = [0., 2., 0.];
     let mut p = Player::spawn(scene, start).unwrap();
-    for _ in 0..120 {
+    for _ in 0..180 {
         p.step(scene, walk([1., 0.]));
         if p.state().respawns > 0 {
             break;
@@ -189,7 +186,7 @@ fn walking_off_land_into_water_only_teleports_once() {
     let s = p.state();
     assert_eq!(s.respawns, 1);
     assert_eq!(s.position, start);
-    assert!(s.distance < WALK_SPEED * 120. * DT);
+    assert!(s.distance < WALK_SPEED * 180. * DT);
     assert!(s.grounded);
     assert_eq!(advance(scene, &mut p, 60, Input::default()), s);
 }

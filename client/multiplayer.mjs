@@ -80,7 +80,7 @@ function connectMultiplayer() {
 
   function stop() { steer(0,0,false,false); }
   setInterval(() => {
-    if (input && (input.movement[0] || input.movement[1] || input.jump)) send(input);
+    if (input && (input.movement[0] || input.movement[1] || input.jump || input.sprint)) send(input);
   },200);
 
   function move(dx,dz,jump,sprint,now) {

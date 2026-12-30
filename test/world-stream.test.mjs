@@ -20,14 +20,19 @@ function viewer() {
       brickCenter() {},
       brickPage(x,z,rows) {
         const key = x+','+z;
-        if (rows.length) {
-          assert.ok(!live.has(key));
-          uploads.push(key);
-          live.add(key);
-        } else {
-          assert.ok(live.delete(key));
-          evictions.push(key);
-        }
+        assert.equal(rows.length,0);
+        assert.ok(live.delete(key));
+        evictions.push(key);
+      },
+      meshedBrickPage(x,z,rows,designs,faces) {
+        const key = x+','+z;
+        assert.equal(rows.length, x === 0 ? 0 : 11);
+        assert.equal(designs.length,0);
+        assert.equal(faces.length,16);
+        assert.equal(faces[15],2);
+        assert.ok(!live.has(key));
+        uploads.push(key);
+        live.add(key);
       },
       landscape(bytes) { sky.push(bytes.length); },
       landscapeOffset(x,z) { offsets.push([x,z]); },
@@ -49,7 +54,13 @@ function viewer() {
       assert.ok(pages.length <= 6);
       for (const page of pages) {
         if (page.key === failedPage) page.error = 'Brick page exceeds 4 MiB';
-        else page.bytes = new Uint8Array(8+44);
+        else {
+          const records = page.cx === 0 ? 0 : 1;
+          page.bytes = new Uint8Array(16 + records*44 + 16);
+          page.bytes[8] = records;
+          page.bytes[12] = 1;
+          page.bytes[page.bytes.length-1] = 2;
+        }
       }
     }
     worker.onmessage({data:{generation,sky,pages,bytes:new Uint8Array(48)}});

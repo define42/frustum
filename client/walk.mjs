@@ -3,12 +3,15 @@
 let player, avatar, spawnXZ, orbit, lastPose;
 let firstPerson = false, paused, armLength = 19, lens = 1;
 const stick = { pointer: null };
+const rise = { id:'leap', pointer:null }, dive = { id:'dive', pointer:null };
+const swimButtons = [rise,dive];
 
 function releaseControls() {
   keys.clear();
   pointers.clear();
   clickAt = null;
   online?.stop();
+  rise.pointer = dive.pointer = null;
   api?.reset_walk_input();
   clearStickUI();
 }
@@ -171,13 +174,22 @@ function setupWalking(trail,harbor) {
   addEventListener('pointermove', move, true);
   // A second finger can jump while the first is steering. Browsers only
   // synthesize clicks for the primary pointer. Keep keyboard activation too.
-  $('leap').onpointerdown = () => { api.walk_jump(); };
+  for (const point of swimButtons) {
+    const button = $(point.id);
+    button.onpointerdown = e => {
+      if (point.pointer !== null || !captureContact(button,e,point)) return;
+      point.pointer = e.pointerId;
+      if (point === rise) api.walk_jump();
+    };
+  }
   $('leap').onclick = e => { if (!e.detail) api.walk_jump(); };
 }
 
 function advancePlayer(elapsed, time, right, down) {
   if ($('guide').open || document.hidden) return;
-  const ptr = api.walk_input(elapsed,view.yaw,right,down,keys.has(' '),keys.has('shift'));
+  const ptr = api.walk_input(elapsed,view.yaw,right,down,
+    keys.has(' ') || rise.pointer !== null, keys.has('shift') || dive.pointer !== null,
+    player.position[1] < 0);
   if (!ptr) return;
   const [dx,dz,leap,run,ticks] = new Float64Array(api.memory.buffer,ptr,5);
   // The multiplayer protocol requires JSON booleans.
@@ -188,16 +200,20 @@ function advancePlayer(elapsed, time, right, down) {
     dirty = true;
   }
   const moving = next.distance !== player.distance;
-  // Let the legs return to rest before slowing idle redraws.
-  dirty ||= moving || !player.grounded || !next.grounded ||
-    (!firstPerson && (avatar.settling || time-lastPose >= 200));
+  // Buoyancy settles asymptotically. A floating player is never grounded,
+  // but a stationary first-person camera can still idle between wave frames.
+  const floating = !next.grounded && next.position[1] < 0 &&
+    Math.abs(next.position[1]-player.position[1]) < 1e-6;
+  const poseInterval = floating && !reducedMotion.matches ? 1000/24 : 200;
+  dirty ||= moving || player.grounded !== next.grounded || (!next.grounded && !floating) ||
+    (!firstPerson && (avatar.settling || time-lastPose >= poseInterval));
   player = next;
   view.x = next.position[0];
   view.z = next.position[2];
   if (dirty) {
     lastPose = time;
     avatar.yaw = Math.PI + view.yaw*rad;
-    avatar.update(player.distance,player.grounded,player.velocity,moving,time);
+    avatar.update(player.distance,player.grounded,player.velocity,moving,player.position[1],time);
   }
 }
 

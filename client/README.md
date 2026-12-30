@@ -49,6 +49,8 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 | WASD or arrows | Walk relative to the camera or pan in explore mode |
 | Shift, Space, R | Sprint, jump and return to spawn while walking |
 | Touch joystick and jump button | Walk, sprint at the rim or jump |
+| Shift or down button in deep water | Dive |
+| Space or up button in deep water | Swim up or climb a bank |
 | Right drag or two fingers | Pan in explore mode |
 | Left drag or one finger | Look around on foot or orbit in explore mode |
 | Scroll, pinch or + and − | Zoom |
@@ -58,7 +60,7 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 | Seed field or shuffle button | Enter a 32-bit unsigned seed or generate a new one |
 | Question mark | Jump to signed plot coordinates or open a saved world |
 
-Choose **? → Walk the riverside trail** or open [the trail directly](http://127.0.0.1:4173/web/world.html#walk). Walk north with **W**. The steps are one Full brick high. Keep moving and press **Space** at each of the two granite boulders. At the top, the flowers mark the far side of the chunk boundary. Going south from the start leads into the river and returns you to dry land.
+Choose **? → Walk the riverside trail** or open [the trail directly](http://127.0.0.1:4173/web/world.html#walk). Walk north with **W**. The steps are one Full brick high. Keep moving and press **Space** at each of the two granite boulders. At the top, the flowers mark the far side of the chunk boundary. Going south from the start leads into the river. Press **R** to return to the trailhead.
 
 In an offline world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
 
@@ -70,13 +72,21 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 
 Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to look down from the summit. With seed **42**, the origin lies at sea level.
 
+## Swim the reef
+
+Choose **? → Swim the reef** or open [the beach on seed 42](http://127.0.0.1:4173/web/world.html#swim). Hold **W** to move southwest from plot `[3,-8]`. Wade through the shallows until the readout says **Swimming**. Continue to plot `[0,-3]`. Press **V** for first person, hold **Shift** to dive and look down toward the coral at `[-1,-2]`. Hold **Space** to swim up faster or release both buttons to float. On a touchscreen, steer with the joystick and hold **↓** to dive or **↑** to rise.
+
+To find the river waterfall on the same seed, switch to Explore and use **? → Jump to a plot** with `[19,-15]`. The spring is on the west bank. Deep channels carry swimmers downstream. Aim at a low bank to get out, or hold **Space** while moving toward a higher ledge. **R** returns to the dry spawn.
+
+The [water shader](../crates/frustum-renderer/README.md#water) draws animated waves, sky reflections, foam and rippling underwater light. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
+
 ## Position and performance
 
 The strip at the top left shows **X, Y, Z** rounded to whole studs. It follows the figure’s feet while walking and the camera’s focus on the terrain while exploring. The minimap still shows plot coordinates for the jump form. In multiplayer, the player badge shows how many people are online.
 
 The strip identifies the active graphics backend and updates the following measurements about once a second.
 
-- **FPS** counts frames the renderer successfully submitted. A still view can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS.
+- **FPS** counts frames the renderer successfully submitted. A still view can show **0 FPS (idle)** because the viewer skips unnecessary draws. In chase mode, the figure’s idle animation can keep drawing at about 5 FPS. Animated water requests up to 24 redraws per second when idle.
 - **Peak** is the longest gap between consecutive rendered frames. It includes deliberate pauses between redraws.
 - **CPU** averages the time spent updating the game and submitting a rendered frame on the main thread. GPU completion is asynchronous.
 - **tri/s** counts submitted triangles per second after culling, including instances, distant landscape, characters, sky, labels and any shadow map refresh.
@@ -94,10 +104,12 @@ Chase and first person use three levels of detail.
 | Range | What you see |
 | --- | --- |
 | Local 5 × 5 chunks | Playable bricks, collisions, doors and nearby players. The brick and chunk counts describe this window. |
-| Chunks within 1,016 studs of the camera | Simplified brick meshes for buildings and features, one ground column per plot and grouped tree tiers. Multiplayer includes edits and building plans in this range. |
+| Chunks within 1,016 studs of the camera | Merged terrain and building surfaces, simplified shaped bricks and grouped tree tiers. Multiplayer includes edits and building plans in this range. |
 | [Landscape out to 4,096 studs](../crates/frustum-world/README.md#distant-landscape) | Stepped hills, snowy peaks, water, tree crowns and building silhouettes. Haze fades the distant terrain into the sky. Multiplayer uses the seed outside the received edits. |
 
 A [background worker](landscape.mjs) builds the landscape first, then streams groups of 4 × 4 chunks starting with the closest. The landscape fills in while these groups load. Distant scenery adds no collisions, selectable objects or shadow casters. Fog stays close until the landscape is ready or if the browser blocks workers. Explorer and map views keep their existing ranges.
+
+The worker [removes hidden faces](../crates/frustum-world/README.md#brick-pages) between touching boxes inside a chunk and combines matching surfaces into larger rectangles. The renderer expands each rectangle into two triangles. This preserves openings and colors while reducing geometry for buildings and terrain. Editing a door or structure refreshes the affected pages.
 
 To inspect the horizon, load seed **17427**, jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
 
@@ -126,11 +138,13 @@ npm run world
 node examples/world/verify.mjs
 ```
 
-The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings, a dive and a return to the surface. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+
+Run `node examples/world/benchmark-brick-pages.mjs` after the default build to compare ordinary and merged pages for three seeds. The benchmark reports generation time, transfer size and triangle counts. The `inRange` column excludes the local 5 × 5 chunks and the preload margin. It counts every camera direction before view culling. Use the in-game HUD to measure frame rates on a particular device.
 
 To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
 
-The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles.
+The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It checks all six face directions against unmerged boxes, compares terrain and water colors, and verifies that evicting a page reveals the landscape. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles.
 
 ```sh
 python3 examples/world/verify-renderer.py

@@ -88,7 +88,11 @@ pub struct Pass {
 pub struct Pipelines {
     pub solid: Pass,
     #[cfg(target_arch = "wasm32")]
+    pub water: Pass,
+    #[cfg(target_arch = "wasm32")]
     pub pages: Pass,
+    #[cfg(target_arch = "wasm32")]
+    pub faces: Pass,
     #[cfg(target_arch = "wasm32")]
     pub landscape: Pass,
     #[cfg(target_arch = "wasm32")]
@@ -144,6 +148,12 @@ impl Pipelines {
                 attributes: &w::vertex_attr_array![3 => Float32x3, 4 => Float32x3, 5 => Float32x3, 6 => Float32],
             },
         ];
+        #[cfg(target_arch = "wasm32")]
+        let faces = [w::VertexBufferLayout {
+            array_stride: crate::page::FACE_STRIDE as u64,
+            step_mode: w::VertexStepMode::Instance,
+            attributes: &w::vertex_attr_array![0 => Sint16x4, 1 => Uint16x2, 2 => Unorm8x4],
+        }];
         #[cfg(target_arch = "wasm32")]
         let terrain = [w::VertexBufferLayout {
             array_stride: LANDSCAPE_STRIDE as u64,
@@ -244,10 +254,26 @@ impl Pipelines {
         Self {
             solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
             #[cfg(target_arch = "wasm32")]
+            water: shaded(create(
+                "water_vertex",
+                Some("water_surface"),
+                &bricks,
+                false,
+                Some(w::BlendState::ALPHA_BLENDING),
+            )),
+            #[cfg(target_arch = "wasm32")]
             pages: simple(create(
                 "page_brick",
                 Some("page_surface"),
                 &bricks,
+                true,
+                None,
+            )),
+            #[cfg(target_arch = "wasm32")]
+            faces: simple(create(
+                "page_face",
+                Some("page_surface"),
+                &faces,
                 true,
                 None,
             )),

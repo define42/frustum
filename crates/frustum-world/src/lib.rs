@@ -16,6 +16,7 @@ mod settlement;
 mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+mod water;
 
 pub use action::WorldAction;
 pub use avatar::avatar_brick;
@@ -25,6 +26,7 @@ pub use frustum_physics::{Input, Player, State, DT};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use settlement::{Paving, Structure, MAX_BUILDINGS};
 pub use terrain::Surface;
+pub use water::Basin;
 
 use frustum_brick::{id::BrickId, Height};
 use frustum_content::{Feature, Pack, Placement};
@@ -33,6 +35,10 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub const GENERATOR_VERSION: u32 = 1;
+/// Lowest possible bed surface below sea level, in Quad layers.
+pub const MAX_WATER_DEPTH: i32 = 54;
+/// Bottom of the deepest bed plate. Extend solid walls to this level.
+pub const BEDROCK: i32 = -MAX_WATER_DEPTH - 1;
 /// Width and depth of one chunk in plots.
 pub const PLOTS: i32 = 8;
 /// Studs along an edge of a plot and a chunk respectively.
@@ -106,6 +112,8 @@ pub struct Changes {
 #[derive(Debug, Eq, PartialEq)]
 pub struct Plot {
     pub surface: Surface,
+    pub basin: Option<Basin>,
+    pub beach: bool,
     pub feature: Option<String>,
     /// Bottom-up stack followed by the feature. X and Z relative to this plot.
     pub parts: Vec<Placement>,
@@ -115,6 +123,8 @@ pub struct Plot {
 /// as collision queries. Buried fill does not need to be expanded into bricks.
 pub struct VisiblePlot<'a> {
     pub surface: Surface,
+    pub basin: Option<Basin>,
+    pub beach: bool,
     /// Ground brick ID including the low-frequency terrain tint.
     pub tone: u64,
     /// Top plates as (brick ID, minimum local X, minimum local Z) in studs.
@@ -127,6 +137,8 @@ pub struct VisiblePlot<'a> {
 pub struct PlotInfo {
     pub coord: [i32; 2],
     pub surface: Surface,
+    pub basin: Option<Basin>,
+    pub beach: bool,
     pub feature: Option<String>,
     /// Number of consecutive entries in Chunk::parts for this plot.
     pub part_count: usize,
@@ -329,7 +341,11 @@ impl World {
     fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
         let home = self.home_at(coord);
         let mut column = self.ground(coord, self.surface_at(coord, home))?;
-        if let Some(lot) = self.lots.get(&coord) {
+        if let Some(kind) = column.surface.water {
+            let basin = self.basin(coord, kind);
+            column.basin = Some(basin);
+            column.feature = water::reef(self.seed(), coord, kind, basin.depth);
+        } else if let Some(lot) = self.lots.get(&coord) {
             column.feature = Some(lot.feature());
         } else if let Some(house) = home {
             column.feature = Some(house.feature(coord));
@@ -341,20 +357,33 @@ impl World {
     // geometry lazy so a terrain query never needs to construct a house.
     fn ground(&self, coord: [i32; 2], surface: Surface) -> Result<Column<'_>, String> {
         let sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
-        let feature = if let Some(edit) = self.edit(coord) {
+        let edit = self.edit(coord);
+        // A template replaces scenery only. A height override replaces the bank.
+        let beach = surface.water.is_none()
+            && surface.elevation <= 4
+            && edit.is_none_or(|e| e.elevation.is_none())
+            && terrain::beach(self.seed(), coord);
+        let ground = if beach {
+            self.pack.sample_plot("desert", self.seed(), coord)?.ground
+        } else {
+            sample.ground
+        };
+        let feature = if let Some(edit) = edit {
             edit.template
                 .as_deref()
                 .map(|id| self.pack.feature(id))
                 .transpose()?
                 .or_else(|| edit.paving.map(Paving::feature))
-        } else if surface.water.is_some() {
+        } else if surface.water.is_some() || beach {
             None
         } else {
             sample.feature
         };
         Ok(Column {
             surface,
-            ground: sample.ground,
+            basin: None,
+            beach,
+            ground,
             feature,
         })
     }
@@ -363,6 +392,8 @@ impl World {
         let column = self.column(coord)?;
         Ok(VisiblePlot {
             surface: column.surface,
+            basin: column.basin,
+            beach: column.beach,
             tone: column.ground_tone(self.seed(), coord)?,
             plates: column.plates(self.seed(), coord)?,
             feature: column.feature,
@@ -375,6 +406,8 @@ impl World {
         column.append(self.seed(), coord, [0; 2], &mut parts)?;
         Ok(Plot {
             surface: column.surface,
+            basin: column.basin,
+            beach: column.beach,
             feature: column.feature_id(coord),
             parts,
         })
@@ -399,6 +432,8 @@ impl World {
                 plots.push(PlotInfo {
                     coord,
                     surface: column.surface,
+                    basin: column.basin,
+                    beach: column.beach,
                     feature: column.feature_id(coord),
                     part_count: parts.len() - start,
                 });
@@ -412,15 +447,21 @@ impl World {
     }
 }
 
-/// A stack of 8 × 8 bricks starting at Y = -1. The top course uses
+/// A stack of 8 × 8 bricks starting at Y = -1 on land or at the bed in water. The top course uses
 /// smaller Quad plates where the terrain is visible.
 struct Column<'a> {
     surface: Surface,
+    basin: Option<Basin>,
+    beach: bool,
     ground: u64,
     feature: Option<Feature<'a>>,
 }
 
 impl Column<'_> {
+    fn floor(&self) -> i32 {
+        self.basin.map_or(self.surface.elevation, |b| -b.depth)
+    }
+
     // Generate the name only for exported data. Collision queries borrow
     // the shared house design without allocating a name per plot.
     fn feature_id(&self, plot: [i32; 2]) -> Option<String> {
@@ -454,7 +495,7 @@ impl Column<'_> {
             .decode();
         design.height = Height::Full;
         let full = BrickId::encode(design).map_err(|e| e.to_string())?.raw();
-        let top = self.surface.elevation;
+        let top = self.floor();
         let mut y = -1;
         while y < top - 1 {
             let tall = top - 1 - y >= 4;

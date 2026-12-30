@@ -125,6 +125,8 @@ To see the game through MCP, use [`render_live_region` or `render_player_view`](
 
 Choose **Walk** in the explorer or try **? → Walk the riverside trail**. Use **WASD** or the arrow keys to move, **Shift** to sprint and **Space** to jump. Press **R** to return to the start or **M** to switch modes. Touchscreens have a joystick and a jump button. Move sideways to strafe or backward to backpedal. Drag the scene to look around as you walk.
 
+Choose **? → Swim the reef** or open [the reef](http://127.0.0.1:4173/web/world.html#swim). Walk forward from the beach, through the shallows and out into deep water. Hold **Shift** or the **↓** button to dive. Hold **Space** or the **↑** button to rise. Release both to float back up. Press **V** for a first-person view.
+
 The [`frustum-physics` crate](crates/frustum-physics/README.md) runs the same fixed-step character controller in Rust, the browser and MCP. With an active MCP world, use `spawn_player`, `step_player` and `get_player` to test a route.
 
 ## Edit models through MCP
