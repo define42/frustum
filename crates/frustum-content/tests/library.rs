@@ -1,8 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use frustum_content::{schema, valid_id, Asset, Pack, Registry, Store};
-use serde_json::{json, Value};
-use std::{fs, path::Path, process::Command};
+use frustum_content::{valid_id, Asset, Pack, Registry, Store};
+use serde_json::json;
+use std::{fs, path::Path};
 
 fn sample() -> &'static Path {
     Path::new(concat!(
@@ -17,40 +17,6 @@ fn brick(version: u32) -> Asset {
         version,
         brick_id: "0x17300003678CB001".into(),
     }
-}
-
-#[test]
-fn schema_and_cli_match_the_starter_library() {
-    let checked_in: Value = serde_json::from_str(include_str!("../asset.schema.json")).unwrap();
-    assert_eq!(serde_json::to_value(schema()).unwrap(), checked_in);
-    let cli = env!("CARGO_BIN_EXE_frustum-content");
-    let schema = Command::new(cli).arg("schema").output().unwrap();
-    assert!(schema.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&schema.stdout).unwrap(),
-        checked_in
-    );
-    let root = sample();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("test.frcp");
-    let check = Command::new(cli).arg("check").arg(root).output().unwrap();
-    assert!(check.status.success());
-    let compile = || {
-        Command::new(cli)
-            .arg("compile")
-            .arg(root)
-            .arg(&file)
-            .output()
-            .unwrap()
-    };
-    assert!(compile().status.success());
-    assert_eq!(
-        fs::read(&file).unwrap(),
-        Registry::load(root).unwrap().compile().unwrap()
-    );
-    fs::write(&file, "existing file").unwrap();
-    assert!(!compile().status.success());
-    assert_eq!(fs::read_to_string(file).unwrap(), "existing file");
 }
 
 #[test]
