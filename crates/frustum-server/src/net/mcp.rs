@@ -49,12 +49,7 @@ impl RemoteMcp {
     pub(super) fn router(self, server: Arc<Server>) -> Router {
         let editor = Arc::new(self.editor.with_live(move |op| {
             let server = server.clone();
-            async move {
-                server
-                    .run(move |game| game.admin(op))
-                    .await
-                    .ok_or("Server stopping")?
-            }
+            async move { server.admin(op).await.ok_or("Server stopping")? }
         }));
         let config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)

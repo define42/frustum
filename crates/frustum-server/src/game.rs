@@ -3,13 +3,59 @@
 use crate::store::{Checkpoint, Store};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_content::Pack;
-use frustum_world::live::{Edit, Inspect, Operation};
+use frustum_world::live::{ControllerId, Edit, Inspect, Operation, Walk};
 use frustum_world::{chunk_of, origin, Changes, Input, Player, State, World, WorldAction, STUDS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
+use tokio::sync::oneshot;
 
 const CAPACITY: usize = 32;
+const MCP_IDLE_TICKS: u64 = 5 * 60 * 60;
+
+pub enum AdminReply {
+    Ready(Value),
+    Walking(oneshot::Receiver<Value>),
+}
+
+struct WalkJob {
+    input: Input,
+    through: u64,
+    done: oneshot::Sender<Value>,
+}
+
+fn check_movement(movement: [f64; 2]) -> Result<(), String> {
+    if movement.iter().any(|n| !(-1.0..=1.0).contains(n)) {
+        return Err("Input axes must be between -1 and 1".into());
+    }
+    Ok(())
+}
+
+// Only browser players have a reconnect token or a persistent checkpoint.
+enum Owner {
+    Browser(Checkpoint),
+    Mcp {
+        controller: ControllerId,
+        spawn: [f64; 3],
+        walk: Option<WalkJob>,
+    },
+}
+
+impl Owner {
+    fn spawn(&self) -> [f64; 3] {
+        match self {
+            Self::Browser(c) => c.spawn,
+            Self::Mcp { spawn, .. } => *spawn,
+        }
+    }
+
+    fn checkpoint(&self) -> Option<&Checkpoint> {
+        match self {
+            Self::Browser(c) => Some(c),
+            Self::Mcp { .. } => None,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
@@ -44,7 +90,7 @@ struct Avatar {
 
 struct Guest {
     player: Player,
-    checkpoint: Checkpoint,
+    owner: Owner,
     yaw: f64,
     input: Input,
     jump_pending: bool,
@@ -55,10 +101,10 @@ struct Guest {
 }
 
 impl Guest {
-    fn new(player: Player, checkpoint: Checkpoint, tick: u64) -> Self {
+    fn new(player: Player, owner: Owner, tick: u64) -> Self {
         Self {
             player,
-            checkpoint,
+            owner,
             yaw: 0.,
             input: Input::default(),
             jump_pending: false,
@@ -77,29 +123,56 @@ impl Guest {
         }
     }
 
+    fn live_state(&self, id: u32, tick: u64, revision: u64) -> Value {
+        json!({"playerId":id, "player":self.avatar(id), "tick":tick, "revision":revision})
+    }
+
     fn chunk(&self) -> [i32; 2] {
         let [x, _, z] = self.player.state().position;
         [x, z].map(|n| (n / f64::from(STUDS)).floor() as i32)
     }
 
-    fn step(&mut self, world: &World, tick: u64) {
-        if tick - self.last_input >= 60 {
-            self.input = Input::default();
-        }
-        let mut input = self.input;
-        input.jump |= std::mem::take(&mut self.jump_pending);
+    fn step(&mut self, world: &World, tick: u64) -> Option<oneshot::Sender<Value>> {
+        let input = match &mut self.owner {
+            Owner::Browser(_) => {
+                if tick - self.last_input >= 60 {
+                    self.input = Input::default();
+                }
+                let mut input = self.input;
+                input.jump |= std::mem::take(&mut self.jump_pending);
+                input
+            }
+            Owner::Mcp { walk, .. } => {
+                walk.take_if(|job| job.done.is_closed());
+                if let Some(job) = walk {
+                    self.last_input = tick;
+                    // Jump is a single press, including on back-to-back walks.
+                    let input = job.input;
+                    job.input.jump = false;
+                    input
+                } else {
+                    Input::default()
+                }
+            }
+        };
         self.player.step(world, input);
         let state = self.player.state();
         let [vx, _, vz] = state.velocity;
         if vx.hypot(vz) > 0.01 {
             self.yaw = (-vx).atan2(-vz);
         }
-        if state.grounded
-            && state.position != self.checkpoint.position
-            && Player::spawn(world, state.position).is_ok()
-        {
-            self.checkpoint.position = state.position;
-            self.dirty = true;
+        match &mut self.owner {
+            Owner::Mcp { walk, .. } => walk.take_if(|job| job.through == tick).map(|job| job.done),
+            Owner::Browser(checkpoint) => {
+                if state.grounded
+                    && state.position != checkpoint.position
+                    && Player::spawn(world, state.position).is_ok()
+                {
+                    checkpoint.position = state.position;
+                    self.dirty = true;
+                }
+                None
+            }
         }
     }
 }
@@ -227,10 +300,14 @@ impl Game {
         if !self.pending.is_empty() {
             self.flush()?;
         }
+        let connected = |token: &str| {
+            self.guests
+                .values()
+                .filter_map(|g| g.owner.checkpoint())
+                .any(|c| c.token == token)
+        };
         let saved = match token {
-            Some(t) if !self.guests.values().any(|g| g.checkpoint.token == t) => {
-                self.store.load(&t)?
-            }
+            Some(t) if !connected(&t) => self.store.load(&t)?,
             Some(_) if reconnect => return Err("Waiting for the previous connection".into()),
             _ => None,
         };
@@ -259,20 +336,27 @@ impl Game {
         };
         self.store
             .save(self.revision, None, std::slice::from_ref(&checkpoint))?;
-        let id = self.next_id;
-        self.next_id = id.checked_add(1).ok_or("Player IDs exhausted")?;
-        self.guests
-            .insert(id, Guest::new(player, checkpoint, self.tick));
+        let id = self.add_guest(player, Owner::Browser(checkpoint))?;
         Ok((id, token))
     }
 
+    fn add_guest(&mut self, player: Player, owner: Owner) -> Result<u32, String> {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or("Player IDs exhausted")?;
+        self.guests.insert(id, Guest::new(player, owner, self.tick));
+        Ok(id)
+    }
+
     pub fn leave(&mut self, id: u32) {
-        if let Some(guest) = self.guests.remove(&id) {
-            if guest.dirty {
-                self.pending.push(guest.checkpoint);
-                if let Err(e) = self.flush() {
-                    eprintln!("Saving player {id} failed. Will retry. {e}");
-                }
+        if let Some(Guest {
+            owner: Owner::Browser(checkpoint),
+            dirty: true,
+            ..
+        }) = self.guests.remove(&id)
+        {
+            self.pending.push(checkpoint);
+            if let Err(e) = self.flush() {
+                eprintln!("Saving player {id} failed. Will retry. {e}");
             }
         }
     }
@@ -282,7 +366,7 @@ impl Game {
             .guests
             .values()
             .filter(|g| g.dirty)
-            .map(|g| g.checkpoint.clone())
+            .filter_map(|g| g.owner.checkpoint().cloned())
             .chain(self.pending.iter().cloned())
             .collect();
         if !dirty.is_empty() {
@@ -297,9 +381,15 @@ impl Game {
 
     pub fn step(&mut self) -> u64 {
         self.tick += 1;
-        for g in self.guests.values_mut() {
-            g.step(&self.world, self.tick);
-        }
+        self.guests.retain(|&id, g| {
+            if matches!(g.owner, Owner::Mcp { .. }) && self.tick - g.last_input >= MCP_IDLE_TICKS {
+                return false;
+            }
+            if let Some(done) = g.step(&self.world, self.tick) {
+                let _ = done.send(g.live_state(id, self.tick, self.revision));
+            }
+            true
+        });
         if self.tick.is_multiple_of(120) {
             if let Err(e) = self.flush() {
                 eprintln!("Checkpoint failed. {e}");
@@ -310,6 +400,9 @@ impl Game {
 
     pub fn play(&mut self, id: u32, cmd: Command) -> Result<(), String> {
         let guest = self.guests.get_mut(&id).ok_or("Unknown player")?;
+        let Owner::Browser(checkpoint) = &mut guest.owner else {
+            return Err("Unknown player".into());
+        };
         match cmd {
             Command::Join { .. } => return Err("Already connected".into()),
             Command::Input {
@@ -317,9 +410,7 @@ impl Game {
                 jump,
                 sprint,
             } => {
-                if movement.iter().any(|n| !(-1.0..=1.0).contains(n)) {
-                    return Err("Input axes must be between -1 and 1".into());
-                }
+                check_movement(movement)?;
                 guest.jump_pending |= jump && !guest.input.jump;
                 guest.input = Input {
                     movement,
@@ -341,7 +432,7 @@ impl Game {
                 guest.player.respawn();
                 guest.input = Input::default();
                 guest.jump_pending = false;
-                guest.checkpoint.position = guest.checkpoint.spawn;
+                checkpoint.position = checkpoint.spawn;
                 guest.dirty = true;
             }
             Command::Door { revision } => {
@@ -385,19 +476,26 @@ impl Game {
         let mut players = Vec::new();
         for g in self.guests.values() {
             if !g.player.has_clearance(&candidate)
-                || Player::spawn(&candidate, g.checkpoint.spawn).is_err()
+                || Player::spawn(&candidate, g.owner.spawn()).is_err()
             {
                 return Err("Edit would block a player or their respawn point".into());
             }
-            let mut checkpoint = g.checkpoint.clone();
+            let Some(mut checkpoint) = g.owner.checkpoint().cloned() else {
+                continue;
+            };
             if Player::spawn(&candidate, checkpoint.position).is_err() {
                 checkpoint.position = checkpoint.spawn;
             }
             players.push(checkpoint);
         }
         self.store.save(next, Some(candidate.changes()), &players)?;
-        for (g, checkpoint) in self.guests.values_mut().zip(players) {
-            g.checkpoint = checkpoint;
+        for (g, checkpoint) in self
+            .guests
+            .values_mut()
+            .filter(|g| matches!(g.owner, Owner::Browser(_)))
+            .zip(players)
+        {
+            g.owner = Owner::Browser(checkpoint);
             g.dirty = false;
         }
         self.world = candidate;
@@ -448,13 +546,26 @@ impl Game {
         for (&id, old) in &self.guests {
             let player = Self::spawn_guest(&world, self.spawn, &guests)?;
             let position = player.state().position;
-            let checkpoint = Checkpoint {
-                token: old.checkpoint.token.clone(),
-                spawn: position,
-                position,
+            let owner = match &old.owner {
+                Owner::Browser(old) => {
+                    let checkpoint = Checkpoint {
+                        token: old.token.clone(),
+                        spawn: position,
+                        position,
+                    };
+                    checkpoints.push(checkpoint.clone());
+                    Owner::Browser(checkpoint)
+                }
+                Owner::Mcp { controller, .. } => Owner::Mcp {
+                    controller: *controller,
+                    spawn: position,
+                    walk: None,
+                },
             };
-            guests.insert(id, Guest::new(player, checkpoint.clone(), self.tick));
-            checkpoints.push(checkpoint);
+            let mut guest = Guest::new(player, owner, self.tick);
+            // A world switch doesn't renew a disconnected editor's idle timer.
+            guest.last_input = old.last_input;
+            guests.insert(id, guest);
         }
         if !clear_offline {
             checkpoints.extend(self.pending.iter().cloned());
@@ -475,9 +586,91 @@ impl Game {
         Ok(())
     }
 
-    pub fn admin(&mut self, op: Operation) -> Result<Value, String> {
+    fn controlled_guest(&mut self, controller: ControllerId) -> Option<(u32, &mut Guest)> {
+        self.guests.iter_mut().find_map(|(&id, g)| {
+            matches!(g.owner, Owner::Mcp { controller: c, .. } if c == controller)
+                .then_some((id, g))
+        })
+    }
+
+    fn join_live(&mut self, controller: ControllerId) -> Result<AdminReply, String> {
+        let (tick, revision) = (self.tick, self.revision);
+        if let Some((id, guest)) = self.controlled_guest(controller) {
+            guest.last_input = tick;
+            return Ok(AdminReply::Ready(guest.live_state(id, tick, revision)));
+        }
+        if self.guests.len() >= CAPACITY {
+            return Err("Server full".into());
+        }
+        let player = Self::spawn_guest(&self.world, self.spawn, &self.guests)?;
+        let spawn = player.state().position;
+        let id = self.add_guest(
+            player,
+            Owner::Mcp {
+                controller,
+                spawn,
+                walk: None,
+            },
+        )?;
+        Ok(AdminReply::Ready(
+            self.guests[&id].live_state(id, tick, revision),
+        ))
+    }
+
+    fn walk_live(&mut self, controller: ControllerId, input: Walk) -> Result<AdminReply, String> {
+        let Walk {
+            movement,
+            steps,
+            jump,
+            sprint,
+        } = input;
+        if !(1..=180).contains(&steps) {
+            return Err("Expected 1 to 180 steps".into());
+        }
+        check_movement(movement)?;
+        let tick = self.tick;
+        let Some((
+            _,
+            Guest {
+                owner: Owner::Mcp { walk, .. },
+                last_input,
+                ..
+            },
+        )) = self.controlled_guest(controller)
+        else {
+            return Err("Call join_live_world first".into());
+        };
+        if walk.as_ref().is_some_and(|job| !job.done.is_closed()) {
+            return Err("Walk already in progress".into());
+        }
+        let (done, reply) = oneshot::channel();
+        *walk = Some(WalkJob {
+            input: Input {
+                movement,
+                jump,
+                sprint,
+            },
+            through: tick + u64::from(steps),
+            done,
+        });
+        *last_input = tick;
+        Ok(AdminReply::Walking(reply))
+    }
+
+    pub fn admin(&mut self, op: Operation) -> Result<AdminReply, String> {
         let mut result = json!({});
         match op {
+            Operation::Join { controller } => return self.join_live(controller),
+            Operation::Walk { controller, input } => return self.walk_live(controller, input),
+            Operation::Leave { controller } => {
+                let id = self.controlled_guest(controller).map(|(id, _)| id);
+                if let Some(id) = id {
+                    self.guests.remove(&id);
+                }
+                return Ok(AdminReply::Ready(
+                    json!({"left":id.is_some(),"tick":self.tick,"revision":self.revision}),
+                ));
+            }
             Operation::Inspect(Inspect {
                 chunk,
                 include_changes,
@@ -524,7 +717,7 @@ impl Game {
             .iter()
             .map(|(&id, g)| g.avatar(id))
             .collect::<Vec<_>>());
-        Ok(result)
+        Ok(AdminReply::Ready(result))
     }
 
     pub fn snapshot(&self, id: u32, previous: Option<(u64, Region)>) -> (String, (u64, Region)) {
@@ -558,6 +751,7 @@ mod tests {
     use super::*;
     use frustum_content::{Pack, Registry};
     use frustum_world::Paving;
+    use tokio::sync::oneshot::error::TryRecvError;
 
     fn game() -> Game {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
@@ -572,6 +766,149 @@ mod tests {
             [4., 4.],
         )
         .unwrap()
+    }
+
+    fn walk(controller: ControllerId, steps: u16) -> Operation {
+        Operation::Walk {
+            controller,
+            input: Walk {
+                movement: [1., 0.],
+                steps,
+                jump: false,
+                sprint: false,
+            },
+        }
+    }
+
+    fn start_walk(
+        game: &mut Game,
+        controller: ControllerId,
+        steps: u16,
+    ) -> oneshot::Receiver<Value> {
+        match game.admin(walk(controller, steps)).unwrap() {
+            AdminReply::Walking(reply) => reply,
+            AdminReply::Ready(_) => panic!("walk completed before the server stepped"),
+        }
+    }
+
+    #[test]
+    fn live_walk_holds_real_input_for_exactly_the_requested_ticks() {
+        let mut game = game();
+        let controller = [1; 16];
+        game.admin(Operation::Join { controller }).unwrap();
+        let (id, guest) = game.controlled_guest(controller).unwrap();
+        let mut expected = guest.player.clone();
+        let mut reply = start_walk(&mut game, controller, 90);
+        assert!(game.admin(walk(controller, 1)).is_err());
+        assert!(game.admin(walk([2; 16], 1)).is_err());
+        assert!(game.play(id, Command::Respawn {}).is_err());
+        assert_eq!(game.tick, 0);
+        for _ in 0..90 {
+            assert_eq!(reply.try_recv(), Err(TryRecvError::Empty));
+            expected.step(
+                &game.world,
+                Input {
+                    movement: [1., 0.],
+                    ..Input::default()
+                },
+            );
+            game.step();
+        }
+        let result = reply.try_recv().unwrap();
+        assert_eq!(result["tick"], 90);
+        assert_eq!(
+            result["player"]["position"],
+            json!(expected.state().position)
+        );
+        assert!(expected.state().distance > 10.);
+        for _ in 0..10 {
+            expected.step(&game.world, Input::default());
+            game.step();
+        }
+        assert_eq!(game.guests[&id].player.state(), expected.state());
+        assert_eq!(game.revision, 1);
+    }
+
+    #[test]
+    fn live_guest_stops_after_cancel_and_only_expires_when_idle() {
+        let mut game = game();
+        let controller = [3; 16];
+        game.join_live(controller).unwrap();
+        let (id, _) = game.controlled_guest(controller).unwrap();
+        let (browser, token) = game.join(None, false).unwrap();
+        drop(start_walk(&mut game, controller, 180));
+        game.step();
+        assert_eq!(game.guests[&id].player.state().distance, 0.);
+        game.tick = MCP_IDLE_TICKS;
+        game.join_live(controller).unwrap();
+        game.step();
+        assert!(game.guests.contains_key(&id));
+        game.tick = MCP_IDLE_TICKS * 2 - 1;
+        game.admin(Operation::Reload {
+            revision: 1,
+            pack: None,
+        })
+        .unwrap();
+        game.step();
+        assert!(!game.guests.contains_key(&id));
+        assert_eq!(
+            game.guests[&browser].owner.checkpoint().unwrap().token,
+            token
+        );
+        assert!(game.pending.is_empty());
+    }
+
+    #[test]
+    fn successful_world_switch_and_leave_interrupt_the_walk() {
+        let mut game = game();
+        let controller = [4; 16];
+        game.join_live(controller).unwrap();
+        let (id, _) = game.controlled_guest(controller).unwrap();
+        let mut reply = start_walk(&mut game, controller, 60);
+        assert!(game
+            .admin(Operation::Reload {
+                revision: 1,
+                pack: Some("!".into())
+            })
+            .is_err());
+        game.step();
+        assert_eq!(reply.try_recv(), Err(TryRecvError::Empty));
+        assert!(game.guests[&id].player.state().distance > 0.);
+        game.admin(Operation::Reload {
+            revision: 1,
+            pack: None,
+        })
+        .unwrap();
+        assert_eq!(reply.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(game.controlled_guest(controller).unwrap().0, id);
+        assert_eq!(game.guests[&id].player.state().distance, 0.);
+        let mut reply = start_walk(&mut game, controller, 60);
+        game.admin(Operation::Leave { controller }).unwrap();
+        assert_eq!(reply.try_recv(), Err(TryRecvError::Closed));
+        assert!(game.guests.is_empty());
+    }
+
+    #[test]
+    fn edits_protect_live_spawns_and_keep_browser_checkpoints_in_order() {
+        let mut game = game();
+        let (first, a) = game.join(None, false).unwrap();
+        let controller = [5; 16];
+        game.join_live(controller).unwrap();
+        let (guest, player) = game.controlled_guest(controller).unwrap();
+        let [x, _, z] = player.owner.spawn();
+        let plot = [x, z].map(|n| (n / f64::from(frustum_world::PLOT_STUDS)).floor() as i32);
+        let (last, b) = game.join(None, false).unwrap();
+        let raise = |plot| {
+            vec![WorldAction::Terrain {
+                plot,
+                elevation: 40,
+            }]
+        };
+        assert!(game.edit(1, raise(plot)).is_err());
+        game.edit(1, raise([100, 100])).unwrap();
+        assert_eq!(game.guests[&first].owner.checkpoint().unwrap().token, a);
+        assert_eq!(game.guests[&last].owner.checkpoint().unwrap().token, b);
+        assert_eq!(game.controlled_guest(controller).unwrap().0, guest);
     }
 
     #[test]
@@ -638,7 +975,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(game.world.changes(), &saved);
-        assert_eq!(game.guests[&id].checkpoint.token, token);
+        assert_eq!(game.guests[&id].owner.checkpoint().unwrap().token, token);
         game.edit(
             2,
             vec![WorldAction::Terrain {

@@ -7,7 +7,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_world::{
-    live::{Edit, Inspect, Operation},
+    live::{ControllerId, Edit, Inspect, Operation, Walk},
     Changes,
 };
 use hyper::client::conn::http1;
@@ -29,6 +29,10 @@ const MAX_REQUEST: usize = 64 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_TRANSFER: usize = 16 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,7 +76,11 @@ fn encode_pack(bytes: &[u8]) -> Result<String, String> {
 }
 
 type Reply = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
-pub(crate) type Handler = Arc<dyn Fn(Operation) -> Reply + Send + Sync>;
+pub(crate) struct Handler {
+    call: Box<dyn Fn(Operation) -> Reply + Send + Sync>,
+    controller: Option<ControllerId>,
+    walking: Mutex<()>,
+}
 
 impl Frustum {
     /// Use the same live tools for an embedded simulation or a loopback client.
@@ -81,7 +89,14 @@ impl Frustum {
         F: Fn(Operation) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Value, String>> + Send + 'static,
     {
-        self.live = Some(Arc::new(move |op| Box::pin(handler(op))));
+        // All clones of this editor steer the same guest. Never take its controller
+        // from tool arguments, or substitute a predictable ID if randomness fails.
+        let mut id = ControllerId::default();
+        self.live = Some(Arc::new(Handler {
+            call: Box::new(move |op| Box::pin(handler(op))),
+            controller: getrandom::fill(&mut id).ok().map(|_| id),
+            walking: Mutex::new(()),
+        }));
         self.tool_router.merge(Self::live_router());
         self
     }
@@ -92,6 +107,31 @@ impl Frustum {
             let client = client.clone();
             async move { client.call(op).await }
         }))
+    }
+
+    async fn control_player(
+        &self,
+        build: impl FnOnce(ControllerId) -> Operation,
+    ) -> CallToolResult {
+        let Some(handler) = &self.live else {
+            return CallToolResult::error(vec![ContentBlock::text("Live tools are disabled")]);
+        };
+        let Some(controller) = handler.controller else {
+            return CallToolResult::error(vec![ContentBlock::text(
+                "Cannot create live controller",
+            )]);
+        };
+        let op = build(controller);
+        // Keep only one walk in flight per editor, including across cloned handlers.
+        let _walk = if matches!(op, Operation::Walk { .. }) {
+            let Ok(guard) = handler.walking.try_lock() else {
+                return CallToolResult::error(vec![ContentBlock::text("Walk already in progress")]);
+            };
+            Some(guard)
+        } else {
+            None
+        };
+        self.live_request(op).await
     }
 
     // Capture the requested draft or release in the editor's blocking worker.
@@ -178,23 +218,32 @@ impl Client {
             }
         }
         let body = serde_json::to_vec(&op).map_err(|_| "Cannot encode live request")?;
-        if matches!(op, Operation::Inspect(_) | Operation::Edit(_)) && body.len() > MAX_REQUEST {
+        if !op.is_transfer() && body.len() > MAX_REQUEST {
             return Err("Live request exceeds 64 KiB".into());
         }
         if body.len() > MAX_TRANSFER {
             return Err("Live world transfer exceeds 16 MiB".into());
         }
+        let walk = matches!(op, Operation::Walk { .. });
         let response_limit = match op {
             Operation::Inspect(args) if args.include_changes => MAX_TRANSFER,
             _ => MAX_RESPONSE,
         };
-        timeout(DEADLINE, self.post(body, response_limit))
-            .await
-            .map_err(|_| "Live request timed out. Inspect the live revision before retrying.")?
+        timeout(DEADLINE, async {
+            // A walk has its own guard and waits for real-time ticks. Keep the
+            // ordinary request slot available to inspect the world or leave.
+            let _guard = if walk {
+                None
+            } else {
+                Some(self.gate.lock().await)
+            };
+            self.post(body, response_limit).await
+        })
+        .await
+        .map_err(|_| "Live request timed out. Inspect the live revision before retrying.")?
     }
 
     async fn post(&self, body: Vec<u8>, response_limit: usize) -> Result<Value, String> {
-        let _guard = self.gate.lock().await;
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.token))
             .map_err(|_| "Invalid live authorization")?;
         auth.set_sensitive(true);
@@ -258,7 +307,7 @@ impl Client {
 impl Frustum {
     async fn live_request(&self, op: Operation) -> CallToolResult {
         let result = match &self.live {
-            Some(handler) => handler(op).await,
+            Some(handler) => (handler.call)(op).await,
             None => Err("Live tools are disabled".into()),
         };
         match result {
@@ -273,6 +322,33 @@ impl Frustum {
     )]
     async fn inspect_live_world(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
         self.live_request(Operation::Inspect(args)).await
+    }
+
+    #[tool(
+        description = "Join the live multiplayer world as this editor's guest, or return the existing guest. The guest leaves after five minutes idle. Returns playerId, player, tick and revision.",
+        annotations(destructive_hint = false, open_world_hint = true)
+    )]
+    async fn join_live_world(&self, Parameters(_args): Parameters<NoArgs>) -> CallToolResult {
+        self.control_player(|controller| Operation::Join { controller })
+            .await
+    }
+
+    #[tool(
+        description = "After join_live_world, move this editor's guest in world [x,z] for 1–180 real-time simulation steps at 60 Hz (default 60). Optionally sprint or jump. Wait for the result before walking again. Returns playerId, player, tick and revision.",
+        annotations(destructive_hint = false, open_world_hint = true)
+    )]
+    async fn walk_live_player(&self, Parameters(input): Parameters<Walk>) -> CallToolResult {
+        self.control_player(|controller| Operation::Walk { controller, input })
+            .await
+    }
+
+    #[tool(
+        description = "Remove this editor's guest from the live multiplayer world.",
+        annotations(open_world_hint = true)
+    )]
+    async fn leave_live_world(&self, Parameters(_args): Parameters<NoArgs>) -> CallToolResult {
+        self.control_player(|controller| Operation::Leave { controller })
+            .await
     }
 
     #[tool(
@@ -346,6 +422,37 @@ impl Frustum {
         })
         .await
     }
+}
+
+#[tokio::test]
+async fn live_controls_share_a_guest_only_with_clones_of_the_same_editor() {
+    let (sent, received) = std::sync::mpsc::channel();
+    let editor = || {
+        let sent = sent.clone();
+        Frustum::new(None, Default::default(), None)
+            .unwrap()
+            .with_live(move |op| {
+                let controller = match op {
+                    Operation::Join { controller }
+                    | Operation::Walk { controller, .. }
+                    | Operation::Leave { controller } => controller,
+                    _ => panic!("Unexpected live operation"),
+                };
+                sent.send(controller).unwrap();
+                async { Ok(Value::Null) }
+            })
+    };
+    let first = editor();
+    first.join_live_world(Parameters(NoArgs {})).await;
+    let id = received.try_recv().unwrap();
+    let clone = first.clone();
+    let walk: Walk = serde_json::from_str("{}").unwrap();
+    clone.walk_live_player(Parameters(walk)).await;
+    assert_eq!(received.try_recv().unwrap(), id);
+    clone.leave_live_world(Parameters(NoArgs {})).await;
+    assert_eq!(received.try_recv().unwrap(), id);
+    editor().join_live_world(Parameters(NoArgs {})).await;
+    assert_ne!(received.try_recv().unwrap(), id);
 }
 
 #[test]

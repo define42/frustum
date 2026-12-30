@@ -89,6 +89,8 @@ The server sends the seed, generator version, pack checksum and only the plot ed
 
 ## Live MCP editing
 
+Use [`join_live_world`, `walk_live_player` and `leave_live_world`](../../mcp/README.md#walk-in-the-live-world) to play as an MCP guest. A guest occupies one of the 32 player slots and appears in nearby players' snapshots. Each local stdio process gets its own guest. Clients of the hosted HTTP editor share one guest. The server applies movement for up to 180 ticks at 60 Hz, expires guests after five idle minutes and never saves MCP checkpoints in SQLite. Movement tools cannot target browser players.
+
 Start with [`inspect_live_world`](../../mcp/README.md#edit-a-live-multiplayer-world) and pass its `revision` to each change. For 1–64 ordinary edits, use `edit_live_world`. Each batch validates on a copy of the world. The server rejects stale revisions, invalid actions and changes that obstruct connected players or invalidate their spawn points. Successful edits persist and reach connected clients automatically.
 
 | Whole-world tool | Effect |
@@ -121,6 +123,6 @@ cargo build --locked --manifest-path mcp/Cargo.toml
 node examples/world/verify-server.mjs
 ```
 
-The end-to-end check compares all HTTP and stdio tool names and input schemas. It exercises authentication, model editing, rendering, exports, the content library and a draft world. It also checks native and Wasm plots, all five biomes, a door, live MCP edits with two players online, rollback and a restart with remote MCP disabled.
+The end-to-end check compares all HTTP and stdio tool names and input schemas. It exercises authentication, model editing, rendering, exports, the content library and a draft world. It also checks native and Wasm plots, all five biomes, a door, two independent MCP guests walking alongside two WebSocket players, live MCP edits, rollback and a restart with remote MCP disabled.
 
 With Python Playwright and Chromium installed, run `python3 examples/world/verify-live-world.py` to check a reset, biome change and draft replacement on one browser connection. Run `python3 examples/world/verify-updates.py` to check a live tab across server restarts, an upgrade, a rollback and a stale page response. Both scripts use temporary databases.

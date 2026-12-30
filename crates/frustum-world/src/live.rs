@@ -3,6 +3,32 @@ use crate::{Changes, WorldAction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Private to one MCP editor. Never accept this from a public tool argument.
+pub type ControllerId = [u8; 16];
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Walk {
+    /// World-space [x,z] axes, each from -1 to 1. East is +X and north is -Z.
+    #[serde(default)]
+    #[schemars(inner(range(min = -1, max = 1)))]
+    pub movement: [f64; 2],
+    /// Hold the input for this many live server ticks at 60 Hz. Defaults to one second.
+    #[serde(default = "default_steps")]
+    #[schemars(range(min = 1, max = 180))]
+    pub steps: u16,
+    /// Press jump when starting this move.
+    #[serde(default)]
+    pub jump: bool,
+    /// Sprint while moving.
+    #[serde(default)]
+    pub sprint: bool,
+}
+
+fn default_steps() -> u16 {
+    60
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Inspect {
@@ -29,6 +55,16 @@ pub struct Edit {
 pub enum Operation {
     Inspect(Inspect),
     Edit(Edit),
+    Join {
+        controller: ControllerId,
+    },
+    Walk {
+        controller: ControllerId,
+        input: Walk,
+    },
+    Leave {
+        controller: ControllerId,
+    },
     /// Only reload may migrate the existing save to another content checksum.
     /// A supplied pack is a base64-encoded compiled library, never a server path.
     Reload {
@@ -45,4 +81,14 @@ pub enum Operation {
         seed: u32,
         pack: Option<String>,
     },
+}
+
+impl Operation {
+    /// Only whole-world operations can carry a content pack or saved world.
+    pub fn is_transfer(&self) -> bool {
+        matches!(
+            self,
+            Self::Reload { .. } | Self::Replace { .. } | Self::Reset { .. }
+        )
+    }
 }

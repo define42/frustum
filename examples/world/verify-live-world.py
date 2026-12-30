@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 from contextlib import contextmanager
 from http.client import HTTPConnection
@@ -68,7 +69,7 @@ def live_tools(address, token):
     return call
 
 
-def check(page, url, call):
+def check(page, url, call, db_path):
     sockets, errors = [], []
     page.on("websocket", lambda socket: sockets.append(socket))
     page.on("pageerror", lambda error: errors.append(error))
@@ -92,8 +93,20 @@ def check(page, url, call):
 
     initial = call("inspect_live_world")
     verify(initial, True)
+    guest = call("join_live_world")
+    count = page.locator("#online.connected span")
+    expect(count).to_have_text("2 online")
+    walked = call("walk_live_player", movement=[0, 1])
+    assert walked["player"]["distance"] > 0
+    assert walked["tick"] >= guest["tick"] + 60
     reset = call("reset_live_world", revision=initial["revision"], seed=17427)
     verify(reset, True)
+    assert reset["players"][1]["id"] == guest["playerId"]
+    assert reset["players"][1]["distance"] == 0
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM players").fetchone() == (1,)
+    assert call("leave_live_world")["left"]
+    expect(count).to_have_text("1 online")
     expect(page.locator("#biome")).not_to_have_text("Market Square")
     expect(page.locator("#height")).to_contain_text("Grounded")
 
@@ -132,7 +145,7 @@ def check(page, url, call):
     page.keyboard.press("m")
     expect(page.locator("#height")).to_contain_text("Grounded")
     verify(restored, True)
-    print("Live reset, biome reload and draft replacement passed on one player connection.")
+    print("MCP guest, live reset, biome reload and draft replacement passed on one player connection.")
 
 
 if __name__ == "__main__":
@@ -145,6 +158,7 @@ if __name__ == "__main__":
         )
         try:
             with serve(Path(temp)) as (url, call):
-                check(browser.new_page(viewport={"width": 640, "height": 400}), url, call)
+                page = browser.new_page(viewport={"width": 640, "height": 400})
+                check(page, url, call, Path(temp) / "world.sqlite3")
         finally:
             browser.close()

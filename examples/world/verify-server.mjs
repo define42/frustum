@@ -98,7 +98,7 @@ async function listTools(request) {
 
 async function verifyRemoteEditor() {
   const tools = await listTools(rpc);
-  assert.ok(tools.length >= 81);
+  assert.ok(tools.length >= 84);
   assert.deepEqual(await listTools(remoteRpc),tools);
 
   const model = await remoteCall('create_model',{template:'sapling'});
@@ -154,6 +154,63 @@ async function player(token) {
   ws.onopen = () => client.send({type:'join',token});
   await client.until(() => client.changes);
   return client;
+}
+
+async function verifyLivePlayers(observer) {
+  const {revision} = observer.snapshot;
+  const movement = [0,1], steps = 15;
+  const guests = [];
+  for (const request of [remoteCall,call]) {
+    await request('walk_live_player',{movement,steps},/./);
+    await request('join_live_world',{token:'not-a-player-token'},/./);
+    const joined = await request('join_live_world');
+    assert.equal(joined.revision,revision);
+    assert.equal(joined.player.id,joined.playerId);
+    assert.equal((await request('join_live_world')).playerId,joined.playerId);
+    for (const invalid of [{movement:[2,0]},{movement:[0,-2]},{steps:0},{steps:181},{playerId:observer.id}]) {
+      await request('walk_live_player',{movement,steps,...invalid},/./);
+    }
+    guests.push({request,joined});
+  }
+  assert.notEqual(guests[0].joined.playerId,guests[1].joined.playerId);
+  await observer.until(s => s.online === 4 && guests.every(({joined}) =>
+    s.players.some(p => p.id === joined.playerId && p.distance === 0)));
+
+  for (const {request,joined} of guests) {
+    const {playerId,player} = joined;
+    const startTick = observer.snapshot.tick;
+    const walked = await request('walk_live_player',{movement,steps,sprint:true,jump:true});
+    assert.equal(walked.playerId,playerId);
+    assert.equal(walked.player.id,playerId);
+    assert.equal(walked.revision,revision);
+    assert.ok(walked.tick >= Math.max(startTick,joined.tick)+steps);
+    assert.ok(walked.player.distance > player.distance+0.5);
+    assert.ok(walked.player.position[1] > player.position[1]);
+    assert.ok(walked.player.position[2] > player.position[2]);
+    await observer.until(s => s.players.some(p => p.id === playerId &&
+      p.distance > player.distance && p.position[2] > player.position[2]));
+    await request('leave_live_world',{playerId:observer.id},/./);
+    const left = await request('leave_live_world');
+    assert.equal(left.left,true);
+    assert.equal((await request('leave_live_world')).left,false);
+    const replies = JSON.stringify([joined,walked,left]);
+    assert.ok(!replies.includes(observer.token) && !/"(?:token|controller|controllerId|secret)":/i.test(replies));
+  }
+  await observer.until(s => s.online === 2);
+
+  // Keep the game and MCP responsive while a caller waits on the server clock.
+  const {playerId} = await remoteCall('join_live_world');
+  const pending = remoteCall('walk_live_player',{movement,steps:180},/interrupted/i);
+  await observer.until(s => s.players.some(p => p.id === playerId && p.distance > 0));
+  const live = await remoteCall('inspect_live_world');
+  assert.ok(live.players.some(p => p.id === playerId && p.distance > 0));
+  await remoteCall('walk_live_player',{movement},/already in progress/i);
+  assert.equal((await remoteCall('leave_live_world')).left,true);
+  await pending;
+  await observer.until(s => s.online === 2);
+  assert.equal(observer.snapshot.revision,revision);
+  assert.equal(observer.self().distance,0);
+  console.log('WebSocket player saw HTTP and stdio MCP guests join, walk and leave independently.');
 }
 
 async function compareChunks(client,forestGround) {
@@ -271,6 +328,7 @@ try {
   await rpc('notifications/initialized',{},true);
   await verifyRemoteEditor();
   const a = await player(), b = await player();
+  await verifyLivePlayers(a);
   await compareChunks(b);
   const first = await inspect();
   assert.equal(first.players.length,2);

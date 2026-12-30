@@ -255,6 +255,7 @@ dependencies = [
  "frustum-brick",
  "frustum-content",
  "frustum-world",
+ "getrandom",
  "hyper",
  "hyper-util",
  "png",

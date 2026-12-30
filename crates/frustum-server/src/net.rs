@@ -4,7 +4,7 @@
 mod mcp;
 pub use mcp::RemoteMcp;
 
-use crate::game::{Command, Game};
+use crate::game::{AdminReply, Command, Game};
 use axum::{
     body::{to_bytes, Bytes},
     extract::{
@@ -17,7 +17,7 @@ use axum::{
     Json, Router,
 };
 use frustum_world::live::Operation;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -49,6 +49,18 @@ impl Server {
             .await
             .ok()?;
         rx.await.ok()
+    }
+
+    async fn admin(&self, op: Operation) -> Option<Result<Value, String>> {
+        // Wait on the transport task so the simulation keeps ticking and other
+        // players and editors can make progress during a walk.
+        Some(match self.run(move |game| game.admin(op)).await? {
+            Ok(AdminReply::Ready(value)) => Ok(value),
+            Ok(AdminReply::Walking(reply)) => reply
+                .await
+                .map_err(|_| "Walk interrupted. The player left or the world changed".into()),
+            Err(error) => Err(error),
+        })
     }
 }
 
@@ -182,10 +194,10 @@ async fn live(
     let Ok(operation) = serde_json::from_slice::<Operation>(&body) else {
         return error(StatusCode::BAD_REQUEST, "Invalid live operation");
     };
-    if matches!(operation, Operation::Inspect(_) | Operation::Edit(_)) && body.len() > 64 * 1024 {
+    if !operation.is_transfer() && body.len() > 64 * 1024 {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "Live request exceeds 64 KiB");
     }
-    let Some(result) = s.run(move |game| game.admin(operation)).await else {
+    let Some(result) = s.admin(operation).await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Server stopping");
     };
     match result {

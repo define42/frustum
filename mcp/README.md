@@ -13,7 +13,7 @@ codex mcp add frustum-remote --url https://your-app.example/mcp \
   --bearer-token-env-var FRUSTUM_MCP_TOKEN
 ```
 
-The endpoint exposes all 81 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
+The endpoint exposes all 84 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
 
 The editor remains available across requests and reconnects. Restarting the process clears its model, checkpoints and draft world. Use `render_model` for a remote preview and `export_model` with `"embed": true` to receive the file directly. The browser viewer is local to the stdio process.
 
@@ -89,7 +89,7 @@ A **brickId** is a 64-bit design ID represented as a hex string. Two identical b
 
 ### Edit a live multiplayer world
 
-The [remote server](#remote-streamable-http) enables all five live tools automatically. For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
+The [remote server](#remote-streamable-http) enables all eight live tools automatically, including [multiplayer movement](#walk-in-the-live-world). For local stdio with [frustum-server](../crates/frustum-server) running on the same machine, add **both** live options to the MCP client configuration. This Codex CLI example uses the default server address and token file from the repository root.
 
 ```sh
 codex mcp add frustum-live -- "$PWD/mcp/target/release/frustum-mcp" \
@@ -124,6 +124,23 @@ Send 1–64 ordered actions in `edits`. **Live changes affect connected players.
 | `regenerate` | `chunk` |
 
 After a stale revision, timeout or lost connection, inspect again before retrying. The server may already have applied the edit. The remote HTTP request limit is 16 MiB. The local stdio client connects directly to a numeric loopback address, bypasses proxies and rejects redirects. Local calls have a five-second deadline. Inspection and edit requests are limited to 64 KiB, and ordinary responses to 1 MiB. Whole-world requests including encoded packs and inspection responses with `includeChanges` allow up to 16 MiB each.
+
+### Walk in the live world
+
+Open the game in a browser to watch. These calls use the live server's physics and clock. The draft player controlled by `step_player` stays in the draft world.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `join_live_world` | `{}` | Spawn a minifigure or return this editor's existing guest. |
+| `walk_live_player` | `{"movement":[1,0],"steps":60}` | Walk east for one second. |
+| `walk_live_player` | `{"movement":[0,-1],"jump":true,"sprint":true,"steps":30}` | Press jump and sprint north for half a second. |
+| `leave_live_world` | `{}` | Remove the guest. Returns `left: false` if it already left. |
+
+Join and walk return `playerId`, `player`, `tick` and `revision`. Use the player's `position` in studs, `velocity`, `grounded`, `distance` and `respawns` to check what happened. Nearby players can see the minifigure. These calls leave the world revision unchanged.
+
+Each `movement` axis in `[x,z]` accepts −1 to 1 and defaults to zero. A walk waits for 1–180 server ticks at 60 Hz (default 60), then releases the controls. Wait for it to finish before starting another walk. Leaving or switching worlds interrupts a pending walk. After a world switch the guest respawns with the same ID.
+
+Each stdio process controls its own guest. All clients of the same hosted HTTP editor share one guest. The tools accept no player ID or reconnect token. Call `leave_live_world` when done. After five minutes without a join or walk the server removes the guest automatically.
 
 ### Change biomes in the live world
 

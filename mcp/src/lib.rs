@@ -38,7 +38,7 @@ type Shared = Arc<Mutex<Editor>>;
 #[derive(Clone)]
 pub struct Frustum {
     editor: Shared,
-    live: Option<live::Handler>,
+    live: Option<Arc<live::Handler>>,
     output_dir: PathBuf,
     preview: Option<String>,
     tool_router: ToolRouter<Self>,
