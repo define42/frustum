@@ -120,6 +120,10 @@ the exact joint angles and remaining colours. For figures, `Mesh::colors` contai
 leave this vector empty. STL captures the pose as overlapping closed shells
 without colours or working hinges.
 
+For animation, `Brick::figure_mesh_with_parts()` returns the full mesh and one
+`FigurePart` per triangle. Use these labels to rotate the pelvis, limbs, torso
+and head independently while keeping accessories attached.
+
 ## Tree demo
 
 From the crate directory, run `cargo run --example tree` to assemble a maple

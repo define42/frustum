@@ -397,17 +397,67 @@ const game = $('game');
 for (const type of ['gesturestart','gesturechange']) {
   game.addEventListener(type, e => e.preventDefault(), { passive:false });
 }
+
+function captureContact(element,e,point) {
+  // A short-lived contact can disappear before Safari grants capture.
+  try { element.setPointerCapture(e.pointerId); }
+  catch { return false; }
+  point.touch = e.pointerType === 'touch';
+  point.identifier = null;
+  return true;
+}
+
+function cancelContact(id) {
+  if (stick.pointer === id) releaseStick();
+  if (pointers.delete(id)) clickAt = null;
+}
+
+function checkCaptures() {
+  if (stick.pointer !== null && !$('stick').hasPointerCapture(stick.pointer)) releaseStick();
+  for (const id of pointers.keys()) if (!canvas.hasPointerCapture(id)) cancelContact(id);
+}
+
+// WebKit can reuse IDs or report another primary touch during a drag.
+// Only evict the reused ID and contacts whose capture actually ended.
+addEventListener('pointerdown', e => {
+  cancelContact(e.pointerId);
+  checkCaptures();
+}, true);
+addEventListener('pointercancel', e => cancelContact(e.pointerId), true);
+addEventListener('lostpointercapture', checkCaptures, true);
+
+// Touch.identifier and pointerId use different numbering. Pair contacts by
+// their original target so a missing pointerup cannot leave a thumb held.
+function syncTouches(e) {
+  const starting = e.type === 'touchstart';
+  const active = Array.from(starting ? e.changedTouches : e.touches);
+  function ended(element,point) {
+    if (!point.touch || (starting && point.identifier !== null)) return false;
+    const i = active.findIndex(t => element.contains(t.target) &&
+      (point.identifier === null || t.identifier === point.identifier));
+    if (i < 0) return !starting;
+    point.identifier = active.splice(i,1)[0].identifier;
+    return false;
+  }
+  if (stick.pointer !== null && ended($('stick'),stick)) releaseStick();
+  for (const [id,point] of pointers) if (ended(canvas,point)) cancelContact(id);
+}
+for (const type of ['touchstart','touchend','touchcancel']) {
+  addEventListener(type, syncTouches, {capture:true, passive:true});
+}
+
 canvas.oncontextmenu = e => e.preventDefault();
 canvas.onpointerdown = e => {
   canvas.focus({preventScroll:true});
-  canvas.setPointerCapture(e.pointerId);
-  pointers.set(e.pointerId,{ x:e.clientX, y:e.clientY });
+  const point = {x:e.clientX, y:e.clientY};
+  if (!captureContact(canvas,e,point)) return;
+  pointers.set(e.pointerId,point);
   clickAt = pointers.size === 1 && e.button === 0 ? [e.clientX,e.clientY] : null;
 };
-canvas.onpointermove = e => {
+addEventListener('pointermove', e => {
   if (!pointers.has(e.pointerId)) return;
   const before = gesture();
-  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  pointers.set(e.pointerId,{...pointers.get(e.pointerId),x:e.clientX,y:e.clientY});
   if (clickAt && Math.hypot(e.clientX-clickAt[0], e.clientY-clickAt[1]) > 4) clickAt = null;
   const after = gesture();
   const dx = after.x - before.x, dy = after.y - before.y;
@@ -423,15 +473,11 @@ canvas.onpointermove = e => {
     view.pitch = clamp(view.pitch + dy*.25, 30, 78);
     dirty = true;
   }
-};
-canvas.onpointerup = e => {
-  if (!pointers.delete(e.pointerId)) return;
-  if (!player && clickAt && anchor) tap(e);
-  clickAt = null;
-};
-canvas.onpointercancel = canvas.onlostpointercapture = e => {
-  if (pointers.delete(e.pointerId)) clickAt = null;
-};
+}, true);
+addEventListener('pointerup', e => {
+  if (pointers.has(e.pointerId) && !player && clickAt && anchor) tap(e);
+  cancelContact(e.pointerId);
+}, true);
 canvas.onwheel = e => {
   e.preventDefault();
   zoom(Math.exp(clamp(e.deltaY * (e.deltaMode ? .035 : .0013),-.4,.4)));
@@ -517,6 +563,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 addEventListener('blur', releaseControls);
+addEventListener('pagehide', releaseControls);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) releaseControls();
   metrics = null;
@@ -556,6 +603,7 @@ function frame(time) {
   if (stopped) return;
   try {
     if (renderer.lost) return stopRendering();
+    checkCaptures();
     const start = performance.now();
     landscape.upload();
     const rendered = advance(time);

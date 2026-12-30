@@ -9,27 +9,28 @@ const jackets = [
 function createAvatar(api) {
   if (poseRenderer !== renderer) {
     for (let frame = 0; frame < 14; frame++) {
-      const ptr = api.avatar_mesh(frame);
+      const ptr = frame === 0 ? api.avatar_neutral() : api.avatar_mesh(frame);
       const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len());
-      if (!bytes.length || bytes.length % 108) throw new Error('Invalid explorer mesh');
+      if (!bytes.length || bytes.length % (frame === 0 ? 120 : 108)) throw new Error('Invalid explorer mesh');
       // Wasm returns bytes, which need not be aligned to a float boundary.
-      renderer.pose(frame, new Float32Array(bytes.slice().buffer));
+      renderer.pose(frame, new Float32Array(bytes.slice().buffer), frame === 0);
     }
     poseRenderer = renderer;
   }
   const weights = new Float32Array(13);
   let id = 1, last = 0, stride = 0, air = 0;
-  const body = { x: 0, y: 0, z: 0, yaw: 0, visible: false, update, setPlayerId, draw };
+  let hipTurn = 0, reversing = false, previousDistance, phase = 0;
+  const body = { settling: false, x: 0, y: 0, z: 0, yaw: 0, visible: false, update, setPlayerId, draw };
 
   function setPlayerId(value = 1) {
     id = value;
   }
 
   function draw(remote) {
-    if (body.visible) renderer.avatar(id, body.x, body.y, body.z, body.yaw, weights, remote);
+    if (body.visible) renderer.avatar(id, body.x, body.y, body.z, body.yaw, weights, remote, hipTurn);
   }
 
-  function update(distance, grounded, verticalSpeed, moving, time = performance.now()) {
+  function update(distance, grounded, [vx, verticalSpeed, vz], moving, time = performance.now()) {
     const now = time / 1000;
     const dt = clamp(now - last, 0, .1);
     last = now;
@@ -38,9 +39,25 @@ function createAvatar(api) {
     air += ((grounded ? 0 : 1) - air) * ease;
     weights.fill(0);
 
-    // Two 2.2-stud steps per cycle. Keep the planted boot in sync with travel
-    // at both walking and sprinting speeds, independent of the render rate.
-    const phase = (distance % 4.4) * 8 / 4.4;
+    // Aim the legs along the actual slide while the head follows the view.
+    // Backpedal for rearward motion. Leave a margin around a pure strafe
+    // so small corrections near 90 degrees cannot flip the hips each frame.
+    let turn = 0;
+    if (moving && grounded && (vx || vz)) {
+      const c = Math.cos(body.yaw), s = Math.sin(body.yaw);
+      const forward = vx*s + vz*c, sideways = vx*c - vz*s;
+      reversing = forward < -Math.hypot(vx,vz) * (reversing ? .05 : .25);
+      turn = reversing ? Math.atan2(-sideways,-forward) : Math.atan2(sideways,forward);
+    } else {
+      reversing = false;
+    }
+    hipTurn += (turn - hipTurn) * ease;
+    body.settling = stride > .01 || Math.abs(hipTurn) > .01;
+
+    // Advance the same two 2.2-stud steps in reverse without a phase jump.
+    const delta = Math.max(0, distance - (previousDistance ?? distance));
+    previousDistance = distance;
+    phase = (phase + (reversing ? -1 : 1) * (delta % 4.4) * 8 / 4.4 + 8) % 8;
     const i = Math.floor(phase), t = phase - i;
     weights[i] = (1 - air) * stride * (1 - t);
     weights[(i + 1) % 8] = (1 - air) * stride * t;
@@ -68,7 +85,7 @@ function drawAvatars() {
     avatar.z = self.position[2] - 64 * Math.floor(view.z / 64);
     avatar.yaw = Math.PI + self.yaw;
     avatar.visible = Math.abs(avatar.x - 32) <= 176 && Math.abs(avatar.z - 32) <= 176;
-    avatar.update(self.distance, self.grounded, self.velocity[1], false);
+    avatar.update(self.distance, self.grounded, self.velocity, false);
   }
   avatar?.draw(false);
   online?.crowd.render();
@@ -169,7 +186,7 @@ function createCrowd(api) {
       const turn = to.yaw - from.yaw;
       const yaw = Math.PI + from.yaw + Math.atan2(Math.sin(turn), Math.cos(turn)) * t;
       if (avatar.visible && avatar.x === x && avatar.y === y && avatar.z === z &&
-          avatar.yaw === yaw && now - entry.lastPose < 200) continue;
+          avatar.yaw === yaw && !avatar.settling && now - entry.lastPose < 200) continue;
       avatar.visible = true;
       avatar.x = x;
       avatar.y = y;
@@ -178,7 +195,7 @@ function createCrowd(api) {
       const state = t < .5 ? from : to;
       const moving = Math.hypot(state.velocity[0], state.velocity[2]) > .1;
       avatar.update(lerp(from.distance, to.distance, t), state.grounded,
-        lerp(from.velocity[1], to.velocity[1], t), moving, now);
+        [state.velocity[0], lerp(from.velocity[1], to.velocity[1], t), state.velocity[2]], moving, now);
       entry.lastPose = now;
       redraw = true;
     }

@@ -123,7 +123,7 @@ To see the game through MCP, use [`render_live_region` or `render_player_view`](
 
 <img src="docs/world-walk.png" alt="A Frustum minifigure at the riverside trailhead" width="600">
 
-Choose **Walk** in the explorer or try **? → Walk the riverside trail**. Use **WASD** or the arrow keys to move, **Shift** to sprint and **Space** to jump. Press **R** to return to the start or **M** to switch modes. Touchscreens have a joystick and a jump button.
+Choose **Walk** in the explorer or try **? → Walk the riverside trail**. Use **WASD** or the arrow keys to move, **Shift** to sprint and **Space** to jump. Press **R** to return to the start or **M** to switch modes. Touchscreens have a joystick and a jump button. Move sideways to strafe or backward to backpedal. Drag the scene to look around as you walk.
 
 The [`frustum-physics` crate](crates/frustum-physics/README.md) runs the same fixed-step character controller in Rust, the browser and MCP. With an active MCP world, use `spawn_player`, `step_player` and `get_player` to test a route.
 

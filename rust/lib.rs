@@ -7,7 +7,7 @@ mod geometry;
 pub mod id;
 mod stl;
 
-pub use figure::{Figure, Pose, HAIR_STYLES, POSES};
+pub use figure::{Figure, FigurePart, Pose, HAIR_STYLES, POSES};
 use std::fmt;
 
 /// Shape codes match version 1 of the Frustum brick ID.
@@ -168,12 +168,22 @@ impl Brick {
     /// Medium and Low omit studs and pockets, preserving the underlying body
     /// profile. Use the original part for connection and clearance queries.
     pub fn mesh_lod(&self, lod: Lod) -> Result<Mesh, Error> {
-        geometry::generate(self, lod, true)
+        geometry::generate(self, lod, true, None)
+    }
+
+    /// Full minifigure mesh and one rigid part identifier per triangle, in mesh order.
+    pub fn figure_mesh_with_parts(&self) -> Result<(Mesh, Vec<FigurePart>), Error> {
+        if self.shape != Shape::Minifigure {
+            return Err(Error::InvalidFigure);
+        }
+        let mut parts = Vec::new();
+        let mesh = geometry::generate(self, Lod::Full, true, Some(&mut parts))?;
+        Ok((mesh, parts))
     }
 
     /// Build a closed mesh with fully matched edges for printing.
     pub fn print_mesh(&self) -> Result<Mesh, Error> {
-        geometry::generate(self, Lod::Full, false)
+        geometry::generate(self, Lod::Full, false, None)
     }
 }
 

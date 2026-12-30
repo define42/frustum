@@ -371,6 +371,8 @@ struct Figure {
     @location(6) rows: vec4f,
     @location(7) weights: vec4f,
     @location(8) fifth: vec2f,
+    @location(9) yaw_influence: f32,
+    @location(10) hip_turn: f32,
 }
 
 @vertex fn figure(v: Figure, @builtin(vertex_index) index: u32) -> Surface {
@@ -388,8 +390,10 @@ struct Figure {
         p += weights[i]*(position-v.position);
         n += weights[i]*(normal-v.normal);
     }
-    let s = sin(v.transform.w);
-    let c = cos(v.transform.w);
+    // Turn the morphed parts about the vertical axis through the boot midpoint.
+    let yaw = v.transform.w + v.hip_turn * v.yaw_influence;
+    let s = sin(yaw);
+    let c = cos(yaw);
     let turn = mat3x3f(vec3f(c,0,-s),vec3f(0,1,0),vec3f(s,0,c));
     let point = v.transform.xyz + turn*p;
     var dye = v.color;

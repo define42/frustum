@@ -9,6 +9,18 @@ pub const HAIR_STYLES: [&str; 5] = ["short", "none", "swept", "bob", "bun"];
 /// Preset names accepted by [Pose::named].
 pub const POSES: [&str; 5] = ["standing", "waving", "walking", "sitting", "cheering"];
 
+/// Rigid groups in a full-detail minifigure. Accessories follow their part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FigurePart {
+    Pelvis,
+    Torso,
+    RightLeg,
+    RightArm,
+    LeftLeg,
+    LeftArm,
+    Head,
+}
+
 /// Joint angles in degrees. A figure faces local +Z, with its left side at +X.
 /// Positive limb angles swing forward. A zero-angle leg seats on a stud.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -265,7 +277,12 @@ impl Toy {
     }
 }
 
-pub(super) fn generate(brick: &Brick, inset: f64, lod: Lod) -> Result<Mesh, Error> {
+pub(super) fn generate(
+    brick: &Brick,
+    inset: f64,
+    lod: Lod,
+    mut parts: Option<&mut Vec<FigurePart>>,
+) -> Result<Mesh, Error> {
     if (brick.studs_x, brick.studs_z, brick.height) != (2, 1, Height::Full) {
         return Err(Error::InvalidFigure);
     }
@@ -290,16 +307,28 @@ pub(super) fn generate(brick: &Brick, inset: f64, lod: Lod) -> Result<Mesh, Erro
         (d.pocket_base_size - 2. * inset) / (2. * scale),
         d.stud_height / scale,
     ]);
+    use FigurePart::*;
+    let mut tag = |toy: &Toy, part| {
+        if let Some(tags) = &mut parts {
+            tags.resize(toy.colors.len(), part);
+        }
+    };
     let pose = f.pose;
-    torso(&mut toy, Some(f.leg_color), Some(f.head_color));
-    for (side, hip, shoulder) in [
-        (-1., pose.right_leg, pose.right_arm),
-        (1., pose.left_leg, pose.left_arm),
+    pelvis(&mut toy, Some(f.leg_color));
+    tag(&toy, Pelvis);
+    torso(&mut toy, Some(f.head_color));
+    tag(&toy, Torso);
+    for (side, hip, shoulder, lower, upper) in [
+        (-1., pose.right_leg, pose.right_arm, RightLeg, RightArm),
+        (1., pose.left_leg, pose.left_arm, LeftLeg, LeftArm),
     ] {
         leg(&mut toy, side, hip, Some(f.leg_color), foot, pocket);
+        tag(&toy, lower);
         arm(&mut toy, side, shoulder, f.arm_color, Some(f.hand_color));
+        tag(&toy, upper);
     }
     head(&mut toy, f);
+    tag(&toy, Head);
     Ok(toy.mesh(scale, brick.direction, d.include_bottom_pockets))
 }
 
@@ -414,7 +443,7 @@ fn silhouette(toy: &mut Toy, f: Figure, foot: f64, lod: Lod) {
     toy.joint(head, pose.head, None, false);
 }
 
-fn torso(toy: &mut Toy, leg_color: Tint, head_color: Tint) {
+fn pelvis(toy: &mut Toy, leg_color: Tint) {
     // Trousers, belt and polished clasp.
     toy.loft(
         Up,
@@ -458,7 +487,9 @@ fn torso(toy: &mut Toy, leg_color: Tint, head_color: Tint) {
         &[[0., 19.7, 5.5, 1.19, 0.47], [0., 19.7, 5.7, 1.19, 0.47]],
         &[],
     );
+}
 
+fn torso(toy: &mut Toy, head_color: Tint) {
     // Tapered jacket, rolled collar, and a compass rose on a hexagonal patch.
     toy.loft(
         Up,

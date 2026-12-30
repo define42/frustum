@@ -146,8 +146,8 @@ impl Guest {
         }
     }
 
-    // The avatar faces its last movement. Browsers can look independently
-    // while standing still or strafing. MCP guests use the avatar heading.
+    // Browser gaze is independent of travel. MCP guests and older clients
+    // that do not send a look direction face their last movement.
     fn gaze(&self) -> (f64, f64) {
         self.look.unwrap_or((self.yaw, 0.))
     }
@@ -841,7 +841,11 @@ impl Game {
             .guests
             .iter()
             .filter(|(other, p)| **other == id || region.contains(p.chunk()))
-            .map(|(&id, p)| p.avatar(id))
+            // Peers animate the legs from velocity and the head from yaw.
+            .map(|(&id, p)| Avatar {
+                yaw: p.gaze().0,
+                ..p.avatar(id)
+            })
             .collect();
         let mut result = json!({"type":"snapshot","tick":self.tick,"online":self.guests.len(),
             "revision":self.revision,"center":region.center,"radius":region.radius,"players":players});
@@ -990,6 +994,9 @@ mod tests {
         assert_eq!(guest.player.state(), state);
         assert_eq!(guest.last_input, last_input);
         assert_eq!(guest.yaw, 0.);
+        let (snapshot, _) = game.snapshot(id, None);
+        let snapshot: Value = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(snapshot["players"][0]["yaw"], 1.5);
         // A still camera sends no heartbeat, even after movement input expires.
         for _ in 0..65 {
             game.step();

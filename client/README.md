@@ -36,7 +36,9 @@ Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1
 
 The [camera](../crates/frustum-camera/README.md) moves closer when a wall blocks the view. In a tight space it switches temporarily to eye level. Drag to rotate.
 
-On touchscreens, steer with the joystick and tap the camera name to switch views. If you approach a wall at an angle, the minifigure slides along it while the chase camera keeps pointing where you steer.
+Move with the joystick or keyboard and drag the scene to look around. In both walking views, pushing sideways strafes and pulling back walks backward. Hold forward while turning to follow the new view. Sliding along a wall leaves the camera pointed where you aimed it.
+
+On touchscreens you can drag with a second finger or tap Jump while holding the joystick. Tap the camera name to switch views.
 
 | Control | Action |
 | --- | --- |
@@ -48,7 +50,7 @@ On touchscreens, steer with the joystick and tap the camera name to switch views
 | Shift, Space, R | Sprint, jump and return to spawn while walking |
 | Touch joystick and jump button | Walk, sprint at the rim or jump |
 | Right drag or two fingers | Pan in explore mode |
-| Left drag or one finger | Orbit |
+| Left drag or one finger | Look around on foot or orbit in explore mode |
 | Scroll, pinch or + and − | Zoom |
 | Click a plot | Center the camera |
 | Click the minimap | Toggle the overhead map |

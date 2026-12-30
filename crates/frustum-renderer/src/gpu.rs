@@ -357,17 +357,22 @@ impl Renderer {
             .unwrap_or_default()
     }
 
-    pub fn pose(&mut self, frame: u32, data: &[f32]) -> Result<(), JsValue> {
-        if data.is_empty() || !data.len().is_multiple_of(27) || frame > avatar::POSES as u32 {
+    pub fn pose(&mut self, frame: u32, data: &[f32], rigged: bool) -> Result<(), JsValue> {
+        let stride = if rigged { 10 } else { 9 };
+        if data.is_empty()
+            || !data.len().is_multiple_of(3 * stride)
+            || frame > avatar::POSES as u32
+            || (rigged && frame != 0)
+        {
             return Err(error("Invalid avatar pose"));
         }
-        let count = data.len() / 9;
+        let count = data.len() / stride;
         if frame == 0 {
             let mesh = Mesh {
                 buffer: vertex_buffer(
                     &self.device,
                     "Neutral avatar",
-                    cast_slice(&avatar::neutral(data)),
+                    cast_slice(&avatar::neutral(data, stride)),
                 ),
                 vertices: count as u32,
             };
@@ -432,10 +437,16 @@ impl Renderer {
         yaw: f32,
         weights: &[f32],
         remote: bool,
+        hip_turn: f32,
     ) {
         let Some(poses) = &self.poses else { return };
-        self.people
-            .push(Player::new(id, [x, y, z, yaw], weights, poses.rows));
+        self.people.push(Player::new(
+            id,
+            [x, y, z, yaw],
+            weights,
+            poses.rows,
+            hip_turn,
+        ));
         if remote {
             if let Some(label) = self.labels.get(&id) {
                 let [w, h] = label.size;

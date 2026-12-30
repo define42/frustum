@@ -222,7 +222,13 @@ pub extern "C" fn read_mesh_lod(id: u64, level: u32) -> *const u8 {
 
 #[no_mangle]
 pub extern "C" fn avatar_mesh(frame: i32) -> *const u8 {
-    output(|_| crate::avatar::mesh(frame))
+    output(|_| crate::avatar::mesh(frame, false))
+}
+
+/// The rest pose with a tenth float giving each vertex's share of the hip turn.
+#[no_mangle]
+pub extern "C" fn avatar_neutral() -> *const u8 {
+    output(|_| crate::avatar::mesh(0, true))
 }
 
 #[no_mangle]

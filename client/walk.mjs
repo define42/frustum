@@ -1,7 +1,7 @@
 // The same Rust controller runs in the native MCP server. Only input, camera
 // and animation are local to the viewer.
-let player, avatar, spawnXZ, orbit, jumpPending, accumulator, lastPose, facing;
-let firstPerson = false, paused, armLength = 19, lens = 1, course, manualTurn = false;
+let player, avatar, spawnXZ, orbit, jumpPending, accumulator, lastPose;
+let firstPerson = false, paused, armLength = 19, lens = 1;
 const stick = { x: 0, z: 0, pointer: null };
 
 function releaseControls() {
@@ -9,11 +9,8 @@ function releaseControls() {
   pointers.clear();
   clickAt = null;
   online?.stop();
-  course = null;
   jumpPending = false;
-  stick.x = stick.z = 0;
-  stick.pointer = null;
-  $('stick').firstElementChild.style.transform = '';
+  releaseStick();
 }
 
 function walkingUI(active) {
@@ -53,7 +50,6 @@ function enterWalk(x, z, first = false) {
     player = start;
     if (!resume) {
       spawnXZ = [start.position[0],start.position[2]];
-      facing = Math.PI;
       armLength = 19;
       lens = 1;
     }
@@ -77,9 +73,12 @@ function cycleCamera() {
 }
 
 function turnCamera(dx,dy) {
-  view.yaw = (view.yaw - dx*.24) % 360;
-  view.pitch = firstPerson ? clamp(view.pitch+dy*.22,-84,84) : clamp(view.pitch+dy*.22,-35,72);
-  manualTurn = dirty = true;
+  // Scale a drag to the viewport so the same swipe works on phones and tablets.
+  const degrees = 180 / Math.max(350, canvas.clientWidth * .65);
+  view.yaw = (view.yaw - dx*degrees) % 360;
+  const pitch = view.pitch + dy*degrees;
+  view.pitch = firstPerson ? clamp(pitch,-84,84) : clamp(pitch,-35,72);
+  dirty = true;
 }
 
 function respawn() {
@@ -127,6 +126,12 @@ function walkKeys(e, key) {
   }
 }
 
+function releaseStick() {
+  stick.pointer = null;
+  stick.x = stick.z = 0;
+  $('stick').firstElementChild.style.transform = '';
+}
+
 function setupWalking(trail,harbor) {
   $('cameraMode').onclick = cycleCamera;
   $('door').onclick = useDoor;
@@ -160,18 +165,11 @@ function setupWalking(trail,harbor) {
     pad.firstElementChild.style.transform = 'translate(' + 33*stick.x + 'px,' + 33*stick.z + 'px)';
   };
   pad.onpointerdown = e => {
-    if (stick.pointer !== null) return;
-    pad.setPointerCapture(e.pointerId);
+    if (stick.pointer !== null || !captureContact(pad,e,stick)) return;
     stick.pointer = e.pointerId;
     move(e);
   };
-  pad.onpointermove = move;
-  pad.onpointerup = pad.onpointercancel = pad.onlostpointercapture = e => {
-    if (stick.pointer !== e.pointerId) return;
-    stick.pointer = null;
-    stick.x = stick.z = 0;
-    pad.firstElementChild.style.transform = '';
-  };
+  addEventListener('pointermove', move, true);
   // A second finger can jump while the first is steering. Browsers only
   // synthesize clicks for the primary pointer. Keep keyboard activation too.
   $('leap').onpointerdown = () => { jumpPending = true; };
@@ -186,15 +184,8 @@ function advancePlayer(elapsed, time, right, down) {
   accumulator -= ticks*dt;
   const u = right+stick.x, v = down+stick.z;
   const magnitude = Math.max(1,Math.hypot(u,v));
-  // Lock the world direction for a held input while the chase camera
-  // swings behind the avatar. Otherwise holding D would trace a circle.
-  const heading = Math.atan2(-u,-v);
-  if (!u && !v) course = null;
-  else if (firstPerson || !course || manualTurn || (stick.pointer === null && course.heading !== heading)) {
-    course = { basis:view.yaw*rad, heading };
-  }
-  manualTurn = false;
-  const basis = course?.basis ?? 0;
+  // Both walking views use the current camera axes, including during a drag.
+  const basis = view.yaw*rad;
   const c = Math.cos(basis)/magnitude, s = Math.sin(basis)/magnitude;
   const dx = clamp(c*u+s*v,-1,1), dz = clamp(c*v-s*u,-1,1);
   const sprint = keys.has('shift') || Math.hypot(stick.x,stick.z) > .9;
@@ -206,27 +197,16 @@ function advancePlayer(elapsed, time, right, down) {
     dirty = true;
   }
   const moving = next.distance !== player.distance;
-  if (moving && (next.velocity[0] || next.velocity[2])) {
-    const target = Math.atan2(next.velocity[0],next.velocity[2]);
-    const turn = Math.atan2(Math.sin(target-facing),Math.cos(target-facing));
-    facing += turn*(1-Math.exp(-20*ticks*dt));
-    if (!firstPerson && !pointers.size && course) {
-      // The avatar faces along a wall slide. Keep the chase camera on
-      // the stick's world heading even when collisions deflect movement.
-      const chaseYaw = stick.x || stick.z ? basis + heading : target - Math.PI;
-      const diff = chaseYaw - view.yaw*rad;
-      const angle = Math.atan2(Math.sin(diff),Math.cos(diff));
-      view.yaw += angle*(1-Math.exp(-7*ticks*dt))/rad;
-    }
-  }
-  // Limit redraws for an idle head turn. Stepping continues at the same rate.
-  dirty ||= moving || !player.grounded || !next.grounded || (!firstPerson && time-lastPose >= 200);
+  // Let the legs return to rest before slowing idle redraws.
+  dirty ||= moving || !player.grounded || !next.grounded ||
+    (!firstPerson && (avatar.settling || time-lastPose >= 200));
   player = next;
   view.x = next.position[0];
   view.z = next.position[2];
   if (dirty) {
     lastPose = time;
-    avatar.update(player.distance,player.grounded,player.velocity[1],moving);
+    avatar.yaw = Math.PI + basis;
+    avatar.update(player.distance,player.grounded,player.velocity,moving,time);
   }
 }
 
@@ -240,7 +220,7 @@ function followPlayer(cx,cz,aspect) {
   const foot = local(player.position);
   foot[1] += .14;
   [avatar.x,avatar.y,avatar.z] = foot;
-  avatar.yaw = facing;
+  avatar.yaw = Math.PI + view.yaw*rad;
   avatar.visible = frame.showAvatar;
   return {
     eye: local(frame.eye),

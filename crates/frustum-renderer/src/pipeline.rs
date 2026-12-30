@@ -155,12 +155,12 @@ impl Pipelines {
             w::VertexBufferLayout {
                 array_stride: size_of::<avatar::Vertex>() as u64,
                 step_mode: w::VertexStepMode::Vertex,
-                attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+                attributes: &w::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 9 => Float32],
             },
             w::VertexBufferLayout {
                 array_stride: size_of::<crate::avatar::Player>() as u64,
                 step_mode: w::VertexStepMode::Instance,
-                attributes: &w::vertex_attr_array![3 => Float32x4, 4 => Float32x3, 5 => Float32x3, 6 => Float32x4, 7 => Float32x4, 8 => Float32x2],
+                attributes: &w::vertex_attr_array![3 => Float32x4, 4 => Float32x3, 5 => Float32x3, 6 => Float32x4, 7 => Float32x4, 8 => Float32x2, 10 => Float32],
             },
         ];
         #[cfg(target_arch = "wasm32")]

@@ -128,7 +128,12 @@ struct Builder {
     mesh: Mesh,
 }
 
-pub(super) fn generate(brick: &Brick, lod: Lod, compact: bool) -> Result<Mesh, Error> {
+pub(super) fn generate(
+    brick: &Brick,
+    lod: Lod,
+    compact: bool,
+    parts: Option<&mut Vec<crate::FigurePart>>,
+) -> Result<Mesh, Error> {
     use Shape::*;
     if !(1..=32).contains(&brick.studs_x) || !(1..=32).contains(&brick.studs_z) {
         return Err(Error::InvalidSize);
@@ -198,7 +203,7 @@ pub(super) fn generate(brick: &Brick, lod: Lod, compact: bool) -> Result<Mesh, E
     }
 
     if brick.shape == Minifigure {
-        return crate::figure::generate(brick, inset, lod);
+        return crate::figure::generate(brick, inset, lod, parts);
     }
 
     let slope = if matches!(brick.shape, Brick | Tile | RoundBrick | ArchBrick) {
