@@ -31,6 +31,43 @@ function mesh(ptr) {
   return data;
 }
 
+// Walking exports return temporary f64 slices. Read them before the next call.
+function checkWalk(ptr, expected) {
+  assert.notEqual(ptr, 0);
+  const values = [...new Float64Array(wasm.memory.buffer, ptr, expected.length)];
+  assert.ok(values.every((v,i) => Math.abs(v - expected[i]) < 1e-9),
+    `Expected [${expected}], got [${values}]`);
+  return values;
+}
+
+function verifyControls() {
+  const dt = wasm.tick_duration();
+  wasm.reset_walk_input();
+  checkWalk(wasm.walk_stick(2,2), [0,0]);
+  checkWalk(wasm.walk_stick(16.5,0), [.5,0]);
+  checkWalk(wasm.walk_input(dt,0,0,0,false,false), [.5,0,0,0,1]);
+  checkWalk(wasm.walk_stick(0,-66), [0,-1]);
+  wasm.walk_jump();
+  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false), 0);
+  checkWalk(wasm.walk_input(dt/2,0,0,0,false,false), [0,-1,1,1,1]);
+  const [yaw] = checkWalk(wasm.walk_drag(0,0,false,325,400,1000), [-90,72]);
+  checkWalk(wasm.walk_input(dt,yaw,0,0,false,false), [1,0,0,1,1]);
+  checkWalk(wasm.walk_drag(yaw,0,true,-325,-400,1000), [0,-84]);
+  assert.equal(wasm.walk_zoom(false,19,2), 32);
+  assert.equal(wasm.walk_zoom(true,1,.25), .5);
+
+  // Releasing all controls discards both a queued jump and a partial tick.
+  wasm.walk_jump();
+  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false), 0);
+  wasm.reset_walk_input();
+  assert.equal(wasm.walk_input(dt/2,0,0,0,false,false), 0);
+  checkWalk(wasm.walk_input(dt/2,0,0,0,false,false), [0,0,0,0,1]);
+  checkWalk(wasm.walk_input(2*dt,0,1,-1,true,true), [Math.SQRT1_2,-Math.SQRT1_2,1,1,2]);
+  wasm.reset_walk_input();
+}
+
+verifyControls();
+
 for (const shapeType of [...Array(ARCH_BRICK + 1).keys(), MINIFIGURE]) {
   const [x,z] = shapeType === MINIFIGURE ? [2,1] : [4,3];
   const id = encodeBrickId(x,z,'full',0xff0000,{shapeType, direction:1});
@@ -213,6 +250,19 @@ try {
   samePlayer(end, await call('get_player', {}));
   await spawnPlayer();
   assert.equal((await run(60,false,1)).respawns, 1);
+  // A small camera angle sends the held stick into the first boulder.
+  // The collision blocks Z but leaves the player free to slide along X.
+  await spawnPlayer();
+  const wall = await run(120);
+  wasm.walk_stick(0,-33);
+  const angle = Math.PI/180;
+  const input = checkWalk(wasm.walk_input(wasm.tick_duration(),-1,0,0,false,false),
+    [Math.sin(angle),-Math.cos(angle),0,1,1]);
+  const slide = output(wasm.step_player(...input));
+  assert.ok(slide.position[0] > wall.position[0]);
+  assert.equal(slide.position[2], wall.position[2]);
+  wasm.reset_walk_input();
+  console.log('Wasm controls preserve touch jumps, rotate with the camera and slide along walls.');
   init();
   const result = wasm.step_player(0,0,false,false,1);
   assert.match(JSON.parse(Buffer.from(wasm.memory.buffer,result,wasm.output_len()).toString()).error,/player/i);

@@ -117,6 +117,8 @@ fn move_north(world: &World) -> Result<[f64; 3], String> {
 }
 ```
 
+The [browser controls](src/controls.rs) combine keyboard and joystick axes, normalize diagonal movement and rotate it by the camera yaw. `walk_input` returns the movement, jump and sprint flags with the number of physics ticks due. A quick jump tap stays queued until the next tick. The offline client calls `step_player` with that batch. The multiplayer client sends the same input to the server, which keeps its own clock.
+
 The [physics controller](../frustum-physics/README.md) reads nearby columns and feature bricks without building a chunk or mesh. It converts terrain elevations from Quad layers to studs (Y = elevation / 3). Each dry column has one solid body. Feature pieces use individual axis-aligned bounds with the correct rotated footprint. These bounds ignore studs and can block the empty part of a slope or an arch. The signed grid boundary is solid.
 
 Use `nearby_door` to find an entrance and `use_door(&player)` to toggle it during play. The interaction preserves the player's position and refuses a change that would intersect the current body or its respawn point. After editor changes, spawn a fresh player. The [camera library](../frustum-camera/README.md) uses the same scene for line-of-sight queries.

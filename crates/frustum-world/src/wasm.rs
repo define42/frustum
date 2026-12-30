@@ -1,6 +1,7 @@
 //! Single-threaded browser adapter. JS copies the pack and optional save into
 //! the input buffer. Returned byte slices stay valid until the next call.
 #![allow(unsafe_code)] // Exported C symbols only. All buffers are Rust-owned.
+use crate::controls::{self, WalkControls};
 use crate::{Input, Player, World, PLOTS, PLOT_STUDS};
 use frustum_brick::{architecture::Piece, id::BrickId, Lod};
 use frustum_content::Pack;
@@ -12,6 +13,8 @@ struct Session {
     world: Option<World>,
     landscape: Option<crate::Landscape>,
     player: Option<Player>,
+    controls: WalkControls,
+    control_output: [f64; 5],
     input: Vec<u8>,
     output: Vec<u8>,
 }
@@ -242,8 +245,76 @@ pub extern "C" fn spawn_player(x: f64, z: f64) -> *const u8 {
     })
 }
 
-/// Run a bounded batch with one held input. The browser accumulates elapsed
-/// time in fractions of a fixed tick, independent of display refresh rate.
+// The walking exports share an aligned f64 buffer. JS reads each result
+// immediately, before the next call. Region updates leave held input intact.
+#[no_mangle]
+pub extern "C" fn reset_walk_input() {
+    SESSION.with_borrow_mut(|s| s.controls = WalkControls::default());
+}
+
+#[no_mangle]
+pub extern "C" fn walk_stick(x: f64, z: f64) -> *const f64 {
+    SESSION.with_borrow_mut(|s| {
+        s.control_output[..2].copy_from_slice(&s.controls.set_stick(x, z));
+        s.control_output.as_ptr()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn walk_jump() {
+    SESSION.with_borrow_mut(|s| s.controls.queue_jump());
+}
+
+/// Return [dx, dz, jump, sprint, ticks] or null until a tick is due.
+/// Both local physics and the multiplayer client consume this same input.
+#[no_mangle]
+pub extern "C" fn walk_input(
+    elapsed: f64,
+    yaw: f64,
+    right: f64,
+    down: f64,
+    jump: bool,
+    shift: bool,
+) -> *const f64 {
+    SESSION.with_borrow_mut(|s| {
+        let Some((input, ticks)) = s.controls.advance(elapsed, yaw, [right, down], jump, shift)
+        else {
+            return std::ptr::null();
+        };
+        let [dx, dz] = input.movement;
+        s.control_output = [
+            dx,
+            dz,
+            f64::from(input.jump),
+            f64::from(input.sprint),
+            f64::from(ticks),
+        ];
+        s.control_output.as_ptr()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn walk_drag(
+    yaw: f64,
+    pitch: f64,
+    first: bool,
+    dx: f64,
+    dy: f64,
+    width: f64,
+) -> *const f64 {
+    SESSION.with_borrow_mut(|s| {
+        let angles = controls::drag([yaw, pitch], first, [dx, dy], width);
+        s.control_output[..2].copy_from_slice(&angles);
+        s.control_output.as_ptr()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn walk_zoom(first: bool, current: f64, factor: f64) -> f64 {
+    controls::zoom(first, current, factor)
+}
+
+/// Run a bounded batch with one held input.
 #[no_mangle]
 pub extern "C" fn step_player(dx: f64, dz: f64, jump: bool, sprint: bool, ticks: u32) -> *const u8 {
     output(|s| {

@@ -9,6 +9,25 @@ const source = script('walk') + '\n' + script('viewer').split('\ntry {')[0];
 
 function controls() {
   const listeners = {}, nodes = {}, captured = new Map();
+  // Use distinctive replies to test the browser/Wasm handoff. The actual
+  // control math runs against the Wasm binary in examples/world/verify.mjs.
+  const calls = {stick:[], jumps:0, resets:0};
+  const memory = new WebAssembly.Memory({initial:1});
+  function pair(x,y) {
+    new Float64Array(memory.buffer,16,2).set([x,y]);
+    return 16;
+  }
+  const wasm = {
+    memory,
+    walk_stick(x,z) {
+      calls.stick.push([x,z]);
+      return x || z ? pair(.25,-.5) : pair(0,0);
+    },
+    walk_jump() { calls.jumps++; },
+    reset_walk_input() { calls.resets++; },
+    walk_drag(...args) { calls.drag = args; return pair(-17,32); },
+    walk_zoom(...args) { calls.zoom = args; return 13; },
+  };
   function addEventListener(type,fn) { (listeners[type] ??= []).push(fn); }
   function node(id) {
     return nodes[id] ??= {
@@ -29,36 +48,41 @@ function controls() {
   }
   const document = {getElementById:node,addEventListener};
   const state = runInNewContext(source + `
+    api = wasm;
     setupWalking();
     player = {};
-    ({stick, pointers, keys, view, checkCaptures, jump:()=>jumpPending, zoom:()=>armLength})
-  `, {document,addEventListener,TextDecoder,online:null});
-  return {emit,node,down,captured,document,...state};
+    ({stick, pointers, keys, view, checkCaptures, zoom:()=>armLength})
+  `, {document,addEventListener,TextDecoder,online:null,wasm});
+  return {emit,node,down,captured,document,calls,...state};
 }
 
 test('drag, steer and jump together even when another contact reports primary', () => {
-  const {down,emit,stick,jump,view,pointers,checkCaptures} = controls();
+  const {down,emit,node,stick,calls,view,pointers,checkCaptures} = controls();
   down('stick',4);
+  assert.deepEqual(calls.stick,[[0,-45]]);
+  assert.match(node('stick').firstElementChild.style.transform,/8\.25px,\s*-16\.5px/);
   emit('pointerout',{pointerId:4,buttons:0});
   down('scene',8);
   down('leap',9);
   checkCaptures();
-  assert.equal(stick.z,-1);
-  assert.equal(jump(),true);
-  const yaw = view.yaw;
-  emit('pointermove',{pointerId:8,clientX:145,clientY:10});
-  assert.ok(view.yaw < yaw);
+  assert.equal(stick.pointer,4);
+  assert.equal(calls.jumps,1);
+  const {yaw,pitch} = view;
+  emit('pointermove',{pointerId:8,clientX:145,clientY:30});
+  assert.deepEqual(calls.drag,[yaw,pitch,false,90,20,1024]);
+  assert.deepEqual([view.yaw,view.pitch],[-17,32]);
   emit('pointermove',{pointerId:4,clientX:140,clientY:55});
-  assert.equal(stick.x,1);
   emit('pointerup',{pointerId:8});
   assert.equal(pointers.size,0);
-  assert.equal(stick.x,1);
+  assert.deepEqual(calls.stick,[[0,-45],[85,0]]);
   emit('pointercancel',{pointerId:4});
-  assert.equal(stick.x,0);
+  assert.equal(stick.pointer,null);
+  assert.deepEqual(calls.stick.at(-1),[0,0]);
+  assert.equal(calls.resets,0);
 });
 
 test('touchend and touchcancel recover missed pointer releases during a pinch', () => {
-  const {down,emit,node,stick,pointers,keys,zoom} = controls();
+  const {down,emit,node,stick,pointers,keys,zoom,calls} = controls();
   const pad = {identifier:0,target:node('stick').firstElementChild};
   const a = {identifier:1,target:node('scene')}, b = {identifier:2,target:node('scene')};
   keys.add('w');
@@ -70,12 +94,14 @@ test('touchend and touchcancel recover missed pointer releases during a pinch', 
   emit('touchstart',{changedTouches:[b]});
   const initial = zoom();
   emit('pointermove',{pointerId:12,clientX:300,clientY:10});
-  assert.equal(zoom(),initial/2);
+  assert.deepEqual(calls.zoom,[false,initial,.5]);
+  assert.equal(zoom(),13);
   emit('touchend',{touches:[b,pad]});
   assert.deepEqual([...pointers.keys()],[12]);
-  assert.equal(stick.z,-1);
+  assert.equal(stick.pointer,11);
   emit('touchcancel',{touches:[b]});
   assert.equal(stick.pointer,null);
+  assert.deepEqual(calls.stick,[[0,-45],[0,0]]);
   assert.equal(node('stick').firstElementChild.style.transform,'');
   assert.ok(keys.has('w'));
   emit('touchend',{touches:[]});
@@ -83,32 +109,35 @@ test('touchend and touchcancel recover missed pointer releases during a pinch', 
 });
 
 test('capture failure, silent loss and reused IDs leave controls available', () => {
-  const {down,emit,node,captured,stick,pointers,checkCaptures} = controls();
+  const {down,emit,node,captured,stick,pointers,checkCaptures,calls} = controls();
   const pad = node('stick'), capture = pad.setPointerCapture;
   pad.setPointerCapture = () => { throw new Error('Contact ended'); };
   down('stick',2);
   assert.equal(stick.pointer,null);
+  assert.deepEqual(calls.stick,[]);
   pad.setPointerCapture = capture;
   down('stick',3);
   down('scene',4);
   captured.clear();
   checkCaptures();
   assert.equal(stick.pointer,null);
+  assert.deepEqual(calls.stick.at(-1),[0,0]);
   assert.equal(pointers.size,0);
   down('scene',4);
   down('stick',4);
   emit('lostpointercapture',{target:node('scene'),pointerId:4});
-  assert.equal(stick.z,-1);
+  assert.equal(stick.pointer,4);
   assert.equal(pointers.size,0);
   down('stick',4,55,100);
-  assert.equal(stick.z,1);
+  assert.deepEqual(calls.stick.at(-1),[0,45]);
   captured.delete(4);
   emit('lostpointercapture',{target:pad,pointerId:4});
   assert.equal(stick.pointer,null);
+  assert.deepEqual(calls.stick.at(-1),[0,0]);
 });
 
 test('mouse drags survive touch cleanup and page transitions clear all held input', () => {
-  const {down,emit,document,stick,pointers,keys} = controls();
+  const {down,emit,document,stick,pointers,keys,calls} = controls();
   for (const type of ['pagehide','blur','visibilitychange']) {
     down('scene',1,40,40,'mouse');
     emit('touchend',{touches:[]});
@@ -116,7 +145,9 @@ test('mouse drags survive touch cleanup and page transitions clear all held inpu
     down('stick',2);
     keys.add('w');
     document.hidden = type === 'visibilitychange';
+    const before = calls.resets;
     emit(type);
+    assert.equal(calls.resets,before+1);
     assert.equal(stick.pointer,null);
     assert.equal(pointers.size,0);
     assert.equal(keys.size,0);

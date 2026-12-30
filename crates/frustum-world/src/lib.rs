@@ -5,6 +5,8 @@
 mod action;
 mod avatar;
 mod brick_page;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod controls;
 mod homestead;
 mod landscape;
 pub mod live;

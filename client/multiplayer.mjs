@@ -133,7 +133,11 @@ function connectMultiplayer() {
       // Do not interpolate a respawn from positions in the previous world.
       crowd.clear();
       paused = null;
-      if (avatar) avatar = createAvatar(api);
+      if (avatar) {
+        const previousAvatar = avatar;
+        avatar = createAvatar(api);
+        previousAvatar.free();
+      }
     }
     previous = connected && !refresh ? latest : null;
     latest = self;

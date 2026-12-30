@@ -1,16 +1,16 @@
-// The same Rust controller runs in the native MCP server. Only input, camera
-// and animation are local to the viewer.
-let player, avatar, spawnXZ, orbit, jumpPending, accumulator, lastPose;
+// Browser events feed the Rust walk controller. Both local physics and
+// multiplayer consume the same camera-relative input from Wasm.
+let player, avatar, spawnXZ, orbit, lastPose;
 let firstPerson = false, paused, armLength = 19, lens = 1;
-const stick = { x: 0, z: 0, pointer: null };
+const stick = { pointer: null };
 
 function releaseControls() {
   keys.clear();
   pointers.clear();
   clickAt = null;
   online?.stop();
-  jumpPending = false;
-  releaseStick();
+  api?.reset_walk_input();
+  clearStickUI();
 }
 
 function walkingUI(active) {
@@ -53,7 +53,7 @@ function enterWalk(x, z, first = false) {
       armLength = 19;
       lens = 1;
     }
-    accumulator = lastPose = 0;
+    lastPose = 0;
     firstPerson = first;
     const pitch = resume && paused.firstPerson === first ? paused.pitch : (first ? 0 : 8);
     Object.assign(view, { x:start.position[0], z:start.position[2], yaw:resume ? paused.yaw : 0, pitch });
@@ -73,11 +73,8 @@ function cycleCamera() {
 }
 
 function turnCamera(dx,dy) {
-  // Scale a drag to the viewport so the same swipe works on phones and tablets.
-  const degrees = 180 / Math.max(350, canvas.clientWidth * .65);
-  view.yaw = (view.yaw - dx*degrees) % 360;
-  const pitch = view.pitch + dy*degrees;
-  view.pitch = firstPerson ? clamp(pitch,-84,84) : clamp(pitch,-35,72);
+  const ptr = api.walk_drag(view.yaw,view.pitch,firstPerson,dx,dy,canvas.clientWidth);
+  [view.yaw,view.pitch] = new Float64Array(api.memory.buffer,ptr,2);
   dirty = true;
 }
 
@@ -120,15 +117,19 @@ function walkKeys(e, key) {
     if (key === 'shift') keys.add(key);
     if (key === ' ' && e.target.tagName !== 'BUTTON') {
       e.preventDefault();
-      if (!e.repeat) jumpPending = true;
+      if (!e.repeat) api.walk_jump();
       keys.add(key);
     }
   }
 }
 
 function releaseStick() {
+  api.walk_stick(0,0);
+  clearStickUI();
+}
+
+function clearStickUI() {
   stick.pointer = null;
-  stick.x = stick.z = 0;
   $('stick').firstElementChild.style.transform = '';
 }
 
@@ -158,11 +159,9 @@ function setupWalking(trail,harbor) {
     const rect = pad.getBoundingClientRect();
     const x = e.clientX - rect.x - rect.width/2;
     const z = e.clientY - rect.y - rect.height/2;
-    const length = Math.hypot(x,z);
-    const scale = length < 4 ? 0 : 1/Math.max(33,length);
-    stick.x = x*scale;
-    stick.z = z*scale;
-    pad.firstElementChild.style.transform = 'translate(' + 33*stick.x + 'px,' + 33*stick.z + 'px)';
+    const ptr = api.walk_stick(x,z);
+    const [u,v] = new Float64Array(api.memory.buffer,ptr,2);
+    pad.firstElementChild.style.transform = 'translate(' + 33*u + 'px,' + 33*v + 'px)';
   };
   pad.onpointerdown = e => {
     if (stick.pointer !== null || !captureContact(pad,e,stick)) return;
@@ -172,26 +171,18 @@ function setupWalking(trail,harbor) {
   addEventListener('pointermove', move, true);
   // A second finger can jump while the first is steering. Browsers only
   // synthesize clicks for the primary pointer. Keep keyboard activation too.
-  $('leap').onpointerdown = () => { jumpPending = true; };
-  $('leap').onclick = e => { if (!e.detail) jumpPending = true; };
+  $('leap').onpointerdown = () => { api.walk_jump(); };
+  $('leap').onclick = e => { if (!e.detail) api.walk_jump(); };
 }
 
 function advancePlayer(elapsed, time, right, down) {
   if ($('guide').open || document.hidden) return;
-  accumulator += elapsed;
-  const dt = api.tick_duration(), ticks = Math.floor(accumulator/dt);
-  if (!ticks) return;
-  accumulator -= ticks*dt;
-  const u = right+stick.x, v = down+stick.z;
-  const magnitude = Math.max(1,Math.hypot(u,v));
-  // Both walking views use the current camera axes, including during a drag.
-  const basis = view.yaw*rad;
-  const c = Math.cos(basis)/magnitude, s = Math.sin(basis)/magnitude;
-  const dx = clamp(c*u+s*v,-1,1), dz = clamp(c*v-s*u,-1,1);
-  const sprint = keys.has('shift') || Math.hypot(stick.x,stick.z) > .9;
-  const jump = jumpPending || keys.has(' ');
+  const ptr = api.walk_input(elapsed,view.yaw,right,down,keys.has(' '),keys.has('shift'));
+  if (!ptr) return;
+  const [dx,dz,leap,run,ticks] = new Float64Array(api.memory.buffer,ptr,5);
+  // The multiplayer protocol requires JSON booleans.
+  const jump = Boolean(leap), sprint = Boolean(run);
   const next = online ? online.move(dx,dz,jump,sprint,time) : read(api.step_player(dx,dz,jump,sprint,ticks));
-  jumpPending = false;
   if (player.respawns !== next.respawns) {
     notify('Back on dry land');
     dirty = true;
@@ -205,7 +196,7 @@ function advancePlayer(elapsed, time, right, down) {
   view.z = next.position[2];
   if (dirty) {
     lastPose = time;
-    avatar.yaw = Math.PI + basis;
+    avatar.yaw = Math.PI + view.yaw*rad;
     avatar.update(player.distance,player.grounded,player.velocity,moving,time);
   }
 }

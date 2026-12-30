@@ -1,5 +1,6 @@
 use crate::{
     avatar::{self, Player},
+    gait::AvatarGait,
     page,
     pipeline::{self, Frame, Pipelines, Targets},
     scene::{self, Bounds, Instance, Scene, Vertex},
@@ -425,6 +426,30 @@ impl Renderer {
             );
         }
         Ok(())
+    }
+
+    /// Draw directly from the persistent pose weights in Wasm memory.
+    #[allow(clippy::too_many_arguments)]
+    pub fn animated_avatar(
+        &mut self,
+        id: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        yaw: f32,
+        gait: &AvatarGait,
+        remote: bool,
+    ) {
+        self.avatar(
+            id,
+            x,
+            y,
+            z,
+            yaw,
+            &gait.weights,
+            remote,
+            gait.hip_turn as f32,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]

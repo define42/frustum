@@ -4,7 +4,7 @@ Walk through an original brick landscape as a minifigure or explore it from abov
 
 The viewer selects WebGPU when the browser provides an adapter. Use HTTPS or localhost for WebGPU. On browsers without a WebGPU adapter, wgpu uses its WebGL 2 backend. Open **?** and look under **Renderer** to see which backend is active.
 
-The [viewer](viewer.mjs) handles camera gestures and runs the frame loop. [`client/walk.mjs`](walk.mjs) translates keyboard and touch input into movement, sprinting and jumps for both offline and multiplayer games. [`client/build.mjs`](build.mjs) bundles the client with the [example worlds and content library](../examples/world/README.md).
+The [viewer](viewer.mjs) runs the frame loop and [walk.mjs](walk.mjs) connects keyboard and touch events to WebAssembly. The [Rust walking controls](../crates/frustum-world/src/controls.rs) interpret the joystick, turn and zoom the camera, and produce the same movement, sprint and jump inputs for offline and multiplayer games. The [Rust renderer](../crates/frustum-renderer/src/gait.rs) animates each player from their actual movement after collisions. [`client/build.mjs`](build.mjs) bundles the client with the [example worlds and content library](../examples/world/README.md).
 
 ## Run locally
 
@@ -126,7 +126,7 @@ npm run world
 node examples/world/verify.mjs
 ```
 
-The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
 
 To check both graphics backends in Chromium, install Python Playwright and Pillow in a virtual environment, then run the browser checks. Pass `--chromium /path/to/chromium` to select an executable. The checks use software rendering and save screenshots in `target/renderer-check`.
 

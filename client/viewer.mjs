@@ -374,8 +374,8 @@ function pan(right, down) {
 
 function zoom(factor) {
   if (player) {
-    if (firstPerson) lens = clamp(lens*factor,.5,1.15);
-    else armLength = clamp(armLength * factor, 7,32);
+    if (firstPerson) lens = api.walk_zoom(true,lens,factor);
+    else armLength = api.walk_zoom(false,armLength,factor);
   } else view.span = clamp(view.span * factor, 24, 320);
   dirty = true;
 }
@@ -618,7 +618,7 @@ function frame(time) {
 }
 
 function advance(time) {
-  const elapsed = Math.min(.15, (time - (lastFrame || time))/1000);
+  const elapsed = (time - (lastFrame || time))/1000;
   lastFrame = time;
   const held = (a,b) => Number(keys.has(a) || keys.has(b));
   const right = held('d','arrowright')-held('a','arrowleft');

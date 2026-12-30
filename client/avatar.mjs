@@ -17,61 +17,19 @@ function createAvatar(api) {
     }
     poseRenderer = renderer;
   }
-  const weights = new Float32Array(13);
-  let id = 1, last = 0, stride = 0, air = 0;
-  let hipTurn = 0, reversing = false, previousDistance, phase = 0;
-  const body = { settling: false, x: 0, y: 0, z: 0, yaw: 0, visible: false, update, setPlayerId, draw };
-
-  function setPlayerId(value = 1) {
-    id = value;
-  }
-
-  function draw(remote) {
-    if (body.visible) renderer.avatar(id, body.x, body.y, body.z, body.yaw, weights, remote, hipTurn);
-  }
-
-  function update(distance, grounded, [vx, verticalSpeed, vz], moving, time = performance.now()) {
-    const now = time / 1000;
-    const dt = clamp(now - last, 0, .1);
-    last = now;
-    const ease = 1 - Math.exp(-25 * dt);
-    stride += ((moving ? 1 : 0) - stride) * ease;
-    air += ((grounded ? 0 : 1) - air) * ease;
-    weights.fill(0);
-
-    // Aim the legs along the actual slide while the head follows the view.
-    // Backpedal for rearward motion. Leave a margin around a pure strafe
-    // so small corrections near 90 degrees cannot flip the hips each frame.
-    let turn = 0;
-    if (moving && grounded && (vx || vz)) {
-      const c = Math.cos(body.yaw), s = Math.sin(body.yaw);
-      const forward = vx*s + vz*c, sideways = vx*c - vz*s;
-      reversing = forward < -Math.hypot(vx,vz) * (reversing ? .05 : .25);
-      turn = reversing ? Math.atan2(-sideways,-forward) : Math.atan2(sideways,forward);
-    } else {
-      reversing = false;
-    }
-    hipTurn += (turn - hipTurn) * ease;
-    body.settling = stride > .01 || Math.abs(hipTurn) > .01;
-
-    // Advance the same two 2.2-stud steps in reverse without a phase jump.
-    const delta = Math.max(0, distance - (previousDistance ?? distance));
-    previousDistance = distance;
-    phase = (phase + (reversing ? -1 : 1) * (delta % 4.4) * 8 / 4.4 + 8) % 8;
-    const i = Math.floor(phase), t = phase - i;
-    weights[i] = (1 - air) * stride * (1 - t);
-    weights[(i + 1) % 8] = (1 - air) * stride * t;
-
-    // Launch, reach at the apex, then bring the hands forward for landing.
-    const speed = clamp(verticalSpeed / 19.5, -1, 1);
-    weights[8] = air * Math.max(0, speed);
-    weights[9] = air * (1 - Math.abs(speed));
-    weights[10] = air * Math.max(0, -speed);
-
-    // At rest occasionally turn the head, leaving the remaining weight neutral.
-    const glance = Math.sin(now * .85 + (id - 1) * 1.7) ** 5;
-    weights[glance > 0 ? 11 : 12] = (1 - air) * (1 - stride) * Math.abs(glance);
-  }
+  const gait = new wasm_bindgen.AvatarGait();
+  let id = 1;
+  const body = {
+    settling: false, x: 0, y: 0, z: 0, yaw: 0, visible: false,
+    setPlayerId(value = 1) { id = value; },
+    draw(remote) {
+      if (body.visible) renderer.animated_avatar(id, body.x, body.y, body.z, body.yaw, gait, remote);
+    },
+    update(distance, grounded, [vx, vy, vz], moving, time = performance.now()) {
+      body.settling = gait.update(id, body.yaw, distance, grounded, vx, vy, vz, moving, time);
+    },
+    free() { gait.free(); },
+  };
   return body;
 }
 
@@ -127,6 +85,7 @@ function createCrowd(api) {
   let generation = 0, changed = false;
 
   function remove(id) {
+    others.get(id).avatar.free();
     renderer.removeLabel(id);
     others.delete(id);
     changed = true;
@@ -146,7 +105,7 @@ function createCrowd(api) {
         const avatar = createAvatar(api);
         avatar.setPlayerId(state.id);
         avatarLabel(state.id);
-        entry = { avatar, samples: [], lastPose: -Infinity };
+        entry = { avatar, samples: [], velocity: [0,0,0], lastPose: -Infinity };
         others.set(state.id, entry);
       }
       entry.generation = generation;
@@ -170,7 +129,7 @@ function createCrowd(api) {
     let redraw = changed;
     changed = false;
     for (const entry of others.values()) {
-      const { samples, avatar } = entry;
+      const { samples, avatar, velocity } = entry;
       while (samples.length > 1 && samples[1].time <= time) samples.shift();
       const a = samples[0], b = samples[1] || a;
       const t = clamp((time - a.time) / Math.max(1, b.time - a.time), 0, 1);
@@ -193,9 +152,11 @@ function createCrowd(api) {
       avatar.z = z;
       avatar.yaw = yaw;
       const state = t < .5 ? from : to;
-      const moving = Math.hypot(state.velocity[0], state.velocity[2]) > .1;
-      avatar.update(lerp(from.distance, to.distance, t), state.grounded,
-        [state.velocity[0], lerp(from.velocity[1], to.velocity[1], t), state.velocity[2]], moving, now);
+      velocity[0] = state.velocity[0];
+      velocity[1] = lerp(from.velocity[1], to.velocity[1], t);
+      velocity[2] = state.velocity[2];
+      const moving = Math.hypot(velocity[0], velocity[2]) > .1;
+      avatar.update(lerp(from.distance, to.distance, t), state.grounded, velocity, moving, now);
       entry.lastPose = now;
       redraw = true;
     }

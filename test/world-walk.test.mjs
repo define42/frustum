@@ -7,108 +7,96 @@ const source = ['avatar','walk'].map(name =>
   readFileSync(new URL('../client/' + name + '.mjs', import.meta.url), 'utf8')
 ).join('\n');
 const rad = Math.PI / 180;
-const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-5,
-  `expected ${expected}, got ${actual}`);
 
-// Exercise the bundled walking and animation code with an optional wall
-// blocking Z. Record both the movement request and the rendered pose.
-function walker({yaw = 0, wall = false, multiplayer = false, first = false} = {}) {
-  const view = {yaw, pitch:0};
-  let x = 0, z = 0, distance = 0, time = 0, input, pose;
-  function step(dx, dz, jump, sprint) {
-    input = {dx, dz, jump, sprint};
-    if (wall) dz = 0;
-    x += dx/60;
-    z += dz/60;
-    distance += Math.hypot(dx,dz)/60;
-    return { position:[x,0,z], velocity:[dx,0,dz], grounded:true, distance, respawns:0 };
+// Check the browser adapters independently of a Wasm build. Rust tests cover
+// the controller and animation math. examples/world/verify.mjs runs the Wasm.
+function walker(multiplayer = false) {
+  const calls = {jumps:0};
+  const memory = new WebAssembly.Memory({initial:1});
+  const view = {yaw:-1, pitch:8};
+  const keys = new Set();
+  const api = {
+    memory,
+    walk_jump() { calls.jumps++; },
+    walk_input(...args) {
+      calls.input = args;
+      if (!calls.result) return 0;
+      new Float64Array(memory.buffer,16,5).set(calls.result);
+      return 16;
+    },
+  };
+  // Simulate a wall that blocks all requested Z movement.
+  function step(...args) {
+    calls.step = args;
+    return { position:[4,0,0], velocity:[.8,0,0], grounded:true, distance:4, respawns:0 };
+  }
+  if (!multiplayer) api.step_player = step;
+  class AvatarGait {
+    update(...args) { calls.gait = args; return true; }
+    free() { calls.freed = this; }
   }
   const scope = {
-    view, rad, first, keys:new Set(), dirty:true, document:{hidden:false},
-    canvas:{clientWidth:1000}, $:()=>({open:false}),
-    clamp:(n,min,max)=>Math.min(max,Math.max(min,n)),
-    api:{tick_duration:()=>1/60, step_player:step}, read:state=>state,
-    online:multiplayer ? {move:step} : null,
-    renderer:{avatar(id,x,y,z,yaw,weights,remote,hipTurn) {
-      pose = {yaw, hipTurn, weights:[...weights]};
-    }},
+    api, view, rad, keys, dirty:true, document:{hidden:false}, $:()=>({open:false}),
+    read:state=>state, online:multiplayer ? {move:step} : null,
+    wasm_bindgen:{AvatarGait},
+    renderer:{animated_avatar(...args) { calls.draw = args; }},
   };
   const controls = runInNewContext(source + `
     player = {distance:0, respawns:0, grounded:true};
     poseRenderer = renderer;
     avatar = createAvatar(api);
     avatar.visible = true;
-    firstPerson = first;
-    accumulator = lastPose = 0;
-    ({stick, turnCamera, advancePlayer, avatar})
+    lastPose = 0;
+    ({walkKeys, advancePlayer, avatar})
   `, scope);
-  function hold(right = 0, down = 0, ticks = 60) {
-    for (let i=0; i<ticks; i++) {
-      controls.advancePlayer(1/60, time += 1000/60, right, down);
-      controls.avatar.draw(false);
-      scope.dirty = false;
-    }
-    return {pose, input};
-  }
-  return {view, hold, stick:controls.stick, drag:controls.turnCamera};
+  return {view, keys, calls, ...controls};
 }
 
-test('a slight wall slide turns the legs while the gaze and chase camera stay steady', () => {
-  const {view, hold, stick} = walker({wall:true, yaw:-1});
-  stick.z = -1;
-  const {pose, input} = hold();
-  assert.ok(view.x > 0 && view.z === 0);
-  near(input.dx, Math.sin(rad));
-  near(input.dz, -Math.cos(rad));
-  near(view.yaw, -1);
-  near(pose.yaw, Math.PI - rad);
-  near(pose.yaw + pose.hipTurn, Math.PI/2);
-  stick.z = 0;
-  near(hold().pose.hipTurn, 0);
-});
-
-test('strafe and reverse never steer the camera or turn the head around', () => {
-  const {view, hold, stick} = walker();
-  stick.x = .5;
-  const {input, pose} = hold();
-  near(input.dx, .5);
-  near(input.dz, 0);
-  assert.equal(input.sprint, false);
-  near(pose.hipTurn, -Math.PI/2);
-  stick.x = 0;
-  const back = hold(0, 1);
-  near(back.input.dz, 1);
-  near(back.pose.hipTurn, 0);
-  near(back.pose.yaw, Math.PI);
-  near(view.yaw, 0);
-});
-
-test('backpedaling runs the walking poses in reverse and stops on release', () => {
-  const {hold} = walker();
-  // At one stud per second, 33 ticks advance exactly one of eight poses.
-  hold(0, 0, 1);
-  const reverse = hold(0, 1, 33).pose;
-  assert.ok(reverse.weights[7] > .99);
-  const forward = hold(0, -1, 33).pose;
-  assert.ok(forward.weights[0] > .99);
-  const idle = hold().pose;
-  assert.ok(idle.weights.slice(0, 8).every(w => w < .01));
-});
-
-for (const first of [false, true]) {
-  test(`held joystick and keyboard follow a drag immediately in ${first ? 'first person' : 'chase'}`, () => {
-    const {view, hold, drag, stick} = walker({multiplayer:true, first});
-    stick.z = -1;
-    near(hold().input.dz, -1);
-    drag(325, 0);
-    const {input} = hold(0, 0, 1);
-    near(input.dx, 1);
-    near(input.dz, 0);
-    assert.equal(input.sprint, true);
-    stick.z = 0;
-    const diagonal = hold(1, -1).input;
-    near(diagonal.dx, Math.SQRT1_2);
-    near(diagonal.dz, Math.SQRT1_2);
-    near(view.yaw, -90);
+for (const multiplayer of [false,true]) {
+  test(`Wasm walking input drives ${multiplayer ? 'multiplayer' : 'offline'} without steering into a slide`, () => {
+    const {view, keys, calls, advancePlayer, avatar} = walker(multiplayer);
+    keys.add('shift');
+    calls.result = [.1,-.9,1,1,2];
+    advancePlayer(.035,100,1,-1);
+    assert.deepEqual(calls.input,[.035,-1,1,-1,false,true]);
+    assert.deepEqual(calls.step,[.1,-.9,true,true,multiplayer ? 100 : 2]);
+    assert.deepEqual(view,{x:4,z:0,yaw:-1,pitch:8});
+    assert.deepEqual(calls.gait,[1,Math.PI-rad,4,true,.8,0,0,true,100]);
+    assert.equal(avatar.settling,true);
+    keys.clear();
+    calls.result = [0,0,0,0,1];
+    advancePlayer(.015,115,0,0);
+    assert.deepEqual(calls.step,[0,0,false,false,multiplayer ? 115 : 1]);
   });
 }
+
+test('space queues a single jump and forwards held state until keyup', () => {
+  const {keys, calls, walkKeys, advancePlayer} = walker();
+  const event = {target:{tagName:'CANVAS'},preventDefault(){}};
+  walkKeys(event,' ');
+  walkKeys({...event,repeat:true},' ');
+  assert.equal(calls.jumps,1);
+  advancePlayer(.008,8,0,0);
+  assert.deepEqual(calls.input,[.008,-1,0,0,true,false]);
+  assert.equal(calls.step,undefined);
+  assert.equal(calls.gait,undefined);
+  keys.delete(' ');
+  calls.result = [0,0,1,0,1];
+  advancePlayer(.01,18,0,0);
+  assert.deepEqual(calls.input,[.01,-1,0,0,false,false]);
+  assert.deepEqual(calls.step,[0,0,true,false,1]);
+});
+
+test('each avatar draws with the same Wasm gait until it is freed', () => {
+  const {calls, avatar} = walker();
+  avatar.setPlayerId(7);
+  avatar.update(5,false,[1,3,2],true,750);
+  assert.deepEqual(calls.gait,[7,0,5,false,1,3,2,true,750]);
+  avatar.draw(true);
+  const gait = calls.draw[5];
+  assert.deepEqual(calls.draw,[7,0,0,0,0,gait,true]);
+  avatar.draw(false);
+  assert.equal(calls.draw[5],gait);
+  avatar.free();
+  assert.equal(calls.freed,gait);
+});
