@@ -56,6 +56,7 @@ pub fn texture(
 pub struct Targets {
     pub depth: w::TextureView,
     pub color: Option<w::TextureView>,
+    pub water: Option<WaterTargets>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -75,7 +76,74 @@ impl Targets {
         };
         Self {
             depth: attachment("Scene depth", DEPTH),
+            water: None,
             color: (samples > 1).then(|| attachment("MSAA", config.format)),
+        }
+    }
+}
+
+/// One resolved image suffices for both backends. Its alpha carries a
+/// logarithmic distance, avoiding multisampled depth sampling on WebGL 2.
+#[cfg(target_arch = "wasm32")]
+pub struct WaterTargets {
+    pub image: w::TextureView,
+    pub copy: Pass,
+    pub surface: Pass,
+    pub enabled: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WaterTargets {
+    pub fn new(
+        device: &w::Device,
+        config: &w::SurfaceConfiguration,
+        pipes: &Pipelines,
+        frame: &w::Buffer,
+    ) -> Self {
+        // Canvas formats without a sampleable alpha channel retain the
+        // ordinary alpha-blended water and analytic sky reflection.
+        let enabled = matches!(
+            config.format.remove_srgb_suffix(),
+            w::TextureFormat::Bgra8Unorm | w::TextureFormat::Rgba8Unorm
+        );
+        let (width, height, format) = if enabled {
+            (config.width, config.height, config.format)
+        } else {
+            (1, 1, w::TextureFormat::Rgba8Unorm)
+        };
+        let image = texture(
+            device,
+            "Scenery for water",
+            format,
+            width,
+            height,
+            1,
+            w::TextureUsages::RENDER_ATTACHMENT | w::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        let source = (5, w::BindingResource::TextureView(&image));
+        let copy = Pass {
+            group: bindings(device, &pipes.copy, std::slice::from_ref(&source)),
+            pipeline: pipes.copy.clone(),
+        };
+        let surface = Pass {
+            group: bindings(
+                device,
+                &pipes.water,
+                &[
+                    (0, frame.as_entire_binding()),
+                    (1, w::BindingResource::TextureView(&pipes.shadow_map)),
+                    (2, w::BindingResource::Sampler(&pipes.shadow_sampler)),
+                    source,
+                ],
+            ),
+            pipeline: pipes.water.clone(),
+        };
+        Self {
+            image,
+            copy,
+            surface,
+            enabled,
         }
     }
 }
@@ -88,7 +156,11 @@ pub struct Pass {
 pub struct Pipelines {
     pub solid: Pass,
     #[cfg(target_arch = "wasm32")]
-    pub water: Pass,
+    pub water: w::RenderPipeline,
+    #[cfg(target_arch = "wasm32")]
+    pub copy: w::RenderPipeline,
+    #[cfg(target_arch = "wasm32")]
+    pub shadow_sampler: w::Sampler,
     #[cfg(target_arch = "wasm32")]
     pub pages: Pass,
     #[cfg(target_arch = "wasm32")]
@@ -254,13 +326,15 @@ impl Pipelines {
         Self {
             solid: shaded(create("brick", Some("shade"), &bricks, true, None)),
             #[cfg(target_arch = "wasm32")]
-            water: shaded(create(
+            copy: create("copy_vertex", Some("copy_surface"), &[], false, None),
+            #[cfg(target_arch = "wasm32")]
+            water: create(
                 "water_vertex",
                 Some("water_surface"),
                 &bricks,
                 false,
                 Some(w::BlendState::ALPHA_BLENDING),
-            )),
+            ),
             #[cfg(target_arch = "wasm32")]
             pages: simple(create(
                 "page_brick",
@@ -292,6 +366,8 @@ impl Pipelines {
                 Some(w::BlendState::ALPHA_BLENDING),
             ),
             shadow_map,
+            #[cfg(target_arch = "wasm32")]
+            shadow_sampler: sampler,
             #[cfg(target_arch = "wasm32")]
             samples,
         }

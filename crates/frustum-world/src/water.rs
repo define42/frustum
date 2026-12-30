@@ -64,14 +64,117 @@ impl World {
 
 impl Basin {
     pub(super) fn bed(self) -> u64 {
-        // Pale sand in the shallows, darker gravel down in the channel.
-        let color = match self.depth {
-            0..=3 => 0xe9cc8a,
-            4..=12 => 0xc3b27e,
-            13..=26 => 0x918b73,
-            _ => 0x656e72,
+        brick(8, 8, bed_color(self.depth), Height::Quad)
+    }
+}
+
+// Interpolate the sand, gravel and blue stone in sRGB before the brick
+// encoder quantises to RGB666. The same depth always has the same paint.
+fn bed_color(depth: i32) -> u32 {
+    let d = depth.clamp(0, crate::MAX_WATER_DEPTH);
+    let (near, a, far, b): (i32, u32, i32, u32) = match d {
+        0..=4 => (0, 0xf3da9f, 4, 0xdec186),
+        5..=12 => (4, 0xdec186, 12, 0xbba676),
+        13..=26 => (12, 0xbba676, 26, 0x818983),
+        _ => (26, 0x818983, crate::MAX_WATER_DEPTH, 0x425976),
+    };
+    let (a, b) = (a.to_be_bytes(), b.to_be_bytes());
+    u32::from_be_bytes(std::array::from_fn(|i| {
+        let sum = i32::from(a[i]) * (far - d) + i32::from(b[i]) * (d - near);
+        ((sum + (far - near) / 2) / (far - near)) as u8
+    }))
+}
+
+/// Fine terrain on an unoccupied plot. This replaces the flat ground and
+/// water volume locally, leaving the coarse biome and save data unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct Shore {
+    /// Water on this bank or shelf, even for a nominally dry plot.
+    pub kind: &'static str,
+    /// Ground tops in Quads, in four rows of four 2×2 stud cells. Negative
+    /// entries hold water up to sea level. Positive entries are dry.
+    pub heights: [i32; 16],
+    /// Packed sRGB water color from the content pack before tinting.
+    pub water: u32,
+}
+
+impl Shore {
+    pub(super) fn cells(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
+        self.heights.iter().enumerate().map(|(i, &h)| {
+            let i = i as i32;
+            [2 * (i % 4), h, 2 * (i / 4)]
+        })
+    }
+
+    /// The half-open cell owning a point, including at negative plot edges.
+    pub fn height_at(&self, xz: [f64; 2]) -> i32 {
+        let [x, z] = xz.map(|v| ((v / 2.).floor() as i64).rem_euclid(4) as usize);
+        self.heights[4 * z + x]
+    }
+
+    pub(super) fn plates(&self, land: Option<u64>) -> Result<Vec<(u64, i32, i32)>, String> {
+        let dry = if let Some(id) = land {
+            let mut plate = BrickId::try_from(id).map_err(|e| e.to_string())?.decode();
+            plate.studs_x = 2;
+            plate.studs_z = 2;
+            BrickId::encode(plate).map_err(|e| e.to_string())?.raw()
+        } else {
+            brick(2, 2, bed_color(0), Height::Quad)
         };
-        brick(8, 8, color, Height::Quad)
+        Ok(self
+            .cells()
+            .map(|[dx, top, dz]| {
+                let id = if top > 0 {
+                    dry
+                } else {
+                    brick(2, 2, bed_color(-top), Height::Quad)
+                };
+                (id, dx, dz)
+            })
+            .collect())
+    }
+
+    // One shared 8×8 support below even the lowest exposed 2×2 cap.
+    fn base(&self) -> i32 {
+        self.heights.iter().copied().min().unwrap().min(1) - 1
+    }
+
+    pub(super) fn count(&self) -> usize {
+        let base = self.base();
+        1 + self
+            .heights
+            .iter()
+            .map(|&top| {
+                let fill = (top - 1 - base) as usize;
+                fill / 4 + fill % 4 + 1
+            })
+            .sum::<usize>()
+    }
+
+    pub(super) fn append(
+        &self,
+        prefix: &str,
+        [u, v]: [i32; 2],
+        plates: Vec<(u64, i32, i32)>,
+        out: &mut Vec<Placement>,
+    ) -> Result<(), String> {
+        let base = self.base();
+        out.push(Placement {
+            key: format!("{prefix}/ground"),
+            at: [u, base - 1, v],
+            brick_id: brick(8, 8, bed_color(-base), Height::Quad),
+        });
+        for (i, (cap, dx, dz)) in plates.into_iter().enumerate() {
+            let top = self.heights[i];
+            let key = format!("{prefix}/shore/{i}");
+            super::append_fill(&key, [u + dx, base, v + dz], top - 1, cap, out)?;
+            out.push(Placement {
+                key,
+                at: [u + dx, top - 1, v + dz],
+                brick_id: cap,
+            });
+        }
+        Ok(())
     }
 }
 

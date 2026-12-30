@@ -78,7 +78,9 @@ Choose **? → Swim the reef** or open [the beach on seed 42](http://127.0.0.1:4
 
 To find the river waterfall on the same seed, switch to Explore and use **? → Jump to a plot** with `[19,-15]`. The spring is on the west bank. Deep channels carry swimmers downstream. Aim at a low bank to get out, or hold **Space** while moving toward a higher ledge. **R** returns to the dry spawn.
 
-The [water shader](../crates/frustum-renderer/README.md#water) draws animated waves, sky reflections, foam and rippling underwater light. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
+For a lake with a small island, jump to `[53,41]` on seed 42. The shoreline, minimap and depth readout follow 2 × 2 stud plates on the banks. Dry patches support a player even where the surrounding plot is mostly water.
+
+The [water shader](../crates/frustum-renderer/README.md#water) blends turquoise shallows into deeper blue water. Walk mode adds reflections of nearby scenery and refraction over the reef. Explore uses sky reflections. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
 
 ## Position and performance
 

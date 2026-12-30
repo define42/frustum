@@ -1,5 +1,5 @@
 //! Exposed ground uses the same physical plates in native chunks and Wasm.
-//! Only the top Quad changes. Physics and picking still see a continuous floor.
+//! On a contoured shore each cell has its own top Quad and physics height.
 use crate::{terrain, Column};
 use frustum_brick::id::BrickId;
 
@@ -55,7 +55,9 @@ impl Column<'_> {
                 || f.id.starts_with("paving.")
                 || f.parts.len() + (LAND_PLATES - 1) > crate::MAX_FEATURE_PARTS
         });
-        if single || self.surface.water.is_some() {
+        if let Some(shore) = &self.shore {
+            shore.heights.len()
+        } else if single || self.surface.water.is_some() {
             1
         } else {
             LAND_PLATES
@@ -65,7 +67,7 @@ impl Column<'_> {
     /// A single matching plate for the distant view. The low-frequency tint
     /// is sampled in world plots so it is continuous across chunk borders.
     pub(super) fn ground_tone(&self, seed: u32, [x, z]: [i32; 2]) -> Result<u64, String> {
-        if self.plate_count() == 1 {
+        if self.surface.water.is_some() || self.plate_count() == 1 {
             return Ok(self.ground);
         }
         let mut design = BrickId::try_from(self.ground)
@@ -83,6 +85,14 @@ impl Column<'_> {
         seed: u32,
         [x, z]: [i32; 2],
     ) -> Result<Vec<(u64, i32, i32)>, String> {
+        if let Some(shore) = &self.shore {
+            let dry = if self.surface.water.is_some() {
+                None
+            } else {
+                Some(self.ground_tone(seed, [x, z])?)
+            };
+            return shore.plates(dry);
+        }
         if self.plate_count() == 1 {
             return Ok(vec![(
                 self.basin.map_or(self.ground, crate::Basin::bed),
@@ -151,6 +161,7 @@ mod tests {
                 water: None,
             },
             basin: None,
+            shore: None,
             beach: false,
             ground: 0,
             feature: Some(Feature {

@@ -1351,12 +1351,13 @@ fn world_edits_round_trip_and_keep_content_and_model_independent() {
     assert_eq!(saved["plots"][7]["surface"]["elevation"], 144);
     let good = s.run("validate_world", json!({"chunk":[-1,0]}));
     assert_eq!(good["valid"], true);
-    // Every plate and feature should be checked. Only the buried Full and
-    // Quad bricks under each plot are excluded.
+    // Every plate and feature should be checked. On a detailed shore
+    // even the 2×2 stacks above the shared foundation must be connected.
     let fill: u64 = saved["plots"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|plot| plot["shore"].is_null())
         .map(|plot| {
             let height = plot["surface"]["elevation"].as_u64().unwrap();
             height / 4 + height % 4

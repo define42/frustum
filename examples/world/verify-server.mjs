@@ -412,10 +412,10 @@ async function compareChunks(client,forestGround) {
     const tiles = read(wasm.read_chunk(...chunk));
     const native = (await call('inspect_live_world',{chunk})).chunk;
     assert.equal(native.brickCount,tiles.reduce((sum,t) => sum+t.count,0));
-    assert.deepEqual(native.plots,tiles.map(({count,feature,ground,tone,plates,parts,basin,beach,...surface},i) => {
+    assert.deepEqual(native.plots,tiles.map(({count,feature,ground,tone,plates,parts,basin,beach,shore,...surface},i) => {
       biomes.add(surface.biome);
       if (forestGround && surface.biome === 'forest' && !beach) assert.equal(ground,forestGround);
-      return {coord:[chunk[0]*8+i%8,chunk[1]*8+Math.floor(i/8)],partCount:count,feature,basin,beach,surface};
+      return {coord:[chunk[0]*8+i%8,chunk[1]*8+Math.floor(i/8)],partCount:count,feature,basin,beach,shore,surface};
     }));
   }
   assert.deepEqual([...biomes].sort(),['alpine','desert','forest','grassland','ocean']);

@@ -343,7 +343,6 @@ impl Renderer {
 
     pub fn scene(&mut self, records: &[f32], lod: u32) {
         self.scene = Scene::build(records, &self.bounds, lod == 3);
-        self.frame.viewport[3] = f32::from(!self.scene.water.is_empty());
         self.instances = vertex_buffer(
             &self.device,
             "World instances",
@@ -688,6 +687,27 @@ impl Renderer {
             Err(e) => return Err(error(e)),
         };
         let view = output.texture.create_view(&Default::default());
+        // The extra colour pass only runs when a water sheet is in view.
+        // Recreate its texture and bindings lazily after each resize.
+        let planes = scene::planes(Mat4::from_cols_array_2d(&self.frame.view_proj));
+        let sheets = self.scene.water.iter().any(|b| b.bounds.visible(&planes));
+        self.water_visible = sheets || (!self.scene.water.is_empty() && self.frame.eye[1] < 0.);
+        if sheets && self.targets.water.is_none() {
+            self.targets.water = Some(pipeline::WaterTargets::new(
+                &self.device,
+                &self.config,
+                &self.pipelines,
+                &self.uniform,
+            ));
+        }
+        let water = self.targets.water.as_ref();
+        let capture = water.filter(|w| sheets && w.enabled && self.frame.eye[3] > 0.);
+        let capturing = capture.is_some();
+        self.frame.viewport[3] = if capturing {
+            2.
+        } else {
+            f32::from(self.water_visible)
+        };
         self.queue
             .write_buffer(&self.uniform, 0, bytes_of(&self.frame));
         self.bodies
@@ -708,30 +728,19 @@ impl Renderer {
         }
         let shadow_triangles = triangles;
         {
-            let color = self.targets.color.as_ref();
-            let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
-                label: Some("World"),
-                color_attachments: &[Some(w::RenderPassColorAttachment {
-                    view: color.unwrap_or(&view),
-                    depth_slice: None,
-                    resolve_target: color.map(|_| &view),
-                    ops: w::Operations {
-                        load: w::LoadOp::Clear(w::Color {
-                            r: 0.61,
-                            g: 0.77,
-                            b: 0.8,
-                            a: 1.,
-                        }),
-                        store: if color.is_some() {
-                            w::StoreOp::Discard
-                        } else {
-                            w::StoreOp::Store
-                        },
+            let mut pass = color_pass(
+                &mut encoder,
+                &self.targets,
+                capture.map_or(&view, |w| &w.image),
+                w::Operations {
+                    load: w::LoadOp::Clear(1.),
+                    store: if capturing {
+                        w::StoreOp::Store
+                    } else {
+                        w::StoreOp::Discard
                     },
-                })],
-                depth_stencil_attachment: Some(depth(&self.targets.depth, w::StoreOp::Discard)),
-                ..Default::default()
-            });
+                },
+            );
             triangles += self.world_pass(&mut pass, &pipelines.solid, self.frame.view_proj, false);
             if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
                 pass.set_pipeline(&pipelines.people.pipeline);
@@ -749,14 +758,26 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
                 triangles += 1;
             }
-            // Composite once after all opaque geometry and sky. The water
-            // never writes depth or obscures the bed in the shadow map.
-            self.water_visible = false;
-            if !self.scene.water.is_empty() {
-                let count =
-                    self.world_pass(&mut pass, &self.pipelines.water, self.frame.view_proj, true);
-                self.water_visible = count > 0 || self.frame.eye[1] < 0.;
-                triangles += count;
+            if let Some(water) = self.targets.water.as_ref().filter(|_| sheets) {
+                if capturing {
+                    // Resolve opaque samples first, keep their exact depth for
+                    // silhouettes and restore the scene with opaque alpha.
+                    drop(pass);
+                    pass = color_pass(
+                        &mut encoder,
+                        &self.targets,
+                        &view,
+                        w::Operations {
+                            load: w::LoadOp::Load,
+                            store: w::StoreOp::Discard,
+                        },
+                    );
+                    pass.set_pipeline(&water.copy.pipeline);
+                    pass.set_bind_group(0, &water.copy.group, &[]);
+                    pass.draw(0..3, 0..1);
+                    triangles += 1;
+                }
+                triangles += self.world_pass(&mut pass, &water.surface, self.frame.view_proj, true);
             }
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&self.pipelines.label);
@@ -785,4 +806,40 @@ fn depth(view: &w::TextureView, store: w::StoreOp) -> w::RenderPassDepthStencilA
         }),
         stencil_ops: None,
     }
+}
+
+fn color_pass<'a>(
+    encoder: &'a mut w::CommandEncoder,
+    targets: &Targets,
+    output: &w::TextureView,
+    depth_ops: w::Operations<f32>,
+) -> w::RenderPass<'a> {
+    let color = targets.color.as_ref();
+    encoder.begin_render_pass(&w::RenderPassDescriptor {
+        label: Some("World"),
+        color_attachments: &[Some(w::RenderPassColorAttachment {
+            view: color.unwrap_or(output),
+            depth_slice: None,
+            resolve_target: color.map(|_| output),
+            ops: w::Operations {
+                load: w::LoadOp::Clear(w::Color {
+                    r: 0.61,
+                    g: 0.77,
+                    b: 0.8,
+                    a: 1.,
+                }),
+                store: if color.is_some() {
+                    w::StoreOp::Discard
+                } else {
+                    w::StoreOp::Store
+                },
+            },
+        })],
+        depth_stencil_attachment: Some(w::RenderPassDepthStencilAttachment {
+            view: &targets.depth,
+            depth_ops: Some(depth_ops),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    })
 }

@@ -111,11 +111,12 @@ function design(hex) {
   const id = BigInt(hex);
   const field = (bit, mask) => Number((id >> BigInt(bit)) & BigInt(mask));
   const channel = bit => Math.round(field(bit, 63) * 255 / 63);
-  const color = [28,22,16].map(bit => linear(channel(bit)));
+  const rgb = [28,22,16].map(channel);
+  const color = rgb.map(linear);
   const size = [1 + field(0, 31), field(10, 1) ? 1/3 : 4/3, 1 + field(5, 31)];
   if (field(45, 1)) [size[0], size[2]] = [size[2], size[0]];
   const material = finishes[field(52, 7)][field(12, 15)]; // IOR, roughness
-  const info = { id, color, size, material, shape: field(34, 63) };
+  const info = { id, color, size, material, shape: field(34, 63), css: 'rgb('+rgb.join(',')+')' };
   designs.set(hex, info);
   return info;
 }
@@ -150,10 +151,20 @@ function tile(x, z) {
   return cache.get(cx + ',' + cz)?.tiles[(z - cz*8)*8 + (x - cx*8)];
 }
 
+const waterMaterial = { ocean:4, lake:5, river:6 };
+const waterTint = { ocean:.86, lake:1.16, river:1.35 };
+
+// The same half-open two-stud cells as Shore::height_at, including west
+// and north of the origin. Normal plots retain their original height.
+function bedAt(tile, x, z) {
+  if (!tile.shore) return tile.basin ? -tile.basin.depth : tile.elevation;
+  return tile.shore.heights[(Math.floor(x/2)&3) + 4*(Math.floor(z/2)&3)];
+}
+
 function topColor(tile) {
   const color = design(tile.tone).color;
   if (!tile.water) return color;
-  return color.map(c => c * { ocean: .86, lake: 1.16, river: 1.35 }[tile.water]);
+  return color.map(c => c * waterTint[tile.water]);
 }
 
 // At map scale, retain the trunk and the outline and dominant paint of
@@ -221,12 +232,31 @@ function stream(cx, cz, radius, lod) {
         const u = dx*64 + (i%8)*8, v = dz*64 + Math.floor(i/8)*8;
         const distance = Math.hypot(u + 4 - 32, v + 4 - 32);
         const exact = lod >= 2 && distance < 84;
+        if (t.shore) {
+          const { kind, water, heights } = t.shore;
+          const tint = [16,8,0].map(bit => linear((water >> bit) & 255) * waterTint[kind]);
+          // One terrain column per exposed plate. Keep a single continuous
+          // wall underneath it and draw water only up to the waterline.
+          for (let j = 0; j < heights.length; j++) {
+            const [hex, ox, oz] = t.plates[j];
+            const base = design(hex), px = u+ox, pz = v+oz, h = heights[j];
+            if (h < 0) instance(0,tint,px,h/3,pz,2,-h/3,2,waterMaterial[kind]);
+            const plate = exact || (lod > 0 && distance < 155 && h > 0);
+            instance(0,base.color,px,bottom/3,pz,2,(h-bottom)/3,2,plate ? 2 : 1);
+            if (exact) {
+              instance(geometry(base),base.color,px,(h-1)/3,pz,1,1,1,base.material);
+            } else if (plate) {
+              instance(0,base.color,px,(h-1)/3,pz,...base.size,3);
+            }
+          }
+          continue;
+        }
         const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
         const plate = !covered && (t.water ? exact : lod > 0 && distance < 155);
         const floor = t.basin ? -t.basin.depth : t.elevation;
         const color = topColor(t);
         if (t.basin) {
-          const kind = { ocean:4, lake:5, river:6 }[t.water];
+          const kind = waterMaterial[t.water];
           instance(0, color, u, floor/3, v, 8, -floor/3, 8, kind);
           // A bank outside this window may have edits we haven't received.
           // Draw the spring only when its source is loaded with the river.
@@ -292,22 +322,25 @@ function location(x, z, yaw) {
   const plot = tile(x,z);
   if (!plot) return;
   // Use world studs even when the renderer rebases at a chunk boundary.
-  const y = player ? player.position[1] : plot.elevation/3;
+  const bed = bedAt(plot,view.x,view.z);
+  const y = player ? player.position[1] : Math.max(0,bed)/3;
   const position = [view.x,y,view.z].map(Math.round).join(', ');
   if ($('position').textContent !== position) $('position').textContent = position;
-  const name = plot.beach ? 'beach' : plot.basin?.spring ? 'waterfall'
-    : plot.water === 'ocean' && plot.basin.depth <= 3 ? 'shallows' : plot.water || plot.biome;
+  const water = plot.shore?.kind ?? plot.water;
+  const name = plot.basin?.spring ? 'waterfall' : bed < 0
+    ? (water === 'ocean' && bed >= -3 ? 'shallows' : water)
+    : (plot.beach || plot.water ? 'beach' : plot.biome);
   const site = /^building\.home--?\d+x-?\d+$/.test(plot.feature) ? name + ' house'
     : plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
   $('biome').textContent = site ? site.replaceAll(/[-_]/g,' ').replace(/\b\w/g,l=>l.toUpperCase()) : name[0].toUpperCase()+name.slice(1);
   $('coords').textContent = 'Plot ' + x + ', ' + z;
-  const wet = player && y < 0 && plot.basin;
-  const swim = Boolean(wet && plot.basin.depth > 3*api.float_depth());
+  const wet = player && y < 0 && bed < 0;
+  const swim = Boolean(wet && -bed > 3*api.float_depth());
   const motion = wet ? (y < -4.65 ? 'Diving' : swim ? 'Swimming' : 'Wading')
     : player?.grounded ? 'Grounded' : 'Airborne';
   $('height').textContent = player ? y.toFixed(1) + ' studs · ' + motion
-    : plot.basin ? 'Depth ' + plot.basin.depth + ' quads' : 'Height ' + plot.elevation + ' quads';
+    : bed < 0 ? 'Depth ' + (-bed) + ' quads' : 'Height ' + bed + ' quads';
   if (swim !== document.body.classList.contains('swimming')) {
     document.body.classList.toggle('swimming',swim);
     $('sprintHint').textContent = swim ? 'Dive' : 'Sprint';
@@ -329,8 +362,17 @@ function location(x, z, yaw) {
   for (let i=-18; i<=18;i++) for (let j=-18;j<=18;j++) {
     const t = tile(x+i,z+j);
     if (!t) continue;
-    ctx.fillStyle = radarColor(t);
-    ctx.fillRect(i-.5,j-.5,1.08,1.08);
+    if (t.shore) {
+      for (let k=0;k<16;k++) {
+        const h = t.shore.heights[k];
+        ctx.fillStyle = h < 0 ? (h >= -3 ? '#48c7c7' : '#318cb7')
+          : design(t.plates[k][0]).css;
+        ctx.fillRect(i-.5+(k%4)/4,j-.5+Math.floor(k/4)/4,.27,.27);
+      }
+    } else {
+      ctx.fillStyle = radarColor(t);
+      ctx.fillRect(i-.5,j-.5,1.08,1.08);
+    }
   }
   ctx.restore();
   ctx.save();
@@ -368,7 +410,7 @@ function draw() {
     const {eye,target,fov,shift,foot} = followPlayer(cx,cz,aspect);
     renderer.walk(eye,target,fov,aspect,shift,foot);
   } else {
-    renderer.explore([view.x - cx*64, tile(x,z).elevation/3, view.z - cz*64],yaw,pitch,width,height);
+    renderer.explore([view.x - cx*64, Math.max(0,bedAt(tile(x,z),view.x,view.z))/3, view.z - cz*64],yaw,pitch,width,height);
   }
   drawAvatars();
   renderer.waterTime(reducedMotion.matches ? 0 : lastFrame/1000);

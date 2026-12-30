@@ -44,13 +44,21 @@ Add both crates from the `crates` directory as local path dependencies. Build a 
 
 Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its first plot. For example, plot `[-1,0]` lies at local X = 56 studs in chunk `[-1,0]`. Plot coordinates cover the full signed 32-bit range. Multiply the chunk coordinates by 64 using 64-bit arithmetic to recover absolute stud positions.
 
-`sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each land stack starts at Y = −1 and uses Full bricks followed by Quad fillers. On exposed land, six studded Quad plates cover the top. Seeded layouts stagger the seams and shift the biome color slightly across patches of land. Water beds, paved plots and building foundations retain a single 8 × 8 plate. Physics and picking use the same continuous floor across all six plates. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
+`sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each ordinary land stack starts at Y = −1 and uses Full bricks followed by Quad fillers. On exposed land, six studded Quad plates cover the top. Seeded layouts stagger the seams and shift the biome color slightly across patches of land. Flat water beds, paved plots and building foundations retain a single 8 × 8 plate. Physics and picking use the same continuous floor across all six plates. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
 
 ## Water
 
-`Surface.elevation` stays at zero for rivers, lakes and oceans. In `Plot`, `VisiblePlot` and `PlotInfo`, `basin` gives the water depth in Quad layers and an optional spring on the adjacent bank. A spring is `[dx, height, dz]` with offsets in plots and height in Quad layers. The solid bed plate starts at `-depth - 1`. Its top supports any reef pieces. The fluid occupies the space between the bed and zero and has no solid brick at its surface.
+`Surface.elevation` stays at zero for rivers, lakes and oceans. In `Plot`, `VisiblePlot` and `PlotInfo`, `basin` gives the water depth in Quad layers and an optional spring on the adjacent bank. A spring is `[dx, height, dz]` with offsets in plots and height in Quad layers. On flat plots the solid bed plate starts at `-depth - 1`. Its top supports any reef pieces. The fluid occupies the space between the bed and zero and has no solid brick at its surface.
 
 The seed determines bed depth (2–54 layers), current direction and speed, beaches, sandbars and reef sites. Sandy beaches use the pack's desert ground. The `beach` flag marks these dry plots without changing the underlying biome. Spring sheets are visual effects. Raising a wet plot removes its basin and reef, and editing a spring's bank closes the spring. All of these details are derived on demand, so existing v1 saves and packs need no new fields.
+
+### Detailed shores
+
+Some unoccupied [shore plots](src/terrain/contours.rs) contain a mixture of land and water. The `shore` field on `Plot`, `VisiblePlot` and `PlotInfo` gives the finer terrain. Each of its 16 heights covers a 2 × 2 stud cell, ordered by increasing Z and then X. `shore.height_at([x, z])` takes absolute stud coordinates and returns the signed height in Quad layers. A positive height marks dry land. A negative height marks the bed of a water column extending to zero. Use `shore.kind` and `shore.water` for the water type and packed sRGB color.
+
+For example, plot `[4, -8]` on seed 42 has a dry center and a submerged southern edge. The 16 entries in `VisiblePlot.plates` correspond to `shore.heights` in order. The full brick export includes a shared 8 × 8 foundation and fills each stack up to its cap. Terrain edits, buildings and features retain level supports.
+
+`World::sample` and the distant landscape keep the original plot-scale elevations and water classification. This preserves existing generation and placement rules. The controller checks each cell individually for ground contact, water depth and river flow.
 
 ## Distant landscape
 

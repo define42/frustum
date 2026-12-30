@@ -1,10 +1,9 @@
+mod shore;
+
 use crate::page;
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec3, Vec4};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-};
+use std::{collections::BTreeMap, ops::Range};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -219,40 +218,27 @@ impl Scene {
             }
             groups.entry(key).or_default().push(instance);
         }
-        // Only a known dry neighbour generates foam. Treating a missing
-        // chunk as a beach would draw a white line around the local window.
-        let mut shore = BTreeSet::new();
-        if groups.keys().any(|key| key.0) {
-            shore.extend(
-                scene
-                    .columns
-                    .iter()
-                    .filter(|b| b.max.y > 0.)
-                    .map(|b| (b.min.x as i32, b.min.z as i32)),
-            );
-        }
-        for ((water, mesh, _, _), mut instances) in groups {
+        let shore = if groups.keys().any(|key| key.0) {
+            shore::Shore::from_columns(&scene.columns)
+        } else {
+            shore::Shore::default()
+        };
+        for ((water, mesh, _, _), instances) in groups {
             let mut bounds = Bounds::EMPTY;
-            for instance in &mut instances {
-                let mut visible = *instance;
+            let start = scene.instances.len();
+            for instance in instances {
+                let mut visible = instance;
                 if water && instance.material != 7. {
-                    // Batch only the top plane. Picking retains the full
-                    // column, and the shader needs its depth for absorption.
+                    // Pick the volume, but cull and draw just its top plane.
                     visible.offset[1] += visible.scale[1];
                     visible.scale[1] = 0.;
-                    if visible.offset[1] == 0. {
-                        let [x, _, z] = visible.offset;
-                        for (bit, (dx, dz)) in [(-8., 0.), (8., 0.), (0., -8.), (0., 8.)]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            if shore.contains(&((x + dx) as i32, (z + dz) as i32)) {
-                                instance.material += (8 << bit) as f32;
-                            }
-                        }
-                    }
                 }
                 bounds.extend(meshes[mesh], visible);
+                if water && instance.material != 7. && visible.offset[1] == 0. {
+                    shore.emit(instance, &mut scene.instances);
+                } else {
+                    scene.instances.push(instance);
+                }
             }
             let batches = if water {
                 &mut scene.water
@@ -261,11 +247,10 @@ impl Scene {
             };
             batches.push(Batch {
                 mesh,
-                start: (scene.instances.len() * size_of::<Instance>()) as u64,
-                count: instances.len() as u32,
+                start: (start * size_of::<Instance>()) as u64,
+                count: (scene.instances.len() - start) as u32,
                 bounds,
             });
-            scene.instances.extend(instances);
         }
         scene
     }
@@ -278,7 +263,7 @@ impl Scene {
             .iter()
             .filter_map(|column| column.hit(origin, ray).map(|d| (column.min, d)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(p, _)| [p.x as i32 / 8, p.z as i32 / 8])
+            .map(|(p, _)| [(p.x as i32).div_euclid(8), (p.z as i32).div_euclid(8)])
     }
 }
 
@@ -375,6 +360,58 @@ mod tests {
         assert_eq!(scene.instances[4].material, 6.);
         let (vp, _) = explorer(Vec3::new(4., 0., 4.), 0., 0.6, 32., 32.);
         assert_eq!(scene.pick(vp, 0., 0.), Some([0, 0]));
+    }
+
+    #[test]
+    fn depth_at_a_shared_corner_is_identical_in_all_four_sheets() {
+        let scene = Scene::build(
+            [
+                [0., -8., -1., -8., 8., 1., 8., 0., 0., 1., 5.],
+                [0., 0., -3., -8., 8., 3., 8., 0., 0., 1., 5.],
+                [0., -8., -5., 0., 8., 5., 8., 0., 0., 1., 5.],
+                [0., 0., -7., 0., 8., 7., 8., 0., 0., 1., 5.],
+            ]
+            .as_flattened(),
+            &[Bounds::from_vertices(&cube())],
+            true,
+        );
+        assert_eq!(scene.instances.len(), 4);
+        for sheet in scene.instances {
+            let [x, y, z] = sheet.offset;
+            let central = u32::from(x < 0.) + 2 * u32::from(z < 0.);
+            let packed = (-y - 64.) as u32;
+            let depth = |i: u32| (packed >> (6 * i)) & 63;
+            assert_eq!(depth(central), 12); // mean of 1, 3, 5 and 7 studs in Quads
+            assert_eq!(depth(central ^ 3), (3. * sheet.scale[1]) as u32);
+            assert_eq!(sheet.material, 5.);
+        }
+    }
+
+    #[test]
+    fn partial_shore_only_foams_along_the_touching_two_studs() {
+        let scene = Scene::build(
+            [
+                [0., -8., -3., 0., 8., 3., 8., 0., 0., 1., 6.],
+                [0., 0., -6., 2., 2., 7., 2., 1., 1., 1., 1.],
+                [0., -2., -6., -2., 2., 7., 2., 1., 1., 1., 1.],
+            ]
+            .as_flattened(),
+            &[Bounds::from_vertices(&cube())],
+            true,
+        );
+        assert_eq!(scene.water[0].count, 16);
+        for sheet in &scene.instances[2..] {
+            let [x, _, z] = sheet.offset;
+            assert_eq!(sheet.scale, [2., 3., 2.]);
+            let edge = match (x, z) {
+                (-2., 2.) => 16., // east
+                (-2., 0.) => 32., // north
+                _ => 0.,
+            };
+            assert_eq!(sheet.material, 6. + edge);
+        }
+        let (vp, _) = explorer(Vec3::new(-1., 1., -1.), 0., 1.4, 8., 8.);
+        assert_eq!(scene.pick(vp, 0., 0.), Some([-1, -1]));
     }
 
     #[test]

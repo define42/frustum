@@ -4,6 +4,9 @@
 use crate::BIOMES;
 use frustum_content::Pack;
 
+mod contours;
+pub(crate) use contours::shoreline;
+
 /// Surface of one 8×8-stud plot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct Surface {
@@ -82,16 +85,18 @@ impl Site {
         (2 * self.x + self.z, 2 * self.z - self.x)
     }
 
-    fn coast(&self) -> i64 {
+    // Evaluate the same field in whole plots or at stud resolution.
+    fn coast(&self, scale: i64) -> i64 {
         let (a, b) = self.axes();
-        470 + noise(self.seed, a, b, 112, 4)
-            + noise(self.seed, self.x, self.z, 20, 5) / 3
-            + noise(self.seed, a, b, 14, 6) / 9
+        470 + noise(self.seed, a, b, 112 * scale, 4)
+            + noise(self.seed, self.x, self.z, 20 * scale, 5) / 3
+            + noise(self.seed, a, b, 14 * scale, 6) / 9
     }
 
-    fn lake(&self) -> i64 {
+    fn lake(&self, scale: i64) -> i64 {
         let (a, b) = self.axes();
-        780 - noise(self.seed, a, b, 30, 7) - noise(self.seed, self.x, self.z, 5, 8) / 4
+        780 - noise(self.seed, a, b, 30 * scale, 7)
+            - noise(self.seed, self.x, self.z, 5 * scale, 8) / 4
     }
 
     // One meandering channel per oblique strip. Units are 64ths of a plot
@@ -112,7 +117,7 @@ impl Site {
     }
 
     fn margins(&self) -> [i64; 3] {
-        [self.coast(), self.lake(), self.river().bank()]
+        [self.coast(1), self.lake(1), self.river().bank()]
     }
 
     fn elevation(&self, [coast, lake, bank]: [i64; 3]) -> i64 {
@@ -140,13 +145,13 @@ struct Channel {
 }
 
 impl Channel {
-    fn bend(&self, v: i64) -> i64 {
-        noise(self.seed, self.strip * 29, v, 29, 2) / 2
-            + noise(self.seed, self.strip * 11, v, 11, 3) / 6
+    fn bend(&self, v: i64, scale: i64) -> i64 {
+        noise(self.seed, self.strip * 29 * scale, v, 29 * scale, 2) / 2
+            + noise(self.seed, self.strip * 11 * scale, v, 11 * scale, 3) / 6
     }
 
     fn bank(&self) -> i64 {
-        (self.offset - self.bend(self.v)).abs() - 84
+        (self.offset - self.bend(self.v, 1)).abs() - 84
     }
 }
 
@@ -173,14 +178,15 @@ pub(crate) fn water_profile(seed: u32, plot: [i32; 2], kind: &str) -> WaterProfi
     let site = Site::new(seed, plot);
     let mut current = [0.; 2];
     let depth = match kind {
-        "ocean" => bed(-site.coast(), 24, 10, i64::from(crate::MAX_WATER_DEPTH)),
-        "lake" => bed(-site.lake(), 36, 9, 30),
+        "ocean" => bed(-site.coast(1), 24, 10, i64::from(crate::MAX_WATER_DEPTH)),
+        "lake" => bed(-site.lake(1), 36, 9, 30),
         "river" => {
             let channel = site.river();
             let inward = -channel.bank();
             // The centre line moves -16/64 plots per step before the bend.
             // Use a centred difference in the same strip at both samples.
-            let du = (channel.bend(channel.v + 1) - channel.bend(channel.v - 1) - 32) as f64 / 128.;
+            let du = (channel.bend(channel.v + 1, 1) - channel.bend(channel.v - 1, 1) - 32) as f64
+                / 128.;
             let speed = 0.5 + 2. * inward.clamp(0, 84) as f64 / 84.;
             let dv = speed / (1. + du * du).sqrt();
             current = if site.rotated {
@@ -292,7 +298,7 @@ pub(crate) fn sample(seed: u32, plot: [i32; 2], pack: &Pack) -> Surface {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{beach, underwater, water_profile, waterfall, Pack, Surface};
+    use super::{beach, shoreline, underwater, water_profile, waterfall, Pack, Surface};
     use frustum_content::Registry;
     use std::{collections::BTreeSet, path::Path, sync::OnceLock};
 
@@ -365,12 +371,61 @@ mod tests {
     }
 
     #[test]
+    fn the_shoreline_crosses_plot_interiors_and_shelves_offshore() {
+        for (plot, expected) in [
+            ([4, -8], "ocean"),
+            ([21, -10], "river"),
+            ([53, 41], "lake"),
+            // Both sides of the sandbar where a river meets the east shore.
+            ([58, 41], "lake"),
+            ([58, 42], "river"),
+        ] {
+            let surface = sample(42, plot);
+            let (kind, heights) = shoreline(42, plot, surface).unwrap();
+            assert_eq!(kind, expected);
+            assert!(heights.iter().any(|&h| h > 0));
+            assert!(heights.iter().any(|&h| h < 0));
+            assert!(heights.iter().all(|&h| h != 0));
+        }
+
+        // A seed-selected island rises in the lake without moving its
+        // coarse footprint. The next plot has a descending sandy shelf.
+        let centre = [52, 40];
+        let lake = sample(42, centre);
+        assert_eq!(lake.water, Some("lake"));
+        assert!(shoreline(42, centre, lake)
+            .unwrap()
+            .1
+            .iter()
+            .all(|&h| h > 0));
+        let (_, shelf) = shoreline(42, [53, 41], sample(42, [53, 41])).unwrap();
+        assert!(shelf[0] > 0 && shelf[5] < 0 && shelf[15] < -12);
+
+        // Deep ocean, a river mouth and the bank supporting a waterfall.
+        for plot in [[0, 0], [-30, -43], [18, -15]] {
+            assert_eq!(shoreline(42, plot, sample(42, plot)), None);
+        }
+    }
+
+    #[test]
     fn distant_regions_have_varied_terrain_and_level_water() {
         let mut kinds = BTreeSet::new();
         for x in 0..128 {
             for z in 0..128 {
                 let p = [i32::MIN + x, i32::MAX - z];
                 let s = sample(u32::MAX, p);
+                if let Some((kind, heights)) = shoreline(u32::MAX, p, s) {
+                    assert!(heights
+                        .iter()
+                        .all(|&h| h != 0 && h > -crate::MAX_WATER_DEPTH));
+                    if let Some(water) = s.water {
+                        assert_eq!(water, kind);
+                    } else {
+                        for i in [5, 6, 9, 10] {
+                            assert_eq!(heights[i], s.elevation);
+                        }
+                    }
+                }
                 if let Some(water) = s.water {
                     assert_eq!((s.biome, s.elevation), ("ocean", 0));
                     let basin = water_profile(u32::MAX, p, water);
