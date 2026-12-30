@@ -28,6 +28,14 @@ pub enum Shape {
     InvertedSlope = 5,
     /// Full stud grid above a diagonal ridge and at most one pocket.
     ConvexInvertedSlope = 6,
+    /// Full stud grid above two inclines with an L-shaped pocket layout.
+    InvertedInnerCorner = 7,
+    /// Two studless roof faces meeting along a centred ridge parallel to X.
+    RidgeTile = 8,
+    /// Circular or elliptical body with square connectors inside the rim.
+    RoundBrick = 9,
+    /// Full stud grid above a tunnel running along Z.
+    ArchBrick = 10,
     /// A posed toy figure with two boot pockets, facing local +Z.
     Minifigure = 42,
 }
@@ -44,6 +52,10 @@ impl TryFrom<u8> for Shape {
             4 => Ok(Self::ConvexCorner),
             5 => Ok(Self::InvertedSlope),
             6 => Ok(Self::ConvexInvertedSlope),
+            7 => Ok(Self::InvertedInnerCorner),
+            8 => Ok(Self::RidgeTile),
+            9 => Ok(Self::RoundBrick),
+            10 => Ok(Self::ArchBrick),
             42 => Ok(Self::Minifigure),
             _ => Err(Error::UnsupportedShape(code)),
         }
@@ -146,7 +158,7 @@ impl Brick {
 /// A rise along one local axis, before the part's rotation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Incline {
-    /// Coordinate where the slope reaches the level face, in mm.
+    /// Coordinate where the slope reaches the level face or roof ridge, in mm.
     pub ridge: f64,
     /// Horizontal distance from the low edge to the ridge, in mm.
     pub run: f64,
@@ -166,13 +178,13 @@ impl Incline {
 pub struct Slope {
     /// Body thickness at the thin end, in mm.
     pub toe: f64,
-    /// Primary incline.
+    /// Primary incline. On a Ridge Tile this describes the half from −Z to the ridge.
     pub z: Incline,
     /// A second incline for corner shapes.
     pub x: Option<Incline>,
     /// Whether the inclines form the underside.
     pub inverted: bool,
-    /// Whether the two planes meet at a convex ridge.
+    /// Whether the two corner planes meet at a convex diagonal ridge.
     pub convex: bool,
 }
 

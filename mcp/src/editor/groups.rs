@@ -104,7 +104,9 @@ fn reflect(part: &mut Part, axis: Axis, plane: i16) {
     // At turn zero ramps have a +Z ridge and corners point to (+X,+Z).
     // Reflecting a corner swaps the local axes even for rectangular pieces.
     let turns = match part.brick.shape {
-        Shape::Brick | Shape::Tile => return,
+        Shape::Brick | Shape::Tile | Shape::RidgeTile | Shape::RoundBrick | Shape::ArchBrick => {
+            return
+        }
         Shape::Slope | Shape::InvertedSlope => 0,
         Shape::Minifigure => {
             let pose = &mut part.brick.figure.pose;
@@ -113,7 +115,10 @@ fn reflect(part: &mut Part, axis: Axis, plane: i16) {
             std::mem::swap(&mut pose.left_leg, &mut pose.right_leg);
             0
         }
-        Shape::InnerCorner | Shape::ConvexCorner | Shape::ConvexInvertedSlope => 1,
+        Shape::InnerCorner
+        | Shape::ConvexCorner
+        | Shape::ConvexInvertedSlope
+        | Shape::InvertedInnerCorner => 1,
     };
     let base = match axis {
         Axis::X => 4,
@@ -299,11 +304,15 @@ mod tests {
         for shape in [
             Shape::Brick,
             Shape::Tile,
+            Shape::RidgeTile,
+            Shape::RoundBrick,
+            Shape::ArchBrick,
             Shape::Slope,
             Shape::InvertedSlope,
             Shape::ConvexCorner,
             Shape::InnerCorner,
             Shape::ConvexInvertedSlope,
+            Shape::InvertedInnerCorner,
         ] {
             for direction in 0..4 {
                 let brick = Brick {
@@ -322,6 +331,12 @@ mod tests {
                     let mut p = original.clone();
                     reflect(&mut p, axis, 3);
                     assert_eq!(footprint(p.brick), footprint(brick));
+                    if matches!(
+                        shape,
+                        Shape::RidgeTile | Shape::RoundBrick | Shape::ArchBrick
+                    ) {
+                        assert_eq!(p.brick, brick);
+                    }
                     let expected = match axis {
                         Axis::X => [6 + 8 - w, 11, 4],
                         Axis::Z => [-8, 11, 6 - 4 - d],

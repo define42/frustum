@@ -59,7 +59,7 @@
       },
       "else": {"required": ["size"], "properties": {"figure": false}},
       "properties": {
-        "shape": {"enum": ["brick", "slope", "innerCorner", "tile", "convexCorner", "invertedSlope", "convexInvertedSlope", "minifigure"]},
+        "shape": {"enum": ["brick", "slope", "innerCorner", "tile", "convexCorner", "invertedSlope", "convexInvertedSlope", "invertedInnerCorner", "ridgeTile", "roundBrick", "archBrick", "minifigure"]},
         "figure": {"$ref": "#/$defs/figure"},
         "at": {"$ref": "#/$defs/at"},
         "size": {

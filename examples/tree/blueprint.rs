@@ -345,6 +345,10 @@ enum Instruction {
     ConvexCorner(Piece),
     InvertedSlope(Piece),
     ConvexInvertedSlope(Piece),
+    InvertedInnerCorner(Piece),
+    RidgeTile(Piece),
+    RoundBrick(Piece),
+    ArchBrick(Piece),
     Minifigure(Piece),
     Crown {
         at: [i16; 3],
@@ -398,6 +402,10 @@ impl Instruction {
             Self::ConvexCorner(p) => (Shape::ConvexCorner, p),
             Self::InvertedSlope(p) => (Shape::InvertedSlope, p),
             Self::ConvexInvertedSlope(p) => (Shape::ConvexInvertedSlope, p),
+            Self::InvertedInnerCorner(p) => (Shape::InvertedInnerCorner, p),
+            Self::RidgeTile(p) => (Shape::RidgeTile, p),
+            Self::RoundBrick(p) => (Shape::RoundBrick, p),
+            Self::ArchBrick(p) => (Shape::ArchBrick, p),
             Self::Minifigure(p) => (Shape::Minifigure, p),
             Self::Crown { at, radius, colors } => {
                 // Three rows above a 5 × 5 underside, at most 31 studs across.

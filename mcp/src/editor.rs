@@ -90,6 +90,10 @@ pub(crate) enum Kind {
     ConvexCorner,
     InvertedSlope,
     ConvexInvertedSlope,
+    InvertedInnerCorner,
+    RidgeTile,
+    RoundBrick,
+    ArchBrick,
     Minifigure,
 }
 
@@ -103,6 +107,10 @@ impl From<Kind> for Shape {
             Kind::ConvexCorner => Shape::ConvexCorner,
             Kind::InvertedSlope => Shape::InvertedSlope,
             Kind::ConvexInvertedSlope => Shape::ConvexInvertedSlope,
+            Kind::InvertedInnerCorner => Shape::InvertedInnerCorner,
+            Kind::RidgeTile => Shape::RidgeTile,
+            Kind::RoundBrick => Shape::RoundBrick,
+            Kind::ArchBrick => Shape::ArchBrick,
             Kind::Minifigure => Shape::Minifigure,
         }
     }
@@ -319,6 +327,10 @@ fn shape_name(shape: Shape) -> &'static str {
         Shape::ConvexCorner => "convexCorner",
         Shape::InvertedSlope => "invertedSlope",
         Shape::ConvexInvertedSlope => "convexInvertedSlope",
+        Shape::InvertedInnerCorner => "invertedInnerCorner",
+        Shape::RidgeTile => "ridgeTile",
+        Shape::RoundBrick => "roundBrick",
+        Shape::ArchBrick => "archBrick",
         Shape::Minifigure => "minifigure",
     }
 }

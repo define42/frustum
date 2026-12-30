@@ -2,7 +2,7 @@ use super::{corners, Builder, Point, Quad};
 
 impl Builder {
     /// Emit the tapered walls and cap. The base is the hole to leave in the deck.
-    fn feature(&mut self, ix: usize, iz: usize, pocket: bool) -> Quad {
+    pub(super) fn feature(&mut self, ix: usize, iz: usize, pocket: bool) -> Quad {
         let (x, z) = (self.x.center(ix), self.z.center(iz));
         let y = if pocket { 0.0 } else { self.height };
         let width = if pocket {
@@ -26,13 +26,13 @@ impl Builder {
         base
     }
 
-    fn patch(&mut self, down: bool, [a, b, c, d]: Quad) {
+    pub(super) fn patch(&mut self, down: bool, [a, b, c, d]: Quad) {
         self.surface(down, a, b, c);
         self.surface(down, a, c, d);
     }
 
     // One uninterrupted outer edge with a fan to the feature perimeter.
-    fn border(&mut self, down: bool, a: Point, b: Point, inner: &[Point]) {
+    pub(super) fn border(&mut self, down: bool, a: Point, b: Point, inner: &[Point]) {
         let mid = inner.len() / 2;
         self.surface(down, a, b, inner[mid]);
         for (i, pair) in inner.windows(2).enumerate() {
@@ -42,9 +42,15 @@ impl Builder {
 
     // The full footprint, a rear row, a side column or one corner cell.
     pub(super) fn flat_deck(&mut self, down: bool, start_x: usize, start_z: usize) {
+        self.deck_region(down, start_x, self.x.count, start_z);
+    }
+
+    // An Arch Brick uses a separate region for each foot.
+    pub(super) fn deck_region(&mut self, down: bool, start_x: usize, end_x: usize, start_z: usize) {
         let (left, front) = (self.x.edge(start_x), self.z.edge(start_z));
+        let right = self.x.edge(end_x);
         let y = if down { 0.0 } else { self.height };
-        let rim = corners(left, self.x.half, front, self.z.half, y);
+        let rim = corners(left, right, front, self.z.half, y);
         let count = if down {
             self.mesh.pocket_count
         } else {
@@ -58,13 +64,13 @@ impl Builder {
 
         // Even intervals inside these rows cover feature bases, odd ones
         // cover gaps. Derive both layouts from the exact same base corners.
-        let width = self.x.count - start_x;
+        let width = end_x - start_x;
         let length = self.z.count - start_z;
         let mut rows = Vec::with_capacity(length * 2);
         for iz in start_z..self.z.count {
             let mut near = Vec::with_capacity(width * 2);
             let mut far = Vec::with_capacity(width * 2);
-            for ix in start_x..self.x.count {
+            for ix in start_x..end_x {
                 let [a, b, c, d] = self.feature(ix, iz, down);
                 near.extend([a, b]);
                 far.extend([d, c]);
@@ -74,7 +80,7 @@ impl Builder {
         if self.compact && width * length > 1 {
             let mut xs = vec![left];
             xs.extend(rows[0].iter().map(|p| p.x));
-            xs.push(self.x.half);
+            xs.push(right);
             let mut zs = vec![front];
             zs.extend(rows.iter().map(|r| r[0].z));
             zs.push(self.z.half);
@@ -120,44 +126,55 @@ impl Builder {
         }
     }
 
-    // The two arms of the Inner Corner's L-shaped deck share their final stud.
-    pub(super) fn inner_deck(&mut self, front: Point, joint: Point, left: Point, rim: Quad) {
+    // Both arms of the L share a single stud or pocket at the corner.
+    pub(super) fn inner_deck(
+        &mut self,
+        down: bool,
+        front: Point,
+        joint: Point,
+        left: Point,
+        rim: Quad,
+    ) {
+        if down && self.mesh.pocket_count == 0 {
+            // Join the inside and outside corners without splitting any wall edge.
+            self.patch(down, [front, rim[1], rim[2], joint]);
+            self.patch(down, [joint, rim[2], rim[3], left]);
+            return;
+        }
         let (nx, nz) = (self.x.count, self.z.count);
-        let rear: Vec<_> = (0..nx).map(|x| self.feature(x, nz - 1, false)).collect();
-        let mut right: Vec<_> = (0..nz - 1)
-            .map(|z| self.feature(nx - 1, z, false))
-            .collect();
+        let rear: Vec<_> = (0..nx).map(|x| self.feature(x, nz - 1, down)).collect();
+        let mut right: Vec<_> = (0..nz - 1).map(|z| self.feature(nx - 1, z, down)).collect();
         let [a, b, c, _] = rear[nx - 1];
-        let h = self.height;
+        let h = joint.y;
         if self.compact {
-            // Carry the rightmost strip past the shared stud. The two
+            // Carry the rightmost strip past the shared feature. The two
             // horizontal strips stop at its edge, avoiding an extra patch.
             let (x, z) = (self.x.half, self.z.half);
-            self.patch(false, corners(b.x, x, -z, z, h));
-            self.patch(false, corners(-x, b.x, c.z, z, h));
-            self.patch(false, corners(-x, b.x, joint.z, a.z, h));
-            self.patch(false, corners(joint.x, a.x, -z, joint.z, h));
+            self.patch(down, corners(b.x, x, -z, z, h));
+            self.patch(down, corners(-x, b.x, c.z, z, h));
+            self.patch(down, corners(-x, b.x, joint.z, a.z, h));
+            self.patch(down, corners(joint.x, a.x, -z, joint.z, h));
             let (mut prev_x, mut prev_z) = (-x, -z);
             for base in rear {
-                self.patch(false, corners(prev_x, base[0].x, a.z, c.z, h));
+                self.patch(down, corners(prev_x, base[0].x, a.z, c.z, h));
                 prev_x = base[1].x;
             }
             for base in right {
-                self.patch(false, corners(a.x, b.x, prev_z, base[0].z, h));
+                self.patch(down, corners(a.x, b.x, prev_z, base[0].z, h));
                 prev_z = base[2].z;
             }
-            self.patch(false, corners(a.x, b.x, prev_z, joint.z, h));
+            self.patch(down, corners(a.x, b.x, prev_z, joint.z, h));
             return;
         }
 
-        // For printing, join the stud bases along each arm. The two inner
-        // border fans meet at the nearest corner of the shared stud.
+        // For printing, join the feature bases along each arm. The two inner
+        // border fans meet at the nearest corner of the shared feature.
         right.push(rear[nx - 1]);
         for pair in rear.windows(2) {
-            self.patch(false, corners(pair[0][1].x, pair[1][0].x, a.z, c.z, h));
+            self.patch(down, corners(pair[0][1].x, pair[1][0].x, a.z, c.z, h));
         }
         for pair in right.windows(2) {
-            self.patch(false, corners(a.x, b.x, pair[0][3].z, pair[1][0].z, h));
+            self.patch(down, corners(a.x, b.x, pair[0][3].z, pair[1][0].z, h));
         }
         let inner_rear: Vec<_> = rear
             .iter()
@@ -172,11 +189,11 @@ impl Builder {
             .collect();
         let outer_right: Vec<_> = right.iter().flat_map(|p| [p[1], p[2]]).collect();
         let outer_rear: Vec<_> = rear.iter().rev().flat_map(|p| [p[2], p[3]]).collect();
-        self.border(false, left, joint, &inner_rear);
-        self.border(false, joint, front, &inner_right);
-        self.border(false, front, rim[1], &[right[0][0], right[0][1]]);
-        self.border(false, rim[1], rim[2], &outer_right);
-        self.border(false, rim[2], rim[3], &outer_rear);
-        self.border(false, rim[3], left, &[rear[0][3], rear[0][0]]);
+        self.border(down, left, joint, &inner_rear);
+        self.border(down, joint, front, &inner_right);
+        self.border(down, front, rim[1], &[right[0][0], right[0][1]]);
+        self.border(down, rim[1], rim[2], &outer_right);
+        self.border(down, rim[2], rim[3], &outer_rear);
+        self.border(down, rim[3], left, &[rear[0][3], rear[0][0]]);
     }
 }

@@ -1,6 +1,6 @@
 # Frustum brick specification
 
-The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)** and **[Convex Inverted Slope](#convex-inverted-slope)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick. The [Minifigure](#minifigure) uses the same stud spacing.
+The rectangular **Brick**, **[Slope](#slope)**, **[Inner Corner](#inner-corner)**, **[Tile](#tile)**, **[Convex Corner](#convex-corner)**, **[Inverted Slope](#inverted-slope)**, **[Convex Inverted Slope](#convex-inverted-slope)**, **[Inverted Inner Corner](#inverted-inner-corner)**, **[Ridge Tile](#ridge-tile)**, **[Round Brick](#round-brick)** and **[Arch Brick](#arch-brick)** share a **10 mm grid** and two body heights, **[Full](#full-brick)** and **[Quad](#quad-brick)**. Four fully seated Quad Bricks match one Full Brick. The [Minifigure](#minifigure) uses the same stud spacing.
 
 All dimensions are nominal and in millimetres. Use the exact fractions in models and round only for display. Manufacturing tolerances and pull-off force remain open.
 
@@ -11,7 +11,7 @@ All dimensions are nominal and in millimetres. Use the exact fractions in models
 | [Full brick](docs/brick-2x4.svg) | 40/3 = 13⅓ | 4:3 | ≈ 15.53 | 1 |
 | [Quad brick](docs/quad-2x4.svg) | 10/3 = 3⅓ | 1:3 | ≈ 5.53 | 4 |
 
-Measure the body from the underside seating face to the top face, excluding any studs. For the Slope, Inner Corner and Convex Corner, use the high end of the body. For both inverted slopes, measure from Y = 0 to the flat top face. Both heights use the same stud and pocket dimensions.
+Measure the body from the underside seating face to the top face, excluding any studs. For the Slope, Inner Corner and Convex Corner, use the high end of the body. Measure a Ridge Tile to its crest. For all three inverted shapes, measure from Y = 0 to the flat top face. Both heights use the same stud and pocket dimensions.
 
 ## Full brick
 
@@ -42,11 +42,11 @@ Four Quad bodies add up to `4 × (10/3) = 40/3` mm. When all three joints seat f
 
 ![One Full brick beside four fully seated Quad bricks with aligned top faces and stud tips](docs/layer-heights.svg)
 
-For a fully seated stack of rectangular bricks, count each Full as four layers and each Quad as one. Multiply the layer count by `10/3` mm and add 2.20 mm once for the exposed studs. If a Tile caps the stack, count its layers and omit the extra 2.20 mm. Three Quad bodies span one horizontal pitch, and three Full bodies span four pitches.
+For a fully seated stack of rectangular bricks, count each Full as four layers and each Quad as one. Multiply the layer count by `10/3` mm and add 2.20 mm once for the exposed studs. If a Tile or Ridge Tile caps the stack, count its layers and omit the extra 2.20 mm. Three Quad bodies span one horizontal pitch, and three Full bodies span four pitches.
 
 ## Stud and pocket profiles
 
-Each of the four faces tapers **20° from vertical**. Measure the square profiles across opposite flat faces. The square edges run parallel to the brick edges. The nominal geometry has sharp corners, straight outer walls, flat stud tops and flat pocket ceilings.
+Each of the four faces tapers **20° from vertical**. Measure the square profiles across opposite flat faces. The square edges run parallel to the brick edges. The nominal square profiles have sharp corners, straight sides, flat stud tops and flat pocket ceilings.
 
 | Profile | Width at body surface (mm) | Width at flat end (mm) | Height or depth (mm) |
 | --- | ---: | ---: | ---: |
@@ -73,7 +73,7 @@ x(i) = 10 × (i + 0.5 − Nx / 2)     i = 0 … Nx − 1
 z(j) = 10 × (j + 0.5 − Nz / 2)     j = 0 … Nz − 1
 ```
 
-Set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90 mm from the wall. Adjacent bodies have a 0.20 mm gap side by side. For either 2 × 4 brick, the eight centres combine X = −5, +5 with Z = −15, −5, +5, +15. On a rectangular Brick of body height `H`, the pocket ceilings lie at Y = 2.20, the top face at Y = H and the stud tops at Y = H + 2.20.
+For a rectangular footprint, set each outer wall 0.10 mm inside the grid boundary. The nearest centre is 4.90 mm from the wall. Adjacent bodies have a 0.20 mm gap side by side. For either 2 × 4 brick, the eight centres combine X = −5, +5 with Z = −15, −5, +5, +15. On a rectangular Brick of body height `H`, the pocket ceilings lie at Y = 2.20, the top face at Y = H and the stud tops at Y = H + 2.20.
 
 ### Brick and Tile triangulation
 
@@ -94,12 +94,13 @@ These counts apply to both Full and Quad heights. The face counts refer to the p
 
 ### Slope and corner triangulation
 
-The same strip layout applies to rectangular stud and pocket grids on slopes. On an Inner Corner with both dimensions greater than one, the outermost strip extends past the shared corner stud. The L-shaped deck around `N` studs uses `N + 5` rectangles in the preview and GLB. The STL joins the stud bases to all six edges of the L using `4 + 6 × N` triangles.
+The same strip layout applies to rectangular stud and pocket grids on slopes. On an Inner Corner or Inverted Inner Corner with both dimensions greater than one, the outermost strip extends past the shared corner stud or pocket. The L-shaped deck around `N` features uses `N + 5` rectangles in the preview and GLB. The STL joins the feature rims to all six edges of the L using `4 + 6 × N` triangles.
 
-Both versions use two triangles per four-sided wall. Where the incline meets a level section, the wall has five corners and uses three triangles. A one-cell-wide Inner Corner has a special case for printing. The valley ends on a straight wall edge, so the STL adds one triangle there to match that vertex.
+Both versions use two triangles per four-sided wall. Where the incline meets a level section, the wall has five corners and uses three triangles. Both inner corners have a special case for printing when only one axis spans a single cell. The valley ends on a straight wall edge, so the STL adds one triangle there to match that vertex.
 
 - A Slope or Inverted Slope uses two triangles for the entire incline.
-- An Inner Corner uses one triangle on each side of the diagonal valley.
+- A Ridge Tile uses two triangles on each roof face and three on each pentagonal end wall.
+- An Inner Corner or Inverted Inner Corner uses one triangle on each side of the diagonal.
 - A Convex Corner or Convex Inverted Slope uses one triangle on each side of the ridge and one more per plane that extends past the end of the ridge.
 
 For example, the 4 × 3 Slope uses 10 wall triangles and two incline triangles. The row of four studs and its surrounding deck use 54 triangles, and the twelve pockets and surrounding underside use 158. The result is 224 triangles in the preview and GLB. The fully matched STL uses 66 for the stud row and 194 for the underside, giving 272 in total.
@@ -287,6 +288,118 @@ undersideY = max(0, gradeX × (ridgeX − x), grade × (ridgeZ − z))
 
 The generator stores the [Inverted Slope fields](#underside-calculation) in `geometry.userData.slope`, plus `convex: true`, `runX`, `ridgeX`, `gradeX` and `angleXDegrees`. The fields `run`, `grade` and `angleDegrees` describe the Z incline. Lengthening either run makes the corresponding incline gentler.
 
+## Inverted Inner Corner
+
+The **Inverted Inner Corner** (shape type 7) has a flat top with `Nx × Nz` studs. At direction 0, two inclined faces meet on the underside along a diagonal that rises toward (−X, −Z). The +X column sits flat when `Nx > 1` and the +Z row sits flat when `Nz > 1`.
+
+- With both dimensions greater than one, the L-shaped base has `Nx + Nz − 1` pockets. The two arms share one pocket at (+X, +Z).
+- A 1 × N or N × 1 part with N greater than one has a single pocket at the seated end. A 1 × 1 has no pocket.
+- Disabling pockets fills the seating area and leaves both inclines unchanged.
+
+### Reference 2 × 2 Inverted Inner Corner
+
+The 19.80 × 19.80 mm body has four top studs and three pockets. Each incline runs 9.90 mm. Both angles are measured from horizontal.
+
+| Height | Body (mm) | Thin corner (mm) | Each face | Along diagonal | With studs (mm) | Green Inverted Inner Corner ID |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Full | 13⅓ | ≈ 4.054 | ≈ 43.15° | ≈ 33.54° | ≈ 15.53 | `0x1730001C08D38021` |
+| Quad | 3⅓ | ≈ 1.013 | ≈ 13.19° | ≈ 9.41° | ≈ 5.53 | `0x1730001C08D38421` |
+
+### Inner underside calculation
+
+Use the [corner runs and grades](#convex-underside-calculation) with the full inverted drop at both heights. Before cutting pockets, take the lower of the two planes and clamp it to the base.
+
+```text
+undersideY = max(0, min(gradeX × (ridgeX − x), grade × (ridgeZ − z)))
+```
+
+The JavaScript generator stores the [Inverted Slope fields](#underside-calculation) and `runX`, `ridgeX`, `gradeX` and `angleXDegrees` in `geometry.userData.slope`. The `convex` flag is absent.
+
+## Ridge Tile
+
+The **Ridge Tile** (shape type 8) has two smooth roof faces meeting at body height `H` along the centre line `z = 0`. The crest spans the full width along local X. The two eaves at −Z and +Z have the same height. There are no studs or level strips, even on a 1 × 1. The standard underside has a pocket in every cell. Disabling pockets leaves a flat base.
+
+### Reference 3 × 3 Ridge Tile
+
+The base measures 29.80 × 29.80 mm. Each face runs 14.90 mm from the eave to the ridge. Measure the angle from horizontal. The nine pockets are 2.20 mm deep.
+
+| Height | Ridge (mm) | Eaves (mm) | Each face | Terracotta Ridge Tile ID |
+| --- | ---: | ---: | ---: | --- |
+| Full | 13⅓ | ≈ 4.054 | ≈ 31.91° | `0x17300023058A8042` |
+| Quad | 3⅓ | 2.60 | ≈ 2.82° | `0x17300023058A8442` |
+
+### Ridge Tile calculation
+
+Use the [Slope calculation](#slope-calculation) for `toe`, including the minimum height above the pocket ceilings. The run is half the complete body length, so the crest stays centred for odd and even row counts.
+
+```text
+ridgeZ = 0
+run    = (Nz × p − c) / 2
+grade  = (H − toe) / run
+y      = H − abs(z) × grade
+angle  = atan(grade)
+```
+
+The JavaScript generator stores `ridgeTile: true`, `ridgeZ`, `run`, `toe`, `grade`, `angleDegrees`, `hasStuds: false`, `studCount: 0` and `pocketCount` in `geometry.userData.slope`.
+
+## Round Brick
+
+The **Round Brick** (shape type 9) has a circular footprint when both counts match and an elliptical footprint otherwise. The curved wall extends from the base to the level top at height `H`. Its X and Z radii are half the [body width and length](#grid-and-placement). The studs stay square and on the original grid.
+
+### Reference 3 × 3 Round Brick
+
+The 29.80 mm diameter body has a centre stud and four more at X = ±10 mm or Z = ±10 mm on the two axes. The five underside pockets match them. A second 3 × 3 Round Brick seats on all five. A rectangular base studded in all nine cells would interfere with the underside at the four corners.
+
+| Height | Body (mm) | With studs (mm) | Blue Round Brick ID |
+| --- | ---: | ---: | --- |
+| Full | 13⅓ | ≈ 15.53 | `0x1730002497708042` |
+| Quad | 3⅓ | ≈ 5.53 | `0x1730002497708442` |
+
+### Connector placement
+
+Test the farthest corner of the square at each grid centre `(x, z)`. Use half the wider of the stud base and pocket opening for `a`. With pockets disabled, use half the stud base alone. The following test keeps the entire square inside the 64-sided rim with a small allowance for vertex rounding.
+
+```text
+u = (abs(x) + a) / radiusX
+v = (abs(z) + a) / radiusZ
+radiusLimit = cos(π / 64) − 0.00001
+keep the cell if u² + v² < radiusLimit²
+```
+
+At standard dimensions, a 1 × 1 has one stud and pocket with about 0.13 mm of material at the pocket corners. A 1 × 2, 2 × 1 or 2 × 2 has no studs or pockets. Reducing the stud base to 3.80 mm and the pocket opening to 3.75 mm lets four connectors fit on each face of a 2 × 2. These custom sizes require matching parts.
+
+Both decks share the same perimeter. Additional vertices at populated row centres and midway between adjacent rows let the triangles meet edge to edge, including in the preview. The 3 × 3 uses 72 wall segments and 444 triangles with pockets. The JavaScript generator reports the actual stud count in `geometry.userData.studCount` and stores `radiusLimit`, `segments` and `pocketCount` in `geometry.userData.round`.
+
+## Arch Brick
+
+The **Arch Brick** (shape type 10) has a flat top with one stud per grid cell. An opening spans the centre of the local X axis and runs the full length along Z. Turning the brick 90° or 270° aligns the tunnel with the world X axis.
+
+### Reference 4 × 1 Arch Brick
+
+The body measures 39.80 × 9.80 mm across the base. The four studs lie at X = −15, −5, +5 and +15 mm. The two pockets lie at X = ±15 mm. The Full arch has a semicircular opening of radius 10 mm. The Quad keeps the same width and reduces the rise to 2.50 mm.
+
+| Height | Opening width × rise (mm) | Thickness above crown (mm) | Amber Arch Brick ID |
+| --- | ---: | ---: | --- |
+| Full | 20 × 10 | 3⅓ | `0x1730002B9AD48003` |
+| Quad | 20 × 2.50 | ⅚ | `0x1730002B9AD48403` |
+
+On a standard 4 × 1 base, the Full arch seats on the two outer studs. The middle studs pass into the opening without touching it. The Quad arch hits the middle studs, so use supports beneath the feet alone. The [assembly validator](mcp/README.md) checks seated studs against the arch profile. It counts the whole footprint as occupied when checking for overlapping brick bodies.
+
+### Opening profile
+
+At widths of three cells or more, each foot occupies one outer column with a pocket for each row along Z. Disabling pockets leaves both feet flat. For widths of one or two cells, the opening spans half the body width and both feet are plain. The rise is always three quarters of the body height `H`.
+
+```text
+radiusX = (Nx − 2) × pitch / 2      for Nx ≥ 3
+radiusX = (Nx × pitch − clearance) / 4      otherwise
+rise    = 3 × H / 4
+θ       = i × π / 32                i = 0 … 32
+x       = −radiusX × cos(θ)
+y       = rise × sin(θ)
+```
+
+Connect successive points with straight segments and extrude them along Z. The 32 curved wall panels use 64 triangles. Each end wall uses 35 triangles. Together with the two outer sides, the top and the feet, the 4 × 1 has 228 triangles in the preview and GLB, and 240 in the STL. The JavaScript generator stores `radiusX`, `rise`, `segments` and `pocketCount` in `geometry.userData.arch`.
+
 ## Minifigure
 
 The **Minifigure** (shape type 42) without hair stands `16 × pitch / 3` tall, measured from the soles to the crown. At 10 mm pitch this is **53⅓ mm**, equal to 16 Quad layers. The generator uses a fixed local **2 × 1 Full** foot grid for every hairstyle and pose. The grid determines the placement origin. The body and limbs can extend past its edges. At direction 0 the figure faces +Z, with the figure’s left at +X.
@@ -307,7 +420,7 @@ The ID colour applies to the torso. The optional `figure` object accepts 24-bit 
 
 ## 64-bit brick ID
 
-An unsigned 64-bit ID describes a part and its direction. The seven resizable shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5) and Convex Inverted Slope (6). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per resizable shape. The Minifigure (42) uses only 2 × 1 Full. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
+An unsigned 64-bit ID describes a part and its direction. The eleven resizable shapes are Brick (0), Slope (1), Inner Corner (2), Tile (3), Convex Corner (4), Inverted Slope (5), Convex Inverted Slope (6), Inverted Inner Corner (7), Ridge Tile (8), Round Brick (9) and Arch Brick (10). Each axis supports 1–32 cells at either height, giving 2,048 size and height combinations per resizable shape. The Minifigure (42) uses only 2 × 1 Full. Each design supports four directions. A local 2 × 4 keeps its counts at every angle and has a different ID from a local 4 × 2. Store position, additional scene transforms and individual copy identity separately.
 
 The [complete format reference](docs/brick-id.md) includes a [bit diagram](docs/brick-id-layout.svg), masks, packing and validation algorithms, and [test vectors](docs/brick-id.md#test-vectors).
 
@@ -345,11 +458,11 @@ Writers must clear all six reserved bits (59, 55, 51, 47, 43 and 11). Reject any
 
 Read `direction` as clockwise quarter turns around the vertical axis through the brick centre. Look down from +Y with −Z up and +X right. For codes 0, 1, 2 and 3, the local −Z axis points toward −Z, +X, +Z and −X respectively. The default is 0.
 
-A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and grid counts stay unchanged. A 180° turn can look identical on a Brick or Tile. Preserve all [four direction codes](docs/brick-id.md#direction).
+A 90° or 270° turn swaps the X and Z spans. For example, the 2 × 4 body measures 39.80 × 19.80 mm along the grid at 90°. The local geometry and grid counts stay unchanged. A 180° turn can look identical on a Brick, Tile, Ridge Tile, Round Brick or Arch Brick. Preserve all [four direction codes](docs/brick-id.md#direction).
 
 ### Shape type and color
 
-The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–6 and 42. Codes 7–41 and 43–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
+The [shape type](docs/brick-id.md#shape) defaults to 0. The [mesh helper](src/brick-mesh.mjs) builds geometry for types 0–10 and 42. Codes 11–41 and 43–63 are unassigned. Preserve them on read and write. Requesting a mesh for an unassigned type throws `RangeError`. Materials work for all types.
 
 Every brick requires a color. [RGB666](docs/brick-id.md#color) stores 262,144 sRGB colors. Zero means black. Round each input byte independently with `round(byte × 63 / 255)`. On decode, expand each six-bit value with `round(code × 255 / 63)`. This can change a channel by up to two units. Encoding the expanded color again reproduces the stored value.
 

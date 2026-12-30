@@ -285,10 +285,16 @@ pub fn neighbors(model: &Model, args: Neighbors) -> Result<Value, String> {
     let mut above = BTreeMap::new();
     let mut below = BTreeMap::new();
     let mut side = HashSet::new();
+    let mut overlapping = HashSet::new();
     let [x, y, z] = part.pos;
     for c in cells(part.brick)? {
         let (u, v) = (x + c.dx, z + c.dz);
         for layer in y + c.bottom..y + c.top {
+            // Use the occupied cells for round edges and posed limbs. A part
+            // sharing a cell is overlapping, even if it also shares a face.
+            if let Some(owners) = grid.occupied.get(&[u, layer, v]) {
+                overlapping.extend(owners.iter().copied());
+            }
             for at in [
                 [u + 1, layer, v],
                 [u - 1, layer, v],
@@ -296,7 +302,7 @@ pub fn neighbors(model: &Model, args: Neighbors) -> Result<Value, String> {
                 [u, layer, v - 1],
             ] {
                 if let Some(owners) = grid.occupied.get(&at) {
-                    side.extend(owners.iter().copied().filter(|&other| other != id));
+                    side.extend(owners.iter().copied());
                 }
             }
         }
@@ -311,7 +317,7 @@ pub fn neighbors(model: &Model, args: Neighbors) -> Result<Value, String> {
             }
         }
     }
-    let mut side: Vec<_> = side.into_iter().collect();
+    let mut side: Vec<_> = side.difference(&overlapping).copied().collect();
     side.sort_unstable();
     let total = above.len() + below.len() + side.len();
     let (start, end) = page(total, args.offset, args.limit)?;
@@ -468,6 +474,38 @@ mod tests {
             result["placements"],
             json!([{"at":[-2,4,-2],"supportCount":1,"aboveCount":0}])
         );
+    }
+
+    #[test]
+    fn round_neighbors_follow_the_occupied_cells_at_the_rim() {
+        let round = Brick {
+            shape: Shape::RoundBrick,
+            ..Brick::new(7, 7)
+        };
+        let unit = Brick::new(1, 1);
+        let m = model(&[(round, [0, 0, 0]), (unit, [0, 0, 0]), (unit, [7, 0, 0])]);
+        let side = |id| {
+            let args = from_value(json!({"instanceId":id})).unwrap();
+            neighbors(&m, args).unwrap()["adjacent"].clone()
+        };
+        // The unit in the unused corner shares a face with the rim. The
+        // unit beyond the other unused corner touches only the bounding box.
+        assert_eq!(side(10), json!([20]));
+        assert_eq!(side(20), json!([10]));
+        assert_eq!(side(30), json!([]));
+    }
+
+    #[test]
+    fn round_placement_requires_a_pocket_and_clearance_for_other_studs() {
+        let deck = model(&[(Brick::new(3, 3), [0, 0, 0])]);
+        for size in [[1, 2], [2, 1], [2, 2]] {
+            let query = json!({"size":size,"shape":"roundBrick"});
+            assert_eq!(search(&deck, query)["placements"], json!([]));
+        }
+        let query = json!({"size":[3,3],"shape":"roundBrick","at":[1,4,1]});
+        // Whichever pocket seats on the centre, at least one of the
+        // surrounding studs hits the round body outside the five pockets.
+        assert_eq!(search(&deck, query)["placements"], json!([]));
     }
 
     #[test]

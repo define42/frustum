@@ -85,6 +85,10 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
         (Shape::ConvexCorner, 1, 8, 138, 162),
         (Shape::InvertedSlope, 8, 2, 148, 176),
         (Shape::ConvexInvertedSlope, 8, 1, 138, 162),
+        (Shape::InvertedInnerCorner, 8, 5, 188, 226),
+        (Shape::RidgeTile, 0, 8, 120, 144),
+        (Shape::RoundBrick, 4, 4, 396, 396),
+        (Shape::ArchBrick, 8, 0, 248, 272),
     ] {
         for height in [Height::Full, Height::Quad] {
             let brick = Brick {
@@ -98,11 +102,121 @@ fn all_shapes_have_matching_compact_and_print_volumes() {
 }
 
 #[test]
+fn arch_brick_has_a_continuous_roof_between_two_feet() {
+    let mut part = Brick {
+        shape: Shape::ArchBrick,
+        ..Brick::new(4, 1)
+    };
+    for (height, rise) in [(Height::Full, 10.0), (Height::Quad, 2.5)] {
+        part.height = height;
+        part.dimensions.include_bottom_pockets = true;
+        check_modes(&part, 4, 2, 228, 240);
+        let mesh = part.mesh().unwrap();
+        assert!(mesh.slope.is_none());
+        for z in [-4.9, 4.9] {
+            assert!(mesh.positions.contains(&[0.0, rise, z]));
+            for x in [-10.0, 10.0] {
+                assert!(mesh.positions.contains(&[x, 0.0, z]));
+            }
+        }
+        part.dimensions.include_bottom_pockets = false;
+        check_modes(&part, 4, 0, 196, 208);
+    }
+    let arch = |n| Brick {
+        shape: Shape::ArchBrick,
+        ..Brick::new(n, n)
+    };
+    check_modes(&arch(1), 1, 0, 160, 160);
+    check_modes(&arch(3), 9, 6, 344, 384);
+    check_modes(&arch(32), 1024, 64, 13336, 17552);
+}
+
+#[test]
+fn arch_clearance_uses_the_printed_segments() {
+    let mut arch = Brick {
+        shape: Shape::ArchBrick,
+        ..Brick::new(20, 1)
+    };
+    assert!(!arch.arch_clears_stud(0));
+    assert!(arch.arch_clears_stud(1));
+    // At width 21 the stud tip fits the ideal ellipse but touches the mesh.
+    arch.studs_x = 21;
+    assert!(!arch.arch_clears_stud(1));
+    assert!(!arch.arch_clears_stud(19));
+    assert!(arch.arch_clears_stud(2));
+    arch.studs_x = 5;
+    arch.height = Height::Quad;
+    for x in 0..5 {
+        assert_eq!(arch.arch_clears_stud(x), x == 2);
+    }
+    // On a narrow opening the tip can clear even when the base is too wide.
+    arch.studs_x = 1;
+    arch.height = Height::Full;
+    arch.dimensions.base_size = 6.0;
+    assert!(!arch.arch_clears_stud(0));
+    arch.dimensions.base_size = 4.8;
+    assert!(arch.arch_clears_stud(0));
+}
+
+#[test]
+fn round_brick_keeps_complete_square_profiles_inside_the_rim() {
+    let mut part = Brick {
+        shape: Shape::RoundBrick,
+        ..Brick::new(3, 3)
+    };
+    for x in 0..3 {
+        for z in 0..3 {
+            assert_eq!(part.round_connector(x, z), x == 1 || z == 1);
+        }
+    }
+    assert!(!part.round_connector(3, 1));
+    check_modes(&part, 5, 5, 444, 444);
+    let mesh = part.mesh().unwrap();
+    assert!(mesh.slope.is_none());
+    assert_eq!(mesh.positions, part.print_mesh().unwrap().positions);
+    part.dimensions.include_bottom_pockets = false;
+    check_modes(&part, 5, 0, 366, 366);
+
+    // On a single cell, widening just the pocket can exclude both features.
+    let mut single = Brick {
+        shape: Shape::RoundBrick,
+        ..Brick::new(1, 1)
+    };
+    check_modes(&single, 1, 1, 284, 284);
+    single.dimensions.pocket_base_size = 7.0;
+    assert!(!single.round_connector(0, 0));
+    check_modes(&single, 0, 0, 256, 256);
+    single.dimensions.include_bottom_pockets = false;
+    assert!(single.round_connector(0, 0));
+    check_modes(&single, 1, 0, 270, 270);
+}
+
+#[test]
+fn round_brick_handles_empty_grids_and_ellipses() {
+    for (x, z, count, triangles) in [
+        (1, 2, 0, 256),
+        (2, 1, 0, 256),
+        (2, 2, 0, 256),
+        (1, 32, 22, 1292),
+        (32, 1, 22, 956),
+        (32, 32, 764, 25196),
+    ] {
+        let part = Brick {
+            shape: Shape::RoundBrick,
+            ..Brick::new(x, z)
+        };
+        check_modes(&part, count, count, triangles, triangles);
+    }
+}
+
+#[test]
 fn narrow_corners_and_grid_limits() {
     for (x, z) in [(1, 5), (5, 1)] {
         let mut part = Brick::new(x, z);
         part.shape = Shape::InnerCorner;
         check_modes(&part, 1, 5, 95, 112);
+        part.shape = Shape::InvertedInnerCorner;
+        check_modes(&part, 5, 1, 95, 112);
         part.shape = Shape::ConvexCorner;
         check_modes(&part, 0, 5, 78, 94);
         part.shape = Shape::ConvexInvertedSlope;
@@ -110,6 +224,80 @@ fn narrow_corners_and_grid_limits() {
     }
     check_modes(&Brick::new(1, 1), 1, 1, 44, 44);
     check_modes(&Brick::new(32, 32), 1024, 1024, 24844, 32780);
+    let corner = |n| Brick {
+        shape: Shape::InvertedInnerCorner,
+        ..Brick::new(n, n)
+    };
+    check_modes(&corner(1), 1, 0, 28, 28);
+    check_modes(&corner(32), 1024, 63, 13196, 17410);
+    let ridge = |n| Brick {
+        shape: Shape::RidgeTile,
+        ..Brick::new(n, n)
+    };
+    check_modes(&ridge(1), 0, 1, 32, 32);
+    check_modes(&ridge(32), 0, 1024, 12432, 16400);
+}
+
+#[test]
+fn ridge_tile_has_a_centred_peak_and_matching_eaves() {
+    let drop = 19.9 * 25_f64.to_radians().tan();
+    for (height, h, toe) in [
+        (Height::Full, 40.0 / 3.0, 40.0 / 3.0 - drop),
+        (Height::Quad, 10.0 / 3.0, 2.6),
+    ] {
+        let mut part = Brick {
+            shape: Shape::RidgeTile,
+            height,
+            ..Brick::new(3, 3)
+        };
+        check_modes(&part, 0, 9, 136, 160);
+        let mesh = part.mesh().unwrap();
+        let slope = mesh.slope.unwrap();
+        assert!(slope.x.is_none() && !slope.inverted && !slope.convex);
+        assert_eq!((slope.z.ridge, slope.z.run), (0.0, 14.9));
+        assert!((slope.toe - toe).abs() < 1e-10);
+        assert!((slope.z.grade - (h - toe) / 14.9).abs() < 1e-10);
+        for x in [-14.9, 14.9] {
+            assert!(mesh.positions.contains(&[x, h as f32, 0.0]));
+            for z in [-14.9, 14.9] {
+                assert!(mesh.positions.contains(&[x, toe as f32, z]));
+            }
+        }
+        part.dimensions.include_bottom_pockets = false;
+        check_modes(&part, 0, 0, 16, 16);
+        let plain = part.mesh().unwrap().slope.unwrap();
+        assert!((plain.toe - (h - drop * h / (40.0 / 3.0))).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn inverted_inner_corner_lifts_only_the_front_left_corner() {
+    let mut part = Brick {
+        shape: Shape::InvertedInnerCorner,
+        ..Brick::new(2, 2)
+    };
+    for (height, h) in [(Height::Full, 40.0 / 3.0), (Height::Quad, 10.0 / 3.0)] {
+        part.height = height;
+        part.dimensions.include_bottom_pockets = true;
+        check_modes(&part, 4, 3, 116, 130);
+        let mesh = part.mesh().unwrap();
+        let slope = mesh.slope.unwrap();
+        assert!(slope.inverted && !slope.convex);
+        assert_eq!(slope.x, Some(slope.z));
+        let rise = 19.9 * 25_f64.to_radians().tan() * h / (40.0 / 3.0);
+        assert!((slope.toe - (h - rise)).abs() < 1e-10);
+        assert!(mesh.positions.contains(&[-9.9, rise as f32, -9.9]));
+        // Check a corner of each square opening on the level underside.
+        for x in [-5.0, 5.0] {
+            for z in [-5.0, 5.0] {
+                let corner = [x - 3.375, 0.0, z - 3.375];
+                assert_eq!(mesh.positions.contains(&corner), x > 0.0 || z > 0.0);
+            }
+        }
+        part.dimensions.include_bottom_pockets = false;
+        check_modes(&part, 4, 0, 74, 82);
+        assert_eq!(part.mesh().unwrap().slope, Some(slope));
+    }
 }
 
 #[test]

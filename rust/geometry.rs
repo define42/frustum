@@ -1,7 +1,9 @@
-//! Build in local coordinates at f64 precision. Round to f32 only when
-//! writing the final vertex buffers, just like the Studio generator.
+//! Build in local coordinates at f64 precision. Match Studio's f32 vertex
+//! buffers, including rounding the Round Brick rim before computing normals.
 
+mod arch;
 mod deck;
+mod round;
 
 use crate::{Brick, Dimensions, Error, Height, Incline, Mesh, Shape, Slope};
 
@@ -87,8 +89,12 @@ impl Axis {
         }
     }
 
-    fn incline(self, drop: f64) -> Incline {
-        let ridge = self.edge((self.count - 1).max(1));
+    fn incline(self, drop: f64, centered: bool) -> Incline {
+        let ridge = if centered {
+            0.0
+        } else {
+            self.edge((self.count - 1).max(1))
+        };
         let run = ridge + self.half;
         Incline {
             ridge,
@@ -101,6 +107,7 @@ impl Axis {
 struct Builder {
     x: Axis,
     z: Axis,
+    shape: Shape,
     height: f64,
     d: Dimensions,
     inset: f64,
@@ -148,14 +155,18 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     let grid = x.count * z.count;
     let row = if z.count > 1 { x.count } else { 0 };
     let corner = usize::from(x.count > 1 && z.count > 1);
+    let arms = grid - (x.count - 1).max(1) * (z.count - 1).max(1);
     let (stud_count, seats) = match brick.shape {
-        Brick => (grid, grid),
-        Tile | Minifigure => (0, grid),
+        // Validate the requested square profiles before clipping them to a round rim.
+        Brick | RoundBrick => (grid, grid),
+        Tile | RidgeTile | Minifigure => (0, grid),
         Slope => (row, grid),
-        InnerCorner => (grid - (x.count - 1).max(1) * (z.count - 1).max(1), grid),
+        InnerCorner => (arms, grid),
         ConvexCorner => (corner, grid),
         InvertedSlope => (grid, row),
         ConvexInvertedSlope => (grid, corner),
+        InvertedInnerCorner => (grid, arms),
+        ArchBrick => (grid, if x.count >= 3 { 2 * z.count } else { 0 }),
     };
     let pocket_count = if d.include_bottom_pockets { seats } else { 0 };
     let inset = d.stud_height * d.angle_degrees.to_radians().tan();
@@ -178,10 +189,13 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         return crate::figure::generate(brick, inset);
     }
 
-    let slope = if matches!(brick.shape, Brick | Tile) {
+    let slope = if matches!(brick.shape, Brick | Tile | RoundBrick | ArchBrick) {
         None
     } else {
-        let inverted = matches!(brick.shape, InvertedSlope | ConvexInvertedSlope);
+        let inverted = matches!(
+            brick.shape,
+            InvertedSlope | ConvexInvertedSlope | InvertedInnerCorner
+        );
         let convex = matches!(brick.shape, ConvexCorner | ConvexInvertedSlope);
         // Keep the 25° reference slope's end heights as the run changes.
         // Leave material above the pocket ceilings, even on Quad parts.
@@ -195,15 +209,26 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         }
         Some(crate::Slope {
             toe,
-            z: z.incline(height - toe),
-            x: (convex || brick.shape == InnerCorner).then(|| x.incline(height - toe)),
+            z: z.incline(height - toe, brick.shape == RidgeTile),
+            x: (convex || matches!(brick.shape, InnerCorner | InvertedInnerCorner))
+                .then(|| x.incline(height - toe, false)),
             inverted,
             convex,
         })
     };
 
     // Each feature has ten triangles plus the surrounding flat area.
-    let capacity = 3 * (20 + 16 * (stud_count + pocket_count));
+    let round = (brick.shape == RoundBrick).then(|| round::Profile::new(brick, x, z));
+    let (stud_count, pocket_count, shell) = if let Some(profile) = &round {
+        let n = profile.connector_count();
+        let pockets = if d.include_bottom_pockets { n } else { 0 };
+        (n, pockets, 4 * profile.rim_len())
+    } else if brick.shape == ArchBrick {
+        (stud_count, pocket_count, 4 * arch::SEGMENTS + 16)
+    } else {
+        (stud_count, pocket_count, 20)
+    };
+    let capacity = 3 * (shell + 16 * (stud_count + pocket_count));
     let mesh = Mesh {
         positions: Vec::with_capacity(capacity),
         normals: Vec::with_capacity(capacity),
@@ -216,6 +241,7 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
     let mut builder = Builder {
         x,
         z,
+        shape: brick.shape,
         height,
         d,
         inset,
@@ -223,7 +249,13 @@ pub(super) fn generate(brick: &Brick, compact: bool) -> Result<Mesh, Error> {
         compact,
         mesh,
     };
-    builder.body();
+    if let Some(profile) = round {
+        builder.round_body(&profile);
+    } else if brick.shape == ArchBrick {
+        builder.arch_body();
+    } else {
+        builder.body();
+    }
     Ok(builder.mesh)
 }
 
@@ -328,11 +360,19 @@ impl Builder {
             // A straight slope spans the whole width.
             self.surface(down, a, b, right);
             self.surface(down, a, right, left);
-            if nz > 1 {
-                bends[1] = Some(right);
-                bends[3] = Some(left);
+            if self.shape == Shape::RidgeTile {
+                // The second plane descends from the centre to the opposite eave.
+                face[2].y = toe;
+                face[3].y = toe;
+                self.surface(down, left, right, face[2]);
+                self.surface(down, left, face[2], face[3]);
+            } else if nz > 1 {
                 self.flat_deck(down, 0, nz - 1);
+            } else {
+                return;
             }
+            bends[1] = Some(right);
+            bends[3] = Some(left);
             return;
         };
 
@@ -355,8 +395,8 @@ impl Builder {
             }
         } else {
             let front = point(x.ridge, y, -self.z.half);
-            self.surface(false, a, front, joint);
-            self.surface(false, a, joint, left);
+            self.surface(down, a, front, joint);
+            self.surface(down, a, joint, left);
             if nx > 1 {
                 bends[0] = Some(front);
             }
@@ -364,14 +404,14 @@ impl Builder {
                 bends[3] = Some(left);
             }
             if nx > 1 && nz > 1 {
-                self.inner_deck(front, joint, left, *face);
+                self.inner_deck(down, front, joint, left, *face);
             } else if nx > 1 || nz > 1 {
                 // Narrow valleys reach a straight wall. The print mesh
                 // needs an extra vertex there to pair every edge exactly.
                 if !self.compact {
                     bends[if nx > 1 { 2 } else { 1 }] = Some(joint);
                 }
-                self.flat_deck(false, nx - 1, nz - 1);
+                self.flat_deck(down, nx - 1, nz - 1);
             }
         }
     }

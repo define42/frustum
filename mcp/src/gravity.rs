@@ -84,7 +84,7 @@ pub fn simulate(model: &Model, args: Gravity) -> Result<Value, String> {
         .collect();
     Ok(json!({
         "groundLayer": ground, "moveCount": changes.len(), "changes": changes,
-        "limitations": "Vertical Quad-grid motion only. Treats seated connections as rigid and inclined bodies as full grid boxes. Ignores rotation, mass, friction and tipping. No changes applied."
+        "limitations": "Vertical Quad-grid motion only. Treats seated connections as rigid and counts inclined bodies, arch openings and partially covered round edges as full cells. Ignores rotation, mass, friction and tipping. No changes applied."
     }))
 }
 
@@ -167,6 +167,21 @@ mod tests {
         assert!(run(&m).is_err()); // stud interference
         m.parts[1].pos[1] = 3;
         assert!(run(&m).is_err()); // body overlap
+    }
+
+    #[test]
+    fn inverted_inner_corner_settles_against_the_lower_of_its_two_planes() {
+        let upper = Brick {
+            shape: Shape::InvertedInnerCorner,
+            ..Brick::new(3, 3)
+        };
+        let mut m = model(vec![part(1, 0, 0, Brick::new(1, 1)), part(2, 0, 9, upper)]);
+        // The outermost corner clears the stud. Moving one cell along
+        // either axis blocks it, then the stud seats on the far edge.
+        for (x, z, y) in [(0, 0, 4), (1, 0, 5), (0, 1, 5), (2, 0, 4), (0, 2, 4)] {
+            m.parts[0].pos = [x, 0, z - 1];
+            assert_eq!(run(&m).unwrap()["changes"][0]["at"], json!([0, y, -1]));
+        }
     }
 
     #[test]

@@ -266,6 +266,43 @@ mod tests {
     }
 
     #[test]
+    fn inverted_inner_corner_id() {
+        let mut p = Parameters::new(2, 2, 0x008f4c);
+        p.shape_type = Shape::InvertedInnerCorner as u8;
+        let id = BrickId::encode(p).unwrap();
+        assert_eq!(id.raw(), 0x1730_001c_08d3_8021);
+        assert_eq!(id.brick().unwrap().shape, Shape::InvertedInnerCorner);
+    }
+
+    #[test]
+    fn ridge_tile_id() {
+        let mut p = Parameters::new(3, 3, 0xc45a2a);
+        p.shape_type = Shape::RidgeTile as u8;
+        let id = BrickId::encode(p).unwrap();
+        assert_eq!(id.raw(), 0x1730_0023_058a_8042);
+        assert_eq!(id.brick().unwrap().shape, Shape::RidgeTile);
+    }
+
+    #[test]
+    fn round_brick_id() {
+        let mut p = Parameters::new(3, 3, 0x2576c2);
+        p.shape_type = Shape::RoundBrick as u8;
+        let id = BrickId::encode(p).unwrap();
+        assert_eq!(id.raw(), 0x1730_0024_9770_8042);
+        assert_eq!(id.brick().unwrap().shape, Shape::RoundBrick);
+    }
+
+    #[test]
+    fn arch_brick_id() {
+        let mut p = Parameters::new(4, 1, 0xe5ad52);
+        p.shape_type = Shape::ArchBrick as u8;
+        let id = BrickId::encode(p).unwrap();
+        assert_eq!(id.raw(), 0x1730_002b_9ad4_8003);
+        assert_eq!(id.brick().unwrap().shape, Shape::ArchBrick);
+        assert_eq!(Shape::try_from(11), Err(Error::UnsupportedShape(11)));
+    }
+
+    #[test]
     fn unassigned_codes_round_trip_without_geometry() {
         let id: BrickId = "0x134512940A93B023".parse().unwrap();
         let p = id.decode();

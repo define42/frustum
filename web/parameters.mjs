@@ -1,6 +1,6 @@
 import {
   BRICK_ID_VERSION, MATERIAL_DEFAULTS, RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE,
-  CONVEX_INVERTED_SLOPE, MINIFIGURE, packRGB666, unpackRGB666,
+  CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, MINIFIGURE, packRGB666, unpackRGB666,
   encodeBrickId, decodeBrickId, formatBrickId, parseBrickId,
 } from '../src/brick-id.mjs';
 import { createBrickMaterial, directionYaw, MATERIAL_VALUES } from '../src/brick-mesh.mjs';
@@ -11,6 +11,10 @@ import { normalizeFigure } from '../src/minifigure.mjs';
 export const shapeNames = Object.freeze({
   [SLOPE]: 'Slope', [INNER_CORNER]: 'Inner Corner', [TILE]: 'Tile', [CONVEX_CORNER]: 'Convex Corner',
   [INVERTED_SLOPE]: 'Inverted Slope', [CONVEX_INVERTED_SLOPE]: 'Convex Inverted Slope',
+  [INVERTED_INNER_CORNER]: 'Inverted Inner Corner',
+  [RIDGE_TILE]: 'Ridge Tile',
+  [ROUND_BRICK]: 'Round Brick',
+  [ARCH_BRICK]: 'Arch Brick',
   [MINIFIGURE]: 'Minifigure',
 });
 
@@ -155,7 +159,7 @@ export function build(part, previous) {
     throw new TypeError('Enter all geometry values.');
   }
   const body = g.pitch * (height === 'quad' ? 1 : 4) / 3;
-  const tile = shapeType === TILE;
+  const tile = shapeType === TILE || shapeType === RIDGE_TILE;
   const inset = 2 * g.studHeight * Math.tan(g.angleDegrees * Math.PI / 180);
   const tip = g.baseSize - inset, ceiling = g.pocketBaseSize - inset;
   if (g.pitch <= 0 || g.pitch > 10000 || g.studHeight <= 0 || g.studHeight > 10000) throw new RangeError('Pitch and stud height must be positive and at most 10,000 mm.');
@@ -173,8 +177,8 @@ export function build(part, previous) {
   const geometry = key === previous?.key ? previous.geometry :
     createFrustumBrickGeometry(studsX, studsZ, { ...g, height, shapeType: renderedType, ...appearance });
   const triangleCount = placeholder ? null : (geometry.index ?? geometry.attributes.position).count / 3;
-  const slope = geometry.userData.slope;
-  const hasStuds = geometry.userData.studCount > 0;
+  const { slope, round, arch, studCount } = geometry.userData;
+  const hasStuds = studCount > 0;
   const material = createBrickMaterial(encoded);
   const base = Object.fromEntries(Object.keys(properties).map(k => [k, material[k]]));
   Object.assign(material, overrides);
@@ -195,5 +199,5 @@ export function build(part, previous) {
     const width = max.x - min.x, depth = max.z - min.z;
     size = [...(direction % 2 ? [depth, width] : [width, depth]), max.y - min.y];
   }
-  return { key, id, placeholder, material, base, geometry, triangleCount, slope, hasStuds, tip, ceiling, body, size, figure, yaw: directionYaw(direction) };
+  return { key, id, placeholder, material, base, geometry, triangleCount, slope, round, arch, studCount, hasStuds, tip, ceiling, body, size, figure, yaw: directionYaw(direction) };
 }

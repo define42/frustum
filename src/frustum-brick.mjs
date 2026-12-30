@@ -1,14 +1,19 @@
 import * as THREE from 'three';
 import { createFigureGeometry } from './minifigure.mjs';
+import { addRoundBrick } from './round-brick.mjs';
 import {
-  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, MINIFIGURE,
+  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, MINIFIGURE,
 } from './brick-id.mjs';
 
 export const SUPPORTED_SHAPES = Object.freeze([
-  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, MINIFIGURE,
+  RECTANGULAR, SLOPE, INNER_CORNER, TILE, CONVEX_CORNER, INVERTED_SLOPE, CONVEX_INVERTED_SLOPE,
+  INVERTED_INNER_CORNER, RIDGE_TILE, ROUND_BRICK, ARCH_BRICK, MINIFIGURE,
 ]);
 
 export function hasPocketRow(shapeType, studsZ, studsX) {
+  if (shapeType === ARCH_BRICK) return studsX >= 3;
+  if (shapeType === INVERTED_INNER_CORNER) return studsX > 1 || studsZ > 1;
   if (shapeType === CONVEX_INVERTED_SLOPE) return studsX > 1 && studsZ > 1;
   return shapeType !== INVERTED_SLOPE || studsZ > 1;
 }
@@ -38,6 +43,14 @@ export class PocketFitError extends RangeError {}
  * rises toward −Z, leaving only the rear row for pockets at lengths ≥ 2.
  * The Convex Inverted Slope (shapeType 6) also rises toward −X underneath,
  * leaving one pocket at +X,+Z when both dimensions exceed one cell.
+ * The Inverted Inner Corner (shapeType 7) raises the −X,−Z underside
+ * corner, leaving pockets on the +X column and +Z row where present.
+ * The Ridge Tile (shapeType 8) has two studless faces meeting at Z = 0.
+ * Its crest runs parallel to X above a complete grid of optional pockets.
+ * The Round Brick (shapeType 9) has a circular or elliptical footprint.
+ * Only complete stud and pocket profiles fit on the curved deck.
+ * The Arch Brick (shapeType 10) has a full stud grid above a tunnel along Z.
+ * At widths of three cells or more, both feet accept a column of pockets.
  * Minifigure (shapeType 42) requires local 2 × 1, Full height. The figure
  * option sets secondary colors and pose. Color sets the primary torso color.
  * Level faces allow T-junctions by default. For a print mesh
@@ -63,17 +76,20 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   if (![studsX, studsZ].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new RangeError('Stud counts must be positive integers.');
   }
+  const ridgeTile = shapeType === RIDGE_TILE;
   const tile = shapeType === TILE;
-  const inverted = shapeType === INVERTED_SLOPE || shapeType === CONVEX_INVERTED_SLOPE;
+  const inverted = shapeType === INVERTED_SLOPE || shapeType === CONVEX_INVERTED_SLOPE ||
+    shapeType === INVERTED_INNER_CORNER;
   const pockets = includeBottomPockets && hasPocketRow(shapeType, studsZ, studsX);
   const convex = shapeType === CONVEX_CORNER || shapeType === CONVEX_INVERTED_SLOPE;
-  const corner = shapeType === INNER_CORNER || convex;
-  const slopedRows = shapeType === SLOPE || inverted || corner ? Math.max(studsZ - 1, 1) : 0;
+  const corner = shapeType === INNER_CORNER || shapeType === INVERTED_INNER_CORNER || convex;
+  const slopedRows = ridgeTile ? studsZ
+    : shapeType === SLOPE || inverted || corner ? Math.max(studsZ - 1, 1) : 0;
   const slopedColumns = corner ? Math.max(studsX - 1, 1) : studsX;
-  let studCount = studsX * studsZ;
-  if (tile || shapeType === MINIFIGURE) studCount = 0;
-  else if (shapeType === CONVEX_CORNER) studCount = (studsX - slopedColumns) * (studsZ - slopedRows);
-  else if (!inverted) studCount -= slopedColumns * slopedRows;
+  // The level cells on the inclined side carry studs or, when inverted, pockets.
+  const levelCount = convex ? (studsX - slopedColumns) * (studsZ - slopedRows)
+    : studsX * studsZ - slopedColumns * slopedRows;
+  const studCount = tile || shapeType === MINIFIGURE ? 0 : inverted ? studsX * studsZ : levelCount;
   if (![pitch, studHeight, baseSize].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isFinite(clearance) || clearance < 0 || clearance >= pitch ||
       !Number.isFinite(angleDegrees) || angleDegrees < 0 || angleDegrees >= 90) {
@@ -207,10 +223,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
 
   // The full footprint, a rear row, a side column or a single seating cell.
   // The feature centres always stay on the original grid.
-  function addFlatDeck(underside, startX = 0, startZ = 0) {
-    const left = edge(startX, studsX), front = edge(startZ, studsZ);
+  function addFlatDeck(underside, startX = 0, startZ = 0, endX = studsX) {
+    const left = edge(startX, studsX), right = edge(endX, studsX), front = edge(startZ, studsZ);
     const y = underside ? 0 : height;
-    const rim = corners(left, xMax, front, zMax, y);
+    const rim = corners(left, right, front, zMax, y);
     if (underside ? !pockets : tile) {
       if (underside) addQuad(...rim);
       else addQuad(rim[0], rim[3], rim[2], rim[1]);
@@ -220,7 +236,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     const rows = [];
     for (let iz = startZ; iz < studsZ; iz++) {
       const near = [], far = [];
-      for (let ix = startX; ix < studsX; ix++) {
+      for (let ix = startX; ix < endX; ix++) {
         const [a, b, c, d] = addFeature(ix, iz, underside);
         near.push(a, b);
         far.push(d, c);
@@ -231,9 +247,9 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     // Run continuous strips along the longer axis. In each intervening
     // column, fill just the gaps between openings. A single cell saves
     // no triangles, so keep its edges fully matched.
-    const width = studsX - startX, length = studsZ - startZ;
+    const width = endX - startX, length = studsZ - startZ;
     if (allowTJunctions && width * length > 1) {
-      const xs = [left, ...rows[0].map(p => p.x), xMax];
+      const xs = [left, ...rows[0].map(p => p.x), right];
       const zs = [front, ...rows.map(row => row[0].z), zMax];
       const alongZ = length >= width;
       const [across, along] = alongZ ? [xs, zs] : [zs, xs];
@@ -275,18 +291,19 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
   // for Quad height and custom stud depths.
   let slope;
   if (slopedRows) {
-    const ridgeZ = edge(slopedRows, studsZ);
-    const run = ridgeZ - edge(0, studsZ);
+    const ridgeZ = ridgeTile ? 0 : edge(slopedRows, studsZ);
+    const run = ridgeZ - zMin;
     const drop = (2 * pitch - clearance / 2) * Math.tan(THREE.MathUtils.degToRad(25)) * height / fullHeight;
     const abovePockets = pockets && !inverted;
     const minimum = abovePockets ? studHeight + Math.min(.04 * pitch, (height - studHeight) / 2) : 0;
     const toe = Math.max(height - drop, minimum);
-    if (abovePockets && Math.fround(toe) <= Math.fround(studHeight)) {
+    if (abovePockets && (Math.fround(toe) <= Math.fround(studHeight) || Math.fround(toe) >= Math.fround(height))) {
       throw new PocketFitError('Reduce pocket depth to leave material below the slope.');
     }
     const grade = (height - toe) / run;
     slope = { ridgeZ, run, toe, grade, angleDegrees: THREE.MathUtils.radToDeg(Math.atan(grade)), hasStuds: studCount > 0, studCount };
-    if (inverted) Object.assign(slope, { inverted: true, pocketCount: pockets ? (convex ? 1 : studsX) : 0 });
+    if (ridgeTile) Object.assign(slope, { ridgeTile: true, pocketCount: pockets ? studsX * studsZ : 0 });
+    if (inverted) Object.assign(slope, { inverted: true, pocketCount: pockets ? levelCount : 0 });
     if (corner) {
       const ridgeX = edge(slopedColumns, studsX);
       const runX = ridgeX - edge(0, studsX);
@@ -296,15 +313,24 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
   }
 
-  // On an L-shaped Inner Corner the two arms share the last stud.
+  // The two arms share one stud or pocket where they meet.
   function addInnerDeck(front, joint, left) {
-    const rear = Array.from({ length: studsX }, (_, x) => addFeature(x, studsZ - 1, false));
-    const right = Array.from({ length: studsZ - 1 }, (_, z) => addFeature(studsX - 1, z, false));
+    const [, frontRight, rearRight, rearLeft] = inverted ? bottom : deck;
+    const triangle = surfaceTriangle(inverted);
+    if (inverted && !pockets) {
+      // Join the two arms diagonally to keep all six rim edges whole.
+      triangle(front, frontRight, rearRight);
+      triangle(front, rearRight, joint);
+      triangle(joint, rearRight, rearLeft);
+      triangle(joint, rearLeft, left);
+      return;
+    }
+    const rear = Array.from({ length: studsX }, (_, x) => addFeature(x, studsZ - 1, inverted));
+    const right = Array.from({ length: studsZ - 1 }, (_, z) => addFeature(studsX - 1, z, inverted));
     const [a, b, c] = rear.at(-1);
-    const triangle = surfaceTriangle(false);
-    const fill = (x0, x1, z0, z1) => rectangle(triangle, x0, x1, z0, z1, height);
+    const fill = (x0, x1, z0, z1) => rectangle(triangle, x0, x1, z0, z1, joint.y);
     if (allowTJunctions) {
-      // Extend the outermost strip past the shared stud. The two rear
+      // Extend the outermost strip past the shared cell. The two rear
       // strips stop at its edge, so no extra patch is needed at the turn.
       fill(b.x, xMax, zMin, zMax);
       fill(xMin, b.x, c.z, zMax);
@@ -324,11 +350,10 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     }
 
     // Match all six outer edges of the L to the feature perimeter.
-    // The two inner borders both terminate at the shared stud's near corner.
+    // Both inner borders terminate at the shared feature's near corner.
     right.push(rear.at(-1));
     for (let i = 1; i < rear.length; i++) fill(rear[i - 1][1].x, rear[i][0].x, a.z, c.z);
     for (let i = 1; i < right.length; i++) fill(a.x, b.x, right[i - 1][3].z, right[i][0].z);
-    const [, frontRight, rearRight, rearLeft] = deck;
     border(triangle, left, joint, rear.flatMap(([p, q]) => [p, q]).slice(0, -1));
     border(triangle, joint, front, right.flatMap(([p, , , s]) => [p, s]).slice(0, -1).reverse());
     border(triangle, front, frontRight, [right[0][0], right[0][1]]);
@@ -337,13 +362,77 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     border(triangle, rearLeft, left, [rear[0][3], rear[0][0]]);
   }
 
+  function finish(userData) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.userData = userData;
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
+
+  if (shapeType === ROUND_BRICK) {
+    // Both faces use the same cells, even with custom pocket openings.
+    const half = (pockets ? Math.max(baseSize, pocketBaseSize) : baseSize) / 2;
+    return finish(addRoundBrick(
+      { studsX, studsZ, pitch, height, xMax, zMax, half, pockets },
+      { addFeature, addQuad, border, surfaceTriangle },
+    ));
+  }
+
   const deck = corners(xMin, xMax, zMin, zMax, height);
   const bottom = corners(xMin, xMax, zMin, zMax, 0);
+  if (shapeType === ARCH_BRICK) {
+    // Leave one cell for each foot. Narrow decorative arches instead
+    // devote half the overall width to the opening and have plain feet.
+    const radiusX = studsX >= 3 ? edge(studsX - 1, studsX) : xMax / 2;
+    const rise = height * 0.75, segments = 32;
+    addFlatDeck(false);
+    if (pockets) {
+      addFlatDeck(true, 0, 0, 1);
+      addFlatDeck(true, studsX - 1);
+    } else {
+      addQuad(...corners(xMin, -radiusX, zMin, zMax, 0));
+      addQuad(...corners(radiusX, xMax, zMin, zMax, 0));
+    }
+    addQuad(bottom[1], deck[1], deck[2], bottom[2]);
+    addQuad(bottom[3], deck[3], deck[0], bottom[0]);
+
+    // Extrude the half ellipse. Exact endpoints match the two flat feet.
+    const near = [], far = [];
+    for (let i = 0; i <= segments; i++) {
+      const theta = Math.PI * i / segments;
+      const x = i === segments / 2 ? 0 : -radiusX * Math.cos(theta);
+      const y = i === segments ? 0 : rise * Math.sin(theta);
+      near.push(new THREE.Vector3(x, y, zMin));
+      far.push(new THREE.Vector3(x, y, zMax));
+    }
+    for (let i = 0; i < segments; i++) addQuad(near[i], near[i + 1], far[i + 1], far[i]);
+
+    // Fan each half of the wall from its upper corner. The triangle
+    // above the crown keeps the entire edge of the top deck intact.
+    function archWall(arc, left, right, back) {
+      const triangle = (a, b, c) => back ? addTriangle(a, c, b, true) : addTriangle(a, b, c, true);
+      triangle(bottom[left], deck[left], arc[0]);
+      for (let i = 0; i < segments; i++) {
+        triangle(deck[i < segments / 2 ? left : right], arc[i + 1], arc[i]);
+      }
+      triangle(deck[left], deck[right], arc[segments / 2]);
+      triangle(deck[right], bottom[right], arc[segments]);
+    }
+    archWall(near, 0, 1, false);
+    archWall(far, 3, 2, true);
+    const arch = { radiusX, rise, segments, pocketCount: pockets ? 2 * studsZ : 0 };
+    return finish({ studCount, arch });
+  }
+
   const bends = []; // Wall order follows corners() around −Z, +X, +Z, −X.
   if (slope) {
     // The only non-level vertices are the toe corners. Each incline is
     // bounded by those corners and the ends of the ridge or valley.
-    const [a, b, , d] = inverted ? bottom : deck;
+    const [a, b, c, d] = inverted ? bottom : deck;
     const toe = inverted ? height - slope.toe : slope.toe;
     a.y = toe;
     if (!corner || convex) b.y = toe;
@@ -358,11 +447,16 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     if (!corner) {
       triangle(a, b, right);
       triangle(a, right, left);
-      if (hasRow) {
+      if (ridgeTile || hasRow) {
         bends[1] = right;
         bends[3] = left;
-        addFlatDeck(inverted, 0, slopedRows);
       }
+      if (ridgeTile) {
+        // The second plane returns to the same eave height at +Z.
+        c.y = d.y = toe;
+        triangle(left, right, c);
+        triangle(left, c, d);
+      } else if (hasRow) addFlatDeck(inverted, 0, slopedRows);
     } else {
       const joint = level(slope.ridgeX, slope.ridgeZ);
       if (convex) {
@@ -390,7 +484,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
           // A narrow valley ends on a straight wall edge. Match that vertex
           // for printing, even though the wall stays rectangular.
           if (!allowTJunctions) bends[hasColumn ? 2 : 1] = joint;
-          addFlatDeck(false, hasColumn ? slopedColumns : 0, hasRow ? slopedRows : 0);
+          addFlatDeck(inverted, hasColumn ? slopedColumns : 0, hasRow ? slopedRows : 0);
         }
       }
     }
@@ -418,15 +512,7 @@ export function createFrustumBrickGeometry(studsX = 2, studsZ = 4, options = {})
     addFlatDeck(true);
   }
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.userData.studCount = studCount;
-  if (slope) geometry.userData.slope = slope;
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
-  return geometry;
+  return finish(slope ? { studCount, slope } : { studCount });
 }
 
 // const brick = new THREE.Mesh(createFrustumBrickGeometry(),

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BRICK_ID_VERSION, MINIFIGURE, HAIR_COLORS, HAIR_STYLES, hairColorIndex, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_SLOPE, TILE,
+  ARCH_BRICK, BRICK_ID_VERSION, CONVEX_CORNER, CONVEX_INVERTED_SLOPE, INNER_CORNER, INVERTED_INNER_CORNER,
+  INVERTED_SLOPE, RIDGE_TILE, ROUND_BRICK, TILE,
+  MINIFIGURE, HAIR_COLORS, HAIR_STYLES, hairColorIndex,
   decodeBrickId, encodeBrickId, formatBrickId, packRGB666, parseBrickId, unpackRGB666,
 } from '../src/brick-id.mjs';
 
@@ -123,6 +125,50 @@ test('the white 2×2 Convex Inverted Slope encodes shape 6 at both heights', () 
     assert.equal(formatBrickId(id), text);
     assert.deepEqual(decodeBrickId(id), {
       studsX: 2, studsZ: 2, height, shapeType: 6, direction: 0, color: 0xffffff, ...defaults,
+    });
+  }
+});
+
+test('the green 2×2 Inverted Inner Corner encodes shape 7 at both heights', () => {
+  assert.equal(INVERTED_INNER_CORNER, 7);
+  for (const [height, text] of [['full', '0x1730001C08D38021'], ['quad', '0x1730001C08D38421']]) {
+    const id = encodeBrickId(2, 2, height, '#008F4C', { shapeType: INVERTED_INNER_CORNER });
+    assert.equal(formatBrickId(id), text);
+    assert.deepEqual(decodeBrickId(id), {
+      studsX: 2, studsZ: 2, height, shapeType: 7, direction: 0, color: 0x008e4d, ...defaults,
+    });
+  }
+});
+
+test('the terracotta 3×3 Ridge Tile encodes shape 8 at both heights', () => {
+  assert.equal(RIDGE_TILE, 8);
+  for (const [height, text] of [['full', '0x17300023058A8042'], ['quad', '0x17300023058A8442']]) {
+    const id = encodeBrickId(3, 3, height, '#C45A2A', { shapeType: RIDGE_TILE });
+    assert.equal(formatBrickId(id), text);
+    assert.deepEqual(decodeBrickId(id), {
+      studsX: 3, studsZ: 3, height, shapeType: 8, direction: 0, color: 0xc25928, ...defaults,
+    });
+  }
+});
+
+test('the blue 3×3 Round Brick encodes shape 9 at both heights', () => {
+  assert.equal(ROUND_BRICK, 9);
+  for (const [height, text] of [['full', '0x1730002497708042'], ['quad', '0x1730002497708442']]) {
+    const id = encodeBrickId(3, 3, height, '#2576C2', { shapeType: ROUND_BRICK });
+    assert.equal(formatBrickId(id), text);
+    assert.deepEqual(decodeBrickId(id), {
+      studsX: 3, studsZ: 3, height, shapeType: 9, direction: 0, color: 0x2475c2, ...defaults,
+    });
+  }
+});
+
+test('the amber 4×1 Arch Brick encodes shape 10 at both heights', () => {
+  assert.equal(ARCH_BRICK, 10);
+  for (const [height, text] of [['full', '0x1730002B9AD48003'], ['quad', '0x1730002B9AD48403']]) {
+    const id = encodeBrickId(4, 1, height, '#E5AD52', { shapeType: ARCH_BRICK });
+    assert.equal(formatBrickId(id), text);
+    assert.deepEqual(decodeBrickId(id), {
+      studsX: 4, studsZ: 1, height, shapeType: 10, direction: 0, color: 0xe7ae51, ...defaults,
     });
   }
 });

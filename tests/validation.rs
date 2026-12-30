@@ -41,12 +41,14 @@ fn checks_features_only_where_they_exist() {
     part.dimensions.angle_degrees = 45.0;
     part.dimensions.base_size = 4.4; // Top would collapse after f32 rounding.
     rejects(part, Error::StudFit);
-    part.shape = Shape::Tile;
-    assert!(part.mesh().is_ok());
-    part.dimensions.pocket_base_size = 9.8;
-    rejects(part, Error::PocketFit);
-    part.dimensions.include_bottom_pockets = false;
-    assert!(part.mesh().is_ok());
+    for shape in [Shape::Tile, Shape::RidgeTile] {
+        let mut tile = Brick { shape, ..part };
+        assert!(tile.mesh().is_ok());
+        tile.dimensions.pocket_base_size = 9.8;
+        rejects(tile, Error::PocketFit);
+        tile.dimensions.include_bottom_pockets = false;
+        assert!(tile.mesh().is_ok());
+    }
 
     let mut narrow = Brick {
         shape: Shape::InvertedSlope,
@@ -57,6 +59,33 @@ fn checks_features_only_where_they_exist() {
     assert_eq!(narrow.mesh().unwrap().pocket_count, 0);
     narrow.studs_z = 2;
     rejects(narrow, Error::PocketFit);
+
+    narrow.shape = Shape::InvertedInnerCorner;
+    narrow.studs_x = 1;
+    rejects(narrow, Error::PocketFit);
+    narrow.studs_z = 1;
+    assert_eq!(narrow.mesh().unwrap().pocket_count, 0);
+
+    narrow.shape = Shape::ArchBrick;
+    narrow.studs_x = 2;
+    assert_eq!(narrow.mesh().unwrap().pocket_count, 0);
+    narrow.studs_x = 3;
+    rejects(narrow, Error::PocketFit);
+}
+
+#[test]
+fn round_brick_validates_profiles_even_when_no_cell_fits() {
+    let mut part = Brick {
+        shape: Shape::RoundBrick,
+        ..Brick::new(2, 2)
+    };
+    part.dimensions.base_size = 10.0;
+    rejects(part, Error::StudFit);
+    part.dimensions.base_size = 6.8;
+    part.dimensions.pocket_base_size = 10.0;
+    rejects(part, Error::PocketFit);
+    part.dimensions.include_bottom_pockets = false;
+    assert!(part.print_mesh().is_ok());
 }
 
 #[test]

@@ -38,8 +38,18 @@ fn vertex_buffers_match_studio() {
         pocket_base_size: 7.8,
         include_bottom_pockets: true,
     };
-    for shape in 0..=6 {
-        for (x, z) in [(1, 1), (1, 5), (5, 1), (2, 2), (2, 4), (4, 3), (3, 5)] {
+    for shape in 0..=10 {
+        for (x, z) in [
+            (1, 1),
+            (1, 5),
+            (5, 1),
+            (2, 2),
+            (2, 4),
+            (3, 3),
+            (4, 1),
+            (4, 3),
+            (3, 5),
+        ] {
             for height in [Height::Full, Height::Quad] {
                 for d in [
                     Dimensions::default(),

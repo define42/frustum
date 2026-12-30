@@ -324,12 +324,16 @@ mod tests {
             part(8, [39, 0, 0], 1),
             part(9, [40, 0, 0], 1),
             part(10, [41, 4, 0], 1),
+            part(11, [42, 0, 0], 1),
+            part(12, [43, 0, 0], 1),
         ]);
         m.parts[3].color = 1;
         m.parts[4].brick.height = Height::Quad;
         m.parts[5].brick.shape = Shape::Tile;
         m.parts[6].brick.shape = Shape::Slope;
         m.parts[7].brick.shape = Shape::Slope;
+        m.parts[10].brick.shape = Shape::RoundBrick;
+        m.parts[11].brick.shape = Shape::RoundBrick;
         let report = optimize(&mut m, from_value(json!({})).unwrap(), &HashSet::new()).unwrap();
         assert_eq!(report["savedCount"], 0);
     }

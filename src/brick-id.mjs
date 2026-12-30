@@ -16,6 +16,10 @@ export const TILE = 3;
 export const CONVEX_CORNER = 4;
 export const INVERTED_SLOPE = 5;
 export const CONVEX_INVERTED_SLOPE = 6;
+export const INVERTED_INNER_CORNER = 7;
+export const RIDGE_TILE = 8;
+export const ROUND_BRICK = 9;
+export const ARCH_BRICK = 10;
 export const MINIFIGURE = 42;
 
 const MATERIAL_FIELDS = Object.freeze({

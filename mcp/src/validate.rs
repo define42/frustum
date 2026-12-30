@@ -21,15 +21,32 @@ fn connectors(b: Brick, x: i32, z: i32) -> (bool, bool) {
     let side = b.studs_x > 1 && x == i32::from(b.studs_x) - 1;
     let (stud, seat) = match b.shape {
         Shape::Brick => (true, true),
+        Shape::ArchBrick => (true, b.studs_x >= 3 && (x == 0 || side)),
+        Shape::RoundBrick => {
+            let fits = b.round_connector(x as u8, z as u8);
+            (fits, fits)
+        }
+        Shape::Tile | Shape::RidgeTile => (false, true),
         Shape::Minifigure => unreachable!("articulated feet are handled in figure_cells"),
-        Shape::Tile => (false, true),
         Shape::Slope => (rear, true),
         Shape::InnerCorner => (rear || side, true),
         Shape::ConvexCorner => (rear && side, true),
         Shape::InvertedSlope => (true, rear),
         Shape::ConvexInvertedSlope => (true, rear && side),
+        Shape::InvertedInnerCorner => (true, rear || side),
     };
     (stud, seat && b.dimensions.include_bottom_pockets)
+}
+
+// Check the closest point of a cell or square stud base to the ellipse centre.
+// Doubling both lengths lets us divide by the diameter on each local axis.
+fn round_intersects(b: Brick, x: i32, z: i32, side: f64) -> bool {
+    let d = b.dimensions;
+    let distance = |i: i32, count: u8| {
+        let offset = f64::from((2 * i + 1 - i32::from(count)).abs()) * d.pitch;
+        (offset - side).max(0.0) / (f64::from(count) * d.pitch - d.clearance)
+    };
+    distance(x, b.studs_x).powi(2) + distance(z, b.studs_z).powi(2) <= 1.0
 }
 
 // With standard studs and slopes, the closest point on the stud is its
@@ -40,9 +57,15 @@ fn clears_stud(upper: Brick, slope: Option<Slope>, x: i32, z: i32) -> bool {
     let tip = d.base_size / 2.0 - d.stud_height * d.angle_degrees.to_radians().tan();
     let edge = |i: i32, n: u8| (i as f64 + 0.5 - n as f64 / 2.0) * d.pitch + tip;
     let dz = s.z.grade * (s.z.ridge - edge(z, upper.studs_z));
-    let dx =
-        s.x.map_or(0.0, |a| a.grade * (a.ridge - edge(x, upper.studs_x)));
-    dz.max(dx) >= d.stud_height
+    let clearance = s.x.map_or(dz, |a| {
+        let dx = a.grade * (a.ridge - edge(x, upper.studs_x));
+        if s.convex {
+            dz.max(dx)
+        } else {
+            dz.min(dx)
+        }
+    });
+    clearance >= d.stud_height
 }
 
 /// One local cell after rotation, relative to the minimum world corner.
@@ -154,17 +177,27 @@ pub(crate) fn cells(b: Brick) -> Result<Vec<Cell>, String> {
         return figure_cells(b);
     }
     let underside = match b.shape {
-        Shape::InvertedSlope | Shape::ConvexInvertedSlope => {
+        Shape::InvertedSlope | Shape::ConvexInvertedSlope | Shape::InvertedInnerCorner => {
             b.mesh().map_err(|e| e.to_string())?.slope
         }
         _ => None,
     };
     let mut result = Vec::with_capacity((w * l) as usize);
     for x in 0..w {
+        // The entire tunnel has the same profile along local Z.
+        let arch_clear = b.shape == Shape::ArchBrick && b.arch_clears_stud(x as u8);
         for z in 0..l {
+            if b.shape == Shape::RoundBrick && !round_intersects(b, x, z, b.dimensions.pitch) {
+                continue;
+            }
             let (dx, dz) = rotate_cell(b, x, z);
             let (stud, pocket) = connectors(b, x, z);
-            let blocks_stud = !pocket && !clears_stud(b, underside, x, z);
+            let blocks_stud = !pocket
+                && match b.shape {
+                    Shape::RoundBrick => round_intersects(b, x, z, b.dimensions.base_size),
+                    Shape::ArchBrick => !arch_clear,
+                    _ => !clears_stud(b, underside, x, z),
+                };
             result.push(Cell {
                 bottom: 0,
                 top: layers(b),
@@ -278,7 +311,7 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
         "separated": &separated[..separated.len().min(MAX_SEPARATED)],
         "separatedCount": separated.len(),
         "separatedTruncated": separated.len() > MAX_SEPARATED,
-        "limitations": "Uses full grid boxes for inclined bodies and conservative column bounds for posed figures. Only seated studs connect parts. Does not assess load, balance or print tolerances."
+        "limitations": "Uses full cells for inclined bodies, arch openings and partially covered round edges, plus conservative column bounds for posed figures. Only seated studs connect parts. Does not assess load, balance or print tolerances."
     }))
 }
 
@@ -441,6 +474,112 @@ mod tests {
                 assert_eq!(report["collisions"][0]["at"], json!([1, 4, 0]));
             }
         }
+    }
+
+    #[test]
+    fn inverted_inner_corner_needs_clearance_under_both_planes() {
+        let corner = Brick {
+            shape: Shape::InvertedInnerCorner,
+            direction: 1,
+            ..Brick::new(3, 3)
+        };
+        let mut stack = model(vec![
+            part([0, 0, 0], Brick::new(1, 1)),
+            part([0, 4, 0], corner),
+        ]);
+        // After the turn the pockets run along X=0 and Z=2. A stud at
+        // (2,0) clears both planes, but a step toward either row clips one.
+        for x in 0..3 {
+            for z in 0..3 {
+                stack.parts[0].pos = [x, 0, z];
+                let report = validate(&stack, &[1, 2]).unwrap();
+                let seated = x == 0 || z == 2;
+                assert_eq!(report["valid"], seated, "{report}");
+                if seated || (x, z) == (2, 0) {
+                    assert_eq!(report["collisions"], json!([]));
+                } else {
+                    assert_eq!(report["collisions"][0]["kind"], "studInterference");
+                    assert_eq!(report["collisions"][0]["at"], json!([x, 4, z]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn round_edges_distinguish_occupied_cells_from_stud_interference() {
+        let round = |n| Brick {
+            shape: Shape::RoundBrick,
+            ..Brick::new(n, n)
+        };
+        let mut stack = model(vec![
+            part([0, 0, 0], Brick::new(1, 1)),
+            part([0, 4, 0], round(6)),
+        ]);
+        // The 6 × 6 disc reaches into the corner cell but misses the stud.
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["connectedComponents"], 2);
+        assert_eq!(report["collisions"], json!([]));
+        stack.parts[0].pos[0] = 1;
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"][0]["kind"], "studInterference");
+        stack.parts[0].pos = [0, 4, 0];
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"][0]["kind"], "bodyOverlap");
+        // A 7 × 7 disc leaves that entire corner cell free.
+        stack.parts[1].brick = round(7);
+        assert_eq!(validate(&stack, &[1, 2]).unwrap()["collisions"], json!([]));
+    }
+
+    #[test]
+    fn arch_feet_and_tunnel_clearance_follow_the_local_span() {
+        let arch = Brick {
+            shape: Shape::ArchBrick,
+            height: Height::Quad,
+            direction: 1,
+            ..Brick::new(5, 2)
+        };
+        // After the turn the feet are at world Z=0 and Z=4. Only the
+        // centre stud clears the low tunnel between them.
+        let layout = cells(arch).unwrap();
+        assert_eq!(layout.len(), 10);
+        for cell in layout {
+            assert!(cell.stud);
+            assert_eq!(cell.pocket, matches!(cell.dz, 0 | 4));
+            assert_eq!(cell.blocks_stud, matches!(cell.dz, 1 | 3));
+        }
+        for width in [1, 2] {
+            let narrow = Brick {
+                studs_x: width,
+                height: Height::Full,
+                ..arch
+            };
+            assert!(cells(narrow)
+                .unwrap()
+                .iter()
+                .all(|c| c.stud && !c.pocket && c.blocks_stud));
+        }
+    }
+
+    #[test]
+    fn arch_opening_clears_a_stud_but_reserves_the_body_cell() {
+        let arch = Brick {
+            shape: Shape::ArchBrick,
+            ..Brick::new(4, 1)
+        };
+        let plate = Brick {
+            height: Height::Quad,
+            ..Brick::new(1, 1)
+        };
+        let mut stack = model(vec![part([1, 0, 0], plate), part([0, 1, 0], arch)]);
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["connectedComponents"], 2);
+        assert_eq!(report["collisions"], json!([]));
+        stack.parts[1].brick.height = Height::Quad;
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"][0]["kind"], "studInterference");
+        stack.parts[1] = part([0, 0, 0], arch);
+        let report = validate(&stack, &[1, 2]).unwrap();
+        assert_eq!(report["collisions"][0]["kind"], "bodyOverlap");
     }
 
     #[test]

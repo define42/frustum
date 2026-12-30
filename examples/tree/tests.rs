@@ -260,7 +260,7 @@ fn resolved_parts_recreate_the_original_glb() {
 }
 
 #[test]
-fn editable_json_controls_the_seven_brick_shapes_and_the_grid() {
+fn editable_json_controls_brick_shapes_and_the_grid() {
     for (code, shape) in [
         "brick",
         "slope",
@@ -269,6 +269,10 @@ fn editable_json_controls_the_seven_brick_shapes_and_the_grid() {
         "convexCorner",
         "invertedSlope",
         "convexInvertedSlope",
+        "invertedInnerCorner",
+        "ridgeTile",
+        "roundBrick",
+        "archBrick",
     ]
     .iter()
     .enumerate()
@@ -371,6 +375,9 @@ fn names_are_data_in_the_viewer_and_glb() {
 // For the standard taper and slopes the closest point on a stud is its
 // +X,+Z tip corner in the upper part's local frame.
 fn clears_stud(upper: Brick, x: i32, z: i32, lower: Brick) -> bool {
+    if upper.shape == Shape::ArchBrick {
+        return upper.arch_clears_stud(x as u8);
+    }
     let Some(slope) = upper.mesh().unwrap().slope.filter(|s| s.inverted) else {
         return false;
     };
@@ -379,10 +386,15 @@ fn clears_stud(upper: Brick, x: i32, z: i32, lower: Brick) -> bool {
     let edge =
         |i: i32, count: u8| (i as f64 + 0.5 - count as f64 / 2.0) * upper.dimensions.pitch + tip;
     let dz = slope.z.grade * (slope.z.ridge - edge(z, upper.studs_z));
-    let dx = slope
-        .x
-        .map_or(0.0, |s| s.grade * (s.ridge - edge(x, upper.studs_x)));
-    dz.max(dx) >= d.stud_height
+    let clearance = slope.x.map_or(dz, |s| {
+        let dx = s.grade * (s.ridge - edge(x, upper.studs_x));
+        if slope.convex {
+            dz.max(dx)
+        } else {
+            dz.min(dx)
+        }
+    });
+    clearance >= d.stud_height
 }
 
 #[test]
@@ -420,13 +432,19 @@ fn trees_form_one_connected_assembly_without_collisions() {
                     let side = w > 1 && x == w - 1;
                     let (stud, seat) = match b.shape {
                         Shape::Brick => (true, true),
+                        Shape::ArchBrick => (true, w >= 3 && (x == 0 || x == w - 1)),
+                        Shape::RoundBrick => {
+                            let fits = b.round_connector(x as u8, z as u8);
+                            (fits, fits)
+                        }
+                        Shape::Tile | Shape::RidgeTile => (false, true),
                         Shape::Minifigure => panic!("unexpected minifigure in the maple"),
-                        Shape::Tile => (false, true),
                         Shape::Slope => (rear, true),
                         Shape::InnerCorner => (rear || side, true),
                         Shape::ConvexCorner => (rear && side, true),
                         Shape::InvertedSlope => (true, rear),
                         Shape::ConvexInvertedSlope => (true, rear && side),
+                        Shape::InvertedInnerCorner => (true, rear || side),
                     };
                     if stud {
                         studs.insert(cell(layer + height), i);
