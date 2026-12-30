@@ -39,6 +39,14 @@ Open [the game](http://127.0.0.1:8080/) in two tabs. The first player starts in 
 
 For later starts, run `cargo run --locked --release -p frustum-server` with the existing assets. Use `npm run world` after changing the viewer, Wasm generator or content pack. The standalone `target/world/index.html` still works offline.
 
+## Automatic client updates
+
+Each `npm run world` build embeds a unique client version in `index.html`. The version starts with the build time in Unix milliseconds and ends with a random suffix. The server reads it once at startup and sends it on every successful WebSocket join. You can see the running client version in the **?** menu.
+
+When a multiplayer tab connects or reconnects to a newer build, it automatically reloads the game at its current URL. The tab keeps its player token and can resume its checkpoint if the server still has the database. Restarting the server with the same assets, editing the world or connecting to an older build leaves the page running. A tab that receives stale HTML after a reload skips further automatic reloads for that version to prevent a loop.
+
+Rebuild the client when upgrading from a server without version support. Players with an older, unversioned page need to refresh once to enable automatic updates.
+
 ## Select a world
 
 The default [Harbor Row save](../../examples/world/harbor.json) places a village in the procedural world on seed 42. A new database can also start with pristine terrain or another saved world.
@@ -69,7 +77,7 @@ The server sends the seed, generator version, pack checksum and only the plot ed
 ## Session and network behavior
 
 - `GET /` serves the game. `GET /health` checks the HTTP listener. Open a same-origin WebSocket at `/ws` and send `{"type":"join"}` within five seconds.
-- The private `welcome` reply includes a public player ID and a random reconnect token. The browser stores the token in tab session storage. An automatic reconnect requests the checkpoint with `{"type":"join","token":"…","reconnect":true}`. Reloading the tab normally preserves its checkpoint. Closing it can discard the credential. Player IDs and shirt colors can change after reconnecting.
+- The private `welcome` reply includes a public player ID, a random reconnect token and the server's `clientVersion` string. The browser stores the token in tab session storage. An automatic reconnect requests the checkpoint with `{"type":"join","token":"…","reconnect":true}`. Reloading the tab normally preserves its checkpoint. Closing it can discard the credential. Player IDs and shirt colors can change after reconnecting.
 - The server steps [physics](../frustum-physics/README.md) at 60 Hz. Send `{"type":"input","movement":[0,-1],"jump":false,"sprint":true}` for world X/Z movement. Input expires after one second without an update. Clients cannot submit positions or simulation time. Players collide with the landscape and buildings and can pass through each other.
 - At 20 Hz the server sends the latest `snapshot` with tick, world revision, online count, nearby players, local player, chunk center and radius. The first snapshot and region or revision changes include `changes`. Slow connections can skip frames.
 - `{"type":"door","revision":1}` toggles the nearest reachable door at the specified revision. `{"type":"respawn"}` returns to the original spawn. `{"type":"view","chunk":[-1,2],"radius":3}` changes the explorer region. Set `chunk` to `null` to follow the player.
@@ -92,3 +100,5 @@ node examples/world/verify-server.mjs
 ```
 
 The end-to-end check uses a temporary database and an ephemeral loopback port. It compares native and Wasm plots at both signed grid extremes, checks all five biomes, operates a door, applies an MCP edit with both players online, tests rollback and restarts the server to verify the save.
+
+With Python Playwright and Chromium installed, run `python3 examples/world/verify-updates.py` to check a live tab across server restarts, an upgrade, a rollback and a stale page response. It uses a temporary copy of the built game and its own database.

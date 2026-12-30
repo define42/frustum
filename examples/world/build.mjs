@@ -1,5 +1,6 @@
 // Bundle the Rust world generator, renderer and content pack into one offline file.
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +50,8 @@ try {
       ? -1 - r : -3 - Math.round(100 * r) - f0);
   });
   const assets = {
+    // Sort by build time, with a unique suffix for concurrent builds.
+    VERSION: Date.now() + '-' + randomBytes(8).toString('hex'),
     RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, finishes }).replaceAll('<', '\\u003c'),
     STYLE: read('examples/world/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
     BINDINGS: inlineScript(read(join(staging, 'renderer.js'))),
@@ -59,6 +62,7 @@ try {
   writeFileSync(join(staging, 'index.html'), html);
   for (const file of ['index.html', 'world.frcp']) renameSync(join(staging, file), join(output, file));
   copyFileSync(join(output, 'index.html'), 'web/world.html');
+  console.log('Built Frustum client', assets.VERSION);
   console.log('Open target/world/index.html to explore the world offline.');
 } finally {
   rmSync(staging, { recursive: true, force: true });

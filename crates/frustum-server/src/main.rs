@@ -54,6 +54,21 @@ const HELP: &str = "frustum-server [--bind 127.0.0.1:8080] [--assets target/worl
 
 Run npm run world before starting the server. An existing database retains its world.";
 
+// Read the version from the exact document served at /. A server restart
+// or a world edit must not change the version of an existing client build.
+fn client_version(html: &str) -> Option<&str> {
+    let (_, rest) = html.split_once(r#"<meta name="frustum-version" content=""#)?;
+    let (version, _) = rest.split_once('"')?;
+    let (time, suffix) = version.split_once('-')?;
+    (time.len() == 13
+        && time.bytes().all(|b| b.is_ascii_digit())
+        && suffix.len() == 16
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    .then_some(version)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bind = "127.0.0.1:8080".to_owned();
@@ -90,6 +105,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !html.contains("data-multiplayer") || !html.contains("<html lang=\"en\">") {
         return Err("Rebuild the viewer with npm run world".into());
     }
+    let version = client_version(&html)
+        .ok_or("Missing or invalid client version. Rebuild the viewer with npm run world")?
+        .to_owned();
     let html = html.replacen(
         "<html lang=\"en\">",
         "<html lang=\"en\" data-multiplayer>",
@@ -128,11 +146,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let admin_token = token_file(&token)?;
     let game = game::Game::open(&db, pack, initial, spawn)?;
     println!(
-        "Frustum listening on http://{}\nDatabase {}\nMCP token file {}",
+        "Frustum listening on http://{}\nClient {version}\nDatabase {}\nMCP token file {}",
         listener.local_addr()?,
         db.display(),
         token.display()
     );
-    net::serve(listener, html, admin_token, game).await?;
+    net::serve(listener, html, version, admin_token, game).await?;
     Ok(())
 }

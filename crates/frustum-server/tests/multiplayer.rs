@@ -53,6 +53,7 @@ async fn join(url: &str, token: Option<&Value>) -> (Socket, Value, Value) {
     send(&mut ws, request).await;
     let welcome = until(&mut ws, |_| true).await;
     assert_eq!(welcome["type"], "welcome");
+    assert_eq!(welcome["clientVersion"], "1700000000000-0123456789abcdef");
     assert!(!welcome["id"].is_null());
     let token = welcome["token"].as_str().unwrap();
     assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -80,7 +81,7 @@ async fn movement_regions_and_reconnect_are_authoritative() {
     fs::create_dir(&assets).unwrap();
     fs::write(
         assets.join("index.html"),
-        r#"<html lang="en"><body>data-multiplayer</body></html>"#,
+        r#"<html lang="en"><head><meta name="frustum-version" content="1700000000000-0123456789abcdef"></head><body>data-multiplayer</body></html>"#,
     )
     .unwrap();
     let pack = Registry::load(world.join("content"))

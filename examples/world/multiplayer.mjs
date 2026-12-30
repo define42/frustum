@@ -5,6 +5,13 @@ let online;
 function connectMultiplayer() {
   const crowd = createCrowd(api);
   const badge = $('online'), status = badge.querySelector('strong'), count = badge.querySelector('span');
+  const version = document.querySelector('meta[name="frustum-version"]').content;
+  // History state survives reloads in this tab, including when a proxy
+  // temporarily returns the old HTML. Attempt each newer build only once.
+  const pending = history.state?.frustumUpdate;
+  if (pending && version >= pending) {
+    history.replaceState({ ...history.state, frustumUpdate: null }, '');
+  }
   const key = 'frustum.player';
   let token, socket, id, revision, latest, previous, received, lastView, lastRegion;
   let input, lastSent = -Infinity, retry = 500, connected = false;
@@ -59,6 +66,14 @@ function connectMultiplayer() {
       id = data.id;
       token = data.token;
       try { sessionStorage.setItem(key,token); } catch { /* ephemeral guest */ }
+      const next = data.clientVersion;
+      if (/^\d{13}-[0-9a-f]{16}$/.test(next) && next > version && (!pending || next > pending)) {
+        history.replaceState({ ...history.state, frustumUpdate: next }, '');
+        socket.onmessage = socket.onclose = null;
+        socket.close();
+        notify('Loading the updated game…', false);
+        window.location.reload();
+      }
       return;
     }
     const self = data.players.find(p => p.id === id);
@@ -90,7 +105,7 @@ function connectMultiplayer() {
     }
     const total = data.online + ' online';
     if (count.textContent !== total) count.textContent = total;
-    const details = total + ' · Seed ' + current.seed + ' · Revision ' + revision;
+    const details = total + ' · Seed ' + current.seed + ' · Revision ' + revision + ' · Client ' + version;
     if (badge.title !== details) badge.title = $('session').textContent = details;
   }
 
@@ -98,7 +113,8 @@ function connectMultiplayer() {
     const url = new URL('/ws',window.location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     socket = new WebSocket(url);
-    socket.onopen = () => socket.send(JSON.stringify({type:'join',token,reconnect:Boolean(id)}));
+    // After an update the old socket may still own the checkpoint briefly.
+    socket.onopen = () => socket.send(JSON.stringify({type:'join',token,reconnect:Boolean(id || (token && pending))}));
     socket.onmessage = event => {
       try { update(JSON.parse(event.data)); }
       catch (e) {

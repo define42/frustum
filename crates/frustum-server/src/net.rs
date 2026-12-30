@@ -25,6 +25,7 @@ type Task = Box<dyn FnOnce(&mut Game) + Send>;
 
 struct Server {
     html: Bytes,
+    client_version: String,
     bearer: String,
     sender: mpsc::Sender<Task>,
     frames: watch::Receiver<u64>,
@@ -86,6 +87,7 @@ async fn shutdown() {
 pub async fn serve(
     listener: TcpListener,
     html: String,
+    client_version: String,
     token: String,
     game: Game,
 ) -> Result<(), String> {
@@ -97,6 +99,7 @@ pub async fn serve(
     });
     let server = Arc::new(Server {
         html: html.into(),
+        client_version,
         bearer: format!("Bearer {token}"),
         sender,
         frames: receiver,
@@ -215,7 +218,9 @@ async fn connection(s: Arc<Server>, mut socket: WebSocket) {
             return;
         }
     };
-    let welcome = json!({"type":"welcome","id":id,"token":token});
+    let welcome = json!({
+        "type":"welcome", "id":id, "token":token, "clientVersion":s.client_version
+    });
     if write(&mut socket, Message::Text(welcome.to_string().into())).await {
         connected(&s, &mut socket, id).await;
     }
