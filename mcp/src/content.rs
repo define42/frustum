@@ -152,9 +152,13 @@ fn placement_keys(validation: &Value, placements: &[Placement]) -> Value {
     keys
 }
 
-pub(crate) fn grid_validation(model: &Model, placements: &[Placement]) -> Result<Value, String> {
+pub(crate) fn grid_validation(
+    model: &Model,
+    placements: &[Placement],
+    foundation: &[usize],
+) -> Result<Value, String> {
     let ids: Vec<_> = (1..=placements.len() as u64).collect();
-    let mut validation = validate::validate(model, &ids)?;
+    let mut validation = validate::validate_with_foundation(model, &ids, foundation)?;
     validation["placementKeys"] = placement_keys(&validation, placements);
     Ok(validation)
 }
@@ -166,7 +170,7 @@ fn preview(
 ) -> Result<CallToolResult, String> {
     let (model, normalized) = model(placements)?;
     let (mut report, _) = stats_with_limit(&model, PREVIEW_TRIANGLES)?;
-    report["validation"] = grid_validation(&model, placements)?;
+    report["validation"] = grid_validation(&model, placements, &[])?;
     report["normalizedMaterialCount"] = json!(normalized);
     report["revision"] = json!(revision);
     let png = render::camera(&model, camera.unwrap_or_default())?;

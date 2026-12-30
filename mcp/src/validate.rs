@@ -255,6 +255,16 @@ fn components(neighbors: &[Vec<usize>], ids: &[u64]) -> (usize, Vec<u64>) {
 
 /// Check full cell occupancy and whether every part belongs to one assembly.
 pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
+    validate_with_foundation(model, ids, &[])
+}
+
+/// Treat the given part indices as resting on one continuous foundation.
+/// The generated terrain under these plates is omitted from the check.
+pub(crate) fn validate_with_foundation(
+    model: &Model,
+    ids: &[u64],
+    foundation: &[usize],
+) -> Result<Value, String> {
     if ids.len() != model.parts.len() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err("Expected one unique instance ID per part".into());
     }
@@ -265,6 +275,10 @@ pub fn validate(model: &Model, ids: &[u64]) -> Result<Value, String> {
     let mut joints = HashMap::<_, Joint>::new();
     let mut collisions = BTreeMap::new();
     let mut neighbors = vec![Vec::new(); ids.len()];
+    for pair in foundation.windows(2) {
+        neighbors[pair[0]].push(pair[1]);
+        neighbors[pair[1]].push(pair[0]);
+    }
     for (i, cell) in ordered_cells(model)? {
         let [x0, y, z0] = model.parts[i].pos.map(i64::from);
         let layer = y + i64::from(cell.bottom);

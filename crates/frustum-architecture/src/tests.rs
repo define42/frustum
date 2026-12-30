@@ -1,0 +1,153 @@
+use super::*;
+use frustum_brick::architecture::Piece;
+use frustum_physics::{Collider, Input, Player};
+use std::collections::HashSet;
+
+#[test]
+fn plans_are_strict_and_default_to_open() {
+    assert_eq!(
+        serde_json::from_str::<Plan>(r#"{"kind":"house"}"#).unwrap(),
+        Plan::default()
+    );
+    for bad in [
+        r#"{}"#,
+        r#"{"kind":"gate"}"#,
+        r#"{"kind":"tower","opne":false}"#,
+    ] {
+        assert!(serde_json::from_str::<Plan>(bad).is_err());
+    }
+    assert!(generate(&Plan {
+        direction: 4,
+        ..Plan::default()
+    })
+    .is_err());
+}
+
+fn boxes(building: &Building) -> Vec<Collider> {
+    let mut occupied = HashSet::new();
+    let mut studs = HashSet::new();
+    let mut keys = HashSet::new();
+    let mut colliders = Vec::new();
+    for p in &building.parts {
+        let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
+        let [x, y, z] = p.at;
+        let [w, d] = Piece::new([0; 3], brick).footprint();
+        assert_eq!(brick.height, frustum_brick::Height::Full);
+        assert_eq!(y % 4, 0);
+        assert!(keys.insert(&p.key));
+        assert!(
+            x >= 0 && y >= 0 && z >= 0 && x + w <= building.size[0] && z + d <= building.size[1]
+        );
+        assert_eq!([x / 8, z / 8], [(x + w - 1) / 8, (z + d - 1) / 8]);
+        let mut supported = y == 0;
+        for i in x..x + w {
+            for j in z..z + d {
+                assert!(occupied.insert([i, y, j]), "overlap {p:?}");
+                supported |= studs.contains(&[i, y, j]);
+                let stud = match brick.shape {
+                    Shape::Brick => true,
+                    Shape::Slope => [j == z + d - 1, i == x, j == z, i == x + w - 1]
+                        [usize::from(brick.direction)],
+                    Shape::RidgeTile => false,
+                    _ => panic!("unsupported shape"),
+                };
+                if stud {
+                    studs.insert([i, y + 4, j]);
+                }
+            }
+        }
+        assert!(supported, "unseated {p:?}");
+        colliders.push(Collider::solid(
+            [x as f64, y as f64 / 3., z as f64],
+            [(x + w) as f64, (y + 4) as f64 / 3., (z + d) as f64],
+        ));
+    }
+    colliders
+}
+
+#[test]
+fn plots_fit_and_every_brick_is_seated() {
+    for kind in [Kind::House, Kind::Shop, Kind::Tower] {
+        for direction in 0..4 {
+            for open in [true, false] {
+                let b = generate(&Plan {
+                    kind,
+                    direction,
+                    open,
+                    ..Plan::default()
+                })
+                .unwrap();
+                boxes(&b);
+            }
+        }
+    }
+}
+
+#[test]
+fn walking_from_the_door_to_the_landing() {
+    for kind in [Kind::House, Kind::Shop, Kind::Tower] {
+        for open in [true, false] {
+            let b = generate(&Plan {
+                kind,
+                open,
+                ..Plan::default()
+            })
+            .unwrap();
+            let [w, d] = b.size.map(f64::from);
+            let mut scene = boxes(&b);
+            scene.push(Collider::solid([0., -1., 0.], [w, 0., d + 6.]));
+            let mut player = Player::spawn(scene.as_slice(), [w / 2., 0., d + 3.]).unwrap();
+            for _ in 0..240 {
+                player.step(
+                    scene.as_slice(),
+                    Input {
+                        movement: [0., -1.],
+                        ..Input::default()
+                    },
+                );
+            }
+            let [x, y, z] = player.state().position;
+            if open && kind == Kind::House {
+                // The visitor's sightline must leave the building through the north window.
+                let eye = y + 4.65;
+                assert!(!scene.iter().any(|c| c.min[0] <= x
+                    && c.max[0] >= x
+                    && c.min[1] <= eye
+                    && c.max[1] >= eye
+                    && c.min[2] < z));
+            }
+            let (height, stop) = if open {
+                (28. / 3., 3.5)
+            } else {
+                (4. / 3., d + 0.5)
+            };
+            assert!(
+                (y - height).abs() < 0.001 && (z - stop).abs() < 0.001,
+                "{kind:?}, open={open}: {y} {z}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tower_return_flight_reaches_the_battlements() {
+    let b = generate(&Plan {
+        kind: Kind::Tower,
+        ..Plan::default()
+    })
+    .unwrap();
+    let scene = boxes(&b);
+    let mut player = Player::spawn(scene.as_slice(), [8., 28. / 3., 3.5]).unwrap();
+    for (movement, ticks) in [([-1., 0.], 31), ([0., 1.], 120)] {
+        for _ in 0..ticks {
+            player.step(
+                scene.as_slice(),
+                Input {
+                    movement,
+                    ..Input::default()
+                },
+            );
+        }
+    }
+    assert_eq!(player.state().position[1], 52. / 3.);
+}

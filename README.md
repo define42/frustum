@@ -100,6 +100,14 @@ npm run world
 
 Open `target/world/index.html` offline, or run `npm start` and visit [World explorer](http://127.0.0.1:4173/web/world.html). The [world tools in MCP](mcp/README.md#explore-a-world) let you locate plots, edit terrain and place structures. Import saved edits into the explorer with **? → Open saved world**.
 
+## Play Harbor Row
+
+<img src="docs/harbor-row.png" alt="The market square facing a two-storey brick house, shop and lookout tower" width="600">
+
+After building the world explorer, open [Harbor Row](http://127.0.0.1:4173/web/world.html#village) or choose **? → Play Harbor Row** offline. Hold **W** to go through the open doors and up the stairs. Press **V** at the upstairs window to look across the harbor. Use **E** near entrances to open or close them.
+
+The [village save](examples/world/harbor.json) uses [frustum-architecture](crates/frustum-architecture/README.md) to generate nine buildings, each spanning multiple plots. [frustum-camera](crates/frustum-camera/README.md) provides first-person and collision-aware chase views. **V** cycles through those views and the aerial explorer. Use the [MCP world tools](mcp/README.md#explore-a-world) to place buildings, pave streets and check walking routes.
+
 ## Walk as a minifigure
 
 <img src="docs/world-walk.png" alt="A Frustum minifigure at the riverside trailhead" width="600">

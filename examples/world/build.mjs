@@ -33,13 +33,13 @@ try {
     return result.contentChecksum === save.contentChecksum && result.generatorVersion === save.generatorVersion
       ? save : null;
   };
-  const village = example('riverbank'), trail = example('trail');
+  const village = example('riverbank'), trail = example('trail'), harbor = example('harbor');
   const imports = {
     three: moduleUrl(three('three.module.min.js').replaceAll('./three.core.min.js', 'three/core')),
     'three/core': moduleUrl(three('three.core.min.js')),
   };
   const assets = {
-    IMPORTS: JSON.stringify({ imports }), RUNTIME: JSON.stringify({ wasm, pack, village, trail }).replaceAll('<', '\\u003c'),
+    IMPORTS: JSON.stringify({ imports }), RUNTIME: JSON.stringify({ wasm, pack, village, trail, harbor }).replaceAll('<', '\\u003c'),
     STYLE: read('examples/world/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
     SCRIPT: ['avatar', 'walk', 'viewer'].map(name => read('examples/world/' + name + '.mjs')).join('\n'),
     LICENSE: three('../LICENSE') + '\n' + read('web/Inter-LICENSE.txt'),

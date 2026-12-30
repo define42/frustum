@@ -14,6 +14,28 @@ let api, pack, renderer, anchor, current, previousView, message;
 let width, height, dirty = true;
 const scene = new THREE.Scene();
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 1400);
+const perspective = new THREE.PerspectiveCamera(62,1,.08,165);
+const haze = new THREE.Fog(0xcde6ef,56,128);
+// The sky follows the camera. Blend into the same horizon as distant terrain.
+const sky = new THREE.Mesh(new THREE.SphereGeometry(150,32,16), new THREE.ShaderMaterial({
+  uniforms: { horizon: { value:haze.color }, zenith:{value:new THREE.Color(0x519ce6)} },
+  side:THREE.BackSide, depthWrite:false,
+  vertexShader:`varying vec3 direction;
+    void main() {
+      direction = position;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
+    }`,
+  fragmentShader:`varying vec3 direction;
+    uniform vec3 horizon, zenith;
+    void main() {
+      vec3 v = normalize(direction);
+      vec3 tint = mix(horizon,zenith,smoothstep(-.05,.72,v.y));
+      gl_FragColor = vec4(tint,1.);
+      #include <colorspace_fragment>
+    }`
+}));
+sky.renderOrder = 1;
+scene.add(sky);
 const sun = new THREE.DirectionalLight(0xffefd7, 2.15);
 const white = new THREE.MeshStandardMaterial({ roughness: .78 });
 const terrain = new THREE.MeshStandardMaterial({ roughness: .84 });
@@ -59,20 +81,22 @@ function openWorld(seed, changes) {
   bytes.set(save, pack.length);
   current = read(api.init_world(seed, pack.length));
   leaveWalk();
+  paused = null;
+  document.querySelector('.brand span').textContent = current.buildings?.some(b=>b.id==='harbor-house') ? 'Harbor Row' : 'World explorer';
   $('seed').value = current.seed;
   updateInput();
   cache.clear();
   anchor = null;
   reset();
-  if (current.edits.length) {
-    const { edits } = current;
+  if (current.edits.length || current.buildings?.length) {
+    const edits = [...current.edits,...(current.buildings ?? [])];
     const midpoint = [0,1].map(axis => {
       const positions = edits.map(e => e.plot[axis]);
       const low = Math.min(...positions), high = Math.max(...positions);
       return Math.floor((low+high)/2);
     });
     const spread = Math.max(...edits.flatMap(e => e.plot.map((p,i) => Math.abs(p-midpoint[i]))));
-    jump(...(spread > 8 ? edits[0].plot : midpoint));
+    jump(...(spread > 13 ? edits[0].plot : midpoint));
     view.span = clamp((spread*2+4)*8*Math.max(1, innerHeight/innerWidth), 50, 215);
   }
   $('status').hidden = true;
@@ -115,8 +139,11 @@ function design(hex) {
   return info;
 }
 
+const meshesByDesign = new Map();
 function geometry(info) {
-  if (info.mesh) return info.mesh;
+  // A change in paint does not require a separate instanced draw call.
+  const key = info.id & ~(0x3ffffn << 16n);
+  if (meshesByDesign.has(key)) return meshesByDesign.get(key);
   const ptr = api.read_mesh(info.id);
   const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len()).slice();
   if (!bytes.length || bytes.length % 72 !== 0) throw new Error('Invalid brick mesh');
@@ -124,7 +151,7 @@ function geometry(info) {
   const mesh = new THREE.BufferGeometry();
   mesh.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, 0));
   mesh.setAttribute('normal', new THREE.InterleavedBufferAttribute(buffer, 3, 3));
-  info.mesh = mesh;
+  meshesByDesign.set(key,mesh);
   return mesh;
 }
 
@@ -192,15 +219,17 @@ function stream(cx, cz, radius, lod) {
         const u = dx*64 + (i%8)*8, v = dz*64 + Math.floor(i/8)*8;
         const distance = Math.hypot(u + 4 - eyeX, v + 4 - eyeZ);
         const exact = lod >= 2 && distance < 84;
+        const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
+        const plate = exact && !covered && (lod !== 3 || !t.water || distance < 54);
         const color = topColor(t);
-        if (!exact || t.elevation > 0) {
-          instance('ground', color, u, -1/3, v, 8, (t.elevation + (exact ? 0 : 1))/3, 8);
+        if (!plate || t.elevation > 0) {
+          instance('ground', color, u, -1/3, v, 8, (t.elevation + (plate ? 0 : 1))/3, 8);
         }
-        if (exact) instance(geometry(design(t.ground)), color, u, (t.elevation-1)/3, v);
+        if (plate) instance(geometry(design(t.ground)), color, u, (t.elevation-1)/3, v);
         for (const [hex, px, py, pz] of t.parts) {
           const info = design(hex);
           const detailed = exact || info.shape === 42 || (info.shape > 0 && distance < (lod === 3 ? 100 : lod ? 205 : 145));
-          if (detailed) instance(geometry(info), info.color, dx*64+px, py/3, dz*64+pz);
+          if (detailed && !(covered && info.shape === 3)) instance(geometry(info), info.color, dx*64+px, py/3, dz*64+pz);
           else instance(box, info.color, dx*64+px, py/3, dz*64+pz, ...info.size);
         }
       }
@@ -244,7 +273,9 @@ function location(x, z, yaw) {
   const plot = tile(x,z);
   if (!plot) return;
   const name = plot.water || plot.biome;
-  $('biome').textContent = name[0].toUpperCase() + name.slice(1);
+  const site = plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
+    : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
+  $('biome').textContent = site ? site.replaceAll(/[-_]/g,' ').replace(/\b\w/g,l=>l.toUpperCase()) : name[0].toUpperCase()+name.slice(1);
   $('coords').textContent = 'Plot ' + x + ', ' + z;
   $('height').textContent = player ? player.position[1].toFixed(1) + ' studs · ' +
     (player.grounded ? 'Grounded' : 'Airborne') : 'Height ' + plot.elevation + ' quads';
@@ -261,7 +292,8 @@ function location(x, z, yaw) {
   for (let i=-18; i<=18;i++) for (let j=-18;j<=18;j++) {
     const t = tile(x+i,z+j);
     if (!t) continue;
-    const c = topColor(t).multiplyScalar(.82+t.elevation/280);
+    const c = t.feature?.startsWith('building.') ? new THREE.Color(0xd0784d) :
+      t.feature?.startsWith('paving.') ? new THREE.Color(0xf4ddae) : topColor(t).multiplyScalar(.82+t.elevation/280);
     ctx.fillStyle = c.getStyle();
     ctx.fillRect(i-.5,j-.5,1.08,1.08);
   }
@@ -285,21 +317,29 @@ function draw() {
   height = width / aspect;
   const yaw = view.yaw*rad, pitch = view.pitch*rad;
   const cx = Math.floor(view.x/64), cz = Math.floor(view.z/64);
-  const reach = Math.hypot(width/2, height/(2*Math.sin(pitch))+48/Math.tan(pitch));
+  const reach = player ? 0 : Math.hypot(width/2, height/(2*Math.sin(pitch))+48/Math.tan(pitch));
   const radius = player ? 2 : clamp(Math.ceil(reach/64 + .5), 1, 7);
   const lod = player ? 3 : view.span < 93 ? 2 : view.span < 280 ? 1 : 0;
   if (!anchor || cx !== anchor.cx || cz !== anchor.cz || radius !== anchor.radius || lod !== anchor.lod) {
     stream(cx,cz,radius,lod);
   }
   const x = Math.floor(view.x/8), z = Math.floor(view.z/8);
-  const focus = new THREE.Vector3(view.x - cx*64, tile(x,z).elevation/3, view.z - cz*64);
-  if (player) followPlayer(focus);
-  camera.position.set(Math.sin(yaw)*Math.cos(pitch), Math.sin(pitch), Math.cos(yaw)*Math.cos(pitch));
-  camera.position.multiplyScalar(655).add(focus);
-  camera.lookAt(focus);
-  Object.assign(camera, { left: -width/2, right: width/2, top: height/2, bottom: -height/2 });
-  camera.updateProjectionMatrix();
-  renderer.render(scene,camera);
+  scene.fog = player ? haze : null;
+  scene.background = player ? haze.color : null;
+  sky.visible = Boolean(player);
+  if (player) {
+    followPlayer(cx,cz,aspect);
+    sky.position.copy(perspective.position);
+    renderer.render(scene,perspective);
+  } else {
+    const focus = new THREE.Vector3(view.x - cx*64, tile(x,z).elevation/3, view.z - cz*64);
+    camera.position.set(Math.sin(yaw)*Math.cos(pitch), Math.sin(pitch), Math.cos(yaw)*Math.cos(pitch));
+    camera.position.multiplyScalar(655).add(focus);
+    camera.lookAt(focus);
+    Object.assign(camera, { left: -width/2, right: width/2, top: height/2, bottom: -height/2 });
+    camera.updateProjectionMatrix();
+    renderer.render(scene,camera);
+  }
   location(x,z,yaw);
   dirty = false;
 }
@@ -328,7 +368,10 @@ function pan(right, down) {
 }
 
 function zoom(factor) {
-  view.span = player ? clamp(view.span * factor, 18, 54) : clamp(view.span * factor, 24, 320);
+  if (player) {
+    if (firstPerson) lens = clamp(lens*factor,.5,1.15);
+    else armLength = clamp(armLength * factor, 7,32);
+  } else view.span = clamp(view.span * factor, 24, 320);
   dirty = true;
 }
 
@@ -380,7 +423,9 @@ canvas.onpointermove = e => {
   const dx = after.x - before.x, dy = after.y - before.y;
   if (player && after.gap) {
     zoom(before.gap/after.gap);
-  } else if (!player && (pointers.size > 1 || e.buttons !== 1 || e.shiftKey || overview())) {
+  } else if (player) {
+    turnCamera(dx,dy);
+  } else if (pointers.size > 1 || e.buttons !== 1 || e.shiftKey || overview()) {
     pan(-dx*width/innerWidth,-dy*height/innerHeight/Math.sin(view.pitch*rad));
     if (after.gap) zoom(before.gap/after.gap);
   } else {
@@ -409,7 +454,7 @@ $('mapView').onclick = () => {
 };
 $('plus').onclick = () => zoom(.72);
 $('minus').onclick = () => zoom(1/.72);
-$('reset').onclick = () => player ? enterWalk(...spawnXZ) : reset();
+$('reset').onclick = () => player ? enterWalk(...spawnXZ, firstPerson) : reset();
 $('compass').onclick = () => { view.yaw = 0; dirty = true; };
 $('full').hidden = !document.fullscreenEnabled;
 $('full').onclick = async () => {
@@ -440,8 +485,9 @@ $('save').onchange = async () => {
     const data = JSON.parse(await file.text());
     if (!data || typeof data !== 'object') throw new Error('Expected a world save');
     openWorld(0, data.changes ?? data);
-    const n = current.edits.length;
-    notify('Loaded ' + n + (n === 1 ? ' plot edit' : ' plot edits'));
+    const n = current.edits.length, b = current.buildings?.length ?? 0;
+    notify('Loaded ' + n + (n === 1 ? ' plot edit' : ' plot edits') +
+      (b ? ' and ' + b + (b === 1 ? ' building' : ' buildings') : ''));
   } catch (e) { notify('Cannot load save. ' + e.message); }
   $('save').value = '';
 };
@@ -507,9 +553,11 @@ try {
       openWorld(0, payload.village);
     };
   }
-  setupWalking(payload.trail);
+  setupWalking(payload.trail,payload.harbor);
+  const harbor = window.location.hash === '#village' && payload.harbor;
   const trail = window.location.hash === '#walk' && payload.trail;
-  openWorld(17427, trail || (window.location.hash === '#riverbank' ? payload.village : null));
+  openWorld(17427, harbor || trail || (window.location.hash === '#riverbank' ? payload.village : null));
+  if (harbor) enterWalk(4,36);
   if (trail) enterWalk(4,4);
   frame(0);
 } catch (e) {

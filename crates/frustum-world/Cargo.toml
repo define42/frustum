@@ -10,6 +10,8 @@ repository = "https://github.com/define42/frustum"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+frustum-architecture = { path = "../frustum-architecture" }
+frustum-camera = { path = "../frustum-camera" }
 frustum-physics = { path = "../frustum-physics" }
 frustum-brick = { path = "../.." }
 frustum-content = { path = "../frustum-content" }

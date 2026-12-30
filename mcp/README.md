@@ -47,7 +47,7 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 
 ## Tool reference
 
-[Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Player](#move-a-player) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+[Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Buildings](#build-a-street-and-check-access) · [Player](#move-a-player) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
 
 | Tool | Example arguments |
 | --- | --- |
@@ -122,13 +122,34 @@ A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 s
 | `validate_world` | `{"chunk":[-1,0]}` |
 | `regenerate_chunk` | `{"chunk":[-1,0]}` |
 
-The terrain PNG shows relief, biomes and water. X increases to the right and Z down from the top-left `origin`. The default view covers 128 × 128 plots centred on `[0,0]`. Each axis accepts 1–256 plots. Use the returned `pixelsPerPlot` and `legend` to read the map. `inspect_chunk` counts bricks and features. Set `details` to include the surface and feature on each plot.
+The terrain PNG shows relief, biomes and water. Reserved building footprints, roads, paths and squares use flat colours. Their legend entries appear only when visible. X increases to the right and Z down from the top-left `origin`. The default view covers 128 × 128 plots centred on `[0,0]`. Each axis accepts 1–256 plots. Use the returned `pixelsPerPlot` and `legend` to read the map. `inspect_chunk` counts bricks and features. Set `details` to include the surface and feature on each plot.
 
 `find_location` returns the nearest plot matching all supplied filters within a radius of 0–128 plots (default 64). Set `biome`, `water` (`dry`, `river`, `lake` or `ocean`), `minElevation` or `maxElevation`. Water is at layer 0. Land ranges from 1 to 144 Quad layers. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
 
-`validate_world` checks each plot’s top plate and features for grid collisions and stud connections. It skips buried fill and checks plots independently. It reports up to four failing plots with stable placement keys. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
+`validate_world` checks top plates and features for grid collisions and stud connections. It skips buried fill. It checks each building touching the chunk once, treating its plates as one foundation and including parts across chunk boundaries. Other plots are independent. The result lists up to four failures with stable placement keys. `checkedPlots` can exceed 64 when a building extends beyond the chunk. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
 
-`regenerate_chunk` discards only that chunk’s edits. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42) and overrides for up to 4,096 plots across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires the same generator version and content checksum.
+`regenerate_chunk` clears plot edits within a chunk and removes every whole building that touches it. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42) and overrides for up to 4,096 plots and 128 building plans across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires the same generator version and content checksum.
+
+### Build a street and check access
+
+In a fresh world, build a house with a path outside the front door. Check the same walk twice. The closed door blocks the first attempt. With the door open, the player should reach the upstairs landing.
+
+| Tool | Example arguments |
+| --- | --- |
+| `create_world` | `{"seed":17427}` |
+| `place_building` | `{"id":"home","plot":[7,-1],"elevation":12,"plan":{"kind":"house","open":false}}` |
+| `pave_street` | `{"from":[7,2],"to":[9,2],"elevation":12,"paving":"path"}` |
+| `check_route` | `{"near":[68,19],"target":[68,-4.5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":210}]}` |
+| `set_door` | `{"id":"home","open":true}` |
+| `check_route` | `{"near":[68,19],"target":[68,-4.5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":210}]}` |
+| `validate_world` | `{"chunk":[0,-1]}` |
+| `remove_building` | `{"id":"home"}` |
+
+`place_building` flattens the site to `elevation` in Quad layers. The northwest corner after rotation is `plot`. Use a `house` (3 × 3 plots), `shop` (3 × 2) or `tower` (2 × 2). Optional `plan.direction` counts clockwise quarter turns from a south-facing entrance (0–3). Doors default to open. Choose a `plan.palette` of `classic` (default), `coastal` or `orchard`. Use 1–64 lowercase letters, digits, hyphens or underscores for the ID. Reuse an ID with a complete plan to move or replace a building. `inspect_chunk` lists the buildings touching that chunk.
+
+Buildings reserve their plots and require a site free of other buildings and plot edits. `pave_street` lays a straight inclusive strip along X or Z using `road`, `path` or `square`. Paving adds one Quad layer above the given ground elevation. It replaces existing plot edits and stops with an error if any plot is reserved.
+
+`check_route` replays 1–64 [player inputs](#move-a-player) for up to 3,600 steps with a temporary player. The session player stays unchanged. Use absolute studs for `near` and `target` on X and Z. Add `targetY` for a 3D distance check at a particular floor. `reached` requires a grounded position within `tolerance` (0–8 studs, default 1) and no respawns during the replay. Check `start` for the actual spawn point, `firstReachedStep` for the first hit and `end` for the final state. A failed walk describes that input sequence only.
 
 ### Move a player
 
@@ -148,7 +169,7 @@ All three player tools return `position` at the feet in `[x,y,z]` studs, `veloci
 
 Each call holds the world-axis `movement` vector, `sprint` and `jump` for 1–600 steps at 60 Hz. Defaults are one step, `[0,0]` and both buttons released. Each axis accepts −1 through 1. Hold jump for a single takeoff, then release it before the next jump. Falling into water returns the player to the starting point and increments `respawns`.
 
-Invalid input or failure to find a dry start leaves the current player unchanged. Successful `create_world`, `edit_terrain`, `place_structure` and `regenerate_chunk` calls clear the player. Spawn again before inspecting or stepping. The world’s `changes` object excludes the player.
+Invalid input or failure to find a dry start leaves the current player unchanged. Creating or restoring a world and any successful terrain, structure, street, door or chunk edit clear the player. Spawn again before inspecting or stepping. The world’s `changes` object excludes the player.
 
 ### Generate architecture
 

@@ -2,7 +2,7 @@
 
 use frustum_content::{Asset, Pack, Reference, Registry};
 use frustum_physics::{Collider, Scene, RADIUS};
-use frustum_world::{Input, Player, World, PLOT_STUDS};
+use frustum_world::{Input, Kind, Plan, Player, Structure, World, PLOT_STUDS};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -63,6 +63,65 @@ fn stacked_ground_and_water_reflect_edits_and_regeneration() {
     );
     w.regenerate_chunk([0, 0]).unwrap();
     assert_eq!(at(&w, 4., 4.), [sea]);
+}
+
+#[test]
+fn interiors_support_spawns_without_operating_a_door_through_the_back_wall() {
+    let mut w = world(42);
+    for (id, plot) in [("north", [0, 0]), ("south", [0, 3])] {
+        w.place_building(Structure {
+            id: id.into(),
+            plot,
+            elevation: 3,
+            plan: Plan::default(),
+        })
+        .unwrap();
+    }
+    // Both houses touch. The north door is just 4.5 studs from this point.
+    let p = w.spawn_player([12., 27.5]).unwrap();
+    assert_eq!(p.state().position, [12., 7. / 3., 27.5]);
+    assert!(w.nearby_door(p.state().position).is_none());
+    assert!(w.use_door(&p).is_err());
+    let inside = Player::spawn(&w, [12., 7. / 3., 44.]).unwrap();
+    assert_eq!(w.use_door(&inside).unwrap().id, "south");
+    assert!(w.building_at([0, 0]).unwrap().plan.open);
+
+    // A start requested in the open doorway must remain safe after closing.
+    let start = w.spawn_player([12., 22.25]).unwrap();
+    w.set_door("north", false).unwrap();
+    assert!(start.has_clearance(&w));
+}
+
+#[test]
+fn rotated_buildings_offer_indoor_starts_clear_of_moving_panels() {
+    let mut w = world(42);
+    for kind in [Kind::House, Kind::Shop, Kind::Tower] {
+        for direction in 0..4 {
+            w.place_building(Structure {
+                id: "home".into(),
+                plot: [-3, -3],
+                elevation: 3,
+                plan: Plan {
+                    kind,
+                    direction,
+                    ..Plan::default()
+                },
+            })
+            .unwrap();
+            let [width, depth] = w
+                .building_size("home")
+                .unwrap()
+                .map(|n| f64::from(n * PLOT_STUDS));
+            let p = w
+                .spawn_player([width / 2. - 24., depth / 2. - 24.])
+                .unwrap();
+            let [x, y, z] = p.state().position;
+            assert!((0.0..width).contains(&(x + 24.)) && (0.0..depth).contains(&(z + 24.)));
+            assert_eq!(y, 7. / 3.);
+            w.set_door("home", false).unwrap();
+            assert!(p.has_clearance(&w));
+        }
+    }
 }
 
 #[test]

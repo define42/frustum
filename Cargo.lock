@@ -67,11 +67,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "frustum-architecture"
+version = "0.1.0"
+dependencies = [
+ "frustum-brick",
+ "frustum-content",
+ "frustum-physics",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "frustum-brick"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "frustum-camera"
+version = "0.1.0"
+dependencies = [
+ "frustum-physics",
+ "serde",
 ]
 
 [[package]]
@@ -98,7 +118,9 @@ dependencies = [
 name = "frustum-world"
 version = "0.1.0"
 dependencies = [
+ "frustum-architecture",
  "frustum-brick",
+ "frustum-camera",
  "frustum-content",
  "frustum-physics",
  "schemars",

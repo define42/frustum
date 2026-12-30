@@ -145,6 +145,27 @@ impl Player {
         self.state
     }
 
+    /// True if the current body and its respawn point remain free of solids
+    /// after a change such as opening a door. This also works in midair.
+    pub fn has_clearance(&self, scene: &(impl Scene + ?Sized)) -> bool {
+        [self.state.position, self.start]
+            .into_iter()
+            .all(|position| {
+                let [x, y, z] = position;
+                let mut clear = true;
+                scene.visit(
+                    [x - RADIUS, z - RADIUS],
+                    [x + RADIUS, z + RADIUS],
+                    &mut |c| {
+                        if c.intersects_height(y) && c.under(position) {
+                            clear = false;
+                        }
+                    },
+                );
+                clear
+            })
+    }
+
     /// Return to the original dry start without adding to walking distance.
     pub fn respawn(&mut self) {
         self.state.position = self.start;

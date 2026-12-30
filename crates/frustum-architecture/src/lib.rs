@@ -1,0 +1,415 @@
+#![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
+
+use frustum_brick::{
+    id::{BrickId, Parameters},
+    Shape,
+};
+use frustum_content::Placement;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Kind {
+    #[default]
+    House,
+    Shop,
+    Tower,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Palette {
+    #[default]
+    Classic,
+    Coastal,
+    Orchard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub kind: Kind,
+    /// Clockwise quarter turns from a south-facing entrance.
+    #[serde(default)]
+    #[schemars(range(max = 3))]
+    pub direction: u8,
+    /// Open both leaves of the front door.
+    #[serde(default = "open")]
+    pub open: bool,
+    #[serde(default)]
+    pub palette: Palette,
+}
+
+const fn open() -> bool {
+    true
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            kind: Kind::House,
+            direction: 0,
+            open: true,
+            palette: Palette::Classic,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Building {
+    /// Width and depth in studs after rotation.
+    pub size: [i32; 2],
+    /// Local [x, z] at the centre of the entrance.
+    pub door: [i32; 2],
+    /// Minimum corners measured from the rotated footprint's northwest corner.
+    pub parts: Vec<Placement>,
+}
+
+const OAK: u32 = 0x78432c;
+const GOLD: u32 = 0xf6b13f;
+const CREAM: u32 = 0xfff0cc;
+const STONE: u32 = 0x818397;
+const FLOOR: u32 = 0xc98d5d;
+
+struct Builder {
+    width: i32,
+    depth: i32,
+    wall: u32,
+    post: u32,
+    roof: u32,
+    trim: u32,
+    parts: Vec<Placement>,
+}
+
+impl Builder {
+    // Split horizontal courses at plot boundaries. Slopes run across a
+    // single plot in the direction of their incline, even after turning.
+    fn piece(
+        &mut self,
+        [x, y, z]: [i32; 3],
+        [w, d]: [i32; 2],
+        color: u32,
+        shape: Shape,
+        direction: u8,
+    ) {
+        let mut u = x;
+        while u < x + w {
+            let a = (x + w - u).min(8 - u % 8);
+            let mut v = z;
+            while v < z + d {
+                let b = (z + d - v).min(8 - v % 8);
+                let [sx, sz] = if direction % 2 == 0 { [a, b] } else { [b, a] };
+                let mut p = Parameters::new(sx as u8, sz as u8, color);
+                p.shape_type = shape as u8;
+                p.direction = direction;
+                p.roughness = 11;
+                self.parts.push(Placement {
+                    key: format!("b{u}-{y}-{v}"),
+                    brick_id: BrickId::encode(p).expect("valid building design").raw(),
+                    at: [u, y, v],
+                });
+                v += b;
+            }
+            u += a;
+        }
+    }
+
+    fn block(&mut self, x: i32, y: i32, z: i32, w: i32, d: i32, color: u32) {
+        self.piece([x, y, z], [w, d], color, Shape::Brick, 0);
+    }
+
+    // Open bays between the timber posts. Each separate plot has its
+    // own pair of load-bearing uprights, including on the narrow sides.
+    fn bays(&mut self, y: i32, edge: i32, side: bool, start: i32, end: i32) {
+        let wall = self.wall;
+        let post = self.post;
+        let trim = self.trim;
+        let tower = self.width == 16;
+        let mut bay = |a: i32, b: i32, layer: i32, color: u32| {
+            if side {
+                self.block(edge, layer, a, 1, b - a, color)
+            } else {
+                self.block(a, layer, edge, b - a, 1, color)
+            }
+        };
+        bay(start, end, y, wall);
+        bay(start, end, y + 4, trim);
+        let mut a = start;
+        while a < end {
+            let b = end.min(a + 8 - a % 8);
+            let pier = if tower && b - a >= 5 { 2 } else { 1 };
+            for j in [8, 12, 16] {
+                bay(a, a + pier, y + j, post);
+                if b - a > 1 {
+                    bay(b - pier, b, y + j, post);
+                }
+            }
+            a = b;
+        }
+    }
+
+    fn storey(&mut self, y: i32, door: Option<bool>) {
+        let (w, d) = (self.width, self.depth);
+        self.bays(y, 1, false, 1, w - 1);
+        for x in [1, w - 2] {
+            self.bays(y, x, true, 2, d - 2);
+        }
+        let Some(open) = door else {
+            self.bays(y, d - 2, false, 1, w - 1);
+            return;
+        };
+        let c = w / 2;
+        self.bays(y, d - 2, false, 1, c - 4);
+        self.bays(y, d - 2, false, c + 4, w - 1);
+        for j in 0..5 {
+            let h = y + 4 * j;
+            for x in [c - 4, c + 3] {
+                self.block(
+                    x,
+                    h,
+                    d - 2,
+                    1,
+                    2,
+                    if j == 0 || j == 4 { GOLD } else { self.post },
+                );
+            }
+            // The paired three-stud leaves pivot inward against the jambs.
+            let color = match j {
+                1 | 3 => self.post,
+                2 => self.roof,
+                _ => OAK,
+            };
+            for x in [c - 3, c] {
+                if open {
+                    self.block(if x == c { c + 3 } else { c - 4 }, h, d - 5, 1, 3, color);
+                } else {
+                    self.block(x, h, d - 2, 3, 1, color);
+                }
+            }
+        }
+    }
+
+    // Leave the stairwell open through the deck. A single flight gains
+    // six Full courses; the landing itself is the sixth tread.
+    fn flight(&mut self, y: i32, left: i32, right: i32, south: bool) {
+        let (w, d) = (self.width, self.depth);
+        let run = if d == 24 { 2 } else { 1 };
+        let low = if d == 24 { 8 } else { 5 };
+        let high = low + 5 * run;
+        for i in 0..5 {
+            let z = if south { low + i * run } else { low };
+            self.block(
+                left,
+                y + i * 4,
+                z,
+                right - left,
+                (5 - i) * run,
+                if i % 2 == 0 { OAK } else { FLOOR },
+            );
+        }
+        let h = y + 20;
+        if south {
+            // Clear the whole three-stud cylinder before the first rise.
+            let opening = low - 3;
+            self.block(0, h, 0, right, opening, FLOOR);
+            self.block(0, h, opening, left, high - opening, FLOOR);
+            self.block(0, h, high, right, d - high, FLOOR);
+            self.block(right, h, 0, w - right, d, FLOOR);
+        } else {
+            // A continuous lintel rests on both doorposts even when open.
+            self.block(0, h, d - 2, w, 2, FLOOR);
+            self.block(0, h, 0, left, d - 2, FLOOR);
+            self.block(right, h, 0, w - right, d - 2, FLOOR);
+            self.block(left, h, 0, right - left, low, FLOOR);
+        }
+    }
+
+    // Bright produce on the shop counters, or flowers on the house sills.
+    fn window_boxes(&mut self, colors: [u32; 3]) {
+        for x in [2, 17] {
+            self.block(x, 12, self.depth - 2, 5, 2, 0x457764);
+            for (i, c) in colors.into_iter().enumerate() {
+                self.piece(
+                    [x + 2 * i as i32, 16, self.depth - 1],
+                    [1, 1],
+                    c,
+                    Shape::RidgeTile,
+                    0,
+                );
+            }
+        }
+    }
+
+    fn house(&mut self) {
+        self.window_boxes([0xea4758, CREAM, 0xea4758]);
+        self.storey(28, None);
+        // Newels rise from the uppermost independent tread to the tie beam.
+        for x in [8, 15] {
+            for h in (24..48).step_by(4) {
+                self.block(x, h, 8, 1, 1, self.post);
+            }
+        }
+        self.block(0, 48, 0, 24, 24, self.post);
+        // A stepped pitched roof with continuous inclined eaves, a raised
+        // ridge and a terracotta chimney breaking through its west face.
+        for i in 0..5 {
+            let y = 52 + 4 * i;
+            let x = i * 2;
+            let c = if i == 0 { self.trim } else { self.roof };
+            if i == 3 {
+                self.piece([x, y, 0], [2, 4], c, Shape::Slope, 3);
+                self.piece([x, y, 6], [2, 18], c, Shape::Slope, 3);
+            } else {
+                self.piece([x, y, 0], [2, 24], c, Shape::Slope, 3);
+            }
+            self.piece([22 - x, y, 0], [2, 24], c, Shape::Slope, 1);
+            self.block(x + 2, y, 0, 20 - 2 * x, 23, self.wall);
+            // Timber gable with a diamond-shaped sun motif at its centre.
+            let span = match i {
+                0 => 10,
+                1 | 3 => 2,
+                2 => 3,
+                _ => 1,
+            };
+            let edge = 10 - x - span;
+            if edge > 0 {
+                self.block(x + 2, y, 23, edge, 1, self.wall);
+                self.block(12 + span, y, 23, edge, 1, self.wall);
+            }
+            if i == 2 {
+                self.block(9, y, 23, 2, 1, self.post);
+                self.block(11, y, 23, 2, 1, GOLD);
+                self.block(13, y, 23, 2, 1, self.post);
+            } else {
+                self.block(12 - span, y, 23, span * 2, 1, self.post);
+            }
+        }
+        self.piece([10, 72, 0], [4, 24], self.trim, Shape::RidgeTile, 1);
+        for h in (64..80).step_by(4) {
+            self.block(6, h, 4, 2, 2, if h == 76 { self.post } else { 0xb95839 });
+        }
+    }
+
+    fn shop(&mut self) {
+        self.window_boxes([0xe93f33, GOLD, 0x8ac149]);
+        // A striped awning and a low balustrade enclose a roof terrace.
+        for x in (0..24).step_by(2) {
+            self.piece(
+                [x, 28, 14],
+                [2, 2],
+                if x % 4 == 0 { self.roof } else { CREAM },
+                Shape::Slope,
+                2,
+            );
+        }
+        for y in [28, 32] {
+            let c = if y == 28 { self.wall } else { self.post };
+            self.block(1, y, 1, 22, 1, c);
+            for x in [1, 22] {
+                self.block(x, y, 2, 1, 12, c);
+            }
+        }
+        self.block(1, 32, 14, 22, 1, self.post);
+        for x in [1, 22] {
+            for z in [1, 14] {
+                self.block(x, 36, z, 1, 1, GOLD);
+            }
+        }
+    }
+
+    fn tower(&mut self) {
+        self.storey(28, None);
+        self.flight(28, 2, 6, true);
+        for y in [52, 56] {
+            let c = if y == 52 { self.trim } else { self.wall };
+            for z in [0, 14] {
+                self.block(0, y, z, 16, 2, c);
+            }
+            for x in [0, 14] {
+                self.block(x, y, 2, 2, 12, c);
+            }
+        }
+        for x in [0, 14] {
+            for z in [4, 10] {
+                self.block(x, 60, z, 2, 2, self.wall);
+                self.block(z, 60, x, 2, 2, self.wall);
+            }
+            for z in [0, 14] {
+                self.block(x, 60, z, 2, 2, self.post);
+                self.block(x, 64, z, 2, 2, self.wall);
+                self.piece([x, 68, z], [2, 2], self.roof, Shape::RidgeTile, 0);
+            }
+        }
+    }
+}
+
+/// Generate a building on a flat pad. Rotation is about the full footprint.
+/// Keys refer to the unrotated local brick corner, independent of direction.
+pub fn generate(plan: &Plan) -> Result<Building, String> {
+    if plan.direction > 3 {
+        return Err("Building direction must be 0–3".into());
+    }
+    let [width, depth] = match plan.kind {
+        Kind::House => [24, 24],
+        Kind::Shop => [24, 16],
+        Kind::Tower => [16, 16],
+    };
+    let [wall, post, roof, trim] = match plan.palette {
+        Palette::Classic => [0xffdfa0, 0x603a30, 0xc64733, 0xea893a],
+        Palette::Coastal => [0xfff7dc, 0x25445d, 0x287da1, 0x62c8bc],
+        Palette::Orchard => [0xf5dfaa, 0x583a44, 0x377464, 0x94bb68],
+    };
+    let mut b = Builder {
+        width,
+        depth,
+        wall,
+        post,
+        roof,
+        trim,
+        parts: Vec::new(),
+    };
+    if plan.kind == Kind::Tower {
+        b.wall = 0xe0d5be;
+        b.post = 0x5c6380;
+    }
+    b.block(0, 0, 0, width, depth, STONE);
+    b.storey(4, Some(plan.open));
+    let side = if width == 16 { 6 } else { 8 };
+    b.flight(4, side, width - side, false);
+    match plan.kind {
+        Kind::House => b.house(),
+        Kind::Shop => b.shop(),
+        Kind::Tower => b.tower(),
+    }
+    let mut size = [width, depth];
+    let mut door = [width / 2, depth - 1];
+    for _ in 0..plan.direction {
+        for p in &mut b.parts {
+            let mut id = BrickId::try_from(p.brick_id)
+                .map_err(|e| e.to_string())?
+                .decode();
+            let d = if id.direction % 2 == 0 {
+                id.studs_z
+            } else {
+                id.studs_x
+            };
+            let [x, y, z] = p.at;
+            p.at = [size[1] - z - i32::from(d), y, x];
+            id.direction = (id.direction + 1) % 4;
+            p.brick_id = BrickId::encode(id).map_err(|e| e.to_string())?.raw();
+        }
+        door = [size[1] - door[1], door[0]];
+        size.swap(0, 1);
+    }
+    b.parts.sort_by_key(|p| p.at[1]);
+    Ok(Building {
+        size,
+        door,
+        parts: b.parts,
+    })
+}
+
+#[cfg(test)]
+mod tests;

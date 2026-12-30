@@ -1101,6 +1101,11 @@ fn content_server() -> Server {
         "inspect_chunk",
         "find_location",
         "place_structure",
+        "place_building",
+        "remove_building",
+        "set_door",
+        "pave_street",
+        "check_route",
         "edit_terrain",
         "regenerate_chunk",
         "validate_world",
@@ -1502,4 +1507,126 @@ fn world_player_replays_fixed_inputs_and_resets_only_after_successful_world_edit
     }
     s.run("spawn_player", json!({"near":[4,4]}));
     s.run("step_player", json!({}));
+}
+
+#[test]
+fn world_buildings_across_chunks_validate_as_one_and_routes_leave_player_unchanged() {
+    let mut s = world_server();
+    let house =
+        json!({"id":"home","plot":[7,-1],"elevation":12,"plan":{"kind":"house","open":false}});
+    assert_eq!(
+        s.run("place_building", house.clone())["size"],
+        json!([3, 3])
+    );
+    s.run(
+        "pave_street",
+        json!({"from":[9,2],"to":[7,2],"elevation":12,"paving":"path"}),
+    );
+    let chunk = json!({"chunk":[0,-1]});
+    let report = s.run("validate_world", chunk.clone());
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["checkedPlots"], 72); // Only one of the nine house plots lies in this chunk.
+    assert_eq!(report["checkedBuildings"], 1);
+    let far = s.run("inspect_chunk", json!({"chunk":[1,0]}));
+    assert_eq!(far["buildings"][0]["id"], "home");
+    assert_eq!(far["features"]["paving.path"], 2);
+
+    let start = s.run("spawn_player", json!({"near":[68,19]}));
+    let route = json!({"near":[68,19],"target":[68,-4.5],"targetY":40./3.,
+        "inputs":[{"movement":[0,-1],"steps":210}]});
+    let blocked = s.run("check_route", route.clone());
+    assert_eq!(blocked["reached"], false, "{blocked}");
+    assert_eq!(s.run("get_player", json!({})), start);
+    assert_eq!(
+        s.call("edit_terrain", json!({"plot":[9,1],"elevation":3}))["isError"],
+        true
+    );
+    assert_eq!(s.run("get_player", json!({})), start);
+    s.run("set_door", json!({"id":"home","open":true}));
+    assert_eq!(s.call("get_player", json!({}))["isError"], true);
+    let climbed = s.run("check_route", route.clone());
+    assert_eq!(climbed["reached"], true, "{climbed}");
+    assert_eq!(climbed["end"]["respawns"], 0);
+    assert_eq!(s.call("get_player", json!({}))["isError"], true);
+    let mut wrong_floor = route.clone();
+    wrong_floor["targetY"] = json!(4);
+    assert_eq!(s.run("check_route", wrong_floor)["reached"], false);
+    let mut excessive = route;
+    excessive["inputs"] = json!(vec![json!({"steps":600}); 7]);
+    assert_eq!(s.call("check_route", excessive)["isError"], true);
+    assert_eq!(
+        s.run("validate_world", json!({"chunk":[1,0]}))["valid"],
+        true
+    );
+    let save = s.run(
+        "inspect_chunk",
+        json!({"chunk":[1,0],"includeChanges":true}),
+    );
+    s.run("regenerate_chunk", chunk);
+    assert_eq!(
+        s.run("inspect_chunk", json!({"chunk":[1,0]}))["buildings"],
+        json!([])
+    );
+    s.run("create_world", json!({"changes":save["changes"]}));
+    assert_eq!(
+        s.run("inspect_chunk", json!({"chunk":[1,0]}))["buildings"][0]["plan"]["open"],
+        true
+    );
+
+    let mut moved = house;
+    moved["plot"] = json!([i32::MIN, i32::MAX - 2]);
+    assert_eq!(s.run("place_building", moved.clone())["buildingCount"], 1);
+    assert_eq!(
+        s.run("validate_world", json!({"chunk":[i32::MIN/8,i32::MAX/8]}))["valid"],
+        true
+    );
+    moved["plot"] = json!([i32::MAX, 0]);
+    assert_eq!(s.call("place_building", moved)["isError"], true);
+    assert_eq!(
+        s.run("remove_building", json!({"id":"home"}))["buildingCount"],
+        0
+    );
+}
+
+#[test]
+fn world_map_marks_visible_buildings_and_streets_only() {
+    let mut s = world_server();
+    let area = json!({"origin":[-1,-1],"size":[3,4]});
+    let terrain = s.call("preview_world", area.clone());
+    s.run(
+        "place_building",
+        json!({"id":"home","plot":[-1,-1],"elevation":12,"plan":{"kind":"house"}}),
+    );
+    for (x, paving) in [(-1, "road"), (0, "path"), (1, "square")] {
+        s.run(
+            "pave_street",
+            json!({"from":[x,2],"to":[x,2],"elevation":12,"paving":paving}),
+        );
+    }
+    let map = s.call("preview_world", area);
+    let bytes = STANDARD
+        .decode(map["content"][1]["data"].as_str().unwrap())
+        .unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    let legend = &map["structuredContent"]["legend"];
+    for z in 0..4 {
+        for x in 0..3 {
+            let kind = if z < 3 {
+                "building"
+            } else {
+                ["road", "path", "square"][x]
+            };
+            let offset = 3 * (z * 32 * 96 + x * 32);
+            let [r, g, b] = pixels[offset..offset + 3] else {
+                unreachable!()
+            };
+            assert_eq!(legend[kind], format!("#{r:02X}{g:02X}{b:02X}"));
+        }
+    }
+    let outside = s.run("preview_world", json!({"origin":[2,2],"size":[1,1]}));
+    assert_eq!(outside["legend"], terrain["structuredContent"]["legend"]);
 }

@@ -212,8 +212,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "frustum-architecture"
+version = "0.1.0"
+dependencies = [
+ "frustum-brick",
+ "frustum-content",
+ "schemars",
+ "serde",
+]
+
+[[package]]
 name = "frustum-brick"
 version = "0.1.0"
+
+[[package]]
+name = "frustum-camera"
+version = "0.1.0"
+dependencies = [
+ "frustum-physics",
+ "serde",
+]
 
 [[package]]
 name = "frustum-content"
@@ -256,7 +274,9 @@ dependencies = [
 name = "frustum-world"
 version = "0.1.0"
 dependencies = [
+ "frustum-architecture",
  "frustum-brick",
+ "frustum-camera",
  "frustum-content",
  "frustum-physics",
  "schemars",

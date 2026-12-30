@@ -117,3 +117,20 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
   .walking nav{top:78px;bottom:auto;flex-direction:row}
   .walking nav .zoom,.walking #readout{display:none}
 }
+#cameraMode,#door{display:flex;align-items:center;gap:9px;font-weight:600;padding:0 14px}
+#cameraMode svg{color:var(--green)}
+#door{position:fixed;bottom:15%;left:50%;transform:translateX(-50%);border-radius:24px;padding:0 18px;font-size:15px}
+#door kbd{font-size:13px;background:var(--green);color:#15281c}
+#harbor{width:100%;margin-bottom:20px;background:var(--green);color:#15281c;font-weight:650}
+#harbor:hover{background:#d9ffae}
+#door[hidden]{display:none}
+@media(max-width:1020px){.brand span,#cameraMode kbd{display:none}.hints{display:none}}
+@media(max-width:825px){#cameraMode{font-size:12px;padding:0 10px}.brand strong{display:none}}
+@media(max-width:640px){#cameraMode svg,.brand{display:none}header{justify-content:flex-end}}
+@media(max-width:480px){#walk{display:none}.actions{width:100%;justify-content:space-between}#cameraMode svg{display:block}#cameraMode{padding:0 12px}}
+@media(max-width:379px){#cameraMode svg{display:none}}
+@media(pointer:coarse),(max-width:740px){
+  .walking #status{top:calc(var(--pad) + 156px)}
+  #door{bottom:165px;min-height:44px;font-size:13px}
+  #door kbd{display:none}
+}

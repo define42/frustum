@@ -5,16 +5,22 @@
 #[cfg(any(test, target_arch = "wasm32"))]
 mod avatar;
 mod physics;
+mod settlement;
 mod terrain;
-pub use frustum_physics::{Input, Player, State, DT};
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+
+pub use frustum_architecture::{Kind, Palette, Plan};
+pub use frustum_camera as camera;
+pub use frustum_physics::{Input, Player, State, DT};
+pub use settlement::{Paving, Structure, MAX_BUILDINGS};
+pub use terrain::Surface;
 
 use frustum_brick::{id::BrickId, Height};
 use frustum_content::{Feature, Pack, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub use terrain::Surface;
+use std::collections::BTreeMap;
 
 pub const GENERATOR_VERSION: u32 = 1;
 /// Width and depth of one chunk in plots.
@@ -65,6 +71,8 @@ pub struct Edit {
     pub elevation: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paving: Option<Paving>,
 }
 
 /// Portable save data. Store the matching content pack alongside this document.
@@ -76,6 +84,9 @@ pub struct Changes {
     pub content_checksum: u32,
     #[schemars(length(max = MAX_EDITS))]
     pub edits: Vec<Edit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = MAX_BUILDINGS))]
+    pub buildings: Vec<Structure>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -110,6 +121,7 @@ pub struct Chunk {
 pub struct World {
     pack: Pack,
     changes: Changes,
+    lots: BTreeMap<[i32; 2], settlement::Lot>,
 }
 
 impl World {
@@ -129,8 +141,13 @@ impl World {
             generator_version: GENERATOR_VERSION,
             content_checksum: pack.checksum(),
             edits: Vec::new(),
+            buildings: Vec::new(),
         };
-        Ok(Self { pack, changes })
+        Ok(Self {
+            pack,
+            changes,
+            lots: BTreeMap::new(),
+        })
     }
 
     /// Reject mismatched generators and packs before applying any edits.
@@ -159,6 +176,15 @@ impl World {
             world.check_edit(&edit)?;
             world.changes.edits.push(edit);
         }
+        if changes.buildings.len() > MAX_BUILDINGS {
+            return Err("Too many buildings in save".into());
+        }
+        for building in changes.buildings {
+            if world.building_size(&building.id).is_some() {
+                return Err("Duplicate building in save".into());
+            }
+            world.place_building(building)?;
+        }
         Ok(world)
     }
 
@@ -185,7 +211,12 @@ impl World {
     /// Sample only the terrain. No bricks are allocated.
     pub fn sample(&self, plot: [i32; 2]) -> Surface {
         let mut surface = terrain::sample(self.seed(), plot, &self.pack);
-        if let Some(y) = self.edit(plot).and_then(|e| e.elevation) {
+        if let Some(y) = self
+            .lots
+            .get(&plot)
+            .map(|lot| lot.elevation)
+            .or_else(|| self.edit(plot).and_then(|e| e.elevation))
+        {
             surface.elevation = y;
             if surface.water.take().is_some() {
                 surface.biome = "grassland";
@@ -195,6 +226,12 @@ impl World {
     }
 
     fn check_edit(&self, edit: &Edit) -> Result<(), String> {
+        if let Some(lot) = self.lots.get(&edit.plot) {
+            return Err(format!("Plot is reserved by {}", lot.feature().id));
+        }
+        if edit.paving.is_some() && (edit.template.is_some() || edit.elevation.is_none()) {
+            return Err("Paving needs a height and an empty plot".into());
+        }
         if let Some(y) = edit.elevation {
             if !(1..=144).contains(&y) {
                 return Err("Elevation must be 1–144 Quad layers".into());
@@ -232,6 +269,7 @@ impl World {
             plot,
             elevation: Some(elevation),
             template: None,
+            paving: None,
         })
     }
 
@@ -242,12 +280,14 @@ impl World {
             plot,
             elevation,
             template: Some(template.into()),
+            paving: None,
         })
     }
 
-    /// Discard just this chunk's edits. Subsequent reads use the original seed.
+    /// Discard plot edits in this chunk and whole buildings that intersect it.
     pub fn regenerate_chunk(&mut self, chunk: [i32; 2]) -> Result<(), String> {
         origin(chunk)?;
+        self.clear_sites(chunk);
         self.changes.edits.retain(|e| chunk_of(e.plot) != chunk);
         Ok(())
     }
@@ -255,11 +295,14 @@ impl World {
     fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
         let surface = self.sample(coord);
         let sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
-        let feature = if let Some(edit) = self.edit(coord) {
+        let feature = if let Some(lot) = self.lots.get(&coord) {
+            Some(lot.feature())
+        } else if let Some(edit) = self.edit(coord) {
             edit.template
                 .as_deref()
                 .map(|id| self.pack.feature(id))
                 .transpose()?
+                .or_else(|| edit.paving.map(Paving::feature))
         } else if surface.water.is_some() {
             None
         } else {

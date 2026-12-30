@@ -133,6 +133,67 @@ try {
   const result = wasm.step_player(0,0,false,false,1);
   assert.match(JSON.parse(Buffer.from(wasm.memory.buffer,result,wasm.output_len()).toString()).error,/player/i);
   console.log('Player replay matches across two boulders, signed chunk borders and a water respawn.');
+
+  const harbor = JSON.parse(await readFile('examples/world/harbor.json'));
+  assert.deepEqual(init(harbor), harbor);
+  await call('create_world', {changes:harbor});
+  const chunks = new Set(harbor.edits.map(e => e.plot.map(n => Math.floor(n/8)).join(',')));
+  for (const key of chunks) {
+    const chunk = key.split(',').map(Number);
+    await compare(chunk,harbor);
+    const report = await call('validate_world', {chunk});
+    assert.ok(report.valid, JSON.stringify(report.failures));
+  }
+  const route = { near:[4,36], target:[4,-4.5], targetY:37/3, tolerance:.01,
+    inputs:[{movement:[0,-1],sprint:true,steps:210}] };
+  assert.ok((await call('check_route',route)).reached);
+  samePlayer(output(wasm.spawn_player(4,36)),await call('spawn_player',{near:route.near}));
+  const camera = first => output(wasm.camera_frame(first,0,0,19));
+  const chase = camera(false);
+  assert.equal(chase.door,null);
+  assert.ok(chase.frame.showAvatar && chase.frame.eye[2] > 36);
+  const landing = await run(210);
+  assert.deepEqual(landing.position,[4,37/3,-4.5]);
+  const first = camera(true).frame;
+  assert.equal(first.showAvatar,false);
+  assert.deepEqual(first.eye,[4,37/3+4.65,-4.5]);
+  assert.ok(first.target[2] < first.eye[2]);
+  output(wasm.spawn_player(4,20));
+  assert.equal(camera(false).door,true);
+  assert.equal(output(wasm.toggle_door()).plan.open,false);
+  assert.equal(camera(false).door,false);
+  await call('set_door',{id:'harbor-house',open:false});
+  assert.equal((await call('check_route',route)).reached,false);
+  samePlayer(output(wasm.spawn_player(4,36)),await call('spawn_player',{near:route.near}));
+  assert.ok((await run(210)).position[2] >= 16);
+  assert.equal(output(wasm.toggle_door()).plan.open,true);
+  assert.deepEqual(output(wasm.step_player(0,-1,false,true,180)).position,landing.position);
+  console.log('Harbor Row validates and the upstairs view, four-chunk house and working door match the native route.');
+  await call('create_world',{changes:harbor});
+  // Check all nine frontages from the streets, including rotated shops
+  // and tower entrances centered on a plot boundary.
+  for (const {id,plot:[x,z],plan} of harbor.buildings) {
+    if (!plan.open) await call('set_door',{id,open:true});
+    const tower = plan.kind === 'tower';
+    const depth = plan.kind === 'house' ? 24 : 16;
+    const north = plan.direction === 0;
+    const center = 8*x + (tower ? 8 : 12);
+    const near = [center-(tower ? 1.75 : 0),8*z+(north ? depth+4 : -4)];
+    const target = [center,8*z+(north ? 3.5 : depth-3.5)];
+    const inputs = [];
+    if (tower) inputs.push({movement:[1,0],steps:12},{steps:8});
+    inputs.push({movement:[0,north ? -1 : 1],steps:210});
+    const result = await call('check_route',{near,target,targetY:37/3,tolerance:.15,inputs});
+    assert.deepEqual(result.start.position,[near[0],10/3,near[1]],id+' approach');
+    assert.ok(result.reached,id+' upper floor');
+    if (tower) {
+      // The return flight is on the west side and climbs south.
+      inputs.push({steps:8},{movement:[-1,0],steps:28},{steps:8},{movement:[0,1],steps:75});
+      const roof = await call('check_route',{near,target:[center-4,8*z+11],targetY:61/3,tolerance:.3,inputs});
+      assert.ok(roof.reached,id+' battlements');
+    }
+  }
+  console.log('All nine street entrances, upper floors and both tower staircases are accessible.');
 } finally {
   server.stdin.end();
 }

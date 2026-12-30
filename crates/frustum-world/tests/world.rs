@@ -149,6 +149,7 @@ fn restore_rejects_mismatched_metadata_or_invalid_edits() {
         plot: [0, 0],
         elevation,
         template: template.map(str::to_owned),
+        paving: None,
     };
     for edits in [
         vec![edit(None, None)],

@@ -17,6 +17,9 @@
     <strong>Frustum</strong><span>World explorer</span>
   </div>
   <div class="actions">
+    <button class="panel" id="cameraMode" title="Cycle camera views (V)" aria-label="Cycle camera views">
+      <svg viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="3"/><path d="m16 10 6-3v10l-6-3"/></svg><span>Explorer</span><kbd>V</kbd>
+    </button>
     <button class="panel" id="walk" aria-pressed="false" title="Switch between walking and exploring (M)">
       <svg viewBox="0 0 24 24"><circle cx="14" cy="4" r="2"/><path d="m6 13 1-4 5-1 4 4 3 1M12 8l-2 7 4 2 2 5m-6-7-2 4-4 2"/></svg><span>Walk</span>
     </button>
@@ -37,7 +40,8 @@
     <p id="coords"></p><p id="height"></p><p id="stats"></p></div>
 </section>
 <div class="panel hints" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><svg viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="6.5"/><path d="M6 10h12M12 2v8"/></svg>Drag to orbit</span><span><svg viewBox="0 0 24 24"><path d="M12 3v18m-4-4 4 4 4-4M8 7l4-4 4 4"/></svg>Scroll to zoom</span></div>
-<div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> Sprint</span><span><kbd>Space</kbd> Jump</span><span><kbd>M</kbd> Explore</span></div>
+<div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> Sprint</span><span><kbd>Space</kbd> Jump</span><span><kbd>V</kbd> Camera</span></div>
+<button id="door" class="panel" hidden><kbd>E</kbd><span>Open door</span></button>
 <div class="onFoot touchControls">
   <div id="stick" role="group" aria-label="Drag to move. Push to the edge to sprint."><div></div></div>
   <button id="leap" aria-label="Jump"><svg viewBox="0 0 24 24"><path d="M12 17V3m-6 6 6-6 6 6M5 21h14"/></svg></button>
@@ -53,8 +57,11 @@
 <dialog id="guide">
   <button id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
   <h2>Explore the world</h2>
-  <dl><dt>Walk</dt><dd>Press M or choose Walk to start on dry land. Press M again to return to the explorer.</dd>
-  <dt>On foot</dt><dd>Move with WASD or arrows. Hold Shift to sprint, Space to jump and R to respawn. On touchscreens use the joystick and jump button.</dd>
+  <button id="harbor" hidden>Play Harbor Row</button>
+  <dl><dt>Camera</dt><dd>Press V to cycle between chase, first person and explorer. Drag to look around.</dd>
+  <dt>Doors</dt><dd>Press E or tap the action near an entrance.</dd>
+  <dt>Walk</dt><dd>Press M or choose Walk to start on dry land. Press M again to return to the explorer.</dd>
+  <dt>On foot</dt><dd>Move with WASD or arrows. Hold Shift to sprint. Press Space to jump or R to respawn. On touchscreens use the joystick and jump button.</dd>
   <dt>Explore</dt><dd>WASD, arrow keys or drag with two fingers or the right mouse button.</dd>
   <dt>Orbit</dt><dd>Drag with one finger or the left mouse button.</dd>
   <dt>Zoom</dt><dd>Scroll, pinch or use + and −.</dd>

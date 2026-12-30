@@ -4,7 +4,7 @@ Generate one 64 × 64 stud chunk at a time from a seed and an immutable [Frustum
 
 ## Use Rust
 
-The following example loads one pack for the whole world. Each chunk can be dropped as soon as the player moves away. The engine retains only the pack, seed and edits.
+The following example loads one pack for the whole world. Each chunk can be dropped as soon as the player moves away. The engine retains the pack, seed, edits and a per-plot index of authored buildings.
 
 ```rust
 use frustum_content::Pack;
@@ -46,6 +46,34 @@ Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its 
 
 `sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each stack starts at Y = −1, uses Full bricks followed by Quad fillers and ends with the biome's 8 × 8 Quad plate. Water is one plate at sea level. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
 
+## Multi-plot construction
+
+Use [Frustum architecture](../frustum-architecture/README.md) to create a full-size building and `World::pave` to connect its entrance to the street. This sample house crosses the boundaries of four chunks.
+
+```rust
+use frustum_world::{Paving, Plan, Structure, World};
+
+fn build(world: &mut World) -> Result<(), String> {
+    world.place_building(Structure {
+        id: "harbor-house".into(),
+        plot: [-1, -1],
+        elevation: 9,
+        plan: Plan::default(),
+    })?;
+    world.pave([-5, 3], [5, 3], 9, Paving::Road)?;
+    world.pave([0, 2], [0, 3], 9, Paving::Path)?;
+    assert_eq!(world.building_size("harbor-house"), Some([3, 3]));
+    assert_eq!(world.building_at([1, 1]).unwrap().id, "harbor-house");
+    Ok(())
+}
+```
+
+The anchor is the northwest plot of the rotated footprint. A building levels the site, covers any water and replaces generated vegetation. It reserves every plot, including those in adjacent chunks. Each brick belongs to exactly one plot. The world rejects any overlap with another building or an explicit plot edit before changing the site. Reuse an ID to relocate a building or change its plan. `remove_building` restores the generated terrain. Regenerating a chunk also removes whole buildings touching it.
+
+A street is an inclusive strip between two plots sharing X or Z. Each paving pattern adds one Quad above the chosen elevation. Join several strips at a common endpoint to turn a corner. An intersection takes the latest paving. The entire edit fails if part of the street crosses a building.
+
+[Harbor Row](../../examples/world/harbor.json) is a complete JSON example with three palettes, connected paths, a public square and a walkway across the water. Use the same save with the browser or the [MCP tools](../../mcp/README.md#explore-a-world).
+
 ## Walking through a world
 
 `World::spawn_player` chooses a clear, dry location near an absolute X/Z position in **studs**. If the requested position is underwater or occupied, the search checks up to 128 plots outward and tests at most 4,096 candidates. A failed search returns an error.
@@ -65,12 +93,14 @@ fn move_north(world: &World) -> Result<[f64; 3], String> {
 
 The [physics controller](../frustum-physics/README.md) reads nearby columns and feature bricks without building a chunk or mesh. It converts terrain elevations from Quad layers to studs (Y = elevation / 3). Each dry column has one solid body. Feature pieces use individual axis-aligned bounds with the correct rotated footprint. These bounds ignore studs and can block the empty part of a slope or an arch. The signed grid boundary is solid.
 
-Spawn again after edits. World saves include terrain and structures only. The [MCP tools](../../mcp/README.md#explore-a-world) and browser each keep a separate player.
+Use `nearby_door` to find an entrance and `use_door(&player)` to toggle it during play. The interaction preserves the player's position and refuses a change that would intersect the current body or its respawn point. After editor changes, spawn a fresh player. The [camera library](../frustum-camera/README.md) uses the same scene for line-of-sight queries.
+
+World saves include terrain, paving, building plans and door states. Player and camera state are local. The [MCP tools](../../mcp/README.md#explore-a-world) and browser each keep a separate player.
 
 ## Generation and edits
 
 Version 1 uses integer noise in world coordinates for hills, mountain ridges, climate, coasts, lakes and winding river channels. A plot uses the same inputs regardless of which neighboring chunks have loaded. Ground bricks, climate ranges and weighted features come from the [five world biomes](../../examples/world/content/biomes). The `ocean` ground covers all water types. Each dry plot has room for one centered template with minimum Y of zero.
 
-A terrain edit replaces the ground height and clears the previous feature. Raising water creates grassland. Placing a structure replaces the feature while preserving height. A world accepts up to 4,096 edited plots. For a chunk to stay within the 100,000-part budget at every elevation, each feature may contain up to 1,523 parts. Use `validate_world` through MCP to check stud connections and collisions on individual plots.
+A terrain edit replaces the ground height and clears the previous feature. Raising water creates grassland. Placing a structure replaces the feature while preserving height. A world accepts up to 4,096 edited plots and 128 named buildings. For a chunk to stay within the 100,000-part budget at every elevation, each feature may contain up to 1,523 parts. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings.
 
-Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. There is no network server or shared player state in this crate.
+Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides and building plans. Existing version 1 saves without buildings or paving remain readable. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. There is no network server or shared player state in this crate.

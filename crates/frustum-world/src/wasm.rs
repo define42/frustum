@@ -176,3 +176,33 @@ pub extern "C" fn step_player(dx: f64, dz: f64, jump: bool, sprint: bool, ticks:
 pub extern "C" fn tick_duration() -> f64 {
     crate::DT
 }
+
+#[no_mangle]
+pub extern "C" fn camera_frame(first: bool, yaw: f64, pitch: f64, distance: f64) -> *const u8 {
+    output(|s| {
+        if !yaw.is_finite() || !(-1.55..=1.55).contains(&pitch) || !(2.0..=48.).contains(&distance)
+        {
+            return Err("Invalid camera request".into());
+        }
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        let position = s.player.as_ref().ok_or("Missing player")?.state().position;
+        let frame = if first {
+            crate::camera::first_person(position, yaw, pitch)
+        } else {
+            crate::camera::chase(world, position, yaw, pitch, distance)
+        };
+        let door = world.nearby_door(position).map(|b| b.plan.open);
+        serde_json::to_vec(&serde_json::json!({"frame":frame,"door":door}))
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn toggle_door() -> *const u8 {
+    output(|s| {
+        let world = s.world.as_mut().ok_or("Missing world")?;
+        let player = s.player.as_ref().ok_or("Missing player")?;
+        let building = world.use_door(player)?;
+        serde_json::to_vec(building).map_err(|e| e.to_string())
+    })
+}

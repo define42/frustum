@@ -14,9 +14,24 @@ npm run world
 
 Open `target/world/index.html` in a browser. Alternatively, run `npm start` and visit [the explorer in Brick Studio](http://127.0.0.1:4173/web/world.html). The same build writes the reusable pack to `target/world/world.frcp`.
 
+## Play Harbor Row
+
+Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1:4173/web/world.html#village). You start in the market square facing the red-roofed house.
+
+1. Hold **W** to cross the square. A door button appears within reach. Try **E** to close the doors, then **E** again to open them.
+2. Keep walking forward. The figure climbs the stairs automatically and stops at the upstairs window.
+3. Press **V** once to see across the harbor at the figure's eye height. Drag to look around. Press **V** again to explore from above, and once more to return to the figure.
+4. Press **R** to return to the square. The shop has a roof terrace. The stone tower has a second staircase leading to the battlements.
+
+<img src="../../docs/harbor-window.png" alt="The view from the upstairs window across the water to the lookout tower and ferry house" width="640">
+
+The [camera](../../crates/frustum-camera/README.md) moves closer when a wall blocks the view. In a tight space it switches temporarily to eye level. Drag to rotate. On a phone, use the joystick and tap the current camera name or the door button.
+
 | Control | Action |
 | --- | --- |
-| M or Walk / Explore | Switch between the two modes |
+| V or camera name | Cycle chase → first person → explorer |
+| M or Walk / Explore | Switch directly between walking and the aerial view |
+| E or door button | Open or close a nearby entrance |
 | WASD or arrows | Walk relative to the camera or pan in explore mode |
 | Shift, Space, R | Sprint, jump and return to spawn while walking |
 | Touch joystick and jump button | Walk, sprint at the rim or jump |
@@ -33,13 +48,15 @@ Choose **? → Walk the riverside trail** or open [the trail directly](http://12
 
 In any world, choose **Walk** to start near the center of the view. Drag to turn the camera. **Explore** returns to the aerial view at your new location. The [Rust controller](../../crates/frustum-physics/README.md) advances at 60 ticks per simulated second. The avatar uses poses generated from Frustum's type-42 shape. Each step of the walking animation follows distance traveled.
 
-Choose **? → Visit Riverbank village** to inspect [15 original plot edits](riverbank.json) made through MCP. Both examples appear when the embedded pack and generator match their saves.
+Choose **? → Visit Riverbank village** to inspect [15 original plot edits](riverbank.json) made through MCP. The bundled examples appear when the embedded pack and generator match their saves.
 
 Try seed **17427** for a river with snowy mountains nearby. Jump to `[-7,-6]` to look down from the summit. With seed **42**, the origin lies at sea level.
 
 The readout counts physical bricks in all cached chunks, including buried courses. The renderer combines the buried stacks into columns, simplifies distant details and uses exact surface meshes for close views. It rebases the camera at chunk boundaries to maintain precision far from the origin.
 
 ## Customize the world
+
+Edit [harbor.json](harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
 
 The [library](content) contains original definitions for 49 brick designs, ten templates and five biomes. Try editing the [forest](content/biomes/forest.json), [fir](content/templates/fir.json) or [cottage](content/templates/cottage.json). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The library needs the five biome IDs described in the [MCP world guide](../../mcp/README.md#explore-a-world).
 
@@ -48,10 +65,10 @@ To use MCP edits in the browser, launch the server with `--content-dir` pointing
 ## Verify the build
 
 ```sh
-cargo test --locked -p frustum-physics -p frustum-world
+cargo test --locked -p frustum-architecture -p frustum-camera -p frustum-physics -p frustum-world
 cargo build --locked --manifest-path mcp/Cargo.toml
 npm run world
 node examples/world/verify.mjs
 ```
 
-The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](trail.json) and compares player states after jumps, chunk crossings and a water respawn.
+The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks, restores an edited world and checks mesh buffers. It validates each edited chunk on the [trail](trail.json) and compares player states after jumps, chunk crossings and a water respawn. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.

@@ -114,11 +114,20 @@ impl World {
                         let hi = start + SIDE - RADIUS - 0.25;
                         [target.clamp(lo, hi), lo, start + SIDE / 2., hi]
                     };
-                    let y = f64::from(surface.elevation) / 3.;
+                    let indoors = self.lots.contains_key(&[px, pz]);
+                    let floor = if indoors {
+                        4 // Every building has a Full foundation.
+                    } else if self.edit([px, pz]).is_some_and(|e| e.paving.is_some()) {
+                        1
+                    } else {
+                        0
+                    };
+                    let y = f64::from(surface.elevation + floor) / 3.;
                     for x in candidates(px, near[0]) {
                         for z in candidates(pz, near[1]) {
                             let d = (x - near[0]).powi(2) + (z - near[1]).powi(2);
-                            if d >= distance {
+                            // Keep the respawn point clear of either door position.
+                            if d >= distance || (indoors && self.nearby_door([x, y, z]).is_some()) {
                                 continue;
                             }
                             if let Ok(player) = Player::spawn(self, [x, y, z]) {

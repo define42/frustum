@@ -1,0 +1,304 @@
+//! A save holds one plan per building. The spatial index holds only the pieces
+//! in each reserved plot, so rendering and contact queries stay chunk-local.
+use crate::{chunk_of, Edit, World, MAX_EDITS, MAX_FEATURE_PARTS, PLOT_STUDS};
+use frustum_architecture::{generate, Plan};
+use frustum_brick::{
+    id::{BrickId, Parameters},
+    Height, Shape,
+};
+use frustum_content::{Feature, Placement};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MAX_BUILDINGS: usize = 128;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Structure {
+    /// A unique, stable name within this world.
+    pub id: String,
+    /// Northwest plot after rotating the plan.
+    pub plot: [i32; 2],
+    /// Top of the prepared building site, in Quad layers.
+    #[schemars(range(min = 1, max = 144))]
+    pub elevation: i32,
+    pub plan: Plan,
+}
+
+#[derive(Debug)]
+pub(crate) struct Lot {
+    name: String,
+    pub elevation: i32,
+    size: [i32; 2],
+    door: [i32; 2],
+    parts: Vec<Placement>,
+}
+
+impl Lot {
+    fn id(&self) -> &str {
+        &self.name["building.".len()..]
+    }
+
+    pub fn feature(&self) -> Feature<'_> {
+        Feature {
+            id: &self.name,
+            offset: [0, 0],
+            parts: &self.parts,
+        }
+    }
+}
+
+impl World {
+    fn structure(&self, id: &str) -> Option<&Structure> {
+        let buildings = &self.changes.buildings;
+        let i = buildings.binary_search_by(|b| b.id.as_str().cmp(id)).ok()?;
+        buildings.get(i)
+    }
+
+    pub fn building_at(&self, plot: [i32; 2]) -> Option<&Structure> {
+        self.structure(self.lots.get(&plot)?.id())
+    }
+
+    /// Footprint in plots, accounting for rotation.
+    pub fn building_size(&self, id: &str) -> Option<[i32; 2]> {
+        self.lots.get(&self.structure(id)?.plot).map(|lot| lot.size)
+    }
+
+    /// Reserve all plots, flatten terrain and replace generated vegetation.
+    /// Reusing an id moves or edits a building. Commit only after validating
+    /// the complete new footprint, including any plots across a chunk edge.
+    pub fn place_building(&mut self, building: Structure) -> Result<(), String> {
+        let id = &building.id;
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+        {
+            return Err(
+                "Building id must contain 1–64 lowercase letters, digits, hyphens or underscores"
+                    .into(),
+            );
+        }
+        if !(1..=144).contains(&building.elevation) {
+            return Err("Site elevation must be 1–144 Quad layers".into());
+        }
+        let index = self.changes.buildings.binary_search_by(|b| b.id.cmp(id));
+        if index.is_err() && self.changes.buildings.len() >= MAX_BUILDINGS {
+            return Err(format!("Limit is {MAX_BUILDINGS} buildings"));
+        }
+        let design = generate(&building.plan)?;
+        let size = design.size.map(|v| v / PLOT_STUDS);
+        let plot = |x, z| {
+            let [Some(a), Some(b)] = [
+                building.plot[0].checked_add(x),
+                building.plot[1].checked_add(z),
+            ] else {
+                return Err("Building outside the signed plot grid".to_string());
+            };
+            Ok([a, b])
+        };
+        let mut lots = BTreeMap::new();
+        for z in 0..size[1] {
+            for x in 0..size[0] {
+                let coord = plot(x, z)?;
+                if self.edit(coord).is_some()
+                    || self.lots.get(&coord).is_some_and(|lot| lot.id() != id)
+                {
+                    return Err(format!("Plot {coord:?} is already occupied"));
+                }
+                lots.insert(
+                    coord,
+                    Lot {
+                        name: format!("building.{id}"),
+                        elevation: building.elevation,
+                        size,
+                        door: design.door,
+                        parts: Vec::new(),
+                    },
+                );
+            }
+        }
+        for mut part in design.parts {
+            let [x, _, z] = part.at;
+            let lot = lots
+                .get_mut(&plot(x / PLOT_STUDS, z / PLOT_STUDS)?)
+                .ok_or("Part outside building footprint")?;
+            if lot.parts.len() >= MAX_FEATURE_PARTS {
+                return Err("Too many building parts per plot".into());
+            }
+            part.at[0] %= PLOT_STUDS;
+            part.at[2] %= PLOT_STUDS;
+            lot.parts.push(part);
+        }
+        match index {
+            Ok(i) => {
+                self.lots.retain(|_, lot| lot.id() != id);
+                self.changes.buildings[i] = building;
+            }
+            Err(i) => self.changes.buildings.insert(i, building),
+        }
+        self.lots.append(&mut lots);
+        Ok(())
+    }
+
+    pub fn remove_building(&mut self, id: &str) -> Result<(), String> {
+        let i = self
+            .changes
+            .buildings
+            .binary_search_by(|b| b.id.as_str().cmp(id))
+            .map_err(|_| format!("Unknown building {id}"))?;
+        self.changes.buildings.remove(i);
+        self.lots.retain(|_, lot| lot.id() != id);
+        Ok(())
+    }
+
+    pub fn set_door(&mut self, id: &str, open: bool) -> Result<(), String> {
+        let mut building = self
+            .structure(id)
+            .ok_or_else(|| format!("Unknown building {id}"))?
+            .clone();
+        building.plan.open = open;
+        self.place_building(building)
+    }
+
+    /// In-game interaction. Reject the operation if the moving panels would
+    /// occupy the player's body or the place they will return to after a fall.
+    pub fn use_door(&mut self, player: &crate::Player) -> Result<&Structure, String> {
+        let building = self
+            .nearby_door(player.state().position)
+            .ok_or("Move closer to a door")?;
+        let (id, open) = (building.id.clone(), building.plan.open);
+        self.set_door(&id, !open)?;
+        if !player.has_clearance(self) {
+            self.set_door(&id, open)?;
+            return Err("Step clear of the doorway".into());
+        }
+        Ok(self.structure(&id).expect("same building id"))
+    }
+
+    /// Nearest entrance within reach of a player on the lower floor.
+    pub fn nearby_door(&self, [x, y, z]: [f64; 3]) -> Option<&Structure> {
+        // Inside a building, don't operate a neighbour's door through a wall.
+        let side = f64::from(PLOT_STUDS);
+        let plot = [x, z].map(|n| (n / side).floor() as i32);
+        let candidates = self
+            .building_at(plot)
+            .map_or(self.changes.buildings.as_slice(), std::slice::from_ref);
+        let mut found = None;
+        let mut closest = 6.5_f64.powi(2);
+        for b in candidates {
+            if (y - f64::from(b.elevation) / 3.).abs() > 3. {
+                continue;
+            }
+            let [dx, dz] = self.lots[&b.plot].door;
+            let distance = (x - f64::from(b.plot[0]) * side - f64::from(dx)).powi(2)
+                + (z - f64::from(b.plot[1]) * side - f64::from(dz)).powi(2);
+            if distance < closest {
+                closest = distance;
+                found = Some(b);
+            }
+        }
+        found
+    }
+
+    pub(crate) fn clear_sites(&mut self, chunk: [i32; 2]) {
+        let ids: BTreeSet<_> = self
+            .lots
+            .iter()
+            .filter(|(p, _)| chunk_of(**p) == chunk)
+            .map(|(_, lot)| lot.id().to_owned())
+            .collect();
+        self.lots.retain(|_, lot| !ids.contains(lot.id()));
+        self.changes.buildings.retain(|b| !ids.contains(&b.id));
+    }
+
+    /// Lay a level inclusive strip. Repeated calls can join or cross at corners.
+    pub fn pave(
+        &mut self,
+        from: [i32; 2],
+        to: [i32; 2],
+        elevation: i32,
+        paving: Paving,
+    ) -> Result<(), String> {
+        if from[0] != to[0] && from[1] != to[1] {
+            return Err("Pave along one axis at a time".into());
+        }
+        let [a, b] = [from.min(to), from.max(to)];
+        let length = a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1]));
+        if length >= MAX_EDITS as u32 {
+            return Err("Street too long".into());
+        }
+        let mut edits = Vec::new();
+        let mut count = self.changes.edits.len();
+        for z in a[1]..=b[1] {
+            for x in a[0]..=b[0] {
+                let edit = Edit {
+                    plot: [x, z],
+                    elevation: Some(elevation),
+                    template: None,
+                    paving: Some(paving),
+                };
+                self.check_edit(&edit)?;
+                count += usize::from(self.edit(edit.plot).is_none());
+                edits.push(edit);
+            }
+        }
+        if count > MAX_EDITS {
+            return Err("Street exceeds plot edit limit".into());
+        }
+        for edit in edits {
+            self.replace(edit)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Paving {
+    Road,
+    Path,
+    Square,
+}
+
+impl Paving {
+    /// Share the three brick patterns between every plot and every world.
+    pub(crate) fn feature(self) -> Feature<'static> {
+        use std::sync::OnceLock;
+        static TILES: [OnceLock<Vec<Placement>>; 3] = [const { OnceLock::new() }; 3];
+        let (id, colors) = match self {
+            Self::Road => ("paving.road", [0x778698, 0x8493a3, 0x718493, 0x8c9daa]),
+            Self::Path => ("paving.path", [0xe3bf8c, 0xefd3a7, 0xe9ca96, 0xf5dfb9]),
+            Self::Square => ("paving.square", [0xc99575, 0xd8ae8a, 0xe8c5a1, 0xd9a583]),
+        };
+        let parts = TILES[self as usize].get_or_init(|| {
+            let mut pieces = Vec::new();
+            for row in 0..4 {
+                let mut x = 0;
+                for &width in if row % 2 == 0 {
+                    &[4, 4][..]
+                } else {
+                    &[2, 4, 2][..]
+                } {
+                    let mut p = Parameters::new(width, 2, colors[(pieces.len() + row) % 4]);
+                    p.shape_type = Shape::Tile as u8;
+                    p.height = Height::Quad;
+                    pieces.push(Placement {
+                        key: format!("paver-{}-{x}", row),
+                        at: [x, 0, row as i32 * 2],
+                        brick_id: BrickId::encode(p).unwrap().raw(),
+                    });
+                    x += i32::from(width);
+                }
+            }
+            pieces
+        });
+        Feature {
+            id,
+            parts,
+            offset: [0, 0],
+        }
+    }
+}

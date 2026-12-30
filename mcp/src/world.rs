@@ -1,9 +1,10 @@
 //! One session-local world with a frozen copy of the working content pack.
 //! Plot coordinates are signed. Eight by eight plots make one 64-stud chunk.
 use crate::{content, editor::Editor, image, render, Frustum};
-use frustum_content::Pack;
+use frustum_content::{Pack, Placement};
 use frustum_world::{
-    chunk_of, Changes, Input, Player, State, Surface, World, BIOMES, DT, PLOTS, STUDS,
+    chunk_of, Changes, Input, Paving, Player, State, Structure, Surface, World, BIOMES, DT, PLOTS,
+    PLOT_STUDS, STUDS,
 };
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use schemars::JsonSchema;
@@ -113,6 +114,121 @@ struct Step {
     steps: Option<u16>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BuildingId {
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Door {
+    id: String,
+    open: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Street {
+    /// First [x,z] plot on the straight street, inclusive.
+    from: [i32; 2],
+    /// Last [x,z] plot, inclusive. Keep X or Z constant.
+    to: [i32; 2],
+    /// Absolute ground height in Quad layers, before paving.
+    #[schemars(range(min = 1, max = 144))]
+    elevation: i32,
+    paving: Paving,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Route {
+    /// Spawn near this [x,z] in absolute studs.
+    near: [f64; 2],
+    /// Reach this [x,z] in absolute studs while grounded.
+    target: [f64; 2],
+    /// Include foot height in the distance test. Absolute studs.
+    target_y: Option<f64>,
+    /// Maximum distance from target in studs. Defaults to 1.
+    #[schemars(range(min = 0, max = 8))]
+    tolerance: Option<f64>,
+    /// Replay 1–64 step_player commands, up to 3,600 steps total.
+    #[schemars(length(min = 1, max = 64))]
+    inputs: Vec<Step>,
+}
+
+impl Step {
+    fn checked(self) -> Result<(Input, u16), String> {
+        let steps = self.steps.unwrap_or(1);
+        if !(1..=600).contains(&steps) {
+            return Err("Use 1–600 steps".into());
+        }
+        if !self.movement.iter().all(|v| (-1.0..=1.0).contains(v)) {
+            return Err("Each movement axis must be between -1 and 1".into());
+        }
+        Ok((
+            Input {
+                movement: self.movement,
+                jump: self.jump,
+                sprint: self.sprint,
+            },
+            steps,
+        ))
+    }
+}
+
+impl Route {
+    fn check(self, world: &World) -> Result<Value, String> {
+        if !(1..=64).contains(&self.inputs.len()) {
+            return Err("Supply 1–64 inputs".into());
+        }
+        let tolerance = self.tolerance.unwrap_or(1.);
+        if !(0.0..=8.0).contains(&tolerance) {
+            return Err("Use a tolerance of 0–8 studs".into());
+        }
+        let edge = -f64::from(i32::MIN) * f64::from(PLOT_STUDS);
+        if !self.target.iter().all(|x| (-edge..edge).contains(x)) {
+            return Err("Target outside the signed plot grid".into());
+        }
+        let commands = self
+            .inputs
+            .into_iter()
+            .map(Step::checked)
+            .collect::<Result<Vec<_>, _>>()?;
+        let steps: usize = commands.iter().map(|(_, n)| usize::from(*n)).sum();
+        if steps > 3600 {
+            return Err("A route can run at most 3600 steps".into());
+        }
+        let mut player = world.spawn_player(self.near)?;
+        let start = player.state();
+        let distance = |[x, y, z]: [f64; 3]| {
+            let horizontal = (x - self.target[0]).hypot(z - self.target[1]);
+            self.target_y
+                .map_or(horizontal, |h| horizontal.hypot(y - h))
+        };
+        let mut closest = distance(start.position);
+        let mut first = (closest <= tolerance).then_some(0);
+        let mut tick = 0;
+        for (input, frames) in commands {
+            for _ in 0..frames {
+                player.step(world, input);
+                tick += 1;
+                let state = player.state();
+                if state.grounded && state.respawns == 0 {
+                    closest = closest.min(distance(state.position));
+                    if closest <= tolerance {
+                        first.get_or_insert(tick);
+                    }
+                }
+            }
+        }
+        let end = player.state();
+        Ok(json!({"reached":first.is_some() && end.respawns==0,
+            "firstReachedStep":first,"closestDistance":closest,"steps":steps,"dt":DT,
+            "start":start,"end":end}))
+    }
+}
+
 pub(crate) struct Session {
     world: World,
     player: Option<Player>,
@@ -146,7 +262,7 @@ fn active(editor: &mut Editor) -> Result<&mut Session, String> {
 fn status(world: &World) -> Value {
     let c = world.changes();
     json!({"seed":c.seed,"generatorVersion":c.generator_version,
-        "contentChecksum":c.content_checksum,"editCount":c.edits.len()})
+        "contentChecksum":c.content_checksum,"editCount":c.edits.len(),"buildingCount":c.buildings.len()})
 }
 
 fn counts<'a>(names: impl Iterator<Item = &'a str>) -> Value {
@@ -166,6 +282,13 @@ fn inspect(world: &World, args: Inspect) -> Result<Value, String> {
     result["biomes"] = counts(chunk.plots.iter().map(|p| p.surface.biome));
     result["water"] = counts(chunk.plots.iter().filter_map(|p| p.surface.water));
     result["features"] = counts(chunk.plots.iter().filter_map(|p| p.feature.as_deref()));
+    let buildings: BTreeMap<_, _> = chunk
+        .plots
+        .iter()
+        .filter_map(|p| world.building_at(p.coord))
+        .map(|b| (b.id.as_str(), b))
+        .collect();
+    result["buildings"] = json!(buildings.values().collect::<Vec<_>>());
     if args.details {
         result["plots"] = json!(chunk.plots);
     }
@@ -220,7 +343,7 @@ impl Find {
 }
 
 // Colour by cover, with light from the northwest to show relief. Water
-// overrides the underlying biome. Plot features are inspected separately.
+// overrides the underlying biome. Streets and buildings use flat colours.
 const COLORS: [(&str, u32); 7] = [
     ("forest", 0x32745b),
     ("grassland", 0x93bd70),
@@ -264,6 +387,14 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
             cells.push(world.sample([origin[0].saturating_add(x), origin[1].saturating_add(z)]));
         }
     }
+    // Work from sparse edits and the reserved plot index, without generating meshes.
+    let paving: BTreeMap<_, _> = world
+        .changes()
+        .edits
+        .iter()
+        .filter_map(|edit| Some((edit.plot, edit.paving?)))
+        .collect();
+    let mut extra = BTreeMap::new();
     let mut pixels = Vec::with_capacity(3 * w * h * scale * scale);
     for z in 1..=h {
         let start = pixels.len();
@@ -277,7 +408,21 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
             } else {
                 (2 * (dx + dz)).clamp(-40, 35) + surface.elevation / 6 - 6
             };
-            let color = shade(surface, light);
+            let plot = [origin[0] + (x - 1) as i32, origin[1] + (z - 1) as i32];
+            let overlay = match paving.get(&plot) {
+                Some(Paving::Road) => Some(("road", 0x798798)),
+                Some(Paving::Path) => Some(("path", 0xf4ddae)),
+                Some(Paving::Square) => Some(("square", 0xe9aa88)),
+                None if world.building_at(plot).is_some() => Some(("building", 0xd0784du32)),
+                None => None,
+            };
+            let color = if let Some((name, rgb)) = overlay {
+                extra.insert(name, rgb);
+                let [_, r, g, b] = rgb.to_be_bytes();
+                [r, g, b]
+            } else {
+                shade(surface, light)
+            };
             for _ in 0..scale {
                 pixels.extend(color);
             }
@@ -299,7 +444,7 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
         .flat_map(|row| &row[1..=w]);
     report["biomes"] = counts(visible.clone().map(|s| s.biome));
     report["water"] = counts(visible.filter_map(|s| s.water));
-    for (name, rgb) in COLORS {
+    for (name, rgb) in COLORS.into_iter().chain(extra) {
         report["legend"][name] = json!(format!("#{rgb:06X}"));
     }
     let mut result = CallToolResult::structured(report);
@@ -307,41 +452,95 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
     Ok(result)
 }
 
-// Adjacent plots need not share studs. Validate each feature against its own
-// top plate, skipping the stack of generated fill below it.
+fn ground(column: &[Placement]) -> Result<usize, String> {
+    column
+        .iter()
+        .position(|p| p.key.ends_with("/ground"))
+        .ok_or_else(|| "Missing plot ground".into())
+}
+
+// Bring together all plots of a building, including those outside the requested
+// chunk. Use building-relative studs to avoid overflowing at signed grid edges.
+fn building_parts(
+    world: &World,
+    building: &Structure,
+) -> Result<(Vec<Placement>, Vec<usize>), String> {
+    let [width, depth] = world
+        .building_size(&building.id)
+        .ok_or("Unknown building")?;
+    let mut parts = Vec::new();
+    let mut plates = Vec::new();
+    for z in 0..depth {
+        for x in 0..width {
+            let at = |i: usize, offset| {
+                building.plot[i]
+                    .checked_add(offset)
+                    .ok_or("Building outside world grid")
+            };
+            let plot = world.plot([at(0, x)?, at(1, z)?])?;
+            let top = ground(&plot.parts)?;
+            plates.push(parts.len());
+            for mut part in plot.parts.into_iter().skip(top) {
+                part.at[0] += x * PLOT_STUDS;
+                part.at[2] += z * PLOT_STUDS;
+                parts.push(part);
+            }
+        }
+    }
+    Ok((parts, plates))
+}
+
+// Check ordinary features against their own top plate. Check each whole
+// building only once, with its plates supported by the same foundation.
 fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
     let data = world.chunk(chunk)?;
     let mut parts = data.parts.as_slice();
+    let mut buildings = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
-    let mut invalid = 0;
+    let mut invalid_plots = 0;
+    let mut invalid_buildings = 0;
     let mut checked = 0;
+    let mut plots = 0;
     let mut remaining = 6_000_000;
     for plot in &data.plots {
         let (column, rest) = parts.split_at(plot.part_count);
         parts = rest;
-        let top = column
-            .iter()
-            .position(|p| p.key.ends_with("/ground"))
-            .ok_or_else(|| format!("No ground at plot {:?}", plot.coord))?;
-        let placements = &column[top..];
+        let building = world.building_at(plot.coord);
+        let full;
+        let (placements, foundation) = if let Some(b) = building {
+            if !buildings.insert(b.id.as_str()) {
+                continue;
+            }
+            full = building_parts(world, b)?;
+            plots += full.1.len();
+            (full.0.as_slice(), full.1.as_slice())
+        } else {
+            plots += 1;
+            (&column[ground(column)?..], &[][..])
+        };
         checked += placements.len();
         let (model, _) = content::model(placements)?;
         let (_, triangles) = crate::editor::stats_with_limit(&model, remaining)
             .map_err(|why| format!("Validation stopped at plot {:?}. {why}", plot.coord))?;
         remaining -= triangles;
-        let validation = content::grid_validation(&model, placements)?;
+        let validation = content::grid_validation(&model, placements, foundation)?;
         if validation["valid"] != true {
-            invalid += 1;
+            if building.is_some() {
+                invalid_buildings += 1;
+            } else {
+                invalid_plots += 1;
+            }
             if failures.len() < 4 {
-                failures.push(
-                    json!({"plot":plot.coord,"feature":plot.feature,"validation":validation}),
-                );
+                failures.push(json!({"plot":plot.coord,"feature":plot.feature,
+                    "building":building.map(|b|&b.id),"validation":validation}));
             }
         }
     }
     Ok(
-        json!({"chunk":chunk,"valid":invalid==0,"brickCount":data.parts.len(),"checkedBricks":checked,
-        "checkedPlots":data.plots.len(),"invalidPlots":invalid,"failures":failures}),
+        json!({"chunk":chunk,"valid":invalid_plots+invalid_buildings==0,
+        "brickCount":data.parts.len(),"checkedBricks":checked,"checkedPlots":plots,
+        "checkedBuildings":buildings.len(),"invalidPlots":invalid_plots,
+        "invalidBuildings":invalid_buildings,"failures":failures}),
     )
 }
 
@@ -430,7 +629,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Discard all local edits in one chunk and restore terrain and features from the world's seed and frozen pack. Other chunks and the model are unchanged.",
+        description = "Discard all local edits in one chunk, including entire buildings touching it. Restore generated terrain and features. Clears the player.",
         annotations(open_world_hint = false)
     )]
     async fn regenerate_chunk(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {
@@ -442,12 +641,69 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Check grid collisions and stud connections for the top plate and features of each plot in one world chunk. Checks plots independently and reports up to four failures.",
+        description = "Check grid collisions and stud connections for top plates and features in a chunk. Checks whole buildings across chunk boundaries and reports up to four failures.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_world(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {
         self.json(move |e| validate_chunk(&active(e)?.world, args.chunk))
             .await
+    }
+
+    #[tool(
+        description = "Place a house, shop or tower at the minimum plot corner, flattening its footprint. Supply an existing ID to replace or move a building. Success clears the player.",
+        annotations(open_world_hint = false)
+    )]
+    async fn place_building(&self, Parameters(building): Parameters<Structure>) -> CallToolResult {
+        self.json(move |e| {
+            let id = building.id.clone();
+            let world = active(e)?.edit(|w| w.place_building(building))?;
+            Ok(json!({"id":id,"size":world.building_size(&id),"buildingCount":world.changes().buildings.len()}))
+        }).await
+    }
+
+    #[tool(
+        description = "Remove one building by ID and release its plots. Success clears the player.",
+        annotations(open_world_hint = false)
+    )]
+    async fn remove_building(&self, Parameters(args): Parameters<BuildingId>) -> CallToolResult {
+        self.json(move |e| {
+            let world = active(e)?.edit(|w| w.remove_building(&args.id))?;
+            Ok(json!({"id":args.id,"buildingCount":world.changes().buildings.len()}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Open or close one building's entrance by ID. Success clears the player. Use check_route to verify access.",
+        annotations(open_world_hint = false)
+    )]
+    async fn set_door(&self, Parameters(args): Parameters<Door>) -> CallToolResult {
+        self.json(move |e| {
+            active(e)?.edit(|w| w.set_door(&args.id, args.open))?;
+            Ok(json!({"id":args.id,"open":args.open}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Pave an inclusive straight line of plots at one elevation. Replaces plot edits and clears the player on success. Building plots are reserved.",
+        annotations(open_world_hint = false)
+    )]
+    async fn pave_street(&self, Parameters(args): Parameters<Street>) -> CallToolResult {
+        self.json(move |e| {
+            let world =
+                active(e)?.edit(|w| w.pave(args.from, args.to, args.elevation, args.paving))?;
+            Ok(json!({"from":args.from,"to":args.to,"editCount":world.changes().edits.len()}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Replay fixed inputs with a temporary player. Check whether it reaches a target in absolute studs while grounded, without respawning. Leaves the session player and world unchanged.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn check_route(&self, Parameters(args): Parameters<Route>) -> CallToolResult {
+        self.json(move |e| args.check(&active(e)?.world)).await
     }
 
     #[tool(
@@ -473,18 +729,7 @@ impl Frustum {
         self.json(move |e| {
             let session = active(e)?;
             let player = session.player.as_mut().ok_or("Call spawn_player first")?;
-            let steps = args.steps.unwrap_or(1);
-            if !(1..=600).contains(&steps) {
-                return Err("Use 1–600 steps".into());
-            }
-            if !args.movement.iter().all(|v| (-1.0..=1.0).contains(v)) {
-                return Err("Each movement axis must be between -1 and 1".into());
-            }
-            let input = Input {
-                movement: args.movement,
-                jump: args.jump,
-                sprint: args.sprint,
-            };
+            let (input, steps) = args.checked()?;
             for _ in 0..steps {
                 player.step(&session.world, input);
             }
