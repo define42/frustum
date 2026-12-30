@@ -2,6 +2,8 @@
 
 The [world explorer and multiplayer client](../../client/README.md) use this Rust crate to draw into an HTML canvas. It runs in WebAssembly and selects WebGPU or WebGL 2 through [wgpu](https://wgpu.rs/). Open **? → Renderer** in the game to check which backend is active.
 
+Both backends use one sample per pixel. MSAA is always off. The viewer keeps its existing canvas resolution and caps pixel density at 2×. On WebGPU, the viewer defers drawing when three frames are still in flight. Input, movement and multiplayer updates continue. The next available slot draws the latest view. A two-second stall while visible disables the limit if the browser stops reporting completions.
+
 Run `npm run world` at the repository root after installing the `wasm32-unknown-unknown` target. The build uses [frustum-bindgen](../frustum-bindgen) to embed the bindings in the offline HTML. When updating wasm-bindgen, keep the exact version in sync with wasm-bindgen-cli-support.
 
 ## Headless rendering
@@ -57,7 +59,11 @@ The browser draws water after the opaque scene, avatars and sky. A mesh-0 instan
 
 The renderer batches water separately so it never casts opaque shadows or writes depth. [Shore sampling](src/scene/shore.rs) averages the loaded water columns around each 8 × 8 plot corner by area. Dry land contributes zero depth. Unloaded plots are ignored. Each sea-level sheet carries four six-bit depths in its unused Y offset. Bilinear interpolation across these corners smooths the color while leaving the actual brick steps visible. A partly dry edge divides a large sheet into 2 × 2 sections. The four bits above the material's low three bits mark dry neighbors in −X, +X, −Z, +Z order, restricting foam to the bank.
 
-When water is in view in Walk mode, the renderer resolves the opaque scene into a texture. Its alpha stores logarithmic camera distance. The water shader refracts submerged details and traces short reflection rays against this image. Rays that leave the screen or miss the scenery fall back to the sky. Explore and canvas formats without a compatible alpha channel use sky reflections and transparent tinting. Underwater light fades with depth and moving patterns illuminate the bed.
+After sampling the corners, the renderer merges adjacent sea-level sheets within each culling batch. They must have matching paint, water type, depth interpolation and foam edges. A bank edge cannot cross a join. Picking and physics keep the original columns. Waterfalls and raised springs remain separate.
+
+Walk mode captures the opaque scene in a texture. Alpha stores the exact height of level beds down to 54 Quads below the surface and logarithmic camera distance elsewhere. The water shader checks up to six points along a reflected ray and refines possible hits. Misses fall back to the sky. Wave slopes displace the background sample in screen space. The shader checks the displaced ray against the water plane to exclude foreground objects. The distortion fades from 48 to 56 studs of travel through water. The unshifted background and depth tint remain visible beyond that range. Explore and canvas formats without a compatible alpha channel use sky reflections and transparent tinting.
+
+When only the waves change, the renderer reuses the captured colour, depth and distant visibility lists. Camera, light, shadow, avatar, scene, page and target changes invalidate the capture. Water, glass and labels are drawn over it every frame. Moving light patterns on the bed are applied during composition, including when a submerged camera faces away from the surface.
 
 The fade to distant opaque water uses horizontal distance, so raising the camera preserves nearby depth gradients. Beyond the detailed window, the [walking horizon](#walking-horizon) uses plot-scale geometry.
 

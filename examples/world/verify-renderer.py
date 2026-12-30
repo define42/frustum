@@ -66,7 +66,7 @@ def check_wall(page, args, backend):
       // Isolate material, optics and terrain tests from cloud cover.
       r.setSolarTick(3200);
       r.setShadows(true, false);
-      if (r.renderWidth !== 384 || r.renderHeight !== 256 || ![1, 4].includes(r.samples)) {
+      if (r.renderWidth !== 384 || r.renderHeight !== 256 || r.samples !== 1) {
         throw Error('Incorrect render dimensions or sample count');
       }
       const {wasm} = JSON.parse(document.querySelector('#assets').textContent);
@@ -111,7 +111,10 @@ def check_wall(page, args, backend):
     check_id_finishes(renderer, wall)
     check_water(renderer, wall)
     check_water_optics(renderer, wall)
+    check_waterline(renderer, wall)
+    check_seabed_light(renderer, wall)
     check_water_depth(renderer, wall)
+    check_water_cache(renderer, wall)
     check_landscape(renderer, wall)
     check_brick_faces(renderer, wall)
     check_sky(renderer, wall)
@@ -191,12 +194,15 @@ def check_staged_chunks(renderer, wall):
             r.stageChunk(3,0,bank,selectors,levels);
             if (r.prepareWindow(1,0) || !r.prepareWindow(1,0))
               throw Error('Expected two incremental water uploads');
-            if (draw(0) !== open || !r.useChunk(3,0,levels))
+            // Staging is invisible. The replay skips the single sky triangle.
+            if (draw(0) !== open - 1 || !r.useChunk(3,0,levels))
               throw Error('Water changed before admission or lost its bank');
           } else r.sceneChunk(3,0,bank,true,selectors,levels);
           r.sceneWindow(1,0,2,3);
-          // Partial bank splits one lake sheet into 16, plus a box and a shallow cell.
-          if (draw(1) !== open + 15*2 + 12 + 2) throw Error('Missing shoreline split');
+          // The 16 cells form three sheets around this partial bank,
+          // plus the bank itself and its shallow neighbouring cell.
+          const count = draw(1);
+          if (count !== open + 2*2 + 12 + 2) throw Error('Incorrect shoreline split: '+count);
         }""", prepare)
         return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
 
@@ -384,6 +390,77 @@ def check_water(renderer, wall):
     print("Verified animated water, visible coral and a submerged camera", flush=True)
 
 
+def check_water_cache(renderer, wall):
+    """Reuse opaque colour and depth while waves and seabed light keep moving."""
+    renderer.evaluate("""r => {
+        r.setSolarTick(3200);
+        r.setShadows(false,false);
+        const scene = new Float32Array([
+          0,-16,-10,-16, 32,4,32, .78,.62,.35,1,
+          0,-16,-6,-16,  32,6,32, .026,.274,.628,4,
+          0,-1,-6,-1,    2,8,2, .95,.05,.01,0,
+        ]);
+        window.reef = scene;
+        r.scene(scene,3);
+        r.walk([0,5,9],[0,0,0],1,1.5,0,[0,-100,0]);
+        const check = expected => {
+          if (!r.render() || r.triangles !== expected)
+            throw Error('Expected '+expected+' triangles, saw '+r.triangles);
+        };
+        // Two boxes, sky, background copy and water. A replay only needs the last two.
+        check(28);
+        check(3);
+        r.setSolarTick(3201);
+        check(28);
+        check(3);
+        r.resize(384,256,1);
+        check(28);
+        check(3);
+        // The wrapped uniform is identical, but distant page culling changed.
+        r.brickCenter(256,0);
+        check(28);
+        check(3);
+        r.brickCenter(0,0);
+        check(28);
+        check(3);
+        r.scene(scene,3);
+        check(28);
+        r.walk([0,5,8],[0,0,0],1,1.5,0,[0,-100,0]);
+        check(28);
+        if (r.backend === 'webgpu' ? r.framesInFlight !== 3 : r.framesInFlight !== 0)
+          throw Error('Incorrect submission tracking');
+    }""")
+    wall.page.wait_for_function("r => r.framesInFlight === 0", arg=renderer)
+
+    def sample(time, reset=False):
+        triangles = renderer.evaluate("""(r,[t,reset]) => {
+          if (reset) r.scene(window.reef,3);
+          r.waterTime(t);
+          if (!r.render()) throw Error('Missing water frame');
+          return r.triangles;
+        }""", [time, reset])
+        assert (triangles > 3) == reset, triangles
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+
+    def replay():
+        before = sample(0, True)
+        cached = sample(1)
+        fresh = sample(1, True)
+        assert ImageChops.difference(cached, fresh).getbbox() is None, "Stale water capture"
+        assert max(ImageStat.Stat(ImageChops.difference(before, cached)).mean) > 0.1
+
+    replay()
+    # Look straight at the bed with no surface ripples in the image.
+    renderer.evaluate("r => r.walk([5,-2,5],[5,-6,4.9],1,1.5,0,[0,-100,0])")
+    replay()
+    renderer.evaluate("""r => {
+      delete window.reef;
+      r.setSolarTick(3200);
+      r.setShadows(true,false);
+    }""")
+    print("Verified cached scenery, depth, seabed light, invalidation and queue tracking", flush=True)
+
+
 def check_water_optics(renderer, wall):
     """Isolate a wall reflection and submerged silhouette by changing only paint."""
     def sample(time, paint):
@@ -420,6 +497,81 @@ def check_water_optics(renderer, wall):
     moved = ImageChops.difference(coral(first), coral(paint_mask(3.4)))
     assert moved.histogram()[255] > 15, "Missing refraction"
     print("Verified reflected wall and refracted coral", flush=True)
+
+
+def check_waterline(renderer, wall):
+    """Track a painted brick at close range, from above and at eye level."""
+    renderer.evaluate("r => r.setShadows(false,false)")
+
+    def mask(brick, eye, target, time, fov=math.radians(68)):
+        images = []
+        for paint in ([.99,.01,.01], [.01,.01,.99]):
+            renderer.evaluate("""(r, [brick, paint, eye, target, t, fov]) => {
+              r.scene(new Float32Array([
+                0,...brick,...paint,0,
+                0,-16,-6,-16,32,6,32,.02,.25,.57,4,
+                0,-16,-8,-16,32,2,32,.12,.17,.19,1,
+              ]),3);
+              r.walk(eye,target,fov,1.5,0,[0,-100,0]);
+              r.waterTime(t);
+              if (!r.render()) throw Error('Missing waterline frame');
+            }""", [brick, paint, eye, target, time, fov])
+            images.append(Image.open(io.BytesIO(wall.screenshot())).getchannel("R"))
+        return ImageChops.subtract(*images)
+
+    # A full-stud first probe would leave the view before finding the wall.
+    near = mask([-5,0,-1.4713,10,1,1], [0,.15214,.32627], [0,0,0], 0)
+    assert ImageStat.Stat(near.crop((188,124,196,132))).mean[0] > 10, "Missing near reflection"
+
+    # This bank ends at row 70. Looking almost straight down rules out a
+    # reflection, so a change below its edge indicates foreground bleeding.
+    bank = mask([-5,0,-6,10,1,6], [0,5,1.75], [0,0,1.25], 3.8, 1)
+    assert bank.crop((0,0,384,70)).getbbox(), "Missing bank"
+    assert bank.crop((0,72,384,100)).getextrema()[1] < 5, "Bank refracted into water"
+
+    def stripe(t):
+        image = mask([-14,-4,-1,28,2,2], [0,1,10], [0,1,0], t)
+        return image.crop((94,150,290,226)).point(lambda c: 255 if c > 6 else 0)
+
+    # A full-width stripe only changes shape if refraction moves it vertically.
+    moved = ImageChops.difference(stripe(0), stripe(1.7))
+    assert moved.histogram()[255] > 10, "No vertical refraction with a level camera"
+    renderer.evaluate("r => r.setShadows(true,false)")
+    print("Verified close reflections, bank edges and level-camera refraction", flush=True)
+
+
+def check_seabed_light(renderer, wall):
+    """Moving sunlight on a flat bed should stay aligned as the eye moves."""
+    renderer.evaluate("""r => {
+      r.setShadows(false,false);
+      r.scene(new Float32Array([
+        0,-32,-18,-32,64,18,64,.02,.25,.57,4,
+        0,-32,-20,-32,64,2,64,.78,.62,.35,1,
+      ]),3);
+    }""")
+
+    def motion(height, pixels):
+        # Translate the camera by an integer number of pixels at the bed.
+        x = pixels*2*(height+18)*math.tan(.5)/256
+        images = []
+        for t in (0, 1.7):
+            renderer.evaluate("""(r, [x, h, t]) => {
+              r.walk([x,h,0],[x,-18,-.001],1,1.5,0,[0,-100,0]);
+              r.waterTime(t);
+              if (!r.render()) throw Error('Missing seabed frame');
+            }""", [x, height, t])
+            green = Image.open(io.BytesIO(wall.screenshot())).getchannel("G")
+            images.append(green.crop((80-pixels,32,352-pixels,224)))
+        return ImageChops.difference(*images)
+
+    light = motion(-1, 0)
+    change = ImageStat.Stat(light).mean[0]
+    drift = ImageStat.Stat(ImageChops.difference(light, motion(-1, 48))).mean[0]
+    assert change > 1 and drift < 0.2 * change, ("Seabed light drift", change, drift)
+    # The near clip plane removes the sheet just before the camera submerges.
+    assert ImageStat.Stat(motion(.01, 0)).mean[0] > 1, "Missing light at the waterline"
+    renderer.evaluate("r => r.setShadows(true,false)")
+    print("Verified world-aligned seabed light below and at the waterline", flush=True)
 
 
 def check_water_depth(renderer, wall):

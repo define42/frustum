@@ -35,7 +35,6 @@ pub fn texture(
     format: w::TextureFormat,
     width: u32,
     height: u32,
-    sample_count: u32,
     usage: w::TextureUsages,
 ) -> w::Texture {
     device.create_texture(&w::TextureDescriptor {
@@ -46,7 +45,7 @@ pub fn texture(
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
-        sample_count,
+        sample_count: 1,
         dimension: w::TextureDimension::D2,
         format,
         usage,
@@ -57,35 +56,26 @@ pub fn texture(
 #[cfg(target_arch = "wasm32")]
 pub struct Targets {
     pub depth: w::TextureView,
-    pub color: Option<w::TextureView>,
     pub water: Option<WaterTargets>,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl Targets {
-    pub fn new(device: &w::Device, config: &w::SurfaceConfiguration, samples: u32) -> Self {
-        let attachment = |name, format| {
-            texture(
-                device,
-                name,
-                format,
-                config.width,
-                config.height,
-                samples,
-                w::TextureUsages::RENDER_ATTACHMENT,
-            )
-            .create_view(&Default::default())
-        };
-        Self {
-            depth: attachment("Scene depth", DEPTH),
-            water: None,
-            color: (samples > 1).then(|| attachment("MSAA", config.format)),
-        }
+    pub fn new(device: &w::Device, config: &w::SurfaceConfiguration) -> Self {
+        let depth = texture(
+            device,
+            "Scene depth",
+            DEPTH,
+            config.width,
+            config.height,
+            w::TextureUsages::RENDER_ATTACHMENT,
+        )
+        .create_view(&Default::default());
+        Self { depth, water: None }
     }
 }
 
-/// One resolved image suffices for both backends. Its alpha carries a
-/// logarithmic distance, avoiding multisampled depth sampling on WebGL 2.
+/// Alpha carries a bed height or logarithmic camera distance on both backends.
 #[cfg(target_arch = "wasm32")]
 pub struct WaterTargets {
     pub image: w::TextureView,
@@ -119,13 +109,16 @@ impl WaterTargets {
             format,
             width,
             height,
-            1,
             w::TextureUsages::RENDER_ATTACHMENT | w::TextureUsages::TEXTURE_BINDING,
         )
         .create_view(&Default::default());
         let source = (5, w::BindingResource::TextureView(&image));
         let copy = Pass {
-            group: bindings(device, &pipes.copy, std::slice::from_ref(&source)),
+            group: bindings(
+                device,
+                &pipes.copy,
+                &[(0, frame.as_entire_binding()), source.clone()],
+            ),
             pipeline: pipes.copy.clone(),
         };
         let surface = Pass {
@@ -185,8 +178,6 @@ pub struct Pipelines {
     #[cfg(target_arch = "wasm32")]
     pub label: w::RenderPipeline,
     pub shadow_map: w::TextureView,
-    #[cfg(target_arch = "wasm32")]
-    pub samples: u32,
 }
 
 pub fn bindings(
@@ -213,7 +204,6 @@ impl Pipelines {
         device: &w::Device,
         queue: &w::Queue,
         format: w::TextureFormat,
-        samples: u32,
         frame: &w::Buffer,
     ) -> Self {
         let shader = device.create_shader_module(w::include_wgsl!("world.wgsl"));
@@ -289,10 +279,7 @@ impl Pipelines {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: w::MultisampleState {
-                    count: if fs.is_some() { samples } else { 1 },
-                    ..Default::default()
-                },
+                multisample: w::MultisampleState::default(),
                 fragment: fs.map(|name| w::FragmentState {
                     module: &shader,
                     entry_point: Some(name),
@@ -309,7 +296,6 @@ impl Pipelines {
             DEPTH,
             SHADOW_SIZE,
             SHADOW_SIZE,
-            1,
             w::TextureUsages::RENDER_ATTACHMENT | w::TextureUsages::TEXTURE_BINDING,
         )
         .create_view(&Default::default());
@@ -326,7 +312,6 @@ impl Pipelines {
             w::TextureFormat::Rgba8Unorm,
             clouds::SIZE,
             clouds::SIZE,
-            1,
             w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
         );
         queue.write_texture(
@@ -449,8 +434,6 @@ impl Pipelines {
             cloud_map,
             #[cfg(target_arch = "wasm32")]
             cloud_filter,
-            #[cfg(target_arch = "wasm32")]
-            samples,
         }
     }
 }

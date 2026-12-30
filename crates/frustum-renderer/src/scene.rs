@@ -389,8 +389,11 @@ impl Prepared {
                     scene.instances.push(instance);
                 }
             }
-            let range = start..scene.instances.len() as u32;
+            let mut range = start..scene.instances.len() as u32;
             if water {
+                let count = shore::merge(&mut scene.instances[start as usize..]);
+                range.end = start + count as u32;
+                scene.instances.truncate(range.end as usize);
                 scene.water.push(Batch::new(mesh, bounds, range));
             } else if instances.last().is_some_and(|&(selector, _)| selector != 0) {
                 let mut end = start;
@@ -742,6 +745,128 @@ mod tests {
     }
 
     #[test]
+    fn open_ocean_merges_within_culling_cells_and_keeps_all_picking_columns() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let mut rows = Vec::new();
+        for i in (0..64).rev() {
+            let x = (i % 8 * 8) as f32;
+            let z = (i / 8 * 8) as f32;
+            rows.push([0., x, -18., z, 8., 18., 8., 0., 0., 1., 4.]);
+        }
+        for (walking, batches, span) in [(true, 16, 16.), (false, 1, 64.)] {
+            let scene = Scene::build(rows.as_flattened(), &meshes, walking);
+            assert_eq!(scene.columns.len(), 64);
+            assert_eq!(scene.water.len(), batches);
+            assert_eq!(scene.instances.len(), batches);
+            for batch in &scene.water {
+                assert_eq!(batch.count, 1);
+                let sheet = scene.instances[batch.start as usize / size_of::<Instance>()];
+                assert_eq!(sheet.scale, [span, 18., span]);
+                assert_eq!(sheet.material, 4.);
+                let packed = (-sheet.offset[1] - 64.) as u32;
+                assert_eq!([0, 6, 12, 18].map(|s| (packed >> s) & 63), [54; 4]);
+                let min = Vec3::new(sheet.offset[0], 0., sheet.offset[2]);
+                assert_eq!(batch.bounds.min, min);
+                assert_eq!(batch.bounds.max, min + Vec3::new(span, 0., span));
+            }
+            let (vp, _) = explorer(Vec3::new(52., 0., 44.), 0., 1.4, 8., 8.);
+            assert_eq!(scene.pick(vp, 0., 0.), Some([6, 5]));
+        }
+    }
+
+    #[test]
+    fn water_merges_only_matching_paint_kind_and_interpolation() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let left = [0., 0., -3., 0., 8., 3., 8., 0., 0., 1., 5.];
+        let mut right = left;
+        right[1] = 8.;
+        for field in [10, 7, 5] {
+            // water kind, red channel, physical depth
+            let mut other = right;
+            other[field] += 1.;
+            other[2] = -other[5];
+            let scene = Scene::build([left, other].as_flattened(), &meshes, true);
+            assert_eq!(scene.water[0].count, 2);
+            if field == 5 {
+                assert_ne!(scene.instances[0].offset[1], scene.instances[1].offset[1]);
+            }
+        }
+        // A shared north-south depth gradient is safe to extend east.
+        let bank = [0., 0., -3., -8., 8., 4., 8., 0., 0., 1., 8.];
+        let mut east = bank;
+        east[1] = 8.;
+        let scene = Scene::build([left, right, bank, east].as_flattened(), &meshes, true);
+        assert_eq!(scene.water[0].count, 1);
+        let sheet = scene.instances[0];
+        assert_eq!(sheet.scale, [16., 3., 8.]);
+        assert_eq!(sheet.material, 5. + 32.);
+        let packed = (-sheet.offset[1] - 64.) as u32;
+        assert_eq!([0, 6, 12, 18].map(|s| (packed >> s) & 63), [5, 5, 9, 9]);
+    }
+
+    #[test]
+    fn water_batch_with_falling_and_raised_sheets_retains_draw_order() {
+        let rows = [
+            [0., 8., -3., 0., 8., 3., 8., 0., 0., 1., 6.],
+            [0., 8., 0., 2., 0.2, 4., 3., 0., 1., 1., 7.],
+            [0., 8., 3.8, 2., 3., 0.2, 3., 0., 1., 1., 6.],
+            [0., 0., -3., 0., 8., 3., 8., 0., 0., 1., 6.],
+        ];
+        let scene = Scene::build(rows.as_flattened(), &[Bounds::from_vertices(&cube())], true);
+        assert_eq!(scene.water[0].count, 4);
+        assert_eq!(scene.instances[0].offset[0], 8.);
+        assert_eq!(scene.instances[1].material, 7.);
+        assert_eq!(scene.instances[2].offset[1], 3.8);
+        assert_eq!(scene.instances[3].offset[0], 0.);
+    }
+
+    // Sample the original cell centres to detect both holes and overlapping
+    // sheets, including masked strips now represented by one longer edge.
+    fn check_bank(sheets: &[Instance], x: i32, z: i32, expected: impl Fn(i32, i32) -> f32) {
+        for u in (x..x + 8).step_by(2) {
+            for v in (z..z + 8).step_by(2) {
+                let mut covering = sheets.iter().filter(|s| {
+                    let [a, _, b] = s.offset;
+                    let [w, _, d] = s.scale;
+                    (a..a + w).contains(&(u as f32 + 1.)) && (b..b + d).contains(&(v as f32 + 1.))
+                });
+                assert_eq!(covering.next().unwrap().material, expected(u, v));
+                assert!(covering.next().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn stepped_shore_uses_packed_depth_and_preserves_every_physical_bed() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let mut rows = Vec::new();
+        for i in 0..16 {
+            let x = (i % 4 * 2) as f32;
+            let z = (i / 4 * 2) as f32;
+            let h = 1. + x / 2.;
+            rows.push([0., x, -h, z, 2., h, 2., 0., 0., 1., 6.]);
+        }
+        rows.push([0., -8., -3., 0., 8., 4., 8., 0., 0., 1., 8.]);
+        let scene = Scene::build(rows.as_flattened(), &meshes, true);
+        assert_eq!(scene.columns.len(), 17);
+        for col in &scene.columns[..16] {
+            assert_eq!(col.min.y, -1. - col.min.x / 2.);
+        }
+        assert_eq!(scene.water[0].count, 2);
+        check_bank(
+            &scene.instances,
+            0,
+            0,
+            |x, _| if x == 0 { 6. + 8. } else { 6. },
+        );
+        for sheet in scene.instances {
+            // Mean depth is 2.5 studs, halved by the dry western plot.
+            let packed = (-sheet.offset[1] - 64.) as u32;
+            assert_eq!([0, 6, 12, 18].map(|s| (packed >> s) & 63), [4, 8, 4, 8]);
+        }
+    }
+
+    #[test]
     fn adding_and_evicting_a_partial_bank_rebuilds_only_local_water() {
         let meshes = [Bounds::from_vertices(&cube())];
         let lake = Prepared::new(
@@ -760,13 +885,12 @@ mod tests {
         let halo = [bank.columns[0].translated(-64. * Vec3::X)];
         let closed = lake.finish(&meshes, &halo);
         assert_eq!(closed.columns, lake.columns);
-        assert_eq!(closed.instances.len(), 16);
+        assert_eq!(closed.instances.len(), 4);
         assert_ne!(open.instances[0].offset[1], closed.instances[0].offset[1]);
-        for tile in &closed.instances {
-            let [x, _, z] = tile.offset;
-            let west = x == 0. && (z == 2. || z == 4.);
-            assert_eq!(tile.material, if west { 5. + 8. } else { 5. });
-        }
+        check_bank(&closed.instances, 0, 0, |x, z| match (x, z) {
+            (0, 2 | 4) => 5. + 8.,
+            _ => 5.,
+        });
         let reopened = lake.finish(&meshes, &[]);
         assert_eq!(reopened.instances.len(), 1);
         assert_eq!(reopened.instances[0].material, 5.);
@@ -911,17 +1035,12 @@ mod tests {
             &[Bounds::from_vertices(&cube())],
             true,
         );
-        assert_eq!(scene.water[0].count, 16);
-        for sheet in &scene.instances[2..] {
-            let [x, _, z] = sheet.offset;
-            assert_eq!(sheet.scale, [2., 3., 2.]);
-            let edge = match (x, z) {
-                (-2., 2.) => 16., // east
-                (-2., 0.) => 32., // north
-                _ => 0.,
-            };
-            assert_eq!(sheet.material, 6. + edge);
-        }
+        assert_eq!(scene.water[0].count, 4);
+        check_bank(&scene.instances[2..], -8, 0, |x, z| match (x, z) {
+            (-2, 2) => 6. + 16., // east
+            (-2, 0) => 6. + 32., // north
+            _ => 6.,
+        });
         let (vp, _) = explorer(Vec3::new(-1., 1., -1.), 0., 1.4, 8., 8.);
         assert_eq!(scene.pick(vp, 0., 0.), Some([-1, -1]));
     }

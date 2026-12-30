@@ -15,8 +15,8 @@ struct Plot {
 pub(super) struct Shore(BTreeMap<[i32; 2], Plot>);
 
 // One bit per 2×2 cell, in four rows from the plot's northwest corner.
-// The client merges equal-height ground, but water is still drawn as
-// individual cells or whole plots. Leave other sheets to the fallback.
+// The client sends merged ground and individual water cells or plots.
+// Sample those cells before merging sheets. Leave other shapes unchanged.
 fn footprint(at: [f32; 3], size: [f32; 3], dry: bool) -> Option<([i32; 2], u16)> {
     let [x, _, z] = at;
     let [width, _, depth] = size;
@@ -162,6 +162,52 @@ impl Shore {
             out.push(tile);
         }
     }
+}
+
+/// Compact sea-level sheets within one culling batch, after sampling the
+/// original columns and marking each bank. Keep the draw order of batches
+/// containing a waterfall, raised spring or non-grid sheet.
+pub(super) fn merge(sheets: &mut [Instance]) -> usize {
+    let mut count = sheets.len();
+    if count < 2
+        || sheets
+            .iter()
+            .any(|s| s.offset[1] > -64. || s.material as u32 & 7 == 7)
+    {
+        return count;
+    }
+
+    // Merge rows, then equal-width runs down columns. A mask on the axis
+    // of the join would move a foam edge. Matching side masks can extend
+    // along the resulting strip without moving the bank.
+    for (axis, mask) in [(0, 8 | 16), (2, 32 | 64)] {
+        let cross = 2 - axis;
+        sheets[..count].sort_unstable_by_key(|s| (s.offset[cross] as i32, s.offset[axis] as i32));
+        let mut kept = 1;
+        for i in 1..count {
+            let next = sheets[i];
+            let prev = &mut sheets[kept - 1];
+            // Within a plot the shader interpolates the same packed corners
+            // in plot coordinates, independent of the sheet size. Adjacent
+            // plots share their edge samples, so equal packs across a plot
+            // boundary imply zero slope along the join axis.
+            if prev.offset[cross] == next.offset[cross]
+                && prev.scale[cross] == next.scale[cross]
+                && prev.offset[axis] + prev.scale[axis] == next.offset[axis]
+                && prev.offset[1] == next.offset[1]
+                && prev.paint == next.paint
+                && prev.material == next.material
+                && prev.material as u32 & mask == 0
+            {
+                prev.scale[axis] += next.scale[axis];
+            } else {
+                sheets[kept] = next;
+                kept += 1;
+            }
+        }
+        count = kept;
+    }
+    count
 }
 
 #[cfg(test)]

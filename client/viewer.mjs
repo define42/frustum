@@ -358,6 +358,20 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let lastDraw = 0;
 reducedMotion.onchange = () => { dirty = true; };
 
+let queueFullSince, limitQueue = true;
+function gpuQueueFull() {
+  if (!limitQueue || canvas.dataset.backend !== 'webgpu') return false;
+  if (renderer.framesInFlight >= 3) {
+    queueFullSince ??= lastFrame;
+    if (lastFrame - queueFullSince < 2000) return true;
+    // A browser that never delivers completion callbacks must still redraw.
+    limitQueue = false;
+    console.warn('WebGPU queue stayed full for two seconds. Disabling the frame limit.');
+  }
+  queueFullSince = undefined;
+  return false;
+}
+
 function draw(cx,cz) {
   const aspect = innerWidth / innerHeight;
   width = view.span * Math.min(aspect,1);
@@ -369,6 +383,9 @@ function draw(cx,cz) {
   online?.view(player ? null : [cx,cz], radius);
   if (player) trace?.phase('movementMs');
   const camera = player && followPlayer(cx,cz,aspect);
+  // Keep movement and multiplayer camera updates running. Leave dirty set
+  // so the next free slot draws the latest state, even if input has stopped.
+  if (gpuQueueFull()) return false;
   trace?.phase('chunksMs');
   stream(cx,cz,radius,lod,camera?.eye ?? [view.x-cx*64,0,view.z-cz*64]);
   trace?.phase('otherMs');
@@ -634,6 +651,7 @@ document.addEventListener('visibilitychange', () => {
   frameReport?.log.resetInterval();
   if (!document.hidden) frameReport?.update();
   lastFrame = undefined;
+  queueFullSince = undefined;
   metrics = null;
 });
 $('showStats').onchange = () => {

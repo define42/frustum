@@ -139,7 +139,7 @@ impl Renderer {
             contents: bytes_of(&IDENTITY),
             usage: w::BufferUsages::VERTEX,
         });
-        let pipelines = Pipelines::new(&device, &queue, FORMAT, 1, &uniform);
+        let pipelines = Pipelines::new(&device, &queue, FORMAT, &uniform);
         if let Some(error) = device.pop_error_scope().await {
             return Err(error.to_string());
         }
@@ -203,7 +203,6 @@ impl Renderer {
             FORMAT,
             w,
             h,
-            1,
             w::TextureUsages::RENDER_ATTACHMENT | w::TextureUsages::COPY_SRC,
         );
         let target = color.create_view(&Default::default());
@@ -213,7 +212,6 @@ impl Renderer {
             pipeline::DEPTH,
             w,
             h,
-            1,
             w::TextureUsages::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());

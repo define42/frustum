@@ -11,7 +11,7 @@ use glam::{IVec2, Mat4, Vec3};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
     },
 };
@@ -182,6 +182,37 @@ fn water_halo<'a>(key: IVec2, halo: &mut Vec<Bounds>, lookup: impl Fn(IVec2) -> 
     }
 }
 
+// The water capture and its depth buffer are a pair. Only the water phase
+// varies on a replay. Geometry uploads invalidate the key separately.
+#[derive(Default)]
+struct Scenery {
+    frame: Option<Frame>,
+    people: Vec<Player>,
+    distant_glass: bool,
+}
+
+impl Scenery {
+    fn invalidate(&mut self) {
+        self.frame = None;
+    }
+
+    fn reuse(&mut self, mut frame: Frame, people: &[Player]) -> bool {
+        frame.viewport[2] = 0.;
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|last| bytes_of(last) == bytes_of(&frame))
+            && cast_slice::<_, u8>(&self.people) == cast_slice::<_, u8>(people)
+        {
+            return true;
+        }
+        self.frame = Some(frame);
+        self.people.clear();
+        self.people.extend_from_slice(people);
+        false
+    }
+}
+
 #[wasm_bindgen]
 pub struct Renderer {
     backend: String,
@@ -191,10 +222,12 @@ pub struct Renderer {
     water_visible: bool,
     device: w::Device,
     queue: w::Queue,
+    pending: Option<Arc<AtomicU32>>,
     surface: w::Surface<'static>,
     config: w::SurfaceConfiguration,
     pipelines: Pipelines,
     targets: Targets,
+    scenery: Scenery,
     frame: Frame,
     uniform: w::Buffer,
     meshes: Vec<Mesh>,
@@ -267,16 +300,6 @@ impl Renderer {
         {
             config.format = format;
         }
-        let samples = if [config.format, pipeline::DEPTH].iter().all(|&format| {
-            adapter
-                .get_texture_format_features(format)
-                .flags
-                .sample_count_supported(4)
-        }) {
-            4
-        } else {
-            1
-        };
         let uniform = device.create_buffer(&w::BufferDescriptor {
             label: Some("Camera and sun"),
             size: size_of::<Frame>() as u64,
@@ -284,16 +307,17 @@ impl Renderer {
             mapped_at_creation: false,
         });
         device.push_error_scope(w::ErrorFilter::Validation);
-        let pipelines = Pipelines::new(&device, &queue, config.format, samples, &uniform);
+        let pipelines = Pipelines::new(&device, &queue, config.format, &uniform);
         if let Some(e) = device.pop_error_scope().await {
             return Err(error(e));
         }
-        let targets = Targets::new(&device, &config, samples);
+        let targets = Targets::new(&device, &config);
         let lost = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&lost);
         device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
         let mut renderer = Self {
             backend: backend.into(),
+            pending: (backend == "webgpu").then(|| Arc::new(AtomicU32::new(0))),
             triangles: 0,
             shadow_triangles: 0,
             shadow_cpu_ms: 0.,
@@ -302,6 +326,7 @@ impl Renderer {
             config,
             pipelines,
             targets,
+            scenery: Scenery::default(),
             uniform,
             frame: Frame::zeroed(),
             meshes: Vec::new(),
@@ -364,6 +389,14 @@ impl Renderer {
         self.water_visible
     }
 
+    /// WebGL has no asynchronous queue-completion notification.
+    #[wasm_bindgen(getter, js_name = framesInFlight)]
+    pub fn frames_in_flight(&self) -> u32 {
+        self.pending
+            .as_ref()
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+
     /// All water frequencies are integer harmonics of this 128-second cycle.
     #[wasm_bindgen(js_name = waterTime)]
     pub fn water_time(&mut self, seconds: f64) {
@@ -389,7 +422,7 @@ impl Renderer {
 
     #[wasm_bindgen(getter)]
     pub fn samples(&self) -> u32 {
-        self.pipelines.samples
+        1
     }
 
     #[wasm_bindgen(getter = renderWidth)]
@@ -414,7 +447,8 @@ impl Renderer {
         self.config.height = pixels(height);
         self.frame.viewport[..2].copy_from_slice(&[width as f32, height as f32]);
         self.surface.configure(&self.device, &self.config);
-        self.targets = Targets::new(&self.device, &self.config, self.pipelines.samples);
+        self.scenery.invalidate();
+        self.targets = Targets::new(&self.device, &self.config);
     }
 
     pub fn mesh(&mut self, data: &[f32]) -> u32 {
@@ -442,6 +476,7 @@ impl Renderer {
         {
             return Err(error("Invalid landscape mesh"));
         }
+        self.scenery.invalidate();
         self.landscape = (!bytes.is_empty()).then(|| {
             (
                 vertex_buffer(&self.device, "Distant landscape", bytes),
@@ -485,6 +520,7 @@ impl Renderer {
         designs: &[u32],
         faces: &[u8],
     ) -> Result<(), JsValue> {
+        self.scenery.invalidate();
         let chunk = IVec2::new(cx, cz);
         if records.is_empty() && faces.is_empty() {
             self.pages.remove(&chunk);
@@ -505,8 +541,13 @@ impl Renderer {
     #[wasm_bindgen(js_name = brickCenter)]
     pub fn brick_center(&mut self, cx: i32, cz: i32) {
         let center = IVec2::new(cx, cz);
-        if self.chunked && self.brick_center != center {
-            self.shadow_center = None;
+        if self.brick_center != center {
+            // GPU origins wrap every 256 chunks. Page visibility uses the
+            // unwrapped center, even for a camera-relative local scene.
+            self.scenery.invalidate();
+            if self.chunked {
+                self.shadow_center = None;
+            }
         }
         self.brick_center = center;
         self.frame.brick_origin = page::origin(self.brick_center).extend(page::REACH).into();
@@ -693,6 +734,7 @@ impl Renderer {
     #[wasm_bindgen(js_name = sceneDetail)]
     pub fn scene_detail(&mut self, cx: i32, cz: i32, levels: &[u8]) {
         if let Some(chunk) = self.chunks.get_mut(&IVec2::new(cx, cz)) {
+            self.scenery.invalidate();
             chunk.select(levels);
         }
     }
@@ -791,6 +833,7 @@ impl Renderer {
     }
 
     pub fn pose(&mut self, frame: u32, data: &[f32], rigged: bool) -> Result<(), JsValue> {
+        self.scenery.invalidate();
         let stride = if rigged { 10 } else { 9 };
         if data.is_empty()
             || !data.len().is_multiple_of(3 * stride)
@@ -816,7 +859,6 @@ impl Renderer {
                 w::TextureFormat::Rgba32Float,
                 avatar::WIDTH as u32,
                 rows * avatar::POSES as u32,
-                1,
                 w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
             );
             let view = atlas.create_view(&Default::default());
@@ -905,7 +947,6 @@ impl Renderer {
             w::TextureFormat::Rgba8UnormSrgb,
             width * 3,
             height * 3,
-            1,
             w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
         );
         self.queue.write_texture(
@@ -982,6 +1023,7 @@ impl Renderer {
     }
 
     fn begin_chunks(&mut self) {
+        self.scenery.invalidate();
         if !self.chunked {
             self.chunks.clear();
             self.chunked = true;
@@ -1000,6 +1042,7 @@ impl Renderer {
     }
 
     fn scene_lod(&mut self, lod: u32) {
+        self.scenery.invalidate();
         self.shadow_extent = match lod {
             0 => 320.,
             1 => 220.,
@@ -1241,7 +1284,7 @@ impl Renderer {
             Err(e) => return Err(error(e)),
         };
         let view = output.texture.create_view(&Default::default());
-        // The extra colour pass only runs when a water sheet is in view.
+        // Capture visible water and underwater views with animated seabed light.
         // Recreate its texture and bindings lazily after each resize.
         let planes = scene::planes(Mat4::from_cols_array_2d(&self.frame.view_proj));
         let sheets = self.local_chunks().any(|(chunk, offset)| {
@@ -1251,13 +1294,15 @@ impl Renderer {
                 .iter()
                 .any(|b| b.bounds.translated(offset).visible(&planes))
         });
+        // A downward view can clip the sheet just before the eye submerges.
+        // Include the same near-plane margin as copy_surface.
         self.water_visible = sheets
-            || (self.frame.eye[1] < 0.
+            || (self.frame.eye[1] < 0.2
                 && self
                     .chunks
                     .values()
                     .any(|chunk| !chunk.scene.water.is_empty()));
-        if sheets && self.targets.water.is_none() {
+        if self.water_visible && self.targets.water.is_none() {
             self.targets.water = Some(pipeline::WaterTargets::new(
                 &self.device,
                 &self.config,
@@ -1266,7 +1311,7 @@ impl Renderer {
             ));
         }
         let water = self.targets.water.as_ref();
-        let capture = water.filter(|w| sheets && w.enabled && self.frame.eye[3] > 0.);
+        let capture = water.filter(|w| self.water_visible && w.enabled && self.frame.eye[3] > 0.);
         let capturing = capture.is_some();
         self.frame.viewport[3] = if capturing {
             2.
@@ -1279,8 +1324,14 @@ impl Renderer {
         }
         self.queue
             .write_buffer(&self.uniform, 0, bytes_of(&self.frame));
-        self.bodies
-            .upload(&self.device, &self.queue, cast_slice(&self.people));
+        if !capturing || refresh_shadow.is_some() {
+            self.scenery.invalidate();
+        }
+        let reuse = capturing && self.scenery.reuse(self.frame, &self.people);
+        if !reuse {
+            self.bodies
+                .upload(&self.device, &self.queue, cast_slice(&self.people));
+        }
         self.names
             .upload(&self.device, &self.queue, cast_slice(&self.nameplates));
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -1301,62 +1352,67 @@ impl Renderer {
         }
         let shadow_triangles = triangles;
         {
-            let mut pass = color_pass(
-                &mut encoder,
-                &self.targets,
-                capture.map_or(&view, |w| &w.image),
-                w::Operations {
-                    load: w::LoadOp::Clear(1.),
-                    store: if capturing {
-                        w::StoreOp::Store
-                    } else {
-                        w::StoreOp::Discard
-                    },
-                },
-            );
-            triangles += self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
-            if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
-                pass.set_pipeline(&pipelines.people.pipeline);
-                pass.set_bind_group(0, &pipelines.people.group, &[]);
-                pass.set_bind_group(1, &poses.group, &[]);
-                pass.set_vertex_buffer(0, poses.mesh.buffer.slice(..));
-                pass.set_vertex_buffer(1, self.bodies.0.slice(..));
-                pass.draw(0..poses.mesh.vertices, 0..self.people.len() as u32);
-                triangles += u64::from(poses.mesh.vertices / 3) * self.people.len() as u64;
-            }
-            let mut distant_glass = false;
-            if self.frame.eye[3] > 0. {
-                let (count, glass) = self.distant_pass(&mut pass);
-                triangles += count;
-                distant_glass = glass;
-                pass.set_pipeline(&self.pipelines.sky.pipeline);
-                pass.set_bind_group(0, &self.pipelines.sky.group, &[]);
-                pass.draw(0..3, 0..1);
-                triangles += 1;
-            }
-            if let Some(water) = self.targets.water.as_ref().filter(|_| sheets) {
-                if capturing {
-                    // Resolve opaque samples first, keep their exact depth for
-                    // silhouettes and restore the scene with opaque alpha.
-                    drop(pass);
-                    pass = color_pass(
-                        &mut encoder,
-                        &self.targets,
-                        &view,
-                        w::Operations {
-                            load: w::LoadOp::Load,
-                            store: w::StoreOp::Discard,
+            // On a hit, keep the page visibility lists, opaque colour and
+            // depth from the same draw. Blended geometry always draws live.
+            let mut pass = if reuse {
+                color_pass(&mut encoder, &self.targets, &view, None)
+            } else {
+                let mut pass = color_pass(
+                    &mut encoder,
+                    &self.targets,
+                    capture.map_or(&view, |w| &w.image),
+                    Some(w::Operations {
+                        load: w::LoadOp::Clear(1.),
+                        store: if capturing {
+                            w::StoreOp::Store
+                        } else {
+                            w::StoreOp::Discard
                         },
-                    );
+                    }),
+                );
+                triangles += self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
+                if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
+                    pass.set_pipeline(&pipelines.people.pipeline);
+                    pass.set_bind_group(0, &pipelines.people.group, &[]);
+                    pass.set_bind_group(1, &poses.group, &[]);
+                    pass.set_vertex_buffer(0, poses.mesh.buffer.slice(..));
+                    pass.set_vertex_buffer(1, self.bodies.0.slice(..));
+                    pass.draw(0..poses.mesh.vertices, 0..self.people.len() as u32);
+                    triangles += u64::from(poses.mesh.vertices / 3) * self.people.len() as u64;
+                }
+                self.scenery.distant_glass = false;
+                if self.frame.eye[3] > 0. {
+                    let (count, glass) = self.distant_pass(&mut pass);
+                    triangles += count;
+                    self.scenery.distant_glass = glass;
+                    pass.set_pipeline(&self.pipelines.sky.pipeline);
+                    pass.set_bind_group(0, &self.pipelines.sky.group, &[]);
+                    pass.draw(0..3, 0..1);
+                    triangles += 1;
+                }
+                if capturing {
+                    drop(pass);
+                    // The composition pass only reads depth. Keep it intact
+                    // for the next frame, even when no water sheet is visible
+                    // while looking down at the seabed.
+                    color_pass(&mut encoder, &self.targets, &view, None)
+                } else {
+                    pass
+                }
+            };
+            if let Some(water) = &self.targets.water {
+                if capturing {
                     pass.set_pipeline(&water.copy.pipeline);
                     pass.set_bind_group(0, &water.copy.group, &[]);
                     pass.draw(0..3, 0..1);
                     triangles += 1;
                 }
-                triangles += self.world_pass(&mut pass, &water.surface, WorldPass::Water);
+                if sheets {
+                    triangles += self.world_pass(&mut pass, &water.surface, WorldPass::Water);
+                }
             }
             // Blend distant pieces first, then the detailed chunk window.
-            if distant_glass {
+            if self.scenery.distant_glass {
                 triangles += self.page_instances(&mut pass, true);
             }
             triangles += self.glass_pass(&mut pass);
@@ -1372,6 +1428,17 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         output.present();
+        if let Some(pending) = &self.pending {
+            // Bound outstanding callbacks even if the browser stops resolving
+            // them and the client falls back to unpaced submissions.
+            if pending.load(Ordering::Relaxed) < 3 {
+                let count = Arc::clone(pending);
+                count.fetch_add(1, Ordering::Relaxed);
+                self.queue.on_submitted_work_done(move || {
+                    count.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
+        }
         self.triangles = triangles;
         self.shadow_triangles = shadow_triangles;
         self.shadow_cpu_ms = shadow_cpu_ms;
@@ -1394,15 +1461,14 @@ fn color_pass<'a>(
     encoder: &'a mut w::CommandEncoder,
     targets: &Targets,
     output: &w::TextureView,
-    depth_ops: w::Operations<f32>,
+    depth_ops: Option<w::Operations<f32>>,
 ) -> w::RenderPass<'a> {
-    let color = targets.color.as_ref();
     encoder.begin_render_pass(&w::RenderPassDescriptor {
         label: Some("World"),
         color_attachments: &[Some(w::RenderPassColorAttachment {
-            view: color.unwrap_or(output),
+            view: output,
             depth_slice: None,
-            resolve_target: color.map(|_| output),
+            resolve_target: None,
             ops: w::Operations {
                 load: w::LoadOp::Clear(w::Color {
                     r: 0.61,
@@ -1410,16 +1476,12 @@ fn color_pass<'a>(
                     b: 0.8,
                     a: 1.,
                 }),
-                store: if color.is_some() {
-                    w::StoreOp::Discard
-                } else {
-                    w::StoreOp::Store
-                },
+                store: w::StoreOp::Store,
             },
         })],
         depth_stencil_attachment: Some(w::RenderPassDepthStencilAttachment {
             view: &targets.depth,
-            depth_ops: Some(depth_ops),
+            depth_ops,
             stencil_ops: None,
         }),
         ..Default::default()
