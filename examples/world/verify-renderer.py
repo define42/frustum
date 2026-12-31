@@ -506,7 +506,31 @@ def check_water_visibility(renderer, wall):
     opening = [0,-32,-5,-3, 31,28,1, .29,.12,.02,0,
                0,  1,-5,-3, 31,28,1, .29,.12,.02,0]
     door = frame(True, 40, opening + lake)
-    assert changed(door, frame(True, 3, time=1.7)), "Water hidden through doorway"
+    door_cached = frame(True, 3, time=1.7)
+    assert changed(door, door_cached), "Water hidden through doorway"
+
+    # One pane spans both walls and the opening. It must reach the GPU
+    # on both the fresh capture and the wave-only replay. Only the opening
+    # should reveal glass, even when water and glass share a depth buffer.
+    glass = -128 - (5 | (3 << 4) | (7 << 11) | (7 << 14))
+    pane = [0,-9,0,-10, 18,9,.2, .95,.015,.015,glass]
+    fresh = frame(True, 52, opening + lake + pane)
+    cached = frame(True, 15, time=1.7)
+    for reference, image in [(door, fresh), (door_cached, cached)]:
+        gap = (160,80,224,145)
+        assert changed(reference.crop(gap), image.crop(gap)), "Missing glass in doorway"
+        for side in [(30,80,85,145), (299,80,354,145)]:
+            assert not changed(reference.crop(side), image.crop(side)), "Glass leaked through wall"
+
+    # Neither side of this stepped riverbank hides the whole sheet by
+    # itself. Together they hide the entire river, including its animation.
+    bank = [0,-8,-8,-48, 8,12,24, .29,.12,.02,1,
+            0, 0,-8,-48, 8,13,24, .29,.12,.02,1]
+    river = [0,-8,-6,-80, 16,6,24, .03,.24,.63,6]
+    dry_bank = frame(False, 25, bank)
+    assert not changed(dry_bank, frame(False, 25, bank + river)), "Water leaked through bank"
+    exposed = frame(True, 16, bank[:11] + river)
+    assert changed(exposed, frame(True, 3, time=1.7)), "Waves stopped beside bank"
     fall = frame(True, None, [0,-14,0,-20, 28,14,.2, .03,.24,.63,7], far=True)
     assert changed(fall, frame(True, None, far=True, time=1.7)), "Distant waterfall froze"
     # Use a real studded 8x1 brick. Its body occludes the water and a solid

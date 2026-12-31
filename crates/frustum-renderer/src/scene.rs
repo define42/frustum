@@ -217,10 +217,10 @@ pub struct Scene {
     casters: Option<Vec<Batch>>,
     pub water: Vec<Batch>,
     pub glass: Vec<Batch>,
-    // Glass occupies a contiguous part of the upload. Retain just the
-    // centres so mixed tints can be depth sorted without reading GPU memory.
+    // Glass occupies a contiguous part of the upload. Retain the bounds to
+    // cull individual panes and sort mixed tints after the GPU upload.
     pub glass_start: usize,
-    pub glass_centers: Vec<Vec3>,
+    pub glass_bounds: Vec<Bounds>,
     pub glass_tint: Option<Vec4>,
     pub instances: Vec<Instance>,
     pub columns: Vec<Bounds>,
@@ -302,6 +302,7 @@ impl Prepared {
             // Physical bricks can span multiple heights and plots. Retain the
             // original sampled columns solely for picking and bank depth.
             let sample = row[0] == 0. && instance.material == 8.;
+            let mut clipped_bank = false;
             if sample || layers > 0. || instance.material == 1. || instance.material == 2. || pool {
                 // Every variant covers the same physical surface. Keep only
                 // the one present at level zero for picking and shoreline depth.
@@ -323,6 +324,9 @@ impl Prepared {
                 {
                     let keep = f32::from(depth) / 3.;
                     if keep < instance.scale[1] {
+                        // The generator only clips buried sides surrounded
+                        // by dry neighbours. The bank remains solid inside.
+                        clipped_bank = instance.offset[1] <= 0.;
                         instance.offset[1] += instance.scale[1] - keep;
                         instance.scale[1] = keep;
                     }
@@ -344,7 +348,7 @@ impl Prepared {
                 }
             }
             if walking && surface == Surface::Solid {
-                walls.push(selector, mesh, meshes[mesh], instance);
+                walls.push(selector, mesh, meshes[mesh], instance, clipped_bank);
             }
             let selector = if required | excluded == 0 {
                 0
@@ -402,17 +406,15 @@ impl Prepared {
                     // Only the shared pane box guarantees uniform instance paint.
                     // Door trim and figure details can differ even when their
                     // instances have identical colours and finishes.
-                    if scene.glass_centers.is_empty() {
+                    if scene.glass_bounds.is_empty() {
                         scene.glass_start = start as usize;
                         scene.glass_tint = (mesh == 0).then_some(tint);
                     } else if mesh != 0 || scene.glass_tint != Some(tint) {
                         scene.glass_tint = None;
                     }
-                    let model = meshes[mesh];
-                    let center = (model.min + model.max) * 0.5;
-                    scene
-                        .glass_centers
-                        .push(Vec3::from(instance.offset) + center * Vec3::from(instance.scale));
+                    let mut pane = Bounds::EMPTY;
+                    pane.extend(meshes[mesh], instance);
+                    scene.glass_bounds.push(pane);
                 }
                 let mut visible = instance;
                 if water && instance.material != 7. {
@@ -608,7 +610,7 @@ mod tests {
             for walking in [false, true] {
                 let scene = Scene::build(records.as_flattened(), &meshes, walking);
                 assert!(scene.glass_tint.is_none());
-                assert_eq!(scene.glass_centers.len(), records.len());
+                assert_eq!(scene.glass_bounds.len(), records.len());
             }
         }
     }
@@ -637,7 +639,13 @@ mod tests {
             Prepared::with_selectors(records.as_flattened(), &meshes, true, &[0, 1 << 8, 1 << 16])
                 .finish(&meshes, &[]);
         assert!(scene.glass_tint.is_none());
-        assert_eq!(scene.glass_centers, [Vec3::new(0.5, 1.5, 0.5); 3]);
+        assert_eq!(
+            scene.glass_bounds,
+            [Bounds {
+                min: Vec3::Y,
+                max: Vec3::ONE + Vec3::Y
+            }; 3]
+        );
         for flag in [0, 1, 0, 1] {
             scene.select(&[flag]);
             assert!(scene.batches.is_empty() && scene.casters().is_empty());

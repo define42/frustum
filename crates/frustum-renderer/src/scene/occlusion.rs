@@ -122,6 +122,12 @@ impl Occlusion {
         let b = bounds.translated(-self.eye);
         self.faces.iter().any(|f| f.hides(b))
     }
+
+    // A bank below this height cannot contain the eye or intersect the
+    // near plane, even with a pitched or shifted perspective camera.
+    pub(super) fn near_floor(&self) -> Option<f32> {
+        self.near.map(|extent| self.eye.y - extent.y)
+    }
 }
 
 #[cfg(test)]

@@ -4,10 +4,93 @@ use super::{
     occlusion::{Occlusion, REACH},
     planes, selected, Bounds, Instance, Scene,
 };
-use glam::{IVec2, Mat4, Vec3, Vec3Swizzles};
+use glam::{IVec2, Mat4, Vec2, Vec3, Vec3Swizzles, Vec4};
 
 // Keep in sync with the end of the horizontal fade in water_surface.
 const DISTANT_WATER: f32 = 116.;
+
+// Five walking chunks, eight plots per chunk, relative to the center chunk.
+const PLOT: f32 = 8.;
+const SIDE: usize = 5 * 8;
+const ORIGIN: f32 = 2. * 8.;
+
+// The low three selector bytes drive detail selection. Use the high bit
+// in Walls to remember supports that reached sea level before clipping.
+const CLIPPED_BANK: u32 = 1 << 31;
+
+// Minimum guaranteed solid coverage from sea level up, per whole plot.
+// Only local uploads, detail changes and rebasing invalidate this grid.
+#[derive(Default)]
+struct Ground {
+    tops: Vec<f32>,
+    peak: f32,
+}
+
+impl Ground {
+    fn collect(&mut self, walls: &Walls, offset: Vec3, levels: &[u8]) {
+        for &(selector, b) in &walls.boxes {
+            if (b.min.y > 0. && selector & CLIPPED_BANK == 0)
+                || b.max.y <= 0.
+                || !selected(selector, levels)
+            {
+                continue;
+            }
+            // Round inward. A partial brick, door gap or detailed shore
+            // cannot complete a cell. Picking-only columns never enter Walls.
+            let lo = (((b.min.xz() + offset.xz()) / PLOT).ceil() + ORIGIN).max(Vec2::ZERO);
+            let hi = (((b.max.xz() + offset.xz()) / PLOT).floor() + ORIGIN)
+                .min(Vec2::splat(SIDE as f32));
+            if !lo.cmplt(hi).all() {
+                continue;
+            }
+            self.peak = self.peak.max(b.max.y);
+            for z in lo.y as usize..hi.y as usize {
+                for x in lo.x as usize..hi.x as usize {
+                    let top = &mut self.tops[z * SIDE + x];
+                    *top = top.max(b.max.y);
+                }
+            }
+        }
+    }
+
+    fn hides(&self, eye: Vec3, near_floor: f32, water: Bounds) -> bool {
+        if water.min.y < 0. || water.max.y >= self.peak.min(near_floor) {
+            return false;
+        }
+        // At any common fraction of the way from the eye to the batch,
+        // all rays to its surfaces lie in the interpolated box. Cull only
+        // if one such box fits entirely inside solid ground. Include the
+        // top of every waterfall and expand the footprint for rounding.
+        const MARGIN: f32 = 0.03;
+        let mut t = 0.4;
+        for _ in 0..5 {
+            let low = eye.lerp(water.min, t);
+            let high = eye.lerp(water.max, t);
+            let lo = ((low.xz() - MARGIN) / PLOT).floor() + ORIGIN;
+            let hi = ((high.xz() + MARGIN) / PLOT).floor() + ORIGIN;
+            if low.y <= MARGIN || lo.min_element() < 0. || hi.max_element() >= SIDE as f32 {
+                return false;
+            }
+            let mut top = f32::INFINITY;
+            for z in lo.y as usize..=hi.y as usize {
+                for x in lo.x as usize..=hi.x as usize {
+                    let h = self.tops[z * SIDE + x];
+                    top = top.min(if h < near_floor { h } else { 0. });
+                }
+            }
+            if top > high.y + MARGIN {
+                return true;
+            }
+            // Try just below this bank's lowest top. Limit the step so
+            // gaps and dips do not skip over a second bank farther on.
+            t += ((high.y - top + 2. * MARGIN) / (eye.y - water.max.y)).min(0.125);
+            if t >= 1. {
+                break;
+            }
+        }
+        false
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Walls {
@@ -22,6 +105,7 @@ impl Walls {
         mesh: usize,
         mut model: Bounds,
         instance: Instance,
+        clipped_bank: bool,
     ) {
         if mesh != 0 {
             // Detailed masonry retains its real horizontal clearance. Only
@@ -36,7 +120,10 @@ impl Walls {
         let mut b = Bounds::EMPTY;
         b.extend(model, instance);
         if b.min.cmplt(b.max).all() {
-            self.boxes.push((selector & 0x00ff_ffff, b));
+            // Only the water grid uses the physical fill of a dry bank.
+            // Keep the actual, shortened box for every face test.
+            let flags = if clipped_bank { CLIPPED_BANK } else { 0 };
+            self.boxes.push((selector & 0x00ff_ffff | flags, b));
         }
     }
 
@@ -106,11 +193,22 @@ pub(crate) struct WaterDraw {
     pub count: u32,
 }
 
+#[derive(Debug)]
+pub(crate) struct GlassDraw {
+    pub chunk: IVec2,
+    pub mesh: usize,
+    pub start: u64,
+    pub count: u32,
+    depth: f32,
+}
+
 #[derive(Default)]
 pub(crate) struct Visibility {
     camera: Option<(Mat4, [f32; 4])>,
+    ground: Ground,
     pub walls: Occlusion,
     pub water: Vec<WaterDraw>,
+    pub glass: Vec<GlassDraw>,
     pub animated: bool,
     pub underside_only: bool,
 }
@@ -118,6 +216,57 @@ pub(crate) struct Visibility {
 impl Visibility {
     pub fn invalidate(&mut self) {
         self.camera = None;
+        self.ground.tops.clear();
+        self.ground.peak = 0.;
+    }
+
+    fn collect_glass(
+        &mut self,
+        chunk: IVec2,
+        offset: Vec3,
+        scene: &Scene,
+        planes: &[Vec4; 6],
+        sort_axis: Option<Vec4>,
+    ) {
+        // A whole building or several houses can share one batch.
+        // Refine the bounds before submitting a visible batch.
+        let stride = size_of::<Instance>() as u64;
+        for batch in &scene.glass {
+            let b = batch.bounds.translated(offset);
+            if !b.visible(planes) || self.walls.hides(b) {
+                continue;
+            }
+            let index = (batch.start / stride) as usize - scene.glass_start;
+            let mut visible = (0..batch.count).filter_map(|i| {
+                let pane = scene.glass_bounds[index + i as usize].translated(offset);
+                if !pane.visible(planes) || self.walls.hides(pane) {
+                    return None;
+                }
+                Some((i, pane))
+            });
+            if let Some(axis) = sort_axis {
+                for (i, pane) in visible {
+                    self.glass.push(GlassDraw {
+                        chunk,
+                        mesh: batch.mesh,
+                        start: batch.start + u64::from(i) * stride,
+                        count: 1,
+                        depth: axis.dot(((pane.min + pane.max) * 0.5).extend(1.)),
+                    });
+                }
+            } else if let Some((first, _)) = visible.next() {
+                // Trim both ends. Leave interior gaps to the depth test
+                // so skipping a single pane never costs a new draw call.
+                let last = visible.next_back().map_or(first, |(i, _)| i);
+                self.glass.push(GlassDraw {
+                    chunk,
+                    mesh: batch.mesh,
+                    start: batch.start + u64::from(first) * stride,
+                    count: last - first + 1,
+                    depth: 0.,
+                });
+            }
+        }
     }
 
     pub fn update<'a>(
@@ -133,23 +282,48 @@ impl Visibility {
         let walking = eye[3] > 0.;
         let eye = Vec3::from_slice(&eye);
         self.walls.clear(eye, clip);
+        let near_floor = self
+            .walls
+            .near_floor()
+            .filter(|&y| walking && y > 0. && eye.y >= 0.2);
         if walking {
+            let rebuild = near_floor.is_some()
+                && self.ground.tops.is_empty()
+                && chunks.clone().any(|(_, _, s, _)| !s.water.is_empty());
+            if rebuild {
+                self.ground.tops.resize(SIDE * SIDE, 0.);
+            }
             for (_, offset, scene, levels) in chunks.clone() {
                 scene.walls.collect(&mut self.walls, eye, offset, levels);
+                if rebuild {
+                    self.ground.collect(&scene.walls, offset, levels);
+                }
             }
         }
 
+        // Only a common box tint can be instanced in arbitrary order.
+        let mut panes = chunks.clone().filter(|(_, _, s, _)| !s.glass.is_empty());
+        let sort_glass = panes.next().is_some_and(|(_, _, scene, _)| {
+            scene.glass_tint.is_none()
+                || panes.any(|(_, _, other, _)| other.glass_tint != scene.glass_tint)
+        });
+        let sort_axis = sort_glass.then(|| clip.row(2));
+        self.glass.clear();
         self.water.clear();
         self.animated = false;
         self.underside_only = walking && eye.y < 0.;
         let planes = planes(clip);
         for (chunk, offset, scene, _) in chunks {
+            self.collect_glass(chunk, offset, scene, &planes, sort_axis);
             // The near clip plane can cut away the sheet just before the eye
             // submerges. Keep the seabed light moving (see copy_surface).
             self.animated |= walking && eye.y < 0.2 && !scene.water.is_empty();
             for batch in &scene.water {
                 let b = batch.bounds.translated(offset);
-                if !b.visible(&planes) || self.walls.hides(b) {
+                if !b.visible(&planes)
+                    || self.walls.hides(b)
+                    || near_floor.is_some_and(|floor| self.ground.hides(eye, floor, b))
+                {
                     continue;
                 }
                 // Only ordinary sea-level sheets become static. A raised
@@ -175,6 +349,10 @@ impl Visibility {
                 });
             }
         }
+        if sort_glass {
+            self.glass
+                .sort_unstable_by(|a, b| b.depth.total_cmp(&a.depth));
+        }
     }
 }
 
@@ -195,6 +373,168 @@ mod tests {
         let eye = Vec3::new(4., 6., z);
         let clip = perspective(eye, eye + Vec3::new(0., -6., -28.), 1.2, 1.5, 0.);
         (clip, eye.extend(1.).into())
+    }
+
+    #[test]
+    fn a_trunk_hides_whole_panes_but_keeps_partial_windows_in_one_draw() {
+        let glass = crate::packed_material((7 << 14) | (7 << 11));
+        let trunk = [0., 3., 0., -8., 2., 14., 2., 0.3, 0.1, 0., 0.];
+        let pane = |x, z| [0., x, 3., z, 2., 5., 1., 0., 0., 1., glass];
+        // The middle pair includes a window that straddles the trunk edge.
+        let s = scene(&[
+            trunk,
+            pane(3., -52.),
+            pane(12., -52.),
+            pane(24., -52.),
+            pane(3., -56.),
+        ]);
+        assert_eq!(s.glass.len(), 1);
+        let batch = &s.glass[0];
+        let stride = size_of::<Instance>() as u64;
+        let mut v = Visibility::default();
+        for (x, skip, count) in [(4., 1, 2), (24., 0, 4), (4., 1, 2)] {
+            let eye = Vec3::new(x, 6., 0.);
+            let clip = perspective(eye, eye - Vec3::Z, 1.2, 1.5, 0.);
+            v.update(
+                clip,
+                eye.extend(1.).into(),
+                std::iter::once((IVec2::ZERO, Vec3::ZERO, &s, &[][..])),
+            );
+            assert_eq!(v.glass.len(), 1);
+            assert_eq!(v.glass[0].mesh, batch.mesh);
+            assert_eq!(v.glass[0].start, batch.start + skip * stride);
+            assert_eq!(v.glass[0].count, count);
+            assert!(!v.animated);
+        }
+    }
+
+    #[test]
+    fn mixed_glass_sorts_across_chunks_and_discards_stale_draws() {
+        let pane = |red| {
+            scene(&[[
+                0.,
+                3.,
+                3.,
+                -12.,
+                2.,
+                5.,
+                1.,
+                red,
+                0.,
+                1.,
+                crate::packed_material(4 << 14),
+            ]])
+        };
+        let a = pane(0.);
+        let b = pane(1.);
+        let chunks = [
+            (IVec2::ZERO, Vec3::ZERO, &a, &[][..]),
+            (-IVec2::Y, -Vec3::Z * 64., &b, &[][..]),
+        ];
+        let (clip, eye) = camera(0.);
+        let mut v = Visibility::default();
+        v.update(clip, eye, chunks.into_iter());
+        assert_eq!(
+            v.glass.iter().map(|d| d.chunk).collect::<Vec<_>>(),
+            [-IVec2::Y, IVec2::ZERO]
+        );
+        v.update(
+            clip,
+            eye,
+            chunks.into_iter().inspect(|_| panic!("unexpected recull")),
+        );
+        v.invalidate();
+        v.update(clip, eye, std::iter::empty());
+        assert!(v.glass.is_empty());
+    }
+
+    #[test]
+    fn a_bank_across_two_chunks_stops_waves_until_the_view_clears() {
+        // The bank straddles x=0. Neither half covers the whole sheet.
+        // The active columns have different heights and lie beyond REACH.
+        let left = scene(&[[0., 56., -8., 0., 8., 16., 16., 0., 1., 0., 1.]]);
+        let right = scene(&[[0., 0., -8., 0., 8., 17., 16., 0., 1., 0., 1.]]);
+        let mut pool = sheet(-4., 24.);
+        pool[10] = 6.;
+        let fall = [0., -2., 0., 26., 4., 3., 0.2, 0., 0., 1., 7.];
+        let river = scene(&[pool, fall]);
+        let chunks = [
+            (IVec2::splat(-1), Vec3::new(-64., 0., -64.), &left, &[][..]),
+            (-IVec2::Y, -Vec3::Z * 64., &right, &[][..]),
+            (-IVec2::Y * 2, -Vec3::Z * 128., &river, &[][..]),
+        ];
+        let mut v = Visibility::default();
+        for (height, visible) in [(13.65, false), (50., true), (13.65, false)] {
+            let eye = Vec3::new(0., height, 0.);
+            let clip = perspective(eye, -100. * Vec3::Z, 1.2, 1.5, 0.);
+            v.update(clip, eye.extend(1.).into(), chunks.into_iter());
+            assert_eq!(v.animated, visible);
+            assert_eq!(!v.water.is_empty(), visible);
+        }
+        let eye = Vec3::new(0., 13.65, 0.);
+        let clip = perspective(eye, -100. * Vec3::Z, 1.2, 1.5, 0.);
+        v.invalidate();
+        v.update(clip, eye.extend(1.).into(), chunks.into_iter().skip(1));
+        assert!(v.animated && !v.water.is_empty());
+    }
+
+    #[test]
+    fn clipping_buried_sides_preserves_the_bank_but_not_a_floating_slab() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let eye = Vec3::new(0., 12., 0.);
+        let clip = perspective(eye, -100. * Vec3::Z, 1.2, 1.5, 0.);
+        for (base, visible) in [(-8., false), (5., true)] {
+            let bank = [0., -8., base, -80., 16., 8. - base, 32., 0., 1., 0., 1.];
+            let rows = [bank, sheet(-4., -104.)];
+            let s = Prepared::with_selectors(rows.as_flattened(), &meshes, true, &[6 << 24, 0])
+                .finish(&meshes, &[]);
+            assert_eq!(s.walls.boxes[0].1.min.y, 6.);
+            let mut v = Visibility::default();
+            v.update(
+                clip,
+                eye.extend(1.).into(),
+                std::iter::once((IVec2::ZERO, Vec3::ZERO, &s, &[][..])),
+            );
+            assert_eq!(v.animated, visible);
+        }
+    }
+
+    #[test]
+    fn banks_require_complete_active_ground_and_cover_the_entire_fall() {
+        let left = [0., -8., -8., -80., 8., 16., 32., 0., 1., 0., 1.];
+        let mut right = left;
+        right[1] = 0.;
+        let eye = Vec3::new(0., 12., 0.);
+        let clip = perspective(eye, -100. * Vec3::Z, 1.2, 1.5, 0.);
+        let mut v = Visibility::default();
+        let mut visible = |right: [f32; 11], level: u8, height: f32| {
+            let fall = [0., -2., 0., -102., 4., height, 0.2, 0., 0., 1., 7.];
+            let rows = [left, right, fall];
+            let meshes = [Bounds::from_vertices(&cube())];
+            let s = Prepared::with_selectors(rows.as_flattened(), &meshes, true, &[0, 256, 0])
+                .finish(&meshes, &[]);
+            v.invalidate();
+            v.update(
+                clip,
+                eye.extend(1.).into(),
+                std::iter::once((IVec2::ZERO, Vec3::ZERO, &s, &[level][..])),
+            );
+            v.animated
+        };
+        assert!(!visible(right, 1, 3.));
+        assert!(visible(right, 0, 3.));
+        assert!(visible(right, 1, 9.));
+        for (field, value) in [
+            (1, 0.01), // gap between the two supports
+            (2, 0.5),  // no solid base
+            (5, 20.),  // camera height
+            (10, 8.),  // picking only
+            (10, crate::packed_material(7 << 11 | 7 << 14)),
+        ] {
+            let mut changed = right;
+            changed[field] = value;
+            assert!(visible(changed, 1, 3.), "field {field}");
+        }
     }
 
     #[test]

@@ -36,7 +36,6 @@ enum WorldPass {
     Shadow,
     Solid,
     Wire,
-    Glass,
 }
 
 struct Poses {
@@ -1247,7 +1246,6 @@ impl Renderer {
             let batches = match kind {
                 WorldPass::Shadow => chunk.scene.casters(),
                 WorldPass::Solid | WorldPass::Wire => &chunk.scene.batches,
-                WorldPass::Glass => &chunk.scene.glass,
             };
             for batch in batches {
                 let bounds = batch.bounds.translated(offset);
@@ -1286,53 +1284,24 @@ impl Renderer {
         triangles
     }
 
-    fn glass_pass(&self, pass: &mut w::RenderPass) -> u64 {
-        let shader = &self.pipelines.glass;
-        // Generated windows share a tint. Keep their instanced draw calls
-        // and avoid a per-frame sort in the common case.
-        let mut panes = self
-            .local_chunks()
-            .filter(|(chunk, _)| !chunk.scene.glass.is_empty());
-        let Some((first, _)) = panes.next() else {
+    fn glass_pass(&self, pass: &mut w::RenderPass, shader: &pipeline::Pass) -> u64 {
+        if self.visibility.glass.is_empty() {
             return 0;
-        };
-        let tint = first.scene.glass_tint;
-        if tint.is_some() && panes.all(|(chunk, _)| chunk.scene.glass_tint == tint) {
-            return self.world_pass(pass, shader, WorldPass::Glass);
         }
-
-        // Different tints need back-to-front blending, including across chunk
-        // boundaries. Rebind existing instance ranges without a GPU upload.
-        let view = Mat4::from_cols_array_2d(&self.frame.view_proj);
-        let planes = scene::planes(view);
-        let mut visible = Vec::new();
-        let stride = size_of::<Instance>() as u64;
-        for (chunk, offset) in self.local_chunks() {
-            let scene = &chunk.scene;
-            for batch in &scene.glass {
-                let bounds = batch.bounds.translated(offset);
-                if !bounds.visible(&planes) || self.visibility.walls.hides(bounds) {
-                    continue;
-                }
-                for i in 0..batch.count {
-                    let start = batch.start + u64::from(i) * stride;
-                    let index = (start / stride) as usize - scene.glass_start;
-                    let center = scene.glass_centers[index] + offset;
-                    let depth = view.row(2).dot(center.extend(1.));
-                    visible.push((depth, batch.mesh, &chunk.instances.0, start));
-                }
-            }
-        }
-        visible.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
         let mut triangles = 0;
-        for (_, id, buffer, start) in visible {
-            let mesh = &self.meshes[id];
-            pass.set_vertex_buffer(0, mesh.buffer.slice(..));
-            pass.set_vertex_buffer(1, buffer.slice(start..));
-            pass.draw(0..mesh.vertices, 0..1);
-            triangles += u64::from(mesh.vertices / 3);
+        let mut last = None;
+        for draw in &self.visibility.glass {
+            let mesh = &self.meshes[draw.mesh];
+            if last != Some(draw.mesh) {
+                pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+                last = Some(draw.mesh);
+            }
+            let buffer = &self.chunks[&draw.chunk].instances.0;
+            pass.set_vertex_buffer(1, buffer.slice(draw.start..));
+            pass.draw(0..mesh.vertices, 0..draw.count);
+            triangles += u64::from(mesh.vertices / 3) * u64::from(draw.count);
         }
         triangles
     }
@@ -1466,9 +1435,8 @@ impl Renderer {
         if self.scenery.distant_glass {
             count += self.page_instances(pass, true, &pipes.glass);
         }
-        // All pane edges share a tint, so their original ranges can be
-        // traced without repeating the back-to-front sort for blended paint.
-        count + self.world_pass(pass, &pipes.glass, WorldPass::Glass)
+        // Replay the same cached pane ranges as the blended pass.
+        count + self.glass_pass(pass, &pipes.glass)
     }
 
     fn draw(&mut self) -> Result<bool, JsValue> {
@@ -1565,23 +1533,36 @@ impl Renderer {
                 .any(|o| o.enabled && o.kind == OverlayKind::Overdraw);
             // On a hit, keep the page visibility lists, opaque colour and
             // depth from the same draw. Blended geometry always draws live.
+            // Some WebKit versions clear read-only depth attachments (bug 315092).
+            // Explicitly load the opaque depth and keep it for wave-only frames.
+            // The composition pipelines still disable depth writes.
+            const COMPOSE_DEPTH: w::Operations<f32> = w::Operations {
+                load: w::LoadOp::Load,
+                store: w::StoreOp::Store,
+            };
             let mut pass = if reuse {
                 triangles.cached = self.scenery.triangles;
-                color_pass(&mut encoder, &self.targets, &view, BACKGROUND, None)
+                color_pass(
+                    &mut encoder,
+                    &self.targets,
+                    &view,
+                    BACKGROUND,
+                    COMPOSE_DEPTH,
+                )
             } else {
                 let mut pass = color_pass(
                     &mut encoder,
                     &self.targets,
                     capture.map_or(&view, |w| &w.image),
                     BACKGROUND,
-                    Some(w::Operations {
+                    w::Operations {
                         load: w::LoadOp::Clear(1.),
                         store: if capturing || overdraw {
                             w::StoreOp::Store
                         } else {
                             w::StoreOp::Discard
                         },
-                    }),
+                    },
                 );
                 triangles.camera +=
                     self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
@@ -1602,7 +1583,13 @@ impl Renderer {
                     // The composition pass only reads depth. Keep it intact
                     // for the next frame, even when no water sheet is visible
                     // while looking down at the seabed.
-                    color_pass(&mut encoder, &self.targets, &view, BACKGROUND, None)
+                    color_pass(
+                        &mut encoder,
+                        &self.targets,
+                        &view,
+                        BACKGROUND,
+                        COMPOSE_DEPTH,
+                    )
                 } else {
                     pass
                 }
@@ -1627,7 +1614,7 @@ impl Renderer {
             if self.scenery.distant_glass {
                 triangles.camera += self.page_instances(&mut pass, true, &self.pipelines.glass);
             }
-            triangles.camera += self.glass_pass(&mut pass);
+            triangles.camera += self.glass_pass(&mut pass, &self.pipelines.glass);
             for overlay in self.overlays.iter().filter(|o| o.enabled) {
                 let pipes = overlay.pipelines.get_or_init(|| {
                     pipeline::OverlayPipelines::new(
@@ -1655,11 +1642,17 @@ impl Renderer {
                         &self.targets,
                         &target.image,
                         w::Color::BLACK,
-                        None,
+                        COMPOSE_DEPTH,
                     );
                     triangles.diagnostic += self.overlay_pass(&mut layers, overlay, pipes);
                     drop(layers);
-                    pass = color_pass(&mut encoder, &self.targets, &view, BACKGROUND, None);
+                    pass = color_pass(
+                        &mut encoder,
+                        &self.targets,
+                        &view,
+                        BACKGROUND,
+                        COMPOSE_DEPTH,
+                    );
                     pass.set_pipeline(resolve);
                     pass.set_bind_group(0, &target.group, &[]);
                     pass.draw(0..3, 0..1);
@@ -1720,7 +1713,7 @@ fn color_pass<'a>(
     targets: &Targets,
     output: &w::TextureView,
     clear: w::Color,
-    depth_ops: Option<w::Operations<f32>>,
+    depth_ops: w::Operations<f32>,
 ) -> w::RenderPass<'a> {
     encoder.begin_render_pass(&w::RenderPassDescriptor {
         label: Some("World"),
@@ -1735,7 +1728,7 @@ fn color_pass<'a>(
         })],
         depth_stencil_attachment: Some(w::RenderPassDepthStencilAttachment {
             view: &targets.depth,
-            depth_ops,
+            depth_ops: Some(depth_ops),
             stencil_ops: None,
         }),
         ..Default::default()
