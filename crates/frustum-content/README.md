@@ -81,9 +81,9 @@ The native loader accepts 10,000 definitions, 16 MiB per file and 64 MiB total. 
 
 ## World biome settings
 
-Frustum World discovers biome IDs in the pack. A playable world needs at least one land biome and exactly one biome with `world.water`. The library also accepts standalone assets for editing and flat previews. The [bundled library](../../examples/world/content/biomes) has four land biomes and one water biome.
+Frustum World discovers biome IDs in the pack. A playable world needs at least one land biome and exactly one biome with `world.water`. The library also accepts standalone assets for editing and flat previews. The [bundled library](../../examples/world/content/biomes) has five land biomes and one water biome.
 
-To add a sixth biome, save the following as `biomes/jungle.json` in a copy of the bundled library, or send the object as `asset` to MCP `create_content`. The new biome wins the warm, wet part of the existing forest range. The ground ID stays a string so JavaScript preserves all 64 bits.
+To add another biome, save the following as `biomes/jungle.json` in a copy of the bundled library, or send the object as `asset` to MCP `create_content`. The new biome wins the warm, wet part of the existing forest range. The ground ID stays a string so JavaScript preserves all 64 bits.
 
 ```json
 {
@@ -122,6 +122,49 @@ All land settings in `world` are optional. Generator 2 samples regional centers 
 | `elevationOffset`, `roughness` | Add −144 to 144 Quad layers and scale relief by 0–300%. Defaults are 0 and 100. Zero roughness gives a level base of 20 layers in generator 2 or 24 in generator 1. Shores still slope down. Land stays within 1–144 layers. |
 | `greenTint`, `preservePeaks`, `landmark` | Enable greener ground variation, preserve peaks on the horizon, or allow the city landmark at suitable sites. Each defaults to false. |
 | `houseStyles`, `doorDesigns` | Choose from the built-in house palettes `classic`, `coastal`, `orchard` and door indices 0–4. Each list has 1–64 entries and defaults to all choices. Repeat entries for extra weight. Generator 1 uses the first door. The separate `houseChance` setting and site checks govern placement. |
+
+### Formations and surfaces
+
+In a land biome, put terrain shapes in `world.formations` and name the material on each shape in `world.surfaces`. Omit `surface` to sculpt the ground alone. This fragment of the [volcanic biome](../../examples/world/content/biomes/volcanic.json) goes inside `world`.
+
+```json
+{
+  "elevationOffset": 12,
+  "formations": [
+    {"type": "crater", "spacing": 44, "radius": 16, "rimHeight": 24, "depth": 48, "surface": "lava"},
+    {"type": "channel", "source": "crater", "length": 13, "width": 3, "surface": "lava"},
+    {"type": "basin", "source": "channel", "radius": 2, "surface": "lava"}
+  ],
+  "surfaces": {
+    "lava": {
+      "templates": ["lava-pool", "lava-vent", "lava-flow", "lava-stream"],
+      "mapColor": [255, 114, 13],
+      "damagePerSecond": 60,
+      "allowSpawn": false,
+      "particles": [
+        {"type": "smoke", "density": 0.16, "color": [83, 74, 78]},
+        {"type": "steam", "density": 0.22, "color": [240, 232, 218]}
+      ]
+    }
+  }
+}
+```
+
+A biome may use each shape once, in any list order. Independent shapes need `spacing` of 12–192 plots with room for their banks and connected shapes. Linked shapes inherit the source grid and orientation. Each can have its own surface. The standalone [salt flats pack](../../examples/world/salt-flats) uses an ice basin to feed a channel of damaging brine. Run `npm run world -- examples/world/salt-flats` from the repository root to build this example, then open `target/world/index.html`. Run `npm run world` to rebuild the bundled game.
+
+| Shape | Settings |
+| --- | --- |
+| `crater` | Independent. Set `radius` to 6–64 plots and `rimHeight` to 2–96 Quad layers. Optional `depth` measures the drop from the crest to the exposed floor in Quad layers. It defaults to half of `rimHeight`, rounded up. |
+| `channel` | Set `source` to `crater` or `basin`, `width` to 1–16 plots and optional `length` to 5–64 plots (default 13). |
+| `basin` | Set `radius` to 1–64 plots. Use `spacing` for an independent basin or `source: "channel"` for a terminal pool. |
+
+One stud equals three Quad layers. In the example the crest is 24 layers above the plateau and the lava surface is 48 layers (16 studs) below the crest. Changing `depth` leaves the outer slopes and rim unchanged. A connected channel and terminal basin descend with a deep floor. Shorelines can still cut through the formation.
+
+Only craters accept `depth`. Use a positive integer that leaves at least one layer of supporting terrain above sea level. The compiler reserves space for a one-Quad tile if the crater or a connected shape uses a named surface. For the bundled volcanic plateau at layer 32 with `rimHeight: 24`, the maximum is 54 with tiles or 55 on bare ground.
+
+Each surface needs an RGB `mapColor` and 1–16 template choices. Each template must cover one 8 × 8 plot exactly once at Y = 0 with opaque, non-transmissive Quad tiles. The Brick IDs supply color and emission. The generator chooses a template by seed and plot. Use separate templates for ordinary scenery. A deck template belongs to one surface ID across the pack, so a manually placed deck has the same behavior. Biomes sharing an ID must supply identical definitions.
+
+`damagePerSecond` is an integer from 0 to 6000, default 0. `allowSpawn` defaults to false and may only be enabled when damage is zero. Each of up to four optional particle entries has a `type` of `steam` or `smoke`, a `density` from 0 to 1 (probability per plot, rounded to four decimal places) and an optional RGB tint. Surfaces are solid. Use water settings for swimming and currents.
 
 ### Water and shorelines
 
@@ -168,7 +211,7 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v4 stores placements and biome ground as 64-bit IDs along with biome settings and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v7 stores placements and biome ground as 64-bit IDs along with biome settings, formations, named surfaces and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
@@ -177,9 +220,9 @@ The bundled libraries are already converted. Loading or seeding a library fails 
 1. Copy the templates and biomes. For each template part that refers to a brick, replace `"asset": "trunk"` with the corresponding `"brickId": "0x17300001C48CB021"` from the old definition. Keep the keys, coordinates, rotations and nested template references.
 2. In each biome, replace the ground name with the corresponding hexadecimal ID. Keep the weighted template names. Only `templates/` and `biomes/` belong in the new source directory.
 3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
-4. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v4.
+4. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v7.
 
-Remote MCP starts a new workspace in `mcp/content-v4` beside the database and preserves older workspaces including `mcp/content-v3`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. [Bundled worlds](../frustum-world/README.md#bundled-content-upgrades) upgrade automatically.
+Remote MCP starts a new workspace in `mcp/content-v7` beside the database and preserves older workspaces including `mcp/content-v6`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
 
 ## Run checks
 

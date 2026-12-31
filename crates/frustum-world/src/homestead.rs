@@ -189,7 +189,7 @@ impl World {
         for px in x..=x + 2 {
             for pz in z..=z + 2 {
                 let s = sample([px, pz]);
-                if s.water.is_some() {
+                if s.water.is_some() || s.surface_id.is_some() {
                     return None;
                 }
                 low = low.min(s.elevation);
@@ -200,7 +200,10 @@ impl World {
         // outside the door so even the full-height sill is one automatic step.
         let clearing = |p| {
             let s = sample(p);
-            if s.water.is_some() || self.natural(p, s).ok()?.0.feature.is_some() {
+            if s.water.is_some()
+                || s.surface_id.is_some()
+                || self.natural(p, s).ok()?.0.feature.is_some()
+            {
                 return None;
             }
             Some(s.elevation)

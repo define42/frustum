@@ -801,6 +801,8 @@ mod tests {
                         sole_lift,
                         distance: f64::from(frame - 1).max(0.) * 4.4 / 8.,
                         respawns: 0,
+                        health: 100,
+                        damage_per_second: 0,
                     },
                     yaw: 0.7,
                     gaze: (0., 0.),

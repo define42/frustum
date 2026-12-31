@@ -130,6 +130,7 @@ function openWorld(seed, changes) {
 }
 
 function radarColor(t) {
+  if (t.surfaceId) return 'rgb(' + mapColors.surfaces[t.surfaceId].mapColor.join(',') + ')';
   if (t.water) {
     const base = mapColors.water[t.water] ?? mapColors.biomes[t.biome];
     const rgb = t.basin?.depth <= 3 ? base.map(c => Math.round(c + (255-c)*.22)) : base;
@@ -190,6 +191,7 @@ function tile(x, z) {
 // The same half-open two-stud cells as Shore::height_at, including west
 // and north of the origin. Normal plots retain their original height.
 function bedAt(tile, x, z) {
+  if (tile.surfaceId) return tile.elevation+1;
   if (!tile.shore) return tile.basin ? -tile.basin.depth : tile.elevation;
   return tile.shore.heights[(Math.floor(x/2)&3) + 4*(Math.floor(z/2)&3)];
 }
@@ -206,6 +208,35 @@ function windowAxis(value, previous) {
   if (previous !== undefined && value >= previous*64-walkMargin &&
       value < (previous+1)*64+walkMargin) return previous;
   return Math.floor(value/64);
+}
+
+// Chunk coordinates are signed. Hash absolute plot positions before rebasing
+// them so vents do not jump or change phase as the player crosses a boundary.
+let hasVents = false;
+function updateVents(cx,cz) {
+  const sources = [];
+  for (const {x,z,tiles} of cache.values()) {
+    for (let i=0; i<tiles.length; i++) {
+      const t = tiles[i];
+      if (!t.surfaceId) continue;
+      const particles = mapColors.surfaces[t.surfaceId].particles;
+      const px = x*8 + i%8, pz = z*8 + (i>>3);
+      const seed = Math.imul(px,0x9e3779b1) ^ Math.imul(pz,0x85ebca77) ^ current.seed;
+      for (let j=0; j<particles.length; j++) {
+        const {density,type,color} = particles[j];
+        const key = seed ^ Math.imul(j+1,0xc2b2ae35);
+        const h = Math.imul(key ^ key>>>16,0x7feb352d) >>> 0;
+        if (h >= density*0x100000000) continue;
+        const steam = type === 'steam';
+        const [r,g,b] = color ?? (steam ? [240,232,218] : [83,74,78]);
+        sources.push((px-cx*8)*8+2+(h&255)/64,(t.elevation+1)/3,
+          (pz-cz*8)*8+2+((h>>>8)&255)/64,(steam ? -1 : 1)*((h>>>16)+1)/65536,
+          r/255,g/255,b/255,0);
+      }
+    }
+  }
+  if (sources.length || hasVents) renderer.particleSources(new Float32Array(sources));
+  hasVents = sources.length > 0;
 }
 
 function stream(cx, cz, radius, lod, eye) {
@@ -239,6 +270,7 @@ function stream(cx, cz, radius, lod, eye) {
       }
     }
     anchor = {cx, cz, radius, lod};
+    updateVents(cx,cz);
     trace?.phase('landscapeMs');
     landscape.move(cx,cz,lod === 3);
     trace?.phase('chunksMs');
@@ -276,13 +308,24 @@ function stream(cx, cz, radius, lod, eye) {
 function location(x, z, yaw) {
   const plot = tile(x,z);
   if (!plot) return;
+  const vitals = $('vitals');
+  const rate = player?.damagePerSecond;
+  vitals.hidden = !(player && (player.health < 100 || rate || (plot.surfaceId &&
+    mapColors.surfaces[plot.surfaceId].damagePerSecond)));
+  if (!vitals.hidden) {
+    vitals.className = rate ? 'onFoot panel damaged' : 'onFoot panel';
+    $('healthState').textContent = rate ? '−' + rate + ' HP/s' : 'Health';
+    $('health').value = player.health;
+    $('hp').textContent = player.health + ' HP';
+  }
   // Use world studs even when the renderer rebases at a chunk boundary.
   const bed = bedAt(plot,view.x,view.z);
   const y = player ? player.position[1] : Math.max(0,bed)/3;
   const position = [view.x,y,view.z].map(Math.round).join(', ');
   if ($('position').textContent !== position) $('position').textContent = position;
   const water = plot.shore?.kind ?? plot.water;
-  const name = plot.basin?.spring ? 'waterfall' : bed < 0
+  const name = plot.surfaceId ? [plot.surfaceId.replaceAll(/[-_]/g,' '),plot.formation].filter(Boolean).join(' ')
+    : plot.basin?.spring ? 'waterfall' : bed < 0
     ? (water === 'ocean' && bed >= -3 ? 'shallows' : water)
     : (plot.beach || plot.water ? 'beach' : plot.biome);
   const site = /^building\.home--?\d+x-?\d+$/.test(plot.feature) ? name + ' house'
@@ -821,7 +864,7 @@ function advance(time) {
   const [cx,cz] = player ? walkingWindow(view.x,view.z) : [windowAxis(view.x),windowAxis(view.z)];
   trace?.phase('otherMs');
   if (online?.crowd.draw(cx,cz,time)) dirty = true;
-  if (!reducedMotion.matches && renderer.waterVisible && time-lastDraw >= 1000/24) dirty = true;
+  if (!reducedMotion.matches && (renderer.waterVisible || renderer.plumesVisible) && time-lastDraw >= 1000/24) dirty = true;
   return dirty && current && draw(cx,cz);
 }
 
@@ -851,23 +894,20 @@ try {
 }
 
 function startOffline(payload) {
-  const grassland = () => {
-    $('guide').close();
-    openWorld(0, payload.grassland);
-    enterWalk(4,36);
-  };
-  const swim = () => {
-    $('guide').close();
-    openWorld(0, payload.reef);
-    enterWalk(28,-60);
-    // Look southwest across the shallows toward the coral at [-1,-2].
-    view.yaw = 145;
-    view.pitch = 14;
-  };
-  $('swim').hidden = false;
-  $('swim').onclick = swim;
-  $('grassland').hidden = false;
-  $('grassland').onclick = grassland;
+  let selected;
+  for (const tour of payload.tours) {
+    const button = document.createElement('button');
+    button.textContent = tour.label;
+    button.onclick = () => {
+      $('guide').close();
+      openWorld(0,tour.save);
+      enterWalk(...tour.position);
+      view.yaw = tour.yaw;
+      view.pitch = tour.pitch;
+    };
+    $('tours').append(button);
+    if (window.location.hash === '#' + tour.id) selected = button.onclick;
+  }
   if (payload.village) {
     $('village').hidden = false;
     $('village').onclick = () => {
@@ -876,8 +916,7 @@ function startOffline(payload) {
     };
   }
   setupWalking(payload.trail,payload.harbor);
-  if (window.location.hash === '#swim') return swim();
-  if (window.location.hash === '#grassland') return grassland();
+  if (selected) return selected();
   const harbor = window.location.hash === '#village' && payload.harbor;
   const trail = window.location.hash === '#walk' && payload.trail;
   openWorld(201, harbor || trail || (window.location.hash === '#riverbank' ? payload.village : null));

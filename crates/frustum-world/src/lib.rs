@@ -54,6 +54,7 @@ use std::{
 pub struct MapColors<'a> {
     pub biomes: BTreeMap<&'a str, [u8; 3]>,
     pub water: BTreeMap<&'static str, [u8; 3]>,
+    pub surfaces: BTreeMap<&'a str, &'a frustum_content::SurfaceSettings>,
 }
 
 /// Newly seeded worlds use regional climates. Existing saves pin their generator.
@@ -186,6 +187,8 @@ pub struct Chunk {
 // colours depend on the original brick sizes and are cached separately.
 #[derive(Debug, Default)]
 struct CachedTemplate {
+    // Explicit edits keep the configured contact rules even outside a biome.
+    surface_id: Option<String>,
     // Beds use plot-local offsets and land uses centered, merged geometry.
     // Keep distinct renderer cache keys even when they share the same template.
     reef_id: OnceLock<String>,
@@ -243,12 +246,20 @@ impl World {
             edits: Vec::new(),
             buildings: Vec::new(),
         };
-        let templates = pack
+        let mut templates: BTreeMap<_, _> = pack
             .index()
             .iter()
             .filter(|(_, meta)| meta.kind == "template")
             .map(|(id, _)| (id.clone(), CachedTemplate::default()))
             .collect();
+        for (id, surface) in pack.surfaces() {
+            for name in &surface.templates {
+                templates
+                    .get_mut(name)
+                    .expect("validated surface template")
+                    .surface_id = Some(id.to_owned());
+            }
+        }
         Ok(Self {
             generator: terrain::Generator::new(seed, version, water.terrain),
             landmark: landmark::select(seed, version, &pack),
@@ -286,19 +297,7 @@ impl World {
     // A streamed region can omit terrain edits immediately beyond its edge.
     // The full world has already checked clearance for its doors.
     fn restore_region(changes: Changes, pack: Pack) -> Result<Self, String> {
-        // The bundled trunk merge, inline IDs and configurable biomes
-        // preserve the template IDs and occupied cells used by saves.
-        // Only upgrade known bundled saves to the matching bundled pack.
-        const SPLIT_TRUNKS: u32 = 3_302_048_539;
-        const SOLID_TRUNKS: u32 = 1_599_389_256;
-        const INLINE_IDS: u32 = 2_782_130_782;
-        const CONFIGURED_BIOMES: u32 = 282_477_842;
-        let bundled_upgrade = pack.checksum() == CONFIGURED_BIOMES
-            && matches!(
-                changes.content_checksum,
-                SPLIT_TRUNKS | SOLID_TRUNKS | INLINE_IDS
-            );
-        if changes.content_checksum != pack.checksum() && !bundled_upgrade {
+        if changes.content_checksum != pack.checksum() {
             return Err("The save requires a different content pack".into());
         }
         if changes.edits.len() > MAX_EDITS {
@@ -344,6 +343,7 @@ impl World {
     pub fn map_colors(&self) -> MapColors<'_> {
         let water = self.water_rules().terrain;
         MapColors {
+            surfaces: self.pack.surfaces().collect(),
             biomes: self
                 .pack
                 .biomes()
@@ -391,6 +391,19 @@ impl World {
             if surface.water.take().is_some() {
                 surface.biome = &self.water_rules().reclaimed_land;
             }
+        }
+        // Edits, saved buildings and landmarks replace the natural deck.
+        if let Some(edit) = self.edit(plot) {
+            surface.surface_id = edit
+                .template
+                .as_ref()
+                .and_then(|id| self.templates[id].surface_id.as_deref());
+            surface.formation = None;
+        } else if surface.formation.is_some()
+            && (self.lots.contains_key(&plot) || home.is_some() || self.landmark_reserved(plot))
+        {
+            surface.surface_id = None;
+            surface.formation = None;
         }
         surface
     }
@@ -530,6 +543,18 @@ impl World {
         surface: Surface<&str>,
     ) -> Result<(frustum_content::Sample<'_>, Option<Blend>), String> {
         let mut sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
+        if let Some(id) = surface.surface_id {
+            let choices = &self.pack.surface(id).expect("validated surface").templates;
+            let [x, z] = coord.map(i64::from);
+            let name =
+                &choices[(terrain::hash(self.seed(), x, z, 63) % choices.len() as u64) as usize];
+            sample.feature = Some(Feature {
+                id: name,
+                parts: self.pack.resolve(name)?,
+                offset: [0, 0],
+            });
+            return Ok((sample, None));
+        }
         let blend = if surface.water.is_none() {
             terrain::transition(self.generator, coord, &self.pack, surface.biome)
         } else {
@@ -563,6 +588,7 @@ impl World {
         let edit = self.edit(coord);
         // A template replaces scenery only. A height override replaces the bank.
         let beach = surface.water.is_none()
+            && surface.surface_id.is_none()
             && surface.elevation <= i32::from(self.generator.water.beach_height)
             && edit.is_none_or(|e| e.elevation.is_none())
             && terrain::beach(self.generator, coord);

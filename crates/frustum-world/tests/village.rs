@@ -170,16 +170,11 @@ fn generated_designs_match_their_plans_and_survive_regeneration() {
 
 #[test]
 fn opening_a_saved_v1_door_restores_the_original_generated_house() {
-    // A modified natural house from 2085835. Opening it should remove the
-    // override and reveal exactly the same house in the original landscape.
-    let json = r#"{
-        "seed": 26289, "generatorVersion": 1, "contentChecksum": 3302048539,
-        "edits": [], "buildings": [{
-            "id": "home--1x0", "plot": [-5, 2], "elevation": 39,
-            "plan": {"kind": "house", "direction": 3, "open": false, "palette": "coastal"}
-        }]
-    }"#;
-    let saved: Changes = serde_json::from_str(json).unwrap();
+    // Save an override with the active pack, then reopen the door. This
+    // should remove the override and reveal the original generated house.
+    let mut original = World::new_with_version(26289, pack(), 1).unwrap();
+    original.set_door("home--1x0", false).unwrap();
+    let saved = original.changes();
     let mut world = World::restore(saved.clone(), pack()).unwrap();
     let mut home = saved.buildings[0].clone();
     assert_eq!(world.building_at(home.plot).unwrap(), home);

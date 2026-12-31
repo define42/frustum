@@ -99,7 +99,7 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 
 Fresh worlds use generator version 2. Existing databases and imported saves keep their generator version, seed and edits. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
 
-The server [upgrades saves from previous bundled packs](../frustum-world/README.md#bundled-content-upgrades) on first start. After validating the world and spawn, it writes the new checksum and advances the revision once. Player checkpoints and edits are preserved.
+The server rejects a save whose [pack checksum](../frustum-world/README.md#pack-checksums) differs from the active pack. When changing the bundled content, use a fresh database or explicitly migrate a backup. Startup leaves mismatched saves untouched.
 
 SQLite pins installed custom packs. A database pinned to an older pack format needs a separate migration. Keep a backup with the previous server and client assets. [Rebuild custom packs](../frustum-content/README.md#upgrade-a-library) from templates and biomes with inline Brick IDs before using them with the new server.
 
@@ -156,7 +156,7 @@ These operations validate the world and spawn points, then commit the world, pac
 
 Send `Authorization: Bearer <token>` on every request. Use HTTPS outside loopback and keep the secret out of URLs, browser code and source control. Anyone with this token has full editor, content, export and live world access. The endpoint rejects missing or invalid credentials (401) and requests with an `Origin` header (403). HTTP MCP requests are limited to 16 MiB.
 
-All authenticated clients share one editor per server process. The model, undo history, checkpoints and draft world stay in memory until restart. The server keeps an editable copy of the JSON library in `mcp/content-v4` beside the database and stores prefabs and exports in `mcp/exports`. These files survive restarts with a persistent data volume. Older workspaces including `mcp/content-v3` remain untouched. See [upgrading a library](../frustum-content/README.md#upgrade-a-library) for custom drafts.
+All authenticated clients share one editor per server process. The model, undo history, checkpoints and draft world stay in memory until restart. The server keeps an editable copy of the JSON library in `mcp/content-v7` beside the database and stores prefabs and exports in `mcp/exports`. These files survive restarts with a persistent data volume. Older workspaces including `mcp/content-v6` remain untouched. See [upgrading a library](../frustum-content/README.md#upgrade-a-library) for custom drafts.
 
 For custom builds, pass the source directory used to compile your pack to `--mcp-content` on first use. The server validates the library before creating a world and installs the working copy only after the world, pack and spawn pass validation. If the world fails to load, you can retry with a different source. Once the working copy exists, subsequent starts reuse its drafts and releases.
 
@@ -195,7 +195,7 @@ node examples/world/verify-oauth.mjs
 
 The OAuth test uses loopback only. It checks discovery, consent, both confidential client authentication methods, PKCE, callback and resource checks, and code replay protection. It replaces the database and token file between server starts to verify credential survival and key rotation.
 
-The end-to-end check compares all HTTP and stdio tool names and input schemas. It exercises authentication, model editing, rendering, exports, the content library and a draft world. It also checks native and Wasm plots, all five bundled biomes, a sixth biome created through MCP, a door, two independent MCP guests walking alongside two WebSocket players, live MCP edits, rollback and a restart with remote MCP disabled.
+The end-to-end check compares all HTTP and stdio tool names and input schemas. It exercises authentication, model editing, rendering, exports, the content library and a draft world. It also checks native and Wasm plots, all six bundled biomes, another biome created through MCP, a door, two independent MCP guests walking alongside two WebSocket players, live MCP edits, rollback and a restart with remote MCP disabled.
 
 On a host with a Vulkan adapter, run `FRUSTUM_LIVE_RENDERER=wgpu FRUSTUM_EXPECT_RENDERER=wgpu node examples/world/verify-server.mjs` to require wgpu for every live image. To test fallback on Linux, set `VK_DRIVER_FILES=/dev/null` and change `FRUSTUM_EXPECT_RENDERER` to `cpu`. The test inspects the PNGs, camera direction, revision and players before and after each capture.
 

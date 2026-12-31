@@ -48,6 +48,11 @@ function viewer() {
         location(x,z,degrees*rad);
         dirty = false;
       },
+      vitals(hp,damagePerSecond,surfaceId) {
+        player = {position:[0,1,0],grounded:true,health:hp,damagePerSecond};
+        cache.get('0,0').tiles[0] = {biome:'flats',elevation:2,surfaceId,formation:surfaceId && 'basin'};
+        location(0,0,0);
+      },
       color(tile, palette) { mapColors = palette; return radarColor(tile); },
       edit() { cache.delete('0,0'); anchor.stale = true; },
       dirty:()=>dirty,
@@ -63,6 +68,53 @@ test('the radar shades each pack’s own biome colours, including renamed ocean 
   assert.equal(color({biome:'lagoon',water:'ocean'},palette),'rgb(7,40,89)');
   assert.equal(color({biome:'lagoon',water:'lake'},palette),'rgb(20,80,40)');
   assert.equal(color({biome:'lake',elevation:50},palette),'rgb(100,0,50)');
+});
+
+test('the surface palette drives the radar and the health display clears after recovery', () => {
+  const {render,vitals,nodes,color} = viewer();
+  render(0,0,0);
+  assert.equal(nodes.vitals.hidden,true);
+  const surfaces = {brine:{mapColor:[77,88,99],damagePerSecond:7},ice:{damagePerSecond:0}};
+  assert.equal(color({surfaceId:'brine'},{surfaces}),'rgb(77,88,99)');
+  vitals(98,7,'brine');
+  assert.equal(nodes.vitals.hidden,false);
+  assert.equal(nodes.health.value,98);
+  assert.equal(nodes.healthState.textContent,'−7 HP/s');
+  assert.equal(nodes.biome.textContent,'Brine basin');
+  vitals(99,0,null);
+  assert.equal(nodes.healthState.textContent,'Health');
+  vitals(100,0,'ice');
+  assert.equal(nodes.vitals.hidden,true);
+});
+
+test('particle rules control tint and density and stay anchored across chunk rebases', () => {
+  const script = source.slice(source.indexOf('let hasVents'),source.indexOf('function stream('));
+  const uploads = [];
+  const tiles = Array.from({length:64},()=>({elevation:44,surfaceId:'mist'}));
+  const cache = new Map([['-2,1',{x:-2,z:1,tiles}]]);
+  const particles = [
+    {type:'steam',density:1,color:[0,255,0]},
+    {type:'smoke',density:0.25,color:[255,0,0]},
+    {type:'steam',density:0,color:[0,0,255]},
+  ];
+  const update = runInNewContext(script+'\nupdateVents',{cache,current:{seed:17427},
+    mapColors:{surfaces:{mist:{particles}}},
+    renderer:{particleSources:data=>uploads.push([...data])}});
+  update(-2,1);
+  update(-1,0);
+  const [a,b] = uploads;
+  const phases = a.filter((v,i)=>i%8===3);
+  assert.equal(phases.filter(v=>v<0).length,64);
+  assert.ok(phases.some(v=>v>0) && phases.length<128);
+  for (let i=0;i<a.length;i+=8) {
+    assert.deepEqual(b.slice(i,i+4),[a[i]-64,15,a[i+2]+64,a[i+3]]);
+    assert.deepEqual(a.slice(i+4,i+7),a[i+3]<0 ? [0,1,0] : [1,0,0]);
+  }
+  cache.clear();
+  update(0,0);
+  update(0,1);
+  assert.equal(uploads.length,3);
+  assert.deepEqual(uploads[2],[]);
 });
 
 test('turns only redraw the arrow, and edits, plot changes and resizes refresh the map', () => {

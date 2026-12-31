@@ -50,6 +50,14 @@ Buildings, shorelines and templates use the same [rectangle packer](../frustum-c
 
 Each seeded or explicitly placed template, including a tree, merges within its own plot so it can be edited independently. The world caches the merged placements on first use and shares them across world snapshots. Plot queries, close-up rendering and collision detection use the same pieces. The explorer and walking views share distant tree bounds and colors computed from the original branches, so merging cannot change the dominant foliage color. The original pack, its checksum and the authored placements returned by `Pack::resolve` and `Pack::preview` stay unchanged.
 
+## Formations and surfaces
+
+[Biome settings](../frustum-content/README.md#formations-and-surfaces) define crater, channel and basin profiles. Linked shapes share a seeded center and orientation across chunk boundaries. Biome edges, shores and overrides can interrupt them. With the bundled pack and seed 17427, look at the crater at plot `[9,-10]`, the channel at `[7,-5]` and the lower basin at `[10,0]`. Each reports its own `formation` and the same `surfaceId` of `lava`.
+
+The volcanic example has a crest at plot `[10,-18]` at layer 56. The crater floor supports lava tiles at layer 7, so the top of the lava is at layer 8. The 48-layer drop is 16 studs. Change `world.formations` in [volcanic.json](../../examples/world/content/biomes/volcanic.json) to set `depth` independently of `rimHeight`.
+
+A named surface adds a solid tile layer one Quad above the supporting terrain elevation. The player stands on this layer. The surface definition controls spawn eligibility, contact damage, particles and map color. Generated houses skip these plots. Replacing the layer with ordinary terrain clears its effects. Regenerating the chunk restores them. Placing a registered surface template by hand activates its rules even outside its source biome.
+
 ## Water
 
 `Surface.elevation` stays at zero for rivers, lakes and oceans. In `Plot`, `VisiblePlot` and `PlotInfo`, `basin` gives the water depth in Quad layers and an optional spring on the adjacent bank. A spring is `[dx, height, dz]` with offsets in plots and height in Quad layers. On flat plots the solid bed plate starts at `-depth - 1`. Its top supports any reef pieces. The fluid occupies the space between the bed and zero and has no solid brick at its surface.
@@ -114,7 +122,7 @@ Call `let mut horizon = world.landscape();` once for a world snapshot, then `hor
 
 The [generator](src/landscape.rs) starts with 8-stud plots, then groups them into 16, 32, 64 and 128-stud cells with distance. It favors high alpine samples to preserve peaks and lower terrain elsewhere to retain water channels. It merges adjacent matching tops, omits buried walls and closes tile edges down to sea level. The same seed, pack and available edits determine terrain, tree paints and building sites.
 
-The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in absolute Quad layers), two signed bytes for the tile's chunk offsets from the center, three signed normalized normal bytes, one flag byte (2 for a tile spanning 2 × 2 chunks), three sRGB bytes and a water code (0 ocean, 1 lake, 2 river, 255 dry).
+The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in absolute Quad layers), two signed bytes for the tile's chunk offsets from the center, three signed normalized normal bytes, one flag byte (2 for a tile spanning 2 × 2 chunks), three sRGB bytes and a surface code (0 ocean, 1 lake, 2 river, 3–9 surface emission levels 1–7, 255 ordinary land).
 
 ## Minas Tirith in Alpine
 
@@ -207,8 +215,6 @@ A terrain edit replaces the ground height and clears the previous feature. Raisi
 
 Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides and building plans. Existing version 1 saves without buildings or paving remain readable. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. The [multiplayer server](../frustum-server/README.md) uses `WorldAction` to validate and apply [live edits from MCP](../../mcp/README.md#edit-a-live-multiplayer-world).
 
-### Bundled content upgrades
+### Pack checksums
 
-`World::restore` accepts saves from the split-trunk (`3302048539`), solid-trunk (`1599389256`) and inline Brick ID (`2782130782`) packs with the bundled configurable pack (`282477842`). These updates preserve the template names and occupied space used by saves. The restored world reports the new checksum on its next save.
-
-Custom content requires a matching pack checksum. See [Upgrade a library](../frustum-content/README.md#upgrade-a-library) for instructions on converting and rebuilding old definitions.
+`World::restore` requires the pack checksum recorded in the save. Changing a biome or template changes the pack. Start a fresh world after changing content or migrate a copy of the save explicitly. See [Upgrade a library](../frustum-content/README.md#upgrade-a-library) for rebuilding old definitions.

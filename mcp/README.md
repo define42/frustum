@@ -252,7 +252,7 @@ To reapply a previous release, repeat step 4 with its number and the current liv
 
 Remote MCP starts with a private copy of the game’s source library. For stdio, add `--content-dir /absolute/path/to/content` to enable these tools. The directory holds editable JSON definitions in `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
 
-If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v4` beside the game database and leaves earlier workspaces intact.
+If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v7` beside the game database and leaves earlier workspaces intact.
 
 In a template, give each part a unique `key`, its grid position `at` and either a `brickId` for one brick or an `asset` naming another template. Optional `direction` adds clockwise quarter turns. A biome’s `ground` holds the Brick ID of a studded 8 × 8 Quad brick. Write [Brick IDs](../docs/brick-id.md) as hex strings so all 64 bits survive JSON round trips.
 
@@ -304,7 +304,11 @@ A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 s
 
 The terrain PNG shows relief, biomes and water. Reserved building footprints, roads, paths and squares use flat colours. Their legend entries appear only when visible. X increases to the right and Z down from the top-left `origin`. The default view covers 128 × 128 plots centred on `[0,0]`. Each axis accepts 1–256 plots. Use the returned `pixelsPerPlot` and `legend` to read the map. `inspect_chunk` counts bricks and features. Set `details` to include the surface and feature on each plot. Each shoreline or building brick spanning several plots counts once, in the `partCount` of the plot containing its northwest corner.
 
-`find_location` returns the nearest plot matching all supplied filters within a radius of 0–128 plots (default 64). Set `biome`, `water` (`dry`, `river`, `lake` or `ocean`), `minElevation` or `maxElevation`. Water is at layer 0. Use `inspect_chunk` with `details: true` to read `basin.depth` in Quad layers and `basin.spring` on wet plots. Land ranges from 1 to 144 Quad layers. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
+`find_location` returns the nearest plot matching all supplied filters within a radius of 0–128 plots (default 64). Set `biome`, `water` (`dry`, `river`, `lake` or `ocean`), `surface` (an ID from `create_world.surfaceIds`), `hasSurface` (boolean), `formation` (`crater`, `channel` or `basin`), `minElevation` or `maxElevation`. A dry plot has no water and may contain a damaging surface. Use `{"water":"dry","hasSurface":false}` to find ordinary land.
+
+Try seed `17427` with `{"surface":"lava","formation":"crater","radius":32}`. The resulting plot reports `surfaceId` and `formation`. The map reports counts by `surfaces` and `formations` and the configured RGB colors in `surfaceLegend`. Ground contact applies the configured `damagePerSecond`. Players respawn at zero health.
+
+Water is at layer 0. Use `inspect_chunk` with `details: true` to read `basin.depth` in Quad layers and `basin.spring` on wet plots. Land ranges from 1 to 144 Quad layers. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
 
 `validate_world` checks surface bricks and features for grid collisions and stud connections. It skips buried fill on flat plots. It checks all shoreline layers in the chunk together, treating their 8×8 supports as a shared foundation even at different heights. It checks each building touching the chunk once, treating its ground bricks as one foundation and including parts across chunk boundaries. Other plots are independent. The result lists up to four failures with stable placement keys. `checkedPlots` can exceed 64 when a building extends beyond the chunk. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
 

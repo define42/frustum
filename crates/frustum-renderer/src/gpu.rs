@@ -409,6 +409,9 @@ pub struct Renderer {
     nameplates: Vec<[f32; 5]>,
     names: Stream,
     visible_labels: Vec<u32>,
+    vents: Vec<[f32; 8]>,
+    visible_vents: Vec<[f32; 8]>,
+    plumes: Stream,
 }
 
 fn error(e: impl std::fmt::Display) -> JsValue {
@@ -546,6 +549,9 @@ impl Renderer {
             nameplates: Vec::new(),
             names: Stream::new(&device, 4),
             visible_labels: Vec::new(),
+            vents: Vec::new(),
+            visible_vents: Vec::new(),
+            plumes: Stream::new(&device, 32),
             device,
             queue,
         };
@@ -601,6 +607,18 @@ impl Renderer {
     #[wasm_bindgen(getter = waterVisible)]
     pub fn water_visible(&self) -> bool {
         self.visibility.animated
+    }
+
+    /// Chunk-local sources move only when the streamed window changes.
+    #[wasm_bindgen(js_name = particleSources)]
+    pub fn particle_sources(&mut self, data: &[f32]) {
+        self.vents.clear();
+        self.vents.extend(data.as_chunks::<8>().0.iter().copied());
+    }
+
+    #[wasm_bindgen(getter = plumesVisible)]
+    pub fn plumes_visible(&self) -> bool {
+        !self.visible_vents.is_empty()
     }
 
     /// WebGL has no asynchronous queue-completion notification.
@@ -1655,6 +1673,31 @@ impl Renderer {
             IVec2::ZERO
         };
         let clip = Mat4::from_cols_array_2d(&self.frame.view_proj);
+        self.visible_vents.clear();
+        if !self.vents.is_empty() && !self.overlays.iter().any(|o| o.enabled) {
+            let planes = scene::planes(clip);
+            let eye = Vec3::from_array(self.frame.eye[..3].try_into().unwrap());
+            for &vent in &self.vents {
+                let p = Vec3::new(vent[0], vent[1], vent[2]);
+                let bounds = Bounds {
+                    min: p - Vec3::new(4., 2., 4.),
+                    max: p + Vec3::new(8., 16., 6.),
+                };
+                if (self.frame.eye[3] == 0. || p.distance_squared(eye) < 112. * 112.)
+                    && bounds.visible(&planes)
+                {
+                    self.visible_vents.push(vent);
+                }
+            }
+            // One draw for the nearest sources. Cap overdraw in overview mode.
+            let distance = |v: &[f32; 8]| Vec3::new(v[0], v[1], v[2]).distance_squared(eye);
+            self.visible_vents
+                .sort_unstable_by(|a, b| distance(a).total_cmp(&distance(b)));
+            self.visible_vents.truncate(80);
+            self.visible_vents.reverse();
+            self.plumes
+                .upload(&self.device, &self.queue, cast_slice(&self.visible_vents));
+        }
         // Use the final camera for both body submission and the water cache key.
         // Labels are separate screen-space quads and can still be on screen.
         if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
@@ -1852,6 +1895,16 @@ impl Renderer {
                     };
                     triangles.camera += self.water_pass(&mut pass, shader);
                 }
+            }
+            if !self.visible_vents.is_empty() {
+                let pipe = &self.pipelines.plumes;
+                pass.set_pipeline(&pipe.pipeline);
+                pass.set_bind_group(0, &pipe.group, &[]);
+                pass.set_vertex_buffer(0, self.plumes.0.slice(..));
+                // Six depth-tested billboards per vent. The vertex shader
+                // advances them from the shared clock, with no CPU simulation.
+                pass.draw(0..36, 0..self.visible_vents.len() as u32);
+                triangles.camera += 12 * self.visible_vents.len() as u64;
             }
             // Blend distant pieces first, then the detailed chunk window.
             if self.visibility.distant_glass {

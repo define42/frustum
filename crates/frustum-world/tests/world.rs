@@ -306,17 +306,13 @@ fn check_sparse_edits(mut world: World, z: i32) {
 
 #[test]
 fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
-    // Save and terrain samples from 2085835, before generator selection.
-    let json = r#"{
-        "seed": 42, "generatorVersion": 1, "contentChecksum": 3302048539,
-        "edits": [{"plot": [-1, 0], "elevation": 9}, {"plot": [42, -99], "template": "flowers"}]
-    }"#;
-    let saved: Changes = serde_json::from_str(json).unwrap();
+    let mut original = World::new_with_version(42, pack(), 1).unwrap();
+    original.edit_terrain([-1, 0], 9).unwrap();
+    original.place_structure([42, -99], "flowers").unwrap();
+    let saved: Changes =
+        serde_json::from_slice(&serde_json::to_vec(original.changes()).unwrap()).unwrap();
     let mut world = World::restore(saved.clone(), pack()).unwrap();
-    // The woodland pack now uses one Full brick per trunk layer.
-    let mut upgraded = saved;
-    upgraded.content_checksum = world.pack().checksum();
-    assert_eq!(world.changes(), &upgraded);
+    assert_eq!(world.changes(), &saved);
     assert_eq!(world.sample([-1, 0]).elevation, 9);
     let beach = world.plot([42, -99]).unwrap();
     assert_eq!(beach.feature.as_deref(), Some("flowers"));
@@ -338,7 +334,8 @@ fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
         [1, 1, -4, -6, -2, -4, -6, -8, -8, -8, -10, -12, -12, -12, -14, -16]
     );
     let far = world.sample([9_999_997, -123_458]);
-    assert_eq!((far.biome, far.elevation), ("desert", 10));
+    // Unedited terrain uses the active pack's climate rules, even for v1.
+    assert_eq!((far.biome, far.elevation), ("volcanic", 10));
 
     world.regenerate_chunk([-1, 0]).unwrap();
     let original = World::new_with_version(42, pack(), 1).unwrap();
@@ -350,7 +347,7 @@ fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
 }
 
 #[test]
-fn bundled_saves_upgrade_only_with_the_bundled_pack() {
+fn changed_pack_requires_an_explicit_migration() {
     let mut world = World::new(201, pack()).unwrap();
     world.edit_terrain([0, 0], 12).unwrap();
     world.place_structure([0, 0], "tall-oak").unwrap();
@@ -361,17 +358,12 @@ fn bundled_saves_upgrade_only_with_the_bundled_pack() {
     };
     *version += 1;
     let custom = Registry::new(assets).unwrap().compile().unwrap();
-    for checksum in [3_302_048_539, 1_599_389_256, 2_782_130_782] {
-        let mut save = world.changes().clone();
-        save.content_checksum = checksum;
-        let restored = World::restore(save.clone(), pack()).unwrap();
-        assert_eq!(restored.changes(), world.changes());
-        assert_eq!(
-            restored.chunk([0, 0]).unwrap(),
-            world.chunk([0, 0]).unwrap()
-        );
-        assert!(World::restore(save, Pack::from_bytes(&custom).unwrap()).is_err());
-    }
+    let saved = world.changes().clone();
+    assert_eq!(
+        World::restore(saved.clone(), pack()).unwrap().changes(),
+        &saved
+    );
+    assert!(World::restore(saved, Pack::from_bytes(&custom).unwrap()).is_err());
 }
 
 #[test]

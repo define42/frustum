@@ -13,7 +13,9 @@ const seed = 0xfedcba98;
 const html = await readFile('target/world/index.html', 'utf8');
 const bundled = html.match(/<script id="assets" type="application\/json">(.*?)<\/script>/s);
 assert.ok(bundled, 'Missing offline world assets');
-const {reef, grassland:meadow, trail, harbor, village} = JSON.parse(bundled[1]);
+const {tours, trail, harbor, village} = JSON.parse(bundled[1]);
+const tour = id => tours.find(t => t.id === id).save;
+const reef = tour('swim'), meadow = tour('grassland');
 for (const [name, save] of Object.entries({trail, harbor, riverbank:village})) {
   assert.deepEqual(save, JSON.parse(await readFile('examples/world/'+name+'.json')), name);
 }
@@ -410,7 +412,7 @@ try {
   }
   function samePlayer(state, native) {
     assert.equal(native.dt, wasm.tick_duration());
-    for (const key of ['grounded', 'respawns', 'soleLift']) assert.equal(state[key], native[key]);
+    for (const key of ['grounded', 'respawns', 'soleLift', 'health', 'damagePerSecond']) assert.equal(state[key], native[key]);
     for (const key of ['position', 'velocity', 'distance']) {
       const expected = [native[key]].flat();
       for (const [i, v] of [state[key]].flat().entries()) {
@@ -460,6 +462,32 @@ try {
   const river = await run(60,false,1);
   assert.equal(river.respawns, 0);
   assert.ok(river.position[1] < 0);
+  const volcano = tour('volcano');
+  assert.deepEqual(init(volcano),volcano);
+  const draft = await call('create_world',{changes:volcano});
+  assert.deepEqual(draft.surfaceIds,['lava']);
+  for (const formation of ['crater','channel','basin']) {
+    const found = await call('find_location',{surface:'lava',formation,radius:32});
+    assert.equal(found.surface.surfaceId,'lava');
+    assert.equal(found.surface.formation,formation);
+    if (formation === 'crater') {
+      const rim = await call('find_location',{near:[10,-18],radius:0});
+      assert.equal(rim.surface.elevation - (found.surface.elevation + 1),48);
+    }
+    const plots = await compare(found.chunk,volcano);
+    assert.ok(plots.some(tile => tile.formation === formation && tile.feature.startsWith('lava-')));
+    const map = await call('preview_world',{origin:found.plot,size:[1,1]});
+    assert.equal(map.surfaces.lava,1);
+    assert.equal(map.formations[formation],1);
+    assert.equal(map.surfaceLegend.lava,'#FF720D');
+  }
+  const bank = samePlayer(output(wasm.spawn_player(92,-60)),await call('spawn_player',{near:[92,-60]}));
+  const hot = await run(35);
+  assert.ok(hot.damagePerSecond === 60 && hot.health < 100);
+  const dry = await run(hot.health,false,0);
+  assert.deepEqual(dry.position,bank.position);
+  assert.ok(dry.respawns === 1 && dry.health === 100 && dry.damagePerSecond === 0);
+  console.log('Volcanic decks, lava contact and dry respawn match across MCP and Wasm.');
   const lake = {...original, seed:201};
   await verifyShores(lake, {ocean:[-3,-4], lake:[0,-1], river:[0,6]});
   // The bottom sand Quad at world (70, 0, -42) crosses the x=72 plot boundary.

@@ -536,15 +536,17 @@ async function verifyLivePlayers(observer,other) {
   console.log('WebSocket player saw HTTP and stdio MCP guests join, walk and leave independently.');
 }
 
-async function compareChunks(client,forestGround,expected = ['alpine','desert','forest','grassland','ocean']) {
+async function compareChunks(client,forestGround,expected = ['alpine','desert','forest','grassland','ocean','volcanic']) {
   const pack = client.pack ? Buffer.from(client.pack,'base64') : await readFile('target/world/world.frcp');
   const wasm = (await WebAssembly.instantiate(await readFile(
     'target/wasm32-unknown-unknown/release/frustum_world.wasm'))).instance.exports;
   const read = ptr => JSON.parse(Buffer.from(wasm.memory.buffer,ptr,wasm.output_len()).toString());
   const biomes = new Set();
   const chunks = [[-1,0],[268435455,-268435456],[-268435456,268435455],[0,0]];
-  // Seed 17427 has a desert/alpine transition outside the starting forest.
-  if (client.changes.generatorVersion === 2) chunks.push([-60,-45]);
+  // Include a volcanic chunk on both generators. Seed 17427 also has
+  // a volcanic/alpine transition and a desert outside the starting forest.
+  chunks.push([1,-2]);
+  if (client.changes.generatorVersion === 2) chunks.push([-60,-45],[7,3]);
   for (const chunk of chunks) {
     client.send({type:'view',chunk,radius:2});
     await client.until(s => String(s.center) === String(chunk));
@@ -637,7 +639,7 @@ async function verifyWorldSwitches() {
   // A new high-priority biome wins all land climates. Exercise discovery in
   // a draft, both connected Wasm clients and the native server without a rebuild.
   const jungle = {...asset,id:'jungle',version:1,density:0,temperature:[-50,50],moisture:[0,100],
-    world:{priority:1,mapColor:[17,88,45],regionSize:120,transitionWidth:0,roughness:0,elevationOffset:4}};
+    world:{priority:2,mapColor:[17,88,45],regionSize:120,transitionWidth:0,roughness:0,elevationOffset:4}};
   await remoteCall('create_content',{asset:jungle});
   const first = await remoteCall('create_world',{seed:0});
   assert.ok(first.biomeIds.includes('jungle'));
@@ -665,7 +667,7 @@ async function verifyWorldSwitches() {
 
 try {
   // A pre-upgrade editor may have unpublished work in the previous format.
-  const legacy = join(dir,'mcp','content-v3','templates');
+  const legacy = join(dir,'mcp','content-v6','templates');
   const draft = '{"kind":"template","id":"custom","version":1,"parts":[{"key":"log","asset":"timber","at":[0,0,0]}]}';
   await mkdir(legacy,{recursive:true});
   await writeFile(join(legacy,'custom.json'),draft);

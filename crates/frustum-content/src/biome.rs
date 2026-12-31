@@ -42,10 +42,50 @@ pub(crate) fn center(parts: &[Placement]) -> Result<[i32; 2], String> {
     }))
 }
 
+// A surface deck is one continuous contact surface. Check the actual rotated
+// footprints so physics can use one box without bridging a gap.
+fn surface_deck(parts: &[Placement]) -> Result<(), String> {
+    let mut mask = 0u64;
+    for part in parts {
+        let [x, y, z] = part.at;
+        let b = brick(part)?;
+        let p = BrickId::try_from(part.brick_id)
+            .map_err(|e| e.to_string())?
+            .decode();
+        let [w, d] = Piece::new(part.at, b).footprint();
+        if y != 0
+            || x < 0
+            || z < 0
+            || x + w > TILE
+            || z + d > TILE
+            || b.shape != Shape::Tile
+            || b.height != Height::Quad
+            || p.opacity != 7
+            || p.transmission != 0
+        {
+            return Err("surface requires opaque Quad tiles within the 8×8 plot at Y=0".into());
+        }
+        for j in z..z + d {
+            for i in x..x + w {
+                let bit = 1u64 << (j * TILE + i);
+                if mask & bit != 0 {
+                    return Err("overlapping surface tiles".into());
+                }
+                mask |= bit;
+            }
+        }
+    }
+    if mask != u64::MAX {
+        return Err("surface tiles must cover the full 8×8 plot".into());
+    }
+    Ok(())
+}
+
 /// Prepared once per registry or pack. Zones stay in asset ID order for ties.
 #[derive(Debug, Default)]
 pub(crate) struct Biomes {
     zones: Vec<Zone>,
+    surface_zones: BTreeMap<String, usize>,
     water: Option<usize>,
     climate: OnceLock<Box<[OnceLock<usize>]>>,
     pub(crate) variable_regions: bool,
@@ -75,6 +115,8 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
     let mut zones = Vec::new();
     let mut water_index = None;
     let mut offsets = BTreeMap::new();
+    let mut decks = BTreeMap::new();
+    let mut surfaces = BTreeMap::new();
     for (id, asset) in assets {
         let Asset::Biome {
             ground,
@@ -114,6 +156,27 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             return Err(format!("{id}: ground {ground} must be an 8×8 Quad brick"));
         }
         world.validate().map_err(|why| format!("{id}: {why}"))?;
+        for (key, surface) in &world.surfaces {
+            // An explicit template edit can land outside its defining biome.
+            // A name and each of its templates must resolve unambiguously.
+            if let Some((previous, _)) = surfaces.insert(key, (surface, zones.len())) {
+                if previous != surface {
+                    return Err(format!("{id}: conflicting surface {key}"));
+                }
+            }
+            for name in &surface.templates {
+                if let Some(old) = decks.insert(name, key) {
+                    if old != key {
+                        return Err(format!("{id}: template {name} has multiple surfaces"));
+                    }
+                    continue;
+                }
+                let parts = resolved
+                    .get(name)
+                    .ok_or_else(|| format!("{id}: missing surface template {name}"))?;
+                surface_deck(parts).map_err(|why| format!("{id}/{key}/{name}: {why}"))?;
+            }
+        }
         if let Some(water) = &world.water {
             if water_index.replace(zones.len()).is_some() {
                 return Err("Only one biome may define world.water".into());
@@ -188,11 +251,28 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             choices,
         });
     }
+    for zone in &zones {
+        if let Some(c) = zone
+            .choices
+            .iter()
+            .find(|c| decks.contains_key(&c.template))
+        {
+            return Err(format!(
+                "{}: surface {} cannot also be scenery",
+                zone.id, c.template
+            ));
+        }
+    }
+    let surface_zones = surfaces
+        .into_iter()
+        .map(|(name, (_, zone))| (name.clone(), zone))
+        .collect();
     let variable_regions = zones.iter().any(|z| {
         z.settings.water.is_none()
             && (z.settings.region_size != 100 || z.settings.transition_width > 22)
     });
     Ok(Biomes {
+        surface_zones,
         water: water_index,
         variable_regions,
         climate: OnceLock::new(),
@@ -265,6 +345,19 @@ pub struct Sample<'a> {
 }
 
 impl Biomes {
+    pub(crate) fn surface(&self, id: &str) -> Option<&crate::SurfaceSettings> {
+        self.zones[*self.surface_zones.get(id)?]
+            .settings
+            .surfaces
+            .get(id)
+    }
+
+    pub(crate) fn surfaces(&self) -> impl Iterator<Item = (&str, &crate::SurfaceSettings)> {
+        self.surface_zones
+            .iter()
+            .map(|(id, &z)| (id.as_str(), &self.zones[z].settings.surfaces[id]))
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &BiomeSettings)> {
         self.zones
             .iter()
@@ -330,7 +423,17 @@ impl Biomes {
     }
 
     pub(crate) fn templates(&self, id: &str) -> Result<impl Iterator<Item = &str>, String> {
-        Ok(self.named(id)?.choices.iter().map(|c| c.template.as_str()))
+        let zone = self.named(id)?;
+        let decks = zone
+            .settings
+            .surfaces
+            .values()
+            .flat_map(|surface| surface.templates.iter());
+        Ok(zone
+            .choices
+            .iter()
+            .map(|c| c.template.as_str())
+            .chain(decks.map(String::as_str)))
     }
 
     pub(crate) fn sample_plot<'a>(

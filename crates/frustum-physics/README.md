@@ -34,6 +34,12 @@ fn main() -> Result<(), String> {
 * Press jump to launch at 19.5 studs/s against gravity of 52 studs/s². The peak is about 3.5 studs above takeoff. Release before jumping again. A short grace period permits jumps just after leaving an edge or just before landing.
 * `state()` returns foot position, velocity, ground contact, cumulative horizontal travel and the respawn count. Falling below Y = −64 outside water returns the player to the starting point. `respawn()` also does this on demand. Teleports add no walking distance.
 
+## Contact damage and spawn rules
+
+Set `Collider::damage_per_second` on a solid support. A grounded player takes the highest rate among supports at the highest contact point. Seams do not multiply damage. Jumping or walking on a higher bridge stops contact damage. Mark a safe floor with `blocks_spawn` to exclude it from spawn and resume positions. Damaging surfaces always exclude spawning.
+
+The browser and server accumulate fractional HP at 60 ticks per second. After two seconds without damage the player recovers 10 HP per second. At zero HP the player respawns with 100 HP. Snapshots expose `health` and `damagePerSecond` and preserve fractional damage and recovery timing.
+
 ## Swimming
 
 Walk into water to wade. In water deeper than four studs (12 Quad layers), the player floats with their feet four studs below the surface. Hold `sprint` to dive or `jump` to swim up. Release both to drift back to the surface. The player can stay underwater indefinitely.

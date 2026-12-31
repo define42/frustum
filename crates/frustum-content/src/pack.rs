@@ -8,7 +8,7 @@ use frustum_brick::id::BrickId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"FRCP\x04";
+const MAGIC: &[u8] = b"FRCP\x07";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the
@@ -189,6 +189,14 @@ impl Pack {
 
     pub fn biome(&self, id: &str) -> Option<&crate::BiomeSettings> {
         self.biomes.settings(id)
+    }
+
+    pub fn surface(&self, id: &str) -> Option<&crate::SurfaceSettings> {
+        self.biomes.surface(id)
+    }
+
+    pub fn surfaces(&self) -> impl Iterator<Item = (&str, &crate::SurfaceSettings)> {
+        self.biomes.surfaces()
     }
 
     pub fn map_color(&self, id: &str) -> Option<[u8; 3]> {

@@ -1,0 +1,6 @@
+{
+  "kind": "template",
+  "id": "brine-crust",
+  "version": 1,
+  "parts": [{"key": "deck", "at": [0, 0, 0], "brickId": "0x1730000C87E224E7"}]
+}

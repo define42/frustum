@@ -1,0 +1,6 @@
+{
+  "kind": "template",
+  "id": "ice-sheet",
+  "version": 1,
+  "parts": [{"key": "deck", "at": [0, 0, 0], "brickId": "0x1730000EDEBF34E7"}]
+}

@@ -350,6 +350,23 @@ impl World {
                     continue;
                 }
                 let top = column.floor();
+                // The pack guarantees a complete, level Quad deck. Use one
+                // continuous contact for movement, including across tile seams.
+                if let Some(id) = column
+                    .surface
+                    .surface_id
+                    .filter(|_| matches!(query, Query::Player))
+                {
+                    let mut deck = Collider::solid(
+                        [x, f64::from(crate::BEDROCK) / 3., z],
+                        [x + SIDE, f64::from(top + 1) / 3., z + SIDE],
+                    );
+                    let surface = self.pack.surface(id).expect("validated surface");
+                    deck.damage_per_second = surface.damage_per_second;
+                    deck.blocks_spawn = !surface.allow_spawn;
+                    visible(deck, None);
+                    continue;
+                }
                 ground(x, z, PLOT_STUDS as u8, top);
                 if let Some(feature) = column.feature {
                     let [ox, oz] = feature.offset;
@@ -452,7 +469,11 @@ impl World {
                         continue;
                     };
                     let surface = self.sample([px, pz]);
-                    if surface.water.is_some() {
+                    if surface.water.is_some()
+                        || surface
+                            .surface_id
+                            .is_some_and(|id| !self.pack.surface(id).unwrap().allow_spawn)
+                    {
                         continue;
                     }
                     // Project onto the safe interior, then try alternatives
@@ -467,7 +488,9 @@ impl World {
                         self.lots.contains_key(&[px, pz]) || self.home_at([px, pz]).is_some();
                     let floor = if indoors {
                         4 // Every building has a Full foundation.
-                    } else if self.edit([px, pz]).is_some_and(|e| e.paving.is_some()) {
+                    } else if surface.surface_id.is_some()
+                        || self.edit([px, pz]).is_some_and(|e| e.paving.is_some())
+                    {
                         1
                     } else {
                         0

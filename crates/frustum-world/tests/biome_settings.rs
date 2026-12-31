@@ -179,3 +179,158 @@ fn expanding_one_region_increases_its_footprint_and_disabling_transitions_keeps_
         a.tone != b.tone
     }));
 }
+
+fn salt_flats() -> Vec<Value> {
+    [
+        include_str!("../../../examples/world/salt-flats/biomes/salt-flats.json"),
+        include_str!("../../../examples/world/salt-flats/biomes/lagoon.json"),
+        include_str!("../../../examples/world/salt-flats/templates/ice-sheet.json"),
+        include_str!("../../../examples/world/salt-flats/templates/brine-crust.json"),
+    ]
+    .map(|s| serde_json::from_str(s).unwrap())
+    .into()
+}
+
+#[test]
+fn json_salt_flats_support_harmless_ice_and_non_emissive_damaging_brine() {
+    use frustum_content::FormationKind::{Basin, Channel};
+    use frustum_physics::{Input, Player};
+    let assets = salt_flats();
+    let w = World::new(73, compile(&assets).unwrap()).unwrap();
+    let map = serde_json::to_value(w.map_colors()).unwrap();
+    assert_eq!(map["surfaces"]["brine"]["particles"][0]["density"], 0.65);
+    assert_eq!(map["surfaces"]["brine"]["mapColor"], json!([32, 124, 136]));
+    for (name, shape, template) in [
+        ("ice", Basin, "ice-sheet"),
+        ("brine", Channel, "brine-crust"),
+    ] {
+        let p = (-24..24)
+            .flat_map(|x| (-24..24).map(move |z| [x, z]))
+            .find(|&p| w.sample(p).surface_id == Some(name))
+            .unwrap();
+        let tile = w.visible_plot(p).unwrap();
+        assert_eq!(tile.surface.formation, Some(shape));
+        assert_eq!(tile.feature.unwrap().id, template);
+        let [x, z] = p.map(|a| f64::from(a * 8 + 4));
+        let y = f64::from(tile.surface.elevation + 1) / 3.;
+        assert_eq!(Player::spawn(&w, [x, y, z]).is_ok(), name == "ice");
+        if name == "ice" {
+            assert_eq!(w.spawn_player([x, z]).unwrap().state().position, [x, y, z]);
+        }
+    }
+    let mut w = w;
+    for x in [0, 1] {
+        w.edit_terrain([x, 0], 24).unwrap();
+    }
+    w.place_structure([1, 0], "brine-crust").unwrap();
+    let mut p = w.spawn_player([4., 4.]).unwrap();
+    for _ in 0..45 {
+        p.step(
+            &w,
+            Input {
+                movement: [1., 0.],
+                ..Default::default()
+            },
+        );
+    }
+    let start = p.state();
+    assert_eq!(start.damage_per_second, 7);
+    let mut mirror = Player::from_snapshot(start, p.controller_state());
+    for _ in 0..60 {
+        p.step(&w, Input::default());
+        mirror.step(&w, Input::default());
+        assert_eq!(mirror.state(), p.state());
+    }
+    assert_eq!(p.state().health, start.health - 7);
+    assert_eq!(w.sample([1, 0]).formation, None);
+    for p in [[i32::MIN, i32::MAX], [i32::MAX, i32::MIN]] {
+        assert_eq!(w.sample(p), w.visible_plot(p).unwrap().surface);
+    }
+}
+
+#[test]
+fn surface_validation_rejects_bad_links_dimensions_contacts_and_particles() {
+    for (path, value) in [
+        ("/world/formations/0/source", json!("crater")),
+        ("/world/formations/0/surface", json!("missing")),
+        ("/world/formations/0/width", json!(0)),
+        ("/world/formations/1/spacing", json!(12)),
+        ("/world/surfaces/ice/templates/0", json!("brine-crust")),
+        ("/world/surfaces/brine/damagePerSecond", json!(6001)),
+        ("/world/surfaces/brine/particles/0/density", json!(1.1)),
+        ("/world/surfaces/brine/particles/0/type", json!("unknown")),
+    ] {
+        let mut assets = salt_flats();
+        *assets[0].pointer_mut(path).unwrap() = value;
+        assert!(compile(&assets).is_err(), "{path}");
+    }
+    let mut assets = salt_flats();
+    assets[0]["world"]["surfaces"]["ice"]["damagePerSecond"] = json!(1);
+    assert!(compile(&assets).unwrap_err().contains("allowSpawn"));
+    let mut assets = salt_flats();
+    assets[0]["world"]["formations"][1] = json!({"type":"basin","source":"channel","radius":2});
+    assert!(compile(&assets).unwrap_err().contains("cyclic"));
+    for i in [0, 1] {
+        let mut assets = salt_flats();
+        assets[0]["world"]["formations"][i]["depth"] = json!(2);
+        assert!(compile(&assets).unwrap_err().contains("depth"));
+    }
+}
+
+#[test]
+fn crater_depth_moves_only_the_floor_and_inner_wall() {
+    use frustum_content::FormationKind::Crater;
+    let mut assets = salt_flats();
+    let make = |depth: Option<u8>, covered: bool| {
+        let mut crater = json!({"type":"crater","spacing":48,"radius":16,"rimHeight":10});
+        if let Some(depth) = depth {
+            crater["depth"] = json!(depth);
+        }
+        if covered {
+            crater["surface"] = json!("ice");
+        }
+        crater
+    };
+    let mut build = |depth, covered| {
+        assets[0]["world"]["formations"] = json!([make(depth, covered)]);
+        World::new(98, compile(&assets)?)
+    };
+
+    // Plateau 26 + rim 10. A bare floor can go down to layer 1.
+    let default = build(None, false).unwrap();
+    let deep = build(Some(35), false).unwrap();
+    let ice = build(Some(34), true).unwrap();
+    let mut floors = 0;
+    let mut crest = 0;
+    for plot in (-24..24).flat_map(|x| (-24..24).map(move |z| [x, z])) {
+        let a = default.sample(plot);
+        let b = deep.sample(plot);
+        let c = ice.sample(plot);
+        assert_eq!((b.formation, c.formation), (a.formation, a.formation));
+        if a.formation == Some(Crater) {
+            assert_eq!((a.elevation, a.surface_id), (31, None));
+            assert_eq!((b.elevation, b.surface_id), (1, None));
+            assert_eq!((c.elevation, c.surface_id), (1, Some("ice")));
+            floors += 1;
+        }
+        crest = crest.max(b.elevation);
+        if a.elevation == 36 || a.elevation <= 30 {
+            assert_eq!(a.elevation, b.elevation);
+            assert_eq!(a.elevation, c.elevation);
+        }
+    }
+    assert!(floors > 0);
+    assert_eq!(crest, 36);
+    for (depth, covered) in [(0, false), (36, false), (35, true)] {
+        assert!(build(Some(depth), covered).err().unwrap().contains("depth"));
+    }
+    // A tile at the end of a bare channel also needs a supporting layer.
+    assets[0]["world"]["formations"] = json!([
+        make(Some(35), false),
+        {"type":"channel","source":"crater","width":2},
+        {"type":"basin","source":"channel","radius":2,"surface":"ice"}
+    ]);
+    assert!(compile(&assets).unwrap_err().contains("depth"));
+    assets[0]["world"]["formations"][0]["depth"] = json!(34);
+    compile(&assets).unwrap();
+}

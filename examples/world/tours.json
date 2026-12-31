@@ -1,0 +1,32 @@
+[
+  {
+    "id": "swim",
+    "label": "Swim the reef",
+    "biome": "ocean",
+    "seed": 42,
+    "generatorVersion": 1,
+    "position": [28, -60],
+    "yaw": 145,
+    "pitch": 14
+  },
+  {
+    "id": "grassland",
+    "label": "Walk the grassland",
+    "biome": "grassland",
+    "seed": 26289,
+    "generatorVersion": 1,
+    "position": [4, 36],
+    "yaw": 0,
+    "pitch": 8
+  },
+  {
+    "id": "volcano",
+    "label": "Visit volcano",
+    "biome": "volcanic",
+    "seed": 17427,
+    "generatorVersion": 2,
+    "position": [100, -46],
+    "yaw": 16,
+    "pitch": 27
+  }
+]

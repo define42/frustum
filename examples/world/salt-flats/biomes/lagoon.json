@@ -1,0 +1,16 @@
+{
+  "kind": "biome",
+  "id": "lagoon",
+  "version": 1,
+  "ground": "0x17300001492F84E7",
+  "temperature": [-50, 50],
+  "moisture": [0, 100],
+  "density": 0,
+  "world": {
+    "water": {
+      "beachBiome": "salt-flats",
+      "reclaimedLand": "salt-flats",
+      "terrain": {"oceans": false, "lakes": false, "riverWidth": 0}
+    }
+  }
+}

@@ -29,6 +29,10 @@ pub struct Collider {
     pub min: [f64; 3],
     pub max: [f64; 3],
     pub water: bool,
+    /// Only contact with the upper face applies this rate.
+    pub damage_per_second: u16,
+    /// Even harmless surfaces may be excluded from checkpoints.
+    pub blocks_spawn: bool,
     /// Visual height above the supporting surface. Never expands the collision box.
     pub sole_lift: f64,
 }
@@ -39,6 +43,8 @@ impl Collider {
             min,
             max,
             water: false,
+            damage_per_second: 0,
+            blocks_spawn: false,
             sole_lift: 0.,
         }
     }
@@ -192,6 +198,10 @@ pub struct State {
     /// Accumulated horizontal travel in studs, excluding respawn teleports.
     pub distance: f64,
     pub respawns: u32,
+    pub health: u8,
+    /// Effective contact rate at the feet. Zero in midair.
+    #[serde(rename = "damagePerSecond")]
+    pub damage_per_second: u16,
 }
 
 /// Private to the owning browser. The public avatar state alone cannot
@@ -199,6 +209,8 @@ pub struct State {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControllerState {
+    damage_remainder: u8,
+    heal_in: u8,
     start: [f64; 3],
     start_lift: f64,
     jump_held: bool,
@@ -208,6 +220,8 @@ pub struct ControllerState {
 
 #[derive(Clone, Debug)]
 pub struct Player {
+    damage_remainder: u8,
+    heal_in: u8,
     state: State,
     start: [f64; 3],
     start_lift: f64,
@@ -237,6 +251,7 @@ impl Player {
                 }
                 let centered = c.gap(position, 0) <= EPS && c.gap(position, 2) <= EPS;
                 if !c.water && (y - c.max[1]).abs() <= EPS {
+                    blocked |= c.blocks_spawn || c.damage_per_second > 0;
                     supported |= centered;
                     sole_lift = sole_lift.max(c.sole_lift);
                 }
@@ -254,7 +269,11 @@ impl Player {
                 sole_lift,
                 distance: 0.,
                 respawns: 0,
+                health: 100,
+                damage_per_second: 0,
             },
+            damage_remainder: 0,
+            heal_in: 0,
             start: position,
             start_lift: sole_lift,
             jump_held: false,
@@ -284,6 +303,8 @@ impl Player {
 
     pub fn controller_state(&self) -> ControllerState {
         ControllerState {
+            damage_remainder: self.damage_remainder,
+            heal_in: self.heal_in,
             start: self.start,
             start_lift: self.start_lift,
             jump_held: self.jump_held,
@@ -297,6 +318,8 @@ impl Player {
     pub fn from_snapshot(state: State, controller: ControllerState) -> Self {
         Self {
             state,
+            damage_remainder: controller.damage_remainder,
+            heal_in: controller.heal_in,
             start: controller.start,
             start_lift: controller.start_lift,
             jump_held: controller.jump_held,
@@ -330,6 +353,10 @@ impl Player {
 
     /// Return to the original dry start without adding to walking distance.
     pub fn respawn(&mut self) {
+        self.state.health = 100;
+        self.state.damage_per_second = 0;
+        self.damage_remainder = 0;
+        self.heal_in = 0;
         self.state.position = self.start;
         self.state.sole_lift = self.start_lift;
         self.state.velocity = [0.; 3];
@@ -462,6 +489,7 @@ impl Player {
             s.velocity[1] = (s.velocity[1] - GRAVITY * DT).max(-TERMINAL_SPEED);
         }
         let target = sole + s.velocity[1] * DT;
+        let mut rate = 0;
         let mut floor = f64::NEG_INFINITY;
         let mut sole_lift = 0_f64;
         let mut ceiling = f64::INFINITY;
@@ -475,8 +503,10 @@ impl Player {
                 // the boots clear of both surfaces until the footprint leaves.
                 if c.max[1] > floor {
                     floor = c.max[1];
+                    rate = c.damage_per_second;
                     sole_lift = c.sole_lift;
                 } else if c.max[1] == floor {
+                    rate = rate.max(c.damage_per_second);
                     sole_lift = sole_lift.max(c.sole_lift);
                 }
             } else if c.min[1] >= sole + HEIGHT - EPS {
@@ -497,7 +527,31 @@ impl Player {
         } else {
             s.position[1] = target;
         }
-        if s.position[1] < -64. && immersion(&self.nearby, s.position).is_none() {
+        // Resolve only the highest contact. A bridge shields the player and
+        // overlapping tiles never multiply damage. Timers run at 60 Hz on
+        // both the authoritative server and the predicting client.
+        s.damage_per_second = if s.grounded { rate } else { 0 };
+        if s.damage_per_second > 0 {
+            // Carry fractional HP across ticks and prediction snapshots. Brief
+            // jumps cannot reset the accumulator on low-rate surfaces.
+            let units = u32::from(self.damage_remainder) + u32::from(rate);
+            self.damage_remainder = (units % 60) as u8;
+            s.health = s.health.saturating_sub((units / 60).min(100) as u8);
+            self.heal_in = 120;
+        } else if self.heal_in > 0 {
+            self.heal_in -= 1;
+            if self.heal_in == 0 {
+                self.damage_remainder = 0;
+                if s.health < 100 {
+                    s.health += 1;
+                }
+                if s.health < 100 {
+                    self.heal_in = 6;
+                }
+            }
+        }
+        if s.health == 0 || (s.position[1] < -64. && immersion(&self.nearby, s.position).is_none())
+        {
             self.respawn();
         }
     }

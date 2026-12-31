@@ -263,7 +263,7 @@ function advancePlayer(elapsed, time, right, down) {
   const jump = Boolean(leap), sprint = Boolean(run);
   const next = online ? online.move(dx,dz,jump,sprint,time,ticks) : read(api.step_player(dx,dz,jump,sprint,ticks));
   if (player.respawns !== next.respawns) {
-    notify('Back on dry land');
+    notify(player.damagePerSecond ? 'Health depleted. Back at spawn' : 'Back on dry land');
     dirty = true;
   }
   // A server correction can revise accumulated distance in either direction.
@@ -279,7 +279,7 @@ function advancePlayer(elapsed, time, right, down) {
   const floating = !next.grounded && next.position[1] < 0 &&
     Math.abs(next.position[1]-player.position[1]) < 1e-6;
   const poseInterval = floating && !reducedMotion.matches ? 1000/24 : 200;
-  dirty ||= moved || next.soleLift !== player.soleLift ||
+  dirty ||= moved || player.health !== next.health || player.damagePerSecond !== next.damagePerSecond || next.soleLift !== player.soleLift ||
     (next.position[1] !== player.position[1] && !floating) || player.grounded !== next.grounded || (!next.grounded && !floating) ||
     (!firstPerson && (avatar.settling || time-lastPose >= poseInterval));
   player = next;

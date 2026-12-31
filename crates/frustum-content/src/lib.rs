@@ -4,6 +4,7 @@
 
 mod biome;
 mod door;
+mod formation;
 mod merge;
 mod pack;
 mod resolve;
@@ -18,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use biome::{Feature, Sample};
+pub use formation::{Formation, FormationKind, Particle, ParticleKind, SurfaceSettings};
 pub use merge::{
     join_cells, merge_bricks, merge_chunk_bricks, pack_cells, repack_chunk_bricks, sweep_cells,
 };

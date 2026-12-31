@@ -658,7 +658,12 @@ fn distant_color(v: Distant, albedo: vec3f) -> vec4f {
 
 @fragment fn landscape(v: Distant) -> @location(0) vec4f {
     let linear = linear_rgb(v.paint.rgb);
-    let water = array<f32,4>(0.86,1.16,1.35,1.0)[min(3u,u32(round(v.paint.a*255.0)))];
+    let code = u32(round(v.paint.a*255.0));
+    if code >= 3u && code <= 9u {
+        let glow = emission((code-2u) << 8u);
+        return opaque_color(linear * (0.45 + glow),frame.eye.xyz-v.point,1.0/v.clip.w);
+    }
+    let water = array<f32,4>(0.86,1.16,1.35,1.0)[min(3u,code)];
     return distant_color(v,linear * water);
 }
 
@@ -1008,6 +1013,41 @@ struct Sky {
         color = mix(DEEP*ambient_tint(),color,smoothstep(0.0,0.64,ray.y));
     }
     return vec4f(encode(color),1.0);
+}
+
+// Six independently phased particles per fissure. The sign of w selects
+// pale, fast steam or slower smoke. Integer cycle counts close over 128 s.
+struct Puff {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) tint: vec4f,
+}
+@vertex fn puff_vertex(@location(0) vent: vec4f, @location(1) paint: vec4f, @builtin(vertex_index) index: u32) -> Puff {
+    let uv = array<vec2f,6>(vec2f(-1,-1),vec2f(-1,1),vec2f(1,-1),
+                            vec2f(1,-1),vec2f(-1,1),vec2f(1,1))[index%6u];
+    let steam = vent.w < 0.0;
+    let seed = abs(vent.w);
+    let id = f32(index / 6u);
+    let phase = frame.viewport.z * select(26.0,48.0,steam) / 6.2831853;
+    let age = fract(phase + seed + id / 6.0);
+    let curl = seed*36.0 + id*2.4 + age*4.0;
+    let drift = vec3f(3.8*age*age + sin(curl)*age,
+                      age*select(12.0,7.0,steam),
+                      1.3*age + cos(curl)*age);
+    let center = vent.xyz + drift;
+    let radius = (0.38 + age*2.3)*select(1.0,0.68,steam);
+    let right = normalize(vec3f(frame.view_proj[0].x,frame.view_proj[1].x,frame.view_proj[2].x));
+    let up = normalize(vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y));
+    let point = center + radius*(uv.x*right + uv.y*up);
+    let alpha = smoothstep(0.0,0.12,age)*(1.0-smoothstep(0.28,1.0,age));
+    let light = 0.36 + 0.64*frame.cycle.x;
+    let tint = linear_rgb(paint.rgb) * light;
+    let distance_fade = select(1.0,1.0-smoothstep(84.0,112.0,distance(vent.xyz,frame.eye.xyz)),frame.eye.w>0.0);
+    return Puff(frame.view_proj*vec4f(point,1.),uv,vec4f(tint,alpha*distance_fade*select(0.52,0.34,steam)));
+}
+@fragment fn puff_color(v:Puff) -> @location(0) vec4f {
+    let edge = dot(v.uv,v.uv) + 0.08*sin(v.uv.x*7.0)*sin(v.uv.y*8.0);
+    return vec4f(encode(v.tint.rgb),v.tint.a*(1.0-smoothstep(0.04,0.95,edge)));
 }
 
 struct Label {

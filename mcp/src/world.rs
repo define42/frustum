@@ -1,7 +1,7 @@
 //! One session-local world with a frozen copy of the working content pack.
 //! Plot coordinates are signed. Eight by eight plots make one 64-stud chunk.
 use crate::{content, editor::Editor, image, render, Frustum};
-use frustum_content::{Pack, Placement};
+use frustum_content::{FormationKind, Pack, Placement};
 use frustum_world::{
     chunk_of, Changes, Input, Paving, Player, State, Structure, World, DT, PLOTS, PLOT_STUDS, STUDS,
 };
@@ -62,6 +62,12 @@ struct Find {
     biome: Option<String>,
     /// dry, river, lake or ocean.
     water: Option<String>,
+    /// Exact surface ID listed by create_world.
+    surface: Option<String>,
+    /// Match any surface layer (true) or no surface layer (false).
+    has_surface: Option<bool>,
+    /// Terrain shape, independent of the surface material.
+    formation: Option<FormationKind>,
     /// Inclusive minimum surface height in Quad layers.
     min_elevation: Option<i32>,
     /// Inclusive maximum surface height in Quad layers.
@@ -275,7 +281,7 @@ fn status(world: &World) -> Value {
         "contentChecksum":c.content_checksum,"editCount":c.edits.len(),"buildingCount":c.buildings.len()})
 }
 
-fn counts<'a>(names: impl Iterator<Item = &'a str>) -> Value {
+fn counts<T: Ord + serde::Serialize>(names: impl Iterator<Item = T>) -> Value {
     let mut counts = BTreeMap::new();
     for name in names {
         *counts.entry(name).or_insert(0usize) += 1;
@@ -291,6 +297,13 @@ fn inspect(world: &World, args: Inspect) -> Result<Value, String> {
     result["plotCount"] = json!(chunk.plots.len());
     result["biomes"] = counts(chunk.plots.iter().map(|p| p.surface.biome.as_str()));
     result["water"] = counts(chunk.plots.iter().filter_map(|p| p.surface.water));
+    result["surfaces"] = counts(
+        chunk
+            .plots
+            .iter()
+            .filter_map(|p| p.surface.surface_id.as_deref()),
+    );
+    result["formations"] = counts(chunk.plots.iter().filter_map(|p| p.surface.formation));
     result["features"] = counts(chunk.plots.iter().filter_map(|p| p.feature.as_deref()));
     let buildings: BTreeMap<_, _> = chunk
         .plots
@@ -319,6 +332,13 @@ impl Find {
         }
         let biome = self.biome.as_deref();
         let water = self.water.as_deref();
+        let surface = self.surface.as_deref();
+        if surface.is_some_and(|s| world.pack().surface(s).is_none()) {
+            return Err("Unknown surface".into());
+        }
+        if surface.is_some() && self.has_surface == Some(false) {
+            return Err("A surface filter requires hasSurface".into());
+        }
         if biome.is_some_and(|b| world.pack().biome(b).is_none()) {
             return Err("Unknown biome".into());
         }
@@ -338,6 +358,11 @@ impl Find {
                 if (min..=max).contains(&s.elevation)
                     && biome.is_none_or(|b| b == s.biome)
                     && water.is_none_or(|w| w == s.water.unwrap_or("dry"))
+                    && surface.is_none_or(|id| s.surface_id == Some(id))
+                    && self
+                        .has_surface
+                        .is_none_or(|present| s.surface_id.is_some() == present)
+                    && self.formation.is_none_or(|kind| s.formation == Some(kind))
                 {
                     best = Some((d, [u, v], s));
                 }
@@ -408,10 +433,13 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
                 Some(Paving::Road) => Some(("road", 0x798798)),
                 Some(Paving::Path) => Some(("path", 0xf4ddae)),
                 Some(Paving::Square) => Some(("square", 0xe9aa88)),
+
                 None if world.building_at(plot).is_some() => Some(("building", 0xd0784du32)),
                 None => None,
             };
-            let color = if let Some((name, rgb)) = overlay {
+            let color = if let Some(id) = surface.surface_id {
+                colors.surfaces[id].map_color
+            } else if let Some((name, rgb)) = overlay {
                 extra.insert(name, rgb);
                 let [_, r, g, b] = rgb.to_be_bytes();
                 [r, g, b]
@@ -442,6 +470,12 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
         .take(h)
         .flat_map(|row| &row[1..=w]);
     report["biomes"] = counts(visible.clone().map(|s| s.biome));
+    report["surfaces"] = counts(visible.clone().filter_map(|s| s.surface_id));
+    report["formations"] = counts(visible.clone().filter_map(|s| s.formation));
+    for (id, settings) in colors.surfaces {
+        let [r, g, b] = settings.map_color;
+        report["surfaceLegend"][id] = json!(format!("#{r:02X}{g:02X}{b:02X}"));
+    }
     report["water"] = counts(visible.filter_map(|s| s.water));
     for (name, [r, g, b]) in colors.biomes {
         report["legend"][name] = json!(format!("#{r:02X}{g:02X}{b:02X}"));
@@ -594,6 +628,11 @@ impl Frustum {
             };
             let mut result = status(&world);
             result["biomeIds"] = json!(world.pack().biomes().map(|(id, _)| id).collect::<Vec<_>>());
+            result["surfaceIds"] = json!(world
+                .pack()
+                .surfaces()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>());
             result["plotsPerChunkSide"] = json!(PLOTS);
             result["studsPerChunkSide"] = json!(STUDS);
             e.world = Some(Session {
@@ -623,7 +662,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Find the nearest matching plot in the current world by surface biome, water and height. Returns found=false when the search radius contains no match.",
+        description = "Find the nearest matching plot in the current world by biome, water, surface ID, formation and height. Returns found=false when the search radius contains no match.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn find_location(&self, Parameters(args): Parameters<Find>) -> CallToolResult {
@@ -742,7 +781,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Spawn or replace the session player near absolute [x,z] in studs. Returns foot position, velocity, grounded, horizontal distance and respawns. Successful world edits clear the player.",
+        description = "Spawn or replace the session player near absolute [x,z] in studs. Returns foot position, velocity, grounded, health, damagePerSecond, horizontal distance and respawns. Successful world edits clear the player.",
         annotations(open_world_hint = false)
     )]
     async fn spawn_player(&self, Parameters(args): Parameters<Spawn>) -> CallToolResult {

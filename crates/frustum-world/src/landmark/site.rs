@@ -57,6 +57,7 @@ fn survey(seed: u32, pack: &Pack) -> Option<Site> {
         let approach = [x + APPROACH_X, z + SIDE];
         let gate = sample(approach);
         if !pack.biome(gate.biome)?.landmark
+            || gate.surface_id.is_some()
             || gate.elevation <= 4
             || pack
                 .sample_plot(gate.biome, seed, approach)
@@ -80,7 +81,7 @@ fn survey(seed: u32, pack: &Pack) -> Option<Site> {
         for j in z..z + SIDE {
             for i in x..x + SIDE {
                 let s = sample([i, j]);
-                if s.biome != gate.biome || s.water.is_some() {
+                if s.biome != gate.biome || s.water.is_some() || s.surface_id.is_some() {
                     return None;
                 }
             }

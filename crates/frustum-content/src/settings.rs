@@ -42,6 +42,11 @@ pub struct BiomeSettings {
     /// Allowed door design indices. Repeated entries give extra weight.
     #[schemars(length(min = 1, max = 64), inner(range(max = 4)))]
     pub door_designs: Vec<u8>,
+    /// Local landforms. Independent roots and links are resolved by type.
+    #[schemars(length(max = 3))]
+    pub formations: Vec<crate::Formation>,
+    /// Material, contact and particle rules indexed by surface ID.
+    pub surfaces: std::collections::BTreeMap<String, crate::SurfaceSettings>,
     /// Only the water biome defines this block. Other biomes compete for land.
     pub water: Option<Box<WaterSettings>>,
 }
@@ -64,6 +69,8 @@ impl Default for BiomeSettings {
                 HouseStyle::Orchard,
             ],
             door_designs: (0..frustum_brick::DOOR_DESIGNS.len() as u8).collect(),
+            formations: Vec::new(),
+            surfaces: Default::default(),
             water: None,
         }
     }
@@ -157,6 +164,9 @@ pub struct Underwater {
 }
 
 impl BiomeSettings {
+    /// Land elevation before regional relief and biome adjustments, in Quads.
+    pub const REGIONAL_BASELINE: i64 = 20;
+
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if !(50..=150).contains(&self.region_size)
             || self.transition_width > 60
@@ -174,6 +184,14 @@ impl BiomeSettings {
         {
             return Err("expected 1–64 houseStyles and valid doorDesigns");
         }
+        if self.water.is_some() && (!self.formations.is_empty() || !self.surfaces.is_empty()) {
+            return Err("formations and surfaces belong to land biomes");
+        }
+        crate::formation::validate(
+            &self.formations,
+            Self::REGIONAL_BASELINE + i64::from(self.elevation_offset),
+            &self.surfaces,
+        )?;
         if let Some(water) = &self.water {
             let t = water.terrain;
             if t.sea_level.unsigned_abs() > 800

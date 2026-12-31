@@ -1,0 +1,104 @@
+{
+  "kind": "biome",
+  "id": "volcanic",
+  "version": 1,
+  "ground": "0x1730000113D0B4E7",
+  "temperature": [
+    24,
+    32
+  ],
+  "moisture": [
+    10,
+    21
+  ],
+  "density": 18,
+  "vegetation": [
+    {
+      "template": "basalt-columns",
+      "weight": 4
+    },
+    {
+      "template": "basalt-outcrop",
+      "weight": 5
+    },
+    {
+      "template": "rocks",
+      "weight": 3
+    }
+  ],
+  "buildings": [],
+  "houseChance": 0,
+  "world": {
+    "priority": 1,
+    "mapColor": [
+      131,
+      73,
+      63
+    ],
+    "regionSize": 100,
+    "transitionWidth": 6,
+    "elevationOffset": 12,
+    "roughness": 120,
+    "preservePeaks": true,
+    "formations": [
+      {
+        "type": "crater",
+        "spacing": 44,
+        "radius": 16,
+        "rimHeight": 24,
+        "depth": 48,
+        "surface": "lava"
+      },
+      {
+        "type": "channel",
+        "source": "crater",
+        "length": 13,
+        "width": 3,
+        "surface": "lava"
+      },
+      {
+        "type": "basin",
+        "source": "channel",
+        "radius": 2,
+        "surface": "lava"
+      }
+    ],
+    "surfaces": {
+      "lava": {
+        "templates": [
+          "lava-pool",
+          "lava-vent",
+          "lava-flow",
+          "lava-stream"
+        ],
+        "mapColor": [
+          255,
+          114,
+          13
+        ],
+        "damagePerSecond": 60,
+        "allowSpawn": false,
+        "particles": [
+          {
+            "type": "smoke",
+            "density": 0.16,
+            "color": [
+              83,
+              74,
+              78
+            ]
+          },
+          {
+            "type": "steam",
+            "density": 0.22,
+            "color": [
+              240,
+              232,
+              218
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

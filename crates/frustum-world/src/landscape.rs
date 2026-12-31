@@ -182,6 +182,23 @@ fn representative(world: &World, [x, z]: [i32; 2], size: i32) -> ([i32; 2], Surf
     }
 }
 
+// Keep the emission of a representative tile on the horizon. Codes 0–2
+// identify water, 3–9 carry emission levels 1–7 and 255 is ordinary land.
+fn paint_top(col: &crate::Column<'_>, tone: u64) -> Result<(u32, u8), String> {
+    if col.surface.surface_id.is_some() {
+        let tiles = col.feature.expect("validated surface deck").parts;
+        let p = BrickId::try_from(tiles[tiles.len() / 2].brick_id)
+            .map_err(|e| e.to_string())?
+            .decode();
+        return Ok((p.color, if p.emission == 0 { 255 } else { 2 + p.emission }));
+    }
+    let rgb = BrickId::try_from(tone)
+        .map_err(|e| e.to_string())?
+        .decode()
+        .color;
+    Ok((rgb, water_code(col.surface)))
+}
+
 fn water_code(surface: Surface<&str>) -> u8 {
     match surface.water {
         Some("ocean") => 0,
@@ -215,14 +232,11 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
         // four chunks by one terrain sample and its dominant tree crown.
         let (p, surface) = representative(world, [ox, oz], size);
         let col = world.ground(p, surface)?;
-        let y = surface.elevation;
+        let y = surface.elevation + i32::from(surface.surface_id.is_some());
         let edge = PLOT_STUDS * size;
-        let rgb = BrickId::try_from(col.ground)
-            .map_err(|e| e.to_string())?
-            .decode()
-            .color;
+        let (rgb, material) = paint_top(&col, col.ground)?;
         let corners = [[0, y, 0], [0, y, edge], [edge, y, edge], [edge, y, 0]];
-        mesh.face(&corners, rgb, water_code(surface));
+        mesh.face(&corners, rgb, material);
         mesh.walls(corners, [0; 4], rgb);
         if let Some(tree) = col.feature {
             features::tree(&mut mesh, tree, [edge / 2, y, edge / 2], size);
@@ -251,7 +265,7 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
             }
             let (p, surface) = representative(world, plot, size);
             let col = world.ground(p, surface)?;
-            let y = surface.elevation;
+            let y = surface.elevation + i32::from(surface.surface_id.is_some());
             let tone = if world.lots.contains_key(&p) || world.home_at(p).is_some() {
                 col.ground
             } else {
@@ -261,11 +275,7 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
                 }
                 col.ground_tone(world.seed(), p)?
             };
-            let rgb = BrickId::try_from(tone)
-                .map_err(|e| e.to_string())?
-                .decode()
-                .color;
-            paint[z][x] = (rgb, water_code(surface));
+            paint[z][x] = paint_top(&col, tone)?;
             for row in &mut heights[z..z + stride] {
                 row[x..x + stride].fill(y);
             }

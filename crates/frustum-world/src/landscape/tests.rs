@@ -13,7 +13,7 @@ fn world(seed: u32, version: u32) -> World {
 }
 
 #[test]
-fn first_ring_matches_ground_and_water_and_closes_every_step() {
+fn first_ring_matches_ground_water_and_deck_and_closes_every_step() {
     for version in [1, crate::GENERATOR_VERSION] {
         check_first_ring(world(17_427, version));
     }
@@ -29,20 +29,28 @@ fn check_first_ring(mut world: World) {
             for x in 0..PLOTS {
                 let p = [ox + x, oz + z];
                 let col = world.column(p).unwrap();
-                let top = col.surface.elevation as i16;
-                let paint = col.ground_tone(world.seed(), p).unwrap();
-                let rgb = BrickId::try_from(paint)
-                    .unwrap()
-                    .decode()
-                    .color
-                    .to_be_bytes();
+                let deck = col.surface.surface_id.is_some();
+                let top = col.surface.elevation as i16 + i16::from(deck);
+                let paint = if deck {
+                    let tiles = world.pack().resolve(col.feature.unwrap().id).unwrap();
+                    tiles[tiles.len() / 2].brick_id
+                } else {
+                    col.ground_tone(world.seed(), p).unwrap()
+                };
+                let params = BrickId::try_from(paint).unwrap().decode();
+                let rgb = params.color.to_be_bytes();
+                let code = if deck && params.emission > 0 {
+                    2 + params.emission
+                } else {
+                    water_code(col.surface)
+                };
                 let [u, v] = [x, z].map(|i| (i * PLOT_STUDS) as i16);
                 assert!(
                     mesh.0.as_chunks::<3>().0.iter().any(|tri| {
                         let attr = tri[0].attributes;
                         attr[1] == 127
                             && attr[4..7] == rgb[1..]
-                            && (attr[7] != 255) == col.surface.water.is_some()
+                            && attr[7] == code
                             && tri.iter().all(|t| t.point[1] == top)
                             && tri.iter().any(|t| t.point[0] <= u && t.point[2] == v)
                             && tri

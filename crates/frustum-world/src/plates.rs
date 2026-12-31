@@ -202,6 +202,8 @@ mod tests {
             blend: None,
             surface: Surface {
                 biome: "forest",
+                surface_id: None,
+                formation: None,
                 elevation: 142,
                 water: None,
             },

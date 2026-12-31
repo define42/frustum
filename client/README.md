@@ -89,6 +89,16 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 
 <img src="../docs/grassland-house.png" alt="The view facing west from the clearing, with a two-storey house and trees beside a minifigure" width="720">
 
+## Offline tours and surface effects
+
+[Tour definitions](../examples/world/tours.json) supply the offline help buttons and URL fragments. Each entry selects a seed, generator version, biome, position in studs and camera angles. The build skips tours whose biome is absent from the pack. The radar and particle renderer read the active pack’s [surface settings](../crates/frustum-content/README.md#formations-and-surfaces). The health panel shows the current damage rate in HP per second.
+
+### Visit the volcano
+
+Choose **? → Visit volcano** in the bundled offline game or open [the crater rim on seed 17427](http://127.0.0.1:4173/web/world.html#volcano). The river runs through the breach on your left. Orange areas on the map mark lava. Step back onto basalt to stop taking damage. At zero health you return to your dry spawn.
+
+Smoke and steam use depth-tested particles in one instanced draw. Reduced motion freezes their animation. Diagnostic overlays omit particles so the mesh stays readable.
+
 ## Swim the reef
 
 Choose **? → Swim the reef** or open [the beach on seed 42](http://127.0.0.1:4173/web/world.html#swim). Hold **W** to move southwest from plot `[3,-8]`. Wade through the shallows until the readout says **Swimming**. Continue to plot `[0,-3]`. Press **V** for first person, hold **Shift** to dive and look down toward the coral at `[-1,-2]`. Hold **Space** to swim up faster or release both buttons to float. On a touchscreen, steer with the joystick and hold **↓** to dive or **↑** to rise.
@@ -206,7 +216,7 @@ JavaScript handles browser events, the HUD, WebSocket messages and the handoff b
 
 Edit [harbor.json](../examples/world/harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
 
-The [library](../examples/world/content) contains 32 templates and five biomes that use 103 distinct hexadecimal Brick IDs. The five tall woodland trees each use 50–69 bricks and stand 20–23 studs tall. Each trunk layer is a single 2 × 2 Full brick. Oak and pine trunks have six layers. Maple, fir and snow fir have five. Edit the [forest weights](../examples/world/content/biomes/forest.json) or [grassland house chance](../examples/world/content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tall tree templates from the [woodland generator](../examples/world/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The [biome settings](../crates/frustum-content/README.md#world-biome-settings) control the terrain, vegetation, houses and radar colors. Multiplayer servers can [load new biomes over MCP](../mcp/README.md#change-biomes-in-the-live-world) without rebuilding the client.
+The [library](../examples/world/content) contains 38 templates and six biomes that use 118 distinct hexadecimal Brick IDs. The five tall woodland trees each use 50–69 bricks and stand 20–23 studs tall. Each trunk layer is a single 2 × 2 Full brick. Oak and pine trunks have six layers. Maple, fir and snow fir have five. Edit the [forest weights](../examples/world/content/biomes/forest.json) or [grassland house chance](../examples/world/content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tall tree templates from the [woodland generator](../examples/world/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The [biome settings](../crates/frustum-content/README.md#world-biome-settings) control the terrain, vegetation, houses and radar colors. Multiplayer servers can [load new biomes over MCP](../mcp/README.md#change-biomes-in-the-live-world) without rebuilding the client.
 
 To use MCP edits in the browser, launch the server with `--content-dir` pointing to the same library used to build the page. Call `create_world`, `edit_terrain` or `place_structure`, then `inspect_chunk` with `includeChanges` set to true. Save its `changes` object as JSON. In the explorer, choose **? → Open saved world** and select that file. The viewer also accepts the full structured result of `inspect_chunk`. This is a snapshot. Later edits require another import.
 

@@ -290,19 +290,10 @@ impl Game {
         let (mut store, changes, mut revision) = Store::open_or_create(db, initial)?;
         let saved_pack = store.saved_pack()?;
         let pack = Pack::from_bytes(saved_pack.as_deref().unwrap_or(bundled_pack))?;
-        let saved_checksum = changes.content_checksum;
         let saved_buildings = changes.buildings.clone();
         let world = World::restore(changes, pack)?;
         world.spawn_player(spawn)?;
-        // Persist a recognized bundled upgrade once, after all checks pass.
-        // Explicitly installed packs stay pinned. Preserve player checkpoints.
-        if saved_checksum != world.changes().content_checksum {
-            if saved_pack.is_some() {
-                return Err("The save requires a different content pack".into());
-            }
-            revision = revision.checked_add(1).ok_or("Revision overflow")?;
-            store.replace(revision, world.changes(), &[], None, false)?;
-        } else if saved_buildings.iter().any(|b| {
+        if saved_buildings.iter().any(|b| {
             world
                 .building_at(b.plot)
                 .is_some_and(|restored| restored.plan != b.plan)
@@ -1003,59 +994,39 @@ mod tests {
     }
 
     #[test]
-    fn bundled_pack_upgrades_keep_edits_and_checkpoints_across_restarts() {
-        for checksum in [3_302_048_539, 1_599_389_256, 2_782_130_782] {
-            check_bundled_upgrade(checksum);
-        }
-    }
-
-    fn check_bundled_upgrade(checksum: u32) {
+    fn mismatched_save_never_rewrites_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("game.sqlite");
         let current = game();
         let mut old = current.world.changes().clone();
-        old.content_checksum = checksum;
+        old.content_checksum ^= 1;
         let checkpoint = Checkpoint {
             token: "1".repeat(64),
             position: [1., 2., 3.],
             spawn: [4., 5., 6.],
         };
-        let (mut store, _, _) = Store::open_or_create(&db, || Ok(old)).unwrap();
+        let (mut store, _, _) = Store::open_or_create(&db, || Ok(old.clone())).unwrap();
         store
             .save(1, None, std::slice::from_ref(&checkpoint))
             .unwrap();
         drop(store);
-
-        let reopen = || {
-            Game::open(
-                &db,
-                &current.bundled_pack,
-                || panic!("existing save"),
-                [4., 4.],
-            )
-            .unwrap()
-        };
-        let mut upgraded = reopen();
-        assert_eq!(upgraded.revision, 2);
-        assert_eq!(upgraded.world.changes(), current.world.changes());
-        assert_eq!(&upgraded.store.reload().unwrap(), current.world.changes());
-        upgraded
-            .edit(
-                2,
-                vec![WorldAction::Terrain {
-                    plot: [10, 10],
-                    elevation: 45,
-                }],
-            )
-            .unwrap();
-        drop(upgraded);
-
-        let reopened = reopen();
-        assert_eq!(reopened.revision, 3);
-        assert_eq!(reopened.world.sample([10, 10]).elevation, 45);
-        let player = reopened.store.load(&checkpoint.token).unwrap().unwrap();
-        assert_eq!(player.position, checkpoint.position);
-        assert_eq!(player.spawn, checkpoint.spawn);
+        let err = Game::open(
+            &db,
+            &current.bundled_pack,
+            || panic!("existing save"),
+            [4., 4.],
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("different content pack"));
+        let (store, saved, revision) =
+            Store::open_or_create(&db, || panic!("existing save")).unwrap();
+        assert_eq!(revision, 1);
+        assert_eq!(saved, old);
+        assert_eq!(
+            store.load(&checkpoint.token).unwrap().unwrap().position,
+            checkpoint.position
+        );
     }
 
     fn walk(controller: ControllerId, steps: u16) -> Operation {
@@ -1463,6 +1434,59 @@ mod tests {
             }
             previous = next;
         }
+    }
+
+    #[test]
+    fn surface_damage_is_authoritative_and_only_saves_safe_checkpoints() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let bytes = Registry::load(path).unwrap().compile().unwrap();
+        let world = World::new(17427, Pack::from_bytes(&bytes).unwrap()).unwrap();
+        let mut game = Game::open(
+            Path::new(":memory:"),
+            &bytes,
+            || Ok(world.changes().clone()),
+            [92., -60.],
+        )
+        .unwrap();
+        let (id, _) = game.join(None, false).unwrap();
+        let start = game.guests[&id].player.state();
+        game.play(
+            id,
+            Command::Input {
+                seq: 1,
+                movement: [0., -1.],
+                sprint: true,
+                jump: false,
+            },
+        )
+        .unwrap();
+        for _ in 0..35 {
+            game.step();
+        }
+        let guest = &game.guests[&id];
+        let hot = guest.player.state();
+        assert!(hot.damage_per_second == 60 && hot.health < 100, "{hot:?}");
+        let dry = guest.owner.checkpoint().unwrap().position;
+        assert!(Player::spawn(&world, dry).is_ok());
+        game.play(
+            id,
+            Command::Input {
+                seq: 2,
+                movement: [0., 0.],
+                sprint: false,
+                jump: false,
+            },
+        )
+        .unwrap();
+        for _ in 0..hot.health {
+            game.step();
+        }
+        let safe = game.guests[&id].player.state();
+        assert_eq!(safe.position, start.position);
+        assert_eq!(
+            (safe.respawns, safe.health, safe.damage_per_second),
+            (1, 100, 0)
+        );
     }
 
     #[test]

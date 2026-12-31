@@ -1,0 +1,31 @@
+{
+  "kind": "biome",
+  "id": "salt-flats",
+  "version": 1,
+  "ground": "0x173000033D3094E7",
+  "temperature": [-50, 50],
+  "moisture": [0, 100],
+  "density": 0,
+  "world": {
+    "mapColor": [205, 211, 196],
+    "roughness": 0,
+    "elevationOffset": 6,
+    "formations": [
+      {"type": "channel", "source": "basin", "width": 2, "length": 10, "surface": "brine"},
+      {"type": "basin", "radius": 3, "spacing": 36, "surface": "ice"}
+    ],
+    "surfaces": {
+      "ice": {
+        "templates": ["ice-sheet"],
+        "mapColor": [182, 235, 255],
+        "allowSpawn": true
+      },
+      "brine": {
+        "templates": ["brine-crust"],
+        "mapColor": [32, 124, 136],
+        "damagePerSecond": 7,
+        "particles": [{"type": "steam", "density": 0.65, "color": [175, 226, 218]}]
+      }
+    }
+  }
+}

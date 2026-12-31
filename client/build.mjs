@@ -42,9 +42,13 @@ try {
     return result;
   };
   const fresh = initialize();
-  // These natural landmarks have no edits and work with custom packs.
-  const tour = seed => initialize({...fresh, seed, generatorVersion:1});
-  const reef = tour(42), grassland = tour(26289);
+  // Example routes are content too. Custom packs may omit their biomes.
+  const colors = runtime.read_map_colors();
+  const palette = JSON.parse(Buffer.from(runtime.memory.buffer,colors,runtime.output_len()).toString());
+  const tours = JSON.parse(read('examples/world/tours.json'))
+    .filter(t => Object.hasOwn(palette.biomes,t.biome))
+    .map(({seed,generatorVersion,...tour}) =>
+      ({...tour,save:initialize({...fresh,seed,generatorVersion})}));
   const example = name => {
     const save = JSON.parse(read('examples/world/' + name + '.json'));
     return fresh.contentChecksum === save.contentChecksum ? initialize(save) : null;
@@ -62,7 +66,7 @@ try {
   const assets = {
     // Sort by build time, with a unique suffix for concurrent builds.
     VERSION: Date.now() + '-' + randomBytes(8).toString('hex'),
-    RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, reef, grassland, finishes, chunkWorker }).replaceAll('<', '\\u003c'),
+    RUNTIME: JSON.stringify({ wasm, renderer, pack, village, trail, harbor, tours, finishes, chunkWorker }).replaceAll('<', '\\u003c'),
     STYLE: read('client/style.css').replace('INTER_FONT', b64('web/inter.woff2')),
     BINDINGS: inlineScript(read(join(staging, 'renderer.js'))),
     SCRIPT: inlineScript(scripts.join('\n')),

@@ -4,6 +4,7 @@
 use frustum_content::{BiomeSettings, Habitat, Hydrology, Pack, WaterSettings};
 
 mod contours;
+mod formations;
 mod regions;
 pub(super) use regions::transition;
 
@@ -56,6 +57,11 @@ pub struct Surface<B = String> {
     pub elevation: i32,
     /// Water at level zero: river, lake or ocean.
     pub water: Option<&'static str>,
+    /// Named, full-plot surface one Quad above the supporting terrain.
+    #[serde(rename = "surfaceId", skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<B>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formation: Option<frustum_content::FormationKind>,
 }
 
 impl Surface<&str> {
@@ -64,6 +70,8 @@ impl Surface<&str> {
             biome: self.biome.to_owned(),
             elevation: self.elevation,
             water: self.water,
+            surface_id: self.surface_id.map(str::to_owned),
+            formation: self.formation,
         }
     }
 }
@@ -384,7 +392,7 @@ fn adjust(height: i64, baseline: i64, settings: &BiomeSettings, margins: [i64; 3
 
 /// Sample a signed world plot. Coordinates widen before any shifts or turns
 /// so the entire i32 grid has the same behaviour in native and Wasm builds.
-pub(crate) fn sample(generator: Generator, plot: [i32; 2], pack: &Pack) -> Surface<&str> {
+pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -> Surface<&'a str> {
     let seed = generator.seed;
     let site = Site::new(generator, plot);
     let [coast, lake, bank] = site.margins();
@@ -394,17 +402,40 @@ pub(crate) fn sample(generator: Generator, plot: [i32; 2], pack: &Pack) -> Surfa
                 biome: pack.water_biome().expect("validated world water").0,
                 elevation: 0,
                 water: Some(kind),
+                surface_id: None,
+                formation: None,
             };
         }
     }
+    let land = |biome, settings: &'a BiomeSettings, height, baseline| {
+        let mut s = Surface {
+            biome,
+            elevation: adjust(height, baseline, settings, [coast, lake, bank]),
+            water: None,
+            surface_id: None,
+            formation: None,
+        };
+        if !settings.formations.is_empty() {
+            let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
+            formations::sculpt(
+                &site,
+                &settings.formations,
+                baseline + i64::from(settings.elevation_offset),
+                shore,
+                &mut s,
+            );
+        }
+        s
+    };
     if generator.regional {
         let region = site.region(pack);
         let (biome, settings) = region.biome(pack);
-        return Surface {
+        return land(
             biome,
-            elevation: adjust(region.elevation(&site), 20, settings, [coast, lake, bank]),
-            water: None,
-        };
+            settings,
+            region.elevation(&site),
+            BiomeSettings::REGIONAL_BASELINE,
+        );
     }
     let Site { x, z, .. } = site;
     let (a, b) = site.axes();
@@ -423,11 +454,7 @@ pub(crate) fn sample(generator: Generator, plot: [i32; 2], pack: &Pack) -> Surfa
     let (biome, settings) = pack
         .land_biome(temperature as i16, moisture.clamp(0, 100) as u8)
         .expect("validated land biomes");
-    Surface {
-        biome,
-        elevation: adjust(elevation, 24, settings, [coast, lake, bank]),
-        water: None,
-    }
+    land(biome, settings, elevation, 24)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -684,7 +711,8 @@ mod tests {
                 "grassland",
                 "river",
                 "lake",
-                "ocean"
+                "ocean",
+                "volcanic"
             ])
         );
     }
