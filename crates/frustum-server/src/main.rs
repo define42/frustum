@@ -145,7 +145,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial = || {
         let pack = Pack::from_bytes(&bytes)?;
         let initial = match world {
-            None => World::new(seed.unwrap_or(DEFAULT_SEED), pack)?,
+            None => World::configured(seed.unwrap_or(DEFAULT_SEED), pack)?,
             Some(source) => {
                 let json = fs::read(&source)
                     .map_err(|e| format!("Cannot read {}. {e}", source.display()))?;

@@ -671,7 +671,7 @@ impl Game {
                 World::restore(saved, pack)?
             }
             WorldSource::Imported(changes) => World::restore(changes, pack)?,
-            WorldSource::Pristine(seed) => World::new(seed, pack)?,
+            WorldSource::Pristine(seed) => World::configured(seed, pack)?,
         };
         // Validate the default spawn even when no one is connected. Stage
         // all player state before committing so failures leave everyone in place.
@@ -885,6 +885,10 @@ impl Game {
         result["tick"] = json!(self.tick);
         result["seed"] = json!(self.world.seed());
         result["generatorVersion"] = json!(self.world.changes().generator_version);
+        let scales = self.world.changes().scales;
+        result["biomeScale"] = json!(scales.biome_scale);
+        result["waterScale"] = json!(scales.water_scale);
+        result["formationScale"] = json!(scales.formation_scale);
         result["contentChecksum"] = json!(self.world.pack().checksum());
         result["buildingCount"] = json!(self.world.changes().buildings.len());
         result["editCount"] = json!(self.world.changes().edits.len());

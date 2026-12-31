@@ -3,8 +3,8 @@
 use crate::{content, editor::Editor, image, render, Frustum};
 use frustum_content::{FormationKind, Pack, Placement};
 use frustum_world::{
-    chunk_of, Changes, Input, Paving, Player, State, Structure, World, DT, MAX_ELEVATION, PLOTS,
-    PLOT_STUDS, STUDS,
+    chunk_of, Changes, Input, Paving, Player, Scale, State, Structure, World, WorldScales, DT,
+    GENERATOR_VERSION, MAX_ELEVATION, PLOTS, PLOT_STUDS, STUDS,
 };
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use schemars::JsonSchema;
@@ -13,10 +13,16 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Create {
     /// Terrain seed. Defaults to 42. Omit when restoring changes.
     seed: Option<u32>,
+    /// Climate region scale for a fresh world. Omit to use generation.json.
+    biome_scale: Option<Scale>,
+    /// Horizontal scale of coasts, lakes and rivers.
+    water_scale: Option<Scale>,
+    /// Formation footprints and spacing. Does not scale template bricks.
+    formation_scale: Option<Scale>,
     /// Restore the changes returned by inspect_chunk against the same content.
     changes: Option<Changes>,
 }
@@ -281,6 +287,8 @@ fn active(editor: &mut Editor) -> Result<&mut Session, String> {
 fn status(world: &World) -> Value {
     let c = world.changes();
     json!({"seed":c.seed,"generatorVersion":c.generator_version,
+        "biomeScale":c.scales.biome_scale,"waterScale":c.scales.water_scale,
+        "formationScale":c.scales.formation_scale,
         "contentChecksum":c.content_checksum,"editCount":c.edits.len(),"buildingCount":c.buildings.len()})
 }
 
@@ -658,8 +666,13 @@ impl Frustum {
     )]
     async fn create_world(&self, Parameters(args): Parameters<Create>) -> CallToolResult {
         self.json(move |e| {
-            if args.seed.is_some() && args.changes.is_some() {
-                return Err("Supply seed or changes, not both".into());
+            if args.changes.is_some()
+                && (args.seed.is_some()
+                    || args.biome_scale.is_some()
+                    || args.water_scale.is_some()
+                    || args.formation_scale.is_some())
+            {
+                return Err("Supply changes alone or a fresh seed with optional scales".into());
             }
             let store = e.content.as_ref().ok_or("Missing --content-dir")?;
             let pack_bytes = store.registry().compile()?;
@@ -667,7 +680,13 @@ impl Frustum {
             let world = if let Some(changes) = args.changes {
                 World::restore(changes, pack)?
             } else {
-                World::new(args.seed.unwrap_or(42), pack)?
+                let defaults = WorldScales::configured()?;
+                let scales = WorldScales {
+                    biome_scale: args.biome_scale.unwrap_or(defaults.biome_scale),
+                    water_scale: args.water_scale.unwrap_or(defaults.water_scale),
+                    formation_scale: args.formation_scale.unwrap_or(defaults.formation_scale),
+                };
+                World::with_scales(args.seed.unwrap_or(42), pack, GENERATOR_VERSION, scales)?
             };
             let mut result = status(&world);
             result["biomeIds"] = json!(world.pack().biomes().map(|(id, _)| id).collect::<Vec<_>>());

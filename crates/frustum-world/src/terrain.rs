@@ -15,19 +15,26 @@ const PEAK_START: i64 = 80;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Generator {
-    seed: u32,
+    pub(super) seed: u32,
+    pub(super) scales: crate::WorldScales,
     offset: [i64; 2],
     pub(super) water: Hydrology,
     rotated: bool,
-    regional: bool,
+    pub(super) regional: bool,
     boost_peaks: bool,
 }
 
 impl Generator {
+    #[cfg(test)]
     pub fn new(seed: u32, version: u32, water: Hydrology) -> Self {
+        Self::scaled(seed, version, water, Default::default())
+    }
+
+    pub fn scaled(seed: u32, version: u32, water: Hydrology, scales: crate::WorldScales) -> Self {
         let phase = hash(seed, 0, 0, 0);
         let mut generator = Self {
             seed,
+            scales: Default::default(),
             water,
             offset: [(phase & 255) as i64, ((phase >> 8) & 255) as i64],
             rotated: phase & (1 << 16) != 0,
@@ -49,6 +56,9 @@ impl Generator {
                 }
             }
         }
+        // Scale around world zero after choosing the common seed offset.
+        // Tuning water must not move every climate or formation grid.
+        generator.scales = scales;
         generator
     }
 
@@ -141,6 +151,8 @@ fn mountains(seed: u32, x: i64, z: i64) -> i64 {
 // Keep the signed distances that define a water body's outline and the
 // ones used to shape its bed in exactly the same coordinate system.
 struct Site {
+    offset: [i64; 2],
+    scales: crate::WorldScales,
     seed: u32,
     water: Hydrology,
     x: i64,
@@ -153,12 +165,30 @@ impl Site {
     fn new(generator: Generator, plot: [i32; 2]) -> Self {
         Self {
             seed: generator.seed,
+            offset: generator.offset,
+            scales: generator.scales,
             water: generator.water,
             regional: generator.regional,
             x: i64::from(plot[0]) + generator.offset[0],
             z: i64::from(plot[1]) + generator.offset[1],
             rotated: generator.rotated,
         }
+    }
+
+    // Numerators and common denominator in noise-grid coordinates.
+    // Carry fractional plots through to the noise functions so a detailed
+    // shore cell and its parent plot always sample the same field.
+    fn grid(&self, scale: crate::Scale, resolution: i64) -> (i64, i64, i64) {
+        let factor = i64::from(scale.percent());
+        if factor == 100 {
+            return (self.x, self.z, resolution);
+        }
+        let translate = |v, origin| v * 100 + origin * resolution * (factor - 100);
+        (
+            translate(self.x, self.offset[0]),
+            translate(self.z, self.offset[1]),
+            resolution * factor,
+        )
     }
 
     fn axes(&self) -> (i64, i64) {
@@ -202,18 +232,19 @@ impl Site {
     // One meandering channel per oblique strip. Units are 64ths of a plot
     // across the strip and whole plots along it.
     fn river(&self) -> Channel {
-        let (u, v) = if self.rotated {
-            (self.z, -self.x)
-        } else {
-            (self.x, self.z)
-        };
+        self.river_at(1)
+    }
+
+    fn river_at(&self, resolution: i64) -> Channel {
+        let (x, z, unit) = self.grid(self.scales.water_scale, resolution);
+        let (u, v) = if self.rotated { (z, -x) } else { (x, z) };
         let strip =
             i64::from(
                 self.water
                     .river_spacing
                     .unwrap_or(if self.regional { 208 } else { 52 }),
             ) * 64;
-        let across = u * 64 + v * 16;
+        let across = (u * 64 + v * 16).div_euclid(unit);
         Channel {
             width: i64::from(self.water.river_width),
             half_strip: strip / 2,
@@ -222,7 +253,13 @@ impl Site {
             strip: across.div_euclid(strip),
             offset: across.rem_euclid(strip) - strip / 2,
             v,
+            unit,
         }
+    }
+
+    fn sandbar(&self, resolution: i64) -> i64 {
+        let (x, z, unit) = self.grid(self.scales.water_scale, resolution);
+        noise(self.seed, x, z, 5 * unit, 17)
     }
 
     fn margins(&self) -> [i64; 3] {
@@ -257,6 +294,7 @@ struct Channel {
     strip: i64,
     offset: i64,
     v: i64,
+    unit: i64,
 }
 
 impl Channel {
@@ -284,7 +322,7 @@ impl Channel {
         if self.width == 0 {
             return 1_000_000;
         }
-        (self.offset - self.bend(self.v, 1)).abs() - self.width
+        (self.offset - self.bend(self.v, self.unit)).abs() - self.width
     }
 }
 
@@ -308,7 +346,6 @@ fn bed(inward: i64, terrace: i64, slope: i64, deepest: i64) -> i32 {
 }
 
 pub(crate) fn water_profile(generator: Generator, plot: [i32; 2], kind: &str) -> WaterProfile {
-    let seed = generator.seed;
     let site = Site::new(generator, plot);
     let mut current = [0.; 2];
     let [sea, lake, river] = generator.water.depth_limits.map(i64::from);
@@ -320,7 +357,10 @@ pub(crate) fn water_profile(generator: Generator, plot: [i32; 2], kind: &str) ->
             let inward = -channel.bank();
             // The centre line moves -16/64 plots per step before the bend.
             // Use a centred difference in the same strip at both samples.
-            let du = (channel.bend(channel.v + 1, 1) - channel.bend(channel.v - 1, 1) - 32) as f64
+            let unit = channel.unit;
+            let du = (channel.bend(channel.v + unit, unit)
+                - channel.bend(channel.v - unit, unit)
+                - 32) as f64
                 / 128.;
             let speed =
                 0.5 + 2. * inward.clamp(0, channel.width) as f64 / channel.width.max(1) as f64;
@@ -331,7 +371,7 @@ pub(crate) fn water_profile(generator: Generator, plot: [i32; 2], kind: &str) ->
                 [du * dv, dv]
             };
             // Sandbars widen the shallow shelf along short stretches of bank.
-            let bar = noise(seed, site.x, site.z, 5, 17).max(0) / 42;
+            let bar = site.sandbar(1).max(0) / 42;
             bed(inward - bar, 12, 3, river)
         }
         _ => unreachable!("unknown water kind"),
@@ -341,16 +381,13 @@ pub(crate) fn water_profile(generator: Generator, plot: [i32; 2], kind: &str) ->
 
 /// The dry strip of sand continues onto river banks beside sandbars.
 pub(crate) fn beach(generator: Generator, plot: [i32; 2]) -> bool {
-    let seed = generator.seed;
     let site = Site::new(generator, plot);
     let [coast, lake, bank] = site.margins();
     let [sea_width, lake_width, river_width] = generator.water.beach_widths.map(i64::from);
     coast > 0
         && lake > 0
         && bank > 0
-        && (coast < sea_width
-            || lake < lake_width
-            || bank < river_width && noise(seed, site.x, site.z, 5, 17) > 160)
+        && (coast < sea_width || lake < lake_width || bank < river_width && site.sandbar(1) > 160)
 }
 
 /// Leave two layers of clear water above even the tallest piece of scenery.
@@ -540,6 +577,32 @@ mod tests {
 
     fn sample(seed: u32, plot: [i32; 2]) -> Surface<&'static str> {
         super::sample(legacy(seed), plot, pack())
+    }
+
+    #[test]
+    fn scales_share_a_seed_origin_and_sample_climate_and_water_independently() {
+        use super::{Generator, Site};
+        let native = Generator::new(201, 2, Default::default());
+        let scales = serde_json::from_str(r#"{"biomeScale":0.5,"waterScale":0.75}"#).unwrap();
+        let smaller = Generator::scaled(201, 2, native.water, scales);
+        assert_eq!(native.offset, smaller.offset);
+        for i in -90..90 {
+            let p = [i * 3, (i % 7 - 3) * 21];
+            let scaled = Site::new(smaller, p);
+            let climate = Site::new(native, p.map(|x| x * 2));
+            let a = scaled.region(pack());
+            let b = climate.region(pack());
+            assert_eq!(a.biome(pack()).0, b.biome(pack()).0);
+            assert_eq!(a.elevation(&scaled), b.elevation(&climate));
+            let q = p.map(|x| x / 3 * 4);
+            assert_eq!(scaled.margins(), Site::new(native, q).margins());
+            for kind in ["lake", "ocean", "river"] {
+                assert_eq!(
+                    water_profile(smaller, p, kind),
+                    water_profile(native, q, kind)
+                );
+            }
+        }
     }
 
     #[test]

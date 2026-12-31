@@ -144,7 +144,7 @@ For local draft promotion or selecting a content release, also pass `--content-d
 | `replace_live_world` | `{"revision":7}` promotes the current `create_world` draft with its original pack. To import a save instead, supply the entire `changes` object and optionally its matching `contentRelease`. |
 | `reset_live_world` | `{"revision":7,"seed":17427}` generates pristine terrain with the current pack. Optionally select a `contentRelease`. |
 
-Inspect first. The response includes the live `revision`, `generatorVersion`, `contentChecksum`, simulation `tick`, seed, players and counts. Both inspection arguments are optional. Request a chunk to see its plots or use `includeChanges` to retrieve a complete save. Replace the example revision and building ID with values from that inspection.
+Inspect first. The response includes the live `revision`, `generatorVersion`, `biomeScale`, `waterScale`, `formationScale`, `contentChecksum`, simulation `tick`, seed, players and counts. Both inspection arguments are optional. Request a chunk to see its plots or use `includeChanges` to retrieve a complete save. Replace the example revision and building ID with values from that inspection.
 
 **Replacement and reset overwrite the current save and clear offline player checkpoints.** Keep a copy of `changes` and the matching content pack if you want to restore the world later. Reload, replacement and reset each advance the live revision once, respawn connected players and refresh their terrain without disconnecting them. A stale revision, incompatible save, missing biome or invalid spawn leaves the live world unchanged. Model undo and draft edits are independent of these operations.
 
@@ -289,6 +289,8 @@ All previews accept an optional `camera` with the same fields as `render_model`.
 
 For stdio, start with `--content-dir /absolute/path/to/frustum/examples/world/content` to try the [sample library](../examples/world/content). The world discovers biome IDs automatically. Include at least one land biome and exactly one biome defining [`world.water`](../crates/frustum-content/README.md#water-and-shorelines). Each `create_world` takes a snapshot of the loaded library and replaces the session’s previous world on success. Later library changes take effect when you create another world. World edits leave the open model, its revision and undo history unchanged.
 
+New worlds use the [generation profile](../examples/world/generation.json). For a different map, supply any of the three scales to `create_world`. For example, `{"seed":201,"biomeScale":0.5,"waterScale":1,"formationScale":1}` halves the climate spacing and keeps the original water and formation scales. The [multipliers](../crates/frustum-world/README.md#world-scale) accept 0.50 through 2.00 in steps of 0.01. When restoring a save, pass only `changes`. Its scale fields take precedence over the fresh-world defaults and omitted scales in a save mean 1.
+
 A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 studs. Both use signed `[x,z]` coordinates. Plot `[-1,0]` lies in chunk `[-1,0]`, which spans plots −8 through −1 on X and 0 through 7 on Z. Try raising this plot and building a cottage.
 
 | Tool | Example arguments |
@@ -302,7 +304,7 @@ A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 s
 | `validate_world` | `{"chunk":[-1,0]}` |
 | `regenerate_chunk` | `{"chunk":[-1,0]}` |
 
-Try `create_world` with `{"seed":80}` and `inspect_chunk` with `{"chunk":[-1,3]}`. The `scenery` list includes the Glacier ice arch at `[-10,23]` even though its anchor lies in a different chunk. Run `validate_world` on any of its four chunks to check the entire arch. The result includes `checkedScenery`.
+Try `create_world` with `{"seed":80,"biomeScale":1,"waterScale":1,"formationScale":1}` and `inspect_chunk` with `{"chunk":[-1,3]}`. The `scenery` list includes the Glacier ice arch at `[-10,23]` even though its anchor lies in a different chunk. Run `validate_world` on any of its four chunks to check the entire arch. The result includes `checkedScenery`.
 
 For manual placement, use `place_structure` with `{"plot":[-10,23],"template":"glacier-arch"}`. The northwest plot anchors the whole [template](../crates/frustum-content/README.md#large-scenery-templates). The returned `size` is in plots. Replace the template at its anchor or use `regenerate_chunk` on any intersecting chunk to clear the placement along with that chunk’s other edits.
 
@@ -310,17 +312,17 @@ The terrain PNG shows relief, biomes and water. Reserved building footprints, ro
 
 `find_location` returns the nearest plot matching all supplied filters within a radius of 0–128 plots (default 64). Set `biome`, `water` (`dry`, `river`, `lake` or `ocean`), `surface` (an ID from `create_world.surfaceIds`), `hasSurface` (boolean), `formation` (a [shape type](../crates/frustum-content/README.md#formations-and-surfaces)), `formationId` (a biome-local name), `minElevation` or `maxElevation`. A dry plot has no water and may contain a damaging surface. Use `{"water":"dry","hasSurface":false}` to find ordinary land.
 
-Use `create_world` with `{"seed":201}` to list `formationsByBiome`. Try `find_location` with `{"biome":"desert","formation":"dune","formationId":"high-dunes","near":[-59,102]}`. Changing the ID to `low-dunes` finds the second dune profile. Use `{"formation":"arch","near":[-106,86]}` for the sandstone arch. Both `preview_world` and `inspect_chunk` count plots by type in `formations` and by ID in `formationIds`.
+Use `create_world` with `{"seed":201}` to list `formationsByBiome`. Try `find_location` with `{"biome":"desert","formation":"dune","formationId":"high-dunes","near":[-31,41]}`. Changing the ID to `low-dunes` finds the second dune profile. Use `{"formation":"arch","near":[64,-41]}` for the sandstone arch. Both `preview_world` and `inspect_chunk` count plots by type in `formations` and by ID in `formationIds`.
 
 Try seed `17427` with `{"surface":"lava","formation":"crater","radius":32}`. The resulting plot reports `surfaceId` and `formation`. The map reports counts by `surfaces` and `formations` and the configured RGB colors in `surfaceLegend`. Ground contact applies the configured `damagePerSecond`. Players respawn at zero health.
 
 On seed `80`, call `find_location` with `{"surface":"ice","formation":"channel","radius":36}` to find the frozen channel at plot `[7,-8]` in Glacier. Use `"formation":"basin"` to find the frozen lake. Both are safe to walk on and count as dry terrain.
 
-Water is at layer 0. Use `inspect_chunk` with `details: true` to read `basin.depth` in Quad layers and `basin.spring` on wet plots. Land ranges from 1 to 240 Quad layers (80 studs). On seed 201, use `find_location` with `{"near":[266,-108],"radius":0,"minElevation":200}` to inspect a 76-stud summit. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
+Water is at layer 0. Use `inspect_chunk` with `details: true` to read `basin.depth` in Quad layers and `basin.spring` on wet plots. Land ranges from 1 to 240 Quad layers (80 studs). On seed 201, use `find_location` with `{"near":[-160,-50],"radius":0,"minElevation":200}` to inspect an 80-stud summit. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
 
 `validate_world` checks surface bricks and features for grid collisions and stud connections. It skips buried fill on flat plots. It checks all shoreline layers in the chunk together, treating their 8×8 supports as a shared foundation even at different heights. It checks each building touching the chunk once, treating its ground bricks as one foundation and including parts across chunk boundaries. Other plots are independent. The result lists up to four failures with stable placement keys. `checkedPlots` can exceed 64 when a building or large template extends beyond the chunk. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
 
-`regenerate_chunk` clears plot edits within a chunk and removes every whole building that touches it. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42) and overrides for up to 4,096 plots and 128 building plans across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires a matching content checksum and preserves the saved generator version (1 or 2). New worlds and `reset_live_world` use version 2.
+`regenerate_chunk` clears plot edits within a chunk and removes every whole building that touches it. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42), world scales and overrides for up to 4,096 plots and 128 building plans across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires a matching content checksum and preserves the saved generator version (1 or 2). New worlds and `reset_live_world` use version 2.
 
 ### Build a street and check access
 

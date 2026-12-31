@@ -2,6 +2,8 @@
 
 See the [browser client](../../client/README.md) for build instructions, controls and multiplayer setup. In the offline explorer, open the **?** menu to choose a world.
 
+[generation.json](generation.json) sets the [world scales](../../crates/frustum-world/README.md#world-scale) for new games. Rebuild the viewer, server and MCP after changing these defaults. The authored examples below keep their original terrain.
+
 | Example | What to try |
 | --- | --- |
 | [Harbor Row](harbor.json) | Walk past the open door, take the stairs on the left and turn right on the landing for a view across the harbor. |

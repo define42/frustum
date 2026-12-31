@@ -45,10 +45,12 @@ try {
   // Example routes are content too. Custom packs may omit their biomes.
   const colors = runtime.read_map_colors();
   const palette = JSON.parse(Buffer.from(runtime.memory.buffer,colors,runtime.output_len()).toString());
+  // Authored tour coordinates use the original scale, independent of the
+  // current defaults for new worlds.
   const tours = JSON.parse(read('examples/world/tours.json'))
     .filter(t => Object.hasOwn(palette.biomes,t.biome))
     .map(({seed,generatorVersion,...tour}) =>
-      ({...tour,save:initialize({...fresh,seed,generatorVersion})}));
+      ({...tour,save:initialize({contentChecksum:fresh.contentChecksum,seed,generatorVersion,edits:[]})}));
   const example = name => {
     const save = JSON.parse(read('examples/world/' + name + '.json'));
     return fresh.contentChecksum === save.contentChecksum ? initialize(save) : null;

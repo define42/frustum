@@ -308,28 +308,47 @@ pub(super) fn validate(
         }
         // Keep the entire footprint, including bends, banks and two plots
         // of centre jitter, inside the cell sampled by the world generator.
-        let mut extent = match root.kind {
-            Basin => i64::from(root.radius.unwrap()) + 2,
-            Crater | Mesa | Terrace => i64::from(root.radius.unwrap()),
-            Arch => continue, // Uses the template's actual footprint.
-            _ => (i64::from(root.length.unwrap()) / 2).max(i64::from(root.width.unwrap()) / 2 + 3),
-        };
-        if let Some(c) = channel {
-            let extra = outlet.map_or(0, |b| i64::from(forms[b].radius.unwrap()) + 2);
-            extent = extent
-                .max(i64::from(forms[c].channel_length()) + extra)
-                .max(i64::from(forms[c].width.unwrap()) / 2 + 5);
+        if root.kind == Arch {
+            continue;
         }
-        if extent > (i64::from(root.spacing.unwrap()) - 1) / 2 - 2 {
-            return Err("formation exceeds spacing including its banks");
-        }
-        groups.push(FormationGroup {
+        let mut group = FormationGroup {
             root: i,
             channel,
             outlet,
-            extent,
+            extent: 0,
             salt: root.salt(),
-        });
+        };
+        let extent = group.scaled_extent(forms, i64::from);
+        if extent > (i64::from(root.spacing.unwrap()) - 1) / 2 - 2 {
+            return Err("formation exceeds spacing including its banks");
+        }
+        group.extent = extent;
+        groups.push(group);
     }
     Ok(groups)
+}
+
+impl FormationGroup {
+    /// Round each piece separately before reserving room for the entire chain.
+    /// The bank, bend and jitter margins are physical plot counts.
+    pub fn scaled_extent(&self, forms: &[Formation], scale: impl Fn(u8) -> i64) -> i64 {
+        use FormationKind::*;
+        let root = &forms[self.root];
+        let (channel, outlet) = (self.channel, self.outlet);
+        let mut extent = match root.kind {
+            Basin => scale(root.radius.unwrap()) + 2,
+            Crater | Mesa | Terrace => {
+                scale(root.radius.unwrap()).max(i64::from(root.steps.unwrap_or(1)))
+            }
+            Arch => unreachable!("arches use their template footprint"),
+            _ => (scale(root.length.unwrap()).max(5) / 2).max(scale(root.width.unwrap()) / 2 + 3),
+        };
+        if let Some(c) = channel {
+            let extra = outlet.map_or(0, |b| scale(forms[b].radius.unwrap()) + 2);
+            extent = extent
+                .max(scale(forms[c].channel_length()).max(5) + extra)
+                .max(scale(forms[c].width.unwrap()) / 2 + 5);
+        }
+        extent
+    }
 }

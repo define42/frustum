@@ -85,6 +85,8 @@ function refreshRegion(next, content, save) {
   // bordering that plot also depends on the new bed height.
   const edits = pageEdits(next, 1, 2);
   if (!current || current.seed !== next.seed || current.generatorVersion !== next.generatorVersion ||
+      current.biomeScale !== next.biomeScale || current.waterScale !== next.waterScale ||
+      current.formationScale !== next.formationScale ||
       current.contentChecksum !== next.contentChecksum || current.skipMinasTirith !== next.skipMinasTirith) {
     cache.clear();
     templates.clear();
@@ -101,6 +103,7 @@ function refreshRegion(next, content, save) {
   chunkEdits = edits;
   current = next;
   $('generator').textContent = current.generatorVersion;
+  $('worldScales').textContent = `Biomes ${current.biomeScale ?? 1}× · Water ${current.waterScale ?? 1}× · Formations ${current.formationScale ?? 1}×`;
   preload?.reset(current.seed, content, save);
   landscape.reset(current.seed, content, save);
   // A distant edit can require new pages even when stream() won't run.

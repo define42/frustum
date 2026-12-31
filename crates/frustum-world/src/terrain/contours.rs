@@ -18,14 +18,20 @@ impl Site {
 
     // Follow the same centre line as the current. A broad change in width
     // affects both banks. Shorter scallops are independent on each side.
-    fn river_edge(&self, dx: i64, dz: i64) -> i64 {
-        let channel = self.river();
-        let (u, v) = if self.rotated { (dz, -dx) } else { (dx, dz) };
-        let along = channel.v * SIDE + v;
-        let offset = channel.offset + 8 * u + 2 * v - channel.bend(along, SIDE);
-        let width = noise(self.seed, channel.strip * 64, along, 64, 21) / 56;
+    fn river_edge(&self) -> i64 {
+        let channel = self.river_at(SIDE);
+        let along = channel.v;
+        let unit = channel.unit;
+        let offset = channel.offset - channel.bend(along, unit);
+        let width = noise(self.seed, channel.strip * 8 * unit, along, 8 * unit, 21) / 56;
         let edge = if offset < 0 { 22 } else { 23 };
-        let scallop = noise(self.seed, channel.strip * 23, along, 23, edge) / 92;
+        let scallop = noise(
+            self.seed,
+            channel.strip * 23 * unit,
+            along * SIDE,
+            23 * unit,
+            edge,
+        ) / 92;
         offset.abs() - channel.width - width - scallop
     }
 
@@ -153,8 +159,8 @@ pub(crate) fn shoreline(
             h = h.min(grade(m, 7, bed(-m, 36, 9, lake_depth)));
         }
         if bank <= 72 {
-            let m = site.river_edge(dx, dz);
-            let bar = noise(seed, p.x, p.z, 5 * SIDE, 17).max(0) / 42;
+            let m = p.river_edge();
+            let bar = p.sandbar(SIDE).max(0) / 42;
             h = h.min(grade(m, 5, bed(-m - bar, 12, 3, river_depth)));
         }
         if let Some([x, z, a, b]) = island {

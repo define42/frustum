@@ -14,12 +14,15 @@ pub(crate) struct Site {
     pub elevation: i32,
 }
 
-pub(super) fn find(seed: u32, pack: &Pack) -> Option<Site> {
+pub(super) fn find(generator: terrain::Generator, pack: &Pack) -> Option<Site> {
+    let seed = generator.seed;
+    let scales = generator.scales;
     // Rebuilding a region for a door change should not repeat the survey.
     // Bound the cache even when a server hosts many different seeds.
     struct Entry {
         seed: u32,
         checksum: u32,
+        scales: crate::WorldScales,
         site: Option<Site>,
     }
     static CACHE: [Mutex<Option<Entry>>; 16] = [const { Mutex::new(None) }; 16];
@@ -29,27 +32,28 @@ pub(super) fn find(seed: u32, pack: &Pack) -> Option<Site> {
     let checksum = pack.checksum();
     if let Some(hit) = slot
         .as_ref()
-        .filter(|e| (e.seed, e.checksum) == (seed, checksum))
+        .filter(|e| (e.seed, e.checksum, e.scales) == (seed, checksum, scales))
     {
         return hit.site;
     }
-    let site = survey(seed, pack);
+    let site = survey(generator, pack);
     *slot = Some(Entry {
         seed,
         checksum,
+        scales,
         site,
     });
     site
 }
 
-fn survey(seed: u32, pack: &Pack) -> Option<Site> {
+fn survey(generator: terrain::Generator, pack: &Pack) -> Option<Site> {
     if !pack
         .biomes()
         .any(|(_, settings)| settings.landmark && settings.water.is_none())
     {
         return None;
     }
-    let generator = terrain::Generator::new(seed, 2, pack.water_biome()?.1.terrain);
+    let seed = generator.seed;
     let sample = |p| terrain::sample(generator, p, pack);
     let candidate = |[x, z]: [i32; 2]| {
         // Match the first natural plot outside the gate. Keep its path
@@ -118,10 +122,10 @@ fn default_site_is_dry_alpine_before_grading() {
     let registry = frustum_content::Registry::load(path).unwrap();
     let pack = Pack::from_bytes(&registry.compile().unwrap()).unwrap();
     let generator = terrain::Generator::new(201, 2, pack.water_biome().unwrap().1.terrain);
-    let site = find(201, &pack).unwrap();
+    let site = find(generator, &pack).unwrap();
     assert_eq!(site.origin, [-56, 184]);
     // This site's survey crosses a ridge above the base elevation limit.
-    let ridge = find(80, &pack).unwrap();
+    let ridge = find(terrain::Generator::new(80, 2, generator.water), &pack).unwrap();
     assert_eq!(ridge.origin, [224 - APPROACH_X, 494 - SIDE + 2]);
     let [x, z] = site.origin;
     for j in z..z + SIDE {

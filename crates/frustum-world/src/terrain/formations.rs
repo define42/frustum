@@ -24,9 +24,17 @@ pub(super) fn sculpt<'a>(
     if shore < 16 {
         return;
     }
+    let scale = site.scales.formation_scale;
     for group in groups {
         let root = &forms[group.root];
-        let spacing = i64::from(root.spacing.unwrap());
+        let extent = if scale.percent() == 100 {
+            group.extent
+        } else {
+            group.scaled_extent(forms, |n| scale.length(n))
+        };
+        // Preserve the entire chain when the requested spacing would cut
+        // through a channel, its banks or an outlet in the next cell.
+        let spacing = scale.length(root.spacing.unwrap()).max(2 * extent + 5);
         let cell = |p: i64| (p + spacing / 2).div_euclid(spacing);
         // Offset the grids as well as the jitter, so repeated profiles with
         // equal spacing do not all compete for the same few plots.
@@ -42,13 +50,13 @@ pub(super) fn sculpt<'a>(
             2 => (-x, -z),
             _ => (z, -x),
         };
-        if u.abs().max(v.abs()) > group.extent {
+        if u.abs().max(v.abs()) > extent {
             continue;
         }
 
         if !matches!(root.kind, Crater | Basin) {
             let ground = i64::from(surface.elevation);
-            if let Some(y) = profile(root, u, v, key, ground, || center_height(x, z)) {
+            if let Some(y) = profile(root, u, v, key, ground, scale, || center_height(x, z)) {
                 // Fade the relief into the coast. Well inland the full rise
                 // is available even on hills already at the shoreline cap.
                 let relief = (y - ground) * (shore - 15).min(16) / 16;
@@ -78,7 +86,7 @@ pub(super) fn sculpt<'a>(
         if root.kind == Crater {
             // Scale the profile with the outer radius. The crest lies 3/8 of
             // the way out and the outer quarter blends into the natural relief.
-            let r = d * 16 / i64::from(root.radius.unwrap());
+            let r = d * 16 / scale.length(root.radius.unwrap());
             if r < 160 {
                 let rim = if r <= 60 {
                     floor + (r - 24).clamp(0, 36) * depth / 36
@@ -92,12 +100,12 @@ pub(super) fn sculpt<'a>(
                 cover = Some((root, level));
             }
         } else {
-            basin(root, d, level, &mut y, &mut cover);
+            basin(root, d, level, scale, &mut y, &mut cover);
         }
 
         if let Some(c) = group.channel.map(|i| &forms[i]) {
-            let length = i64::from(c.channel_length());
-            let width = i64::from(c.width.unwrap());
+            let length = scale.length(c.channel_length()).max(5);
+            let width = scale.length(c.width.unwrap());
             let sign = if key & (1 << 20) == 0 { 1 } else { -1 };
             // Move at most one column per row. Repeat the bend on long runs.
             let bend = |t: i64| {
@@ -124,6 +132,7 @@ pub(super) fn sculpt<'a>(
                     b,
                     distance(u - length, v - bend(length)) + warp,
                     outlet,
+                    scale,
                     &mut y,
                     &mut cover,
                 );
@@ -148,10 +157,11 @@ fn basin<'a>(
     form: &'a Formation,
     distance: i64,
     level: i64,
+    scale: crate::Scale,
     y: &mut i64,
     cover: &mut Option<(&'a Formation, i64)>,
 ) {
-    let edge = distance - i64::from(form.radius.unwrap()) * 10;
+    let edge = distance - scale.length(form.radius.unwrap()) * 10;
     if edge < 21 {
         *y = (*y).clamp(level + 2, level + 3 + (edge - 10).max(0) / 2);
     }
@@ -176,6 +186,7 @@ fn profile(
     v: i64,
     key: u64,
     ground: i64,
+    scale: crate::Scale,
     center: impl FnOnce() -> i64,
 ) -> Option<i64> {
     use FormationKind::*;
@@ -183,7 +194,10 @@ fn profile(
     if matches!(f.kind, Mesa | Terrace) {
         // Octagonal contours keep the top level and make distinct ledges.
         let (x, z) = (u.abs(), v.abs());
-        let r = i64::from(f.radius.unwrap()) * 10;
+        let r = scale
+            .length(f.radius.unwrap())
+            .max(i64::from(f.steps.unwrap_or(1)))
+            * 10;
         let d = 10 * x.max(z) + 4 * x.min(z);
         if d >= r {
             return None;
@@ -199,8 +213,8 @@ fn profile(
         return Some(level.max(ground));
     }
 
-    let length = i64::from(f.length.unwrap());
-    let width = i64::from(f.width.unwrap());
+    let length = scale.length(f.length.unwrap()).max(5);
+    let width = scale.length(f.width.unwrap());
     let row = u + length / 2;
     if !(0..length).contains(&row) {
         return None;

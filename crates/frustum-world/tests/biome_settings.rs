@@ -302,6 +302,34 @@ fn surface_validation_rejects_bad_links_dimensions_contacts_and_particles() {
 }
 
 #[test]
+fn formation_scale_changes_the_footprint_and_keeps_vertical_dimensions() {
+    let mut assets = custom();
+    assets[0]["houseChance"] = json!(0);
+    assets[0]["world"]["formations"] = json!([
+        {"type":"mesa","spacing":48,"radius":12,"height":10}
+    ]);
+    // Sample one entire cell of the grid at each scale, including the
+    // jittered centre even if the mesa straddles the cell boundary.
+    let mut sizes = vec![];
+    for (scale, side) in [(0.5, 24), (1., 48), (2., 96)] {
+        let scales = serde_json::from_value(json!({"formationScale":scale})).unwrap();
+        let world = World::with_scales(73, compile(&assets).unwrap(), 2, scales).unwrap();
+        let mut area = 0;
+        let mut peak = 0;
+        for x in 0..side {
+            for z in 0..side {
+                let s = world.sample([x, z]);
+                area += i32::from(s.formation.is_some());
+                peak = peak.max(s.elevation);
+            }
+        }
+        assert_eq!(peak, 36);
+        sizes.push(area);
+    }
+    assert!(sizes[0] > 0 && sizes[1] > 3 * sizes[0] && sizes[2] > 3 * sizes[1]);
+}
+
+#[test]
 fn crater_depth_moves_only_the_floor_and_inner_wall() {
     use frustum_content::FormationKind::Crater;
     let mut assets = salt_flats();
@@ -464,14 +492,17 @@ fn names_resolve_separate_drainage_systems_even_with_forward_references() {
         (groups[1].root, groups[1].channel, groups[1].outlet),
         (3, Some(0), Some(5))
     );
-    let w = World::new(9, pack).unwrap();
-    let mut names = std::collections::BTreeSet::new();
-    for x in -44..44 {
-        for z in -44..44 {
-            names.extend(w.sample([x, z]).formation_id);
+    for (scale, side) in [(0.5, 28), (1., 44), (2., 88)] {
+        let scales = serde_json::from_value(json!({"formationScale":scale})).unwrap();
+        let w = World::with_scales(9, compile(&assets).unwrap(), 2, scales).unwrap();
+        let mut names = std::collections::BTreeSet::new();
+        for x in -side..side {
+            for z in -side..side {
+                names.extend(w.sample([x, z]).formation_id);
+            }
         }
+        assert_eq!(names.len(), 6, "{scale}×: {names:?}");
     }
-    assert_eq!(names.len(), 6, "{names:?}");
 }
 
 #[test]
@@ -514,6 +545,20 @@ fn an_arch_is_one_walkable_site_even_if_the_biome_has_no_vegetation() {
         .unwrap(),
     );
     let mut world = World::new(73, compile(&assets).unwrap()).unwrap();
+    let scales = serde_json::from_str(r#"{"formationScale":0.5}"#).unwrap();
+    let dense = World::with_scales(73, compile(&assets).unwrap(), 2, scales).unwrap();
+    let anchors = |w: &World| {
+        (-24..24)
+            .flat_map(|x| (-24..24).map(move |z| [x, z]))
+            .filter(|&p| {
+                w.scenery_at(p).is_some_and(|site| {
+                    assert_eq!(site.footprint.size, [4, 2]);
+                    site.plot == p
+                })
+            })
+            .count()
+    };
+    assert!(anchors(&dense) > anchors(&world));
     let mut names = std::collections::BTreeSet::new();
     let mut crossing = None;
     for x in -32..32 {

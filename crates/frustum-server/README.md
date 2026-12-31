@@ -97,7 +97,7 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 | `--token-file` | `frustum-data/live.token` | Private token for the local MCP client, generated on first use |
 | `--mcp-content` | `examples/world/content` | JSON library to copy into a new remote MCP workspace on first use |
 
-Fresh worlds use generator version 2. Existing databases and imported saves keep their generator version, seed and edits. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
+Fresh worlds and `reset_live_world` use generator version 2 with the [world scales](../frustum-world/README.md#world-scale) compiled from [generation.json](../../examples/world/generation.json). A restart preserves the saved scales, seed, generator version and edits. Imported saves without scale fields use 1 for each multiplier. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
 
 The server rejects a save whose [pack checksum](../frustum-world/README.md#pack-checksums) differs from the active pack. When changing the bundled content, use a fresh database or explicitly migrate a backup. Startup leaves mismatched saves untouched.
 
@@ -107,7 +107,7 @@ SQLite pins installed custom packs. A database pinned to an older pack format ne
 
 The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. It discovers land biomes and one water biome from the [content pack](../frustum-content/README.md#world-biome-settings). The bundled examples are forest, grassland, desert, alpine, glacier, volcanic and ocean. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.
 
-The server sends the seed, generator version, pack checksum and the plot edits and complete building plans affecting the current region. This includes nearby edits that place or suppress a large template across the region boundary. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
+The server sends the seed, generator version, world scales, pack checksum and the plot edits and complete building plans affecting the current region. This includes nearby edits that place or suppress a large template across the region boundary. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
 
 Walking keeps nearby players in a 5 × 5 chunk window. Sparse edits and building plans extend 8 chunks in each direction to cover the 384-stud brick scene, the chase camera and movement across a chunk boundary. The browser generates the more distant skyline from the seed. In explorer mode, players and edits share the requested window of up to 15 × 15 chunks.
 

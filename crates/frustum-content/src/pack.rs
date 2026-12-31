@@ -258,7 +258,20 @@ impl Pack {
 
     /// A large template's candidate site. Small features remain independent.
     pub fn scenery_at(&self, biome: &str, seed: u32, plot: [i32; 2]) -> Option<crate::Scenery<'_>> {
-        self.biomes.scenery_at(biome, seed, plot)
+        self.biomes.scenery_at(biome, seed, plot, 100)
+    }
+
+    /// Scale only the placement grid of arch formations. All template
+    /// footprints and ordinary weighted scenery stay in world units.
+    pub fn scenery_at_scale(
+        &self,
+        biome: &str,
+        seed: u32,
+        plot: [i32; 2],
+        percent: u16,
+    ) -> Option<crate::Scenery<'_>> {
+        self.biomes
+            .scenery_at(biome, seed, plot, percent.clamp(50, 200))
     }
 
     pub fn footprint(&self, id: &str) -> Result<crate::Footprint, String> {

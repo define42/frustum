@@ -273,7 +273,7 @@ try {
   await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {},
     clientInfo: { name: 'world-parity', version: '1' } });
   await rpc('notifications/initialized', {}, true);
-  await call('create_world', { seed });
+  const fresh = await call('create_world', { seed });
   // A complete save can repair an old obstructed leaf. A region can omit
   // the terrain edit just beyond its edge and must keep the server's pose.
   const region = {...meadow, buildings:[{id:'door', plot:[0,5], elevation:1,
@@ -285,9 +285,15 @@ try {
 
   const original = init();
   assert.equal(original.generatorVersion, 2);
+  const profile = JSON.parse(await readFile('examples/world/generation.json'));
+  for (const [k,v] of Object.entries(profile)) {
+    assert.equal(fresh[k],v);
+    assert.equal(original[k],v);
+  }
+  const nativeScale = {seed, generatorVersion:2, contentChecksum:original.contentChecksum, edits:[]};
   assert.throws(() => init({...original, generatorVersion:0}), /Unsupported world generator version/);
-  assert.deepEqual(reef, {...original, seed:42, generatorVersion:1});
-  assert.deepEqual(meadow, {...original, seed:26289, generatorVersion:1});
+  assert.deepEqual(reef, {...nativeScale, seed:42, generatorVersion:1});
+  assert.deepEqual(meadow, {...nativeScale, seed:26289, generatorVersion:1});
   const chunk = [-1, 0];
   const origin = await compare([0, 0], original);
   for (const coord of [[3, -4], [-9, -3], chunk]) await compare(coord, original);
@@ -369,8 +375,18 @@ try {
   assert.throws(() => output(wasm.read_meshed_brick_page(2**28,0)), /outside/);
   console.log('Distant landscape covers the horizon and rebases across signed chunks.');
 
-  // Changing only the generator must switch local and distant terrain.
-  const legacy = {...original, generatorVersion:1};
+  // Changing scale on the same seed must switch local and distant terrain.
+  const overrides = {biomeScale:0.83, waterScale:1.25, formationScale:1.5};
+  const custom = {...original, ...overrides};
+  assert.deepEqual(init(custom), custom);
+  const scaled = await call('create_world', {seed, ...overrides});
+  for (const [k,v] of Object.entries(overrides)) assert.equal(scaled[k],v);
+  await compare([-2, 1], custom);
+  assert.ok(!west.equals(brickPage(-4,0)));
+  assert.ok(!initialLandscape.bytes.equals(landscape(0,0).bytes));
+
+  // The original generator retains its authored coordinates.
+  const legacy = {...nativeScale, generatorVersion:1};
   assert.deepEqual(init(legacy), legacy);
   await call('create_world', {changes:legacy});
   const oldOrigin = await compare([0, 0], legacy);
@@ -573,7 +589,7 @@ try {
   const beyond = await run(108);
   assert.ok(beyond.position[2] < 688 && beyond.respawns === 0);
   console.log('All eight additional formation types and both dune IDs agree in MCP and Wasm.');
-  const lake = {...original, seed:201};
+  const lake = {...nativeScale, seed:201};
   await verifyShores(lake, {ocean:[-3,-4], lake:[0,-1], river:[0,6]});
   // The bottom sand Quad at world (70, 0, -42) crosses the x=72 plot boundary.
   // Successively narrower Quads share its row, leaving part of each top exposed.

@@ -255,6 +255,7 @@ async function verifyFreshWorld() {
   const a = await player(), b = await player();
   assert.notEqual(a.id,b.id);
   assert.notDeepEqual(a.self().position,b.self().position);
+  const profile = JSON.parse(await readFile('examples/world/generation.json'));
   for (const client of [a,b]) {
     const {position:[x,,z],grounded} = client.self();
     assert.ok(grounded);
@@ -263,6 +264,10 @@ async function verifyFreshWorld() {
     assert.equal(live.seed,201);
     assert.equal(live.generatorVersion,2);
     assert.equal(client.changes.generatorVersion,2);
+    for (const [key,value] of Object.entries(profile)) {
+      assert.equal(live[key],value);
+      assert.equal(client.changes[key],value);
+    }
     assert.equal(live.editCount,0);
     assert.equal(live.buildingCount,0);
     const plot = live.chunk.plots.find(({coord:[i,j]}) => i === Math.floor(x/8) && j === Math.floor(z/8));
@@ -273,7 +278,7 @@ async function verifyFreshWorld() {
   await verifyPrediction(a,b);
   // Restore the original generated house at its historical coordinates.
   const legacy = await remoteCall('replace_live_world',{revision:a.snapshot.revision,
-    changes:{...a.changes,seed:26289,generatorVersion:1}});
+    changes:{seed:26289,generatorVersion:1,contentChecksum:a.changes.contentChecksum,edits:[]}});
   assert.equal(legacy.generatorVersion,1);
   const id = 'home--1x0';
   const west = await remoteCall('inspect_live_world',{chunk:[-1,0]});
@@ -543,9 +548,9 @@ async function compareChunks(client,forestGround,expected = ['alpine','desert','
   const read = ptr => JSON.parse(Buffer.from(wasm.memory.buffer,ptr,wasm.output_len()).toString());
   const biomes = new Set();
   const chunks = [[-1,0],[268435455,-268435456],[-268435456,268435455],[0,0]];
-  // Sample Glacier on both generators. Seed 17427 also needs a
-  // volcanic/alpine transition and a desert outside the starting forest.
-  if (client.changes.generatorVersion === 2) chunks.push([-34,18],[-60,-45],[7,3]);
+  // Sample Glacier on both generators. In the scaled seed 17427 world,
+  // also cover Alpine, Desert and the volcanic edge outside spawn.
+  if (client.changes.generatorVersion === 2) chunks.push([-17,8],[4,0],[3,1],[0,-1]);
   else chunks.push([4,4]);
   // Finish on the volcanic chunk that keeps Harbor Row in view for door tests.
   chunks.push([1,-2]);

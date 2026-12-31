@@ -400,9 +400,10 @@ impl Zone {
 
     // A formation has its own grid independent of ordinary vegetation density.
     // Jitter the complete rectangle within the cell, including on negative axes.
-    fn arch_at(&self, arch: &Arch, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
+    fn arch_at(&self, arch: &Arch, seed: u32, p: [i32; 2], percent: u16) -> Option<Scenery<'_>> {
         let f = &self.settings.formations[arch.index];
-        let spacing = i64::from(f.spacing.unwrap());
+        // Even at half scale a cell fits the entire unscaled arch (at most 4 plots).
+        let spacing = (i64::from(f.spacing.unwrap()) * i64::from(percent) + 50) / 100;
         let [a, b] = p.map(|x| i64::from(x).div_euclid(spacing));
         let key = sample(seed, a, b, arch.salt);
         let mut plot = [0; 2];
@@ -423,23 +424,23 @@ impl Zone {
         })
     }
 
-    fn scenery_at(&self, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
+    fn scenery_at(&self, seed: u32, p: [i32; 2], percent: u16) -> Option<Scenery<'_>> {
         // Earlier arch reservations win over later proposals and weighted
         // scenery. Reject the entire intersecting site from every plot.
         let mut prior = self.arches.as_slice();
         let mut selected = None;
         for (i, arch) in self.arches.iter().enumerate() {
-            if let Some(site) = self.arch_at(arch, seed, p) {
+            if let Some(site) = self.arch_at(arch, seed, p, percent) {
                 prior = &self.arches[..i];
                 selected = Some(site);
                 break;
             }
         }
         let site = selected.or_else(|| self.weighted_scenery(seed, p))?;
-        if prior
-            .iter()
-            .any(|a| site.plots().any(|q| self.arch_at(a, seed, q).is_some()))
-        {
+        if prior.iter().any(|a| {
+            site.plots()
+                .any(|q| self.arch_at(a, seed, q, percent).is_some())
+        }) {
             return None;
         }
         Some(site)
@@ -598,8 +599,14 @@ impl Biomes {
             .chain(decks.map(String::as_str)))
     }
 
-    pub(crate) fn scenery_at(&self, id: &str, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
-        self.named(id).ok()?.scenery_at(seed, p)
+    pub(crate) fn scenery_at(
+        &self,
+        id: &str,
+        seed: u32,
+        p: [i32; 2],
+        percent: u16,
+    ) -> Option<Scenery<'_>> {
+        self.named(id).ok()?.scenery_at(seed, p, percent)
     }
 
     pub(crate) fn sample_plot<'a>(
@@ -670,7 +677,7 @@ pub(crate) fn generate(
             let site = i32::try_from(x)
                 .ok()
                 .zip(i32::try_from(z).ok())
-                .and_then(|(x, z)| zone.scenery_at(seed, [x, z]))
+                .and_then(|(x, z)| zone.scenery_at(seed, [x, z], 100))
                 .filter(|s| {
                     s.plots().all(|p| {
                         (0..2).all(|i| {

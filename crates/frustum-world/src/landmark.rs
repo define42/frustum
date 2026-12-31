@@ -13,11 +13,14 @@ use std::sync::LazyLock;
 pub(super) const FEATURE: &str = "building.Minas-Tirith";
 static PLOTS_BY_SITE: LazyLock<Vec<BuildingPlot>> = LazyLock::new(geometry::build);
 
-pub(super) fn select(seed: u32, version: u32, pack: &frustum_content::Pack) -> Option<Site> {
-    if version != 2 {
+pub(super) fn select(
+    generator: crate::terrain::Generator,
+    pack: &frustum_content::Pack,
+) -> Option<Site> {
+    if !generator.regional {
         return None;
     }
-    site::find(seed, pack)
+    site::find(generator, pack)
 }
 
 fn parts() -> impl Iterator<Item = ([i32; 3], u64)> {

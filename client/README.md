@@ -17,9 +17,9 @@ npm run world
 
 Open `target/world/index.html` in a browser. Alternatively, run `npm ci` and `npm start` and visit [the explorer in Brick Studio](http://127.0.0.1:4173/web/world.html). The same build writes the reusable pack to `target/world/world.frcp`.
 
-The opening view, seed field and shuffle button use **generator version 2**. A save retains its original generator version. The same seed can produce different terrain in versions 1 and 2, so check **? → Terrain** when sharing coordinates.
+The opening view, seed field and shuffle button use **generator version 2**. Check **? → Terrain** when sharing coordinates. Both the generator version and the [world scales](../crates/frustum-world/README.md#world-scale) affect where you end up. Saved worlds and authored tours retain their own settings.
 
-The default seed is **201**. In Explore, use **? → Jump to a plot** to visit the lake shore at `[0,-6]`, the ocean at `[-24,-30]`, the desert at `[-66,72]` or a snowy summit at `[264,-107]`.
+The default seed is **201**. New worlds use half-width climate regions, 75% water scale and full-size terrain formations. In Explore, use **? → Jump to a plot** to visit the lake shore at `[0,-5]`, the ocean at `[-24,-30]`, the desert at `[-31,41]` or a snowy summit at `[-160,-50]`.
 
 **Swim the reef** and **Walk the grassland** use generator version 1. **Visit volcano** and **Cross the glacier** use version 2. Each tour appears when its biome is in the active pack. Plants and buildings depend on your pack. Harbor Row, the riverside trail and Riverbank village require the pack used to author their edits.
 
@@ -95,28 +95,26 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 
 ### Find terrain formations
 
-In Explore, enter seed **201**, then choose **? → Jump to a plot**. Try the following coordinates with generator version 2. To approach the sandstone arch from the south, start at `[-64,114]`, face north and walk through the opening.
+In Explore, enter seed **201**, then choose **? → Jump to a plot**. These coordinates use generator version 2 with the bundled [generation settings](../examples/world/generation.json).
 
 | Biome | Formation | Plot |
 | --- | --- | --- |
-| Desert | Sandstone arch | `[-66,109]` |
-| Desert | Canyon | `[-86,102]` |
-| Desert | Mesa | `[-156,-95]` |
-| Desert | High and low dunes | `[-59,102]` and `[-75,111]` |
-| Alpine | Cliff | `[290,-139]` |
-| Alpine | Ridge | `[276,-77]` |
-| Alpine | 76-stud summit | `[266,-108]` |
-| Alpine | View toward the lake | `[291,-130]` |
-| Forest | Ravine | `[-88,45]` |
-| Forest | Terrace | `[-85,55]` |
+| Desert | Sandstone arch | `[64,-41]` |
+| Desert | Canyon | `[-33,36]` |
+| Desert | Mesa | `[-41,49]` |
+| Desert | High and low dunes | `[-31,41]` and `[-24,52]` |
+| Alpine | Cliff | `[-4,86]` |
+| Alpine | Ridge | `[10,96]` |
+| Alpine | 80-stud summit | `[-160,-50]` |
+| Volcanic | Lava crater | `[-116,29]` |
+| Forest | Ravine | `[21,-14]` |
+| Forest | Terrace | `[-39,13]` |
 
 ### Cross the glacier
 
 Choose **? → Cross the glacier** or open [the frozen lake on seed 2622](http://127.0.0.1:4173/web/world.html#glacier). Start on the ice at plot `[12,9]` and hold **W** to walk north into the red timber refuge at `[12,5]`. The darker blue on the radar marks solid ice. You can spawn and walk on it with normal traction.
 
-To walk under the [ice arch](../examples/world/content/templates/glacier-arch.json), enter seed **80** in Explore, choose **? → Jump to a plot** and enter `[-9,26]`. Walk north through the opening. The arch spans six plots in four chunks.
-
-On the default seed **201**, use **? → Jump to a plot** in Explore to visit `[-788,-245]`. Follow the ice west to the frozen channel at `[-792,-245]`.
+On the default seed **201**, use **? → Jump to a plot** in Explore to visit the [ice arch](../examples/world/content/templates/glacier-arch.json) at `[22,-99]`, the frozen channel at `[25,-91]` or the frozen basin at `[49,-96]`.
 
 ### Visit the volcano
 

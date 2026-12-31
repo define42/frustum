@@ -79,7 +79,7 @@ fn initialize(
         let (bytes, save) = s.input.split_at_checked(pack_len).ok_or("Missing pack")?;
         let pack = Pack::from_bytes(bytes)?;
         let world = if save.is_empty() {
-            World::new(seed, pack)?
+            World::configured(seed, pack)?
         } else {
             restore(
                 serde_json::from_slice(save).map_err(|e| e.to_string())?,

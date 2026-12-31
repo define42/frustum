@@ -40,32 +40,39 @@ pub(super) struct Region {
 
 impl Site {
     pub(super) fn regional_coast(&self, scale: i64) -> i64 {
-        let (a, b) = self.axes();
+        let (x, z, scale) = self.grid(self.scales.water_scale, scale);
+        let (a, b) = (2 * x + z, 2 * z - x);
         let coast = 238
             + noise(self.seed, a, b, 660 * scale, 4)
-            + noise(self.seed, self.x, self.z, 82 * scale, 5) / 5
+            + noise(self.seed, x, z, 82 * scale, 5) / 5
             + noise(self.seed, a, b, 55 * scale, 6) / 17
-            + noise(self.seed, self.x, self.z, 9 * scale, 30) / 48;
+            + noise(self.seed, x, z, 9 * scale, 30) / 48;
         // Steepen the signed field after increasing the wavelength so
         // narrow beaches still give way to a full-depth ocean.
         4 * coast
     }
 
     pub(super) fn regional_lake(&self, scale: i64) -> i64 {
-        let (a, b) = self.axes();
+        let (x, z, scale) = self.grid(self.scales.water_scale, scale);
+        let (a, b) = (2 * x + z, 2 * z - x);
         let lake = 760
             - noise(self.seed, a, b, 190 * scale, 7)
-            - noise(self.seed, self.x, self.z, 31 * scale, 8) / 5
+            - noise(self.seed, x, z, 31 * scale, 8) / 5
             - noise(self.seed, a, b, 29 * scale, 31) / 16;
         3 * lake
     }
 
     pub(super) fn region(&self, pack: &Pack) -> Region {
-        let (a, b) = self.axes();
+        let (x, z, unit) = self.grid(self.scales.biome_scale, 1);
+        let (a, b) = (2 * x + z, 2 * z - x);
         // Two wavelengths displace the sampling point before finding the
         // closest climates. Both sides see the same warped boundary.
-        let warp = |c| noise(self.seed, a, b, 205, c) / 18 + noise(self.seed, a, b, 54, c + 1) / 70;
-        let (x, z) = (a + warp(34), b + warp(36));
+        let warp = |c| {
+            noise(self.seed, a, b, 205 * unit, c) / 18
+                + noise(self.seed, a, b, 54 * unit, c + 1) / 70
+        };
+        let nearest = |n: i64| (n + unit / 2).div_euclid(unit);
+        let (x, z) = (nearest(a) + warp(34), nearest(b) + warp(36));
         let [cx, cz] = [x, z].map(|v| (v + SPACING / 2).div_euclid(SPACING));
         let (mut first, mut second) = (Centre::FAR, Centre::FAR);
         let mut uplift = 0;
@@ -131,14 +138,15 @@ impl Region {
     }
 
     pub(super) fn elevation(&self, site: &Site) -> i64 {
-        let (a, b) = site.axes();
+        let (x, z, unit) = site.grid(site.scales.biome_scale, 1);
+        let (a, b) = (2 * x + z, 2 * z - x);
         let hills = 20
-            + noise(site.seed, site.x, site.z, 52, 9) / 100
-            + noise(site.seed, a, b, 34, 10) / 180;
+            + noise(site.seed, x, z, 52 * unit, 9) / 100
+            + noise(site.seed, a, b, 34 * unit, 10) / 180;
         // Long, connected crests with smaller peaks and saddles. Keep the
         // same two-dimensional climate in a valley between snowy ridges.
-        let ridge = 1024 - noise(site.seed, a, 2 * b, 125, 39).abs();
-        let summit = noise(site.seed, site.x, site.z, 13, 40) / 46;
+        let ridge = 1024 - noise(site.seed, a, 2 * b, 125 * unit, 39).abs();
+        let summit = noise(site.seed, x, z, 13 * unit, 40) / 46;
         hills + self.uplift * (48 + ridge / 16 + summit) / 100
     }
 }

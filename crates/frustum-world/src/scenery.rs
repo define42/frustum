@@ -184,7 +184,12 @@ impl World {
     /// Inspect the unedited proposal so that the client makes the same choice.
     pub fn scenery_proposal(&self, p: [i32; 2]) -> Option<Scenery<'_>> {
         let raw = terrain::sample(self.generator, p, &self.pack);
-        self.pack.scenery_at(raw.biome, self.seed(), p)
+        self.pack.scenery_at_scale(
+            raw.biome,
+            self.seed(),
+            p,
+            self.changes.scales.formation_scale.percent(),
+        )
     }
 
     pub(super) fn scenery_geometry(&self, site: Scenery<'_>, p: [i32; 2]) -> &BuildingPlot {
@@ -220,7 +225,12 @@ impl World {
                 y,
             ));
         }
-        let site = self.pack.scenery_at(biome, self.seed(), p)?;
+        let site = self.pack.scenery_at_scale(
+            biome,
+            self.seed(),
+            p,
+            self.changes.scales.formation_scale.percent(),
+        )?;
         if !self.design(site.template).ok()??.fits(site.plot) {
             return None;
         }

@@ -176,7 +176,8 @@ function createLandscape(module) {
   return {
     reset(seed, content, save) {
       ++generation;
-      const next = [seed, current.generatorVersion, current.contentChecksum, current.skipMinasTirith].join(',');
+      const next = [seed, current.generatorVersion, current.contentChecksum, current.skipMinasTirith,
+        current.biomeScale, current.waterScale, current.formationScale].join(',');
       const updated = pageEdits(current, width);
       if (identity !== next) clear();
       else {

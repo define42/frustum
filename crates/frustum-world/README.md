@@ -33,6 +33,20 @@ fn inspect(bytes: &[u8]) -> Result<(), String> {
 
 Add both crates from the `crates` directory as local path dependencies. Build a pack from the repository root with `cargo run -p frustum-content -- compile examples/world/content target/my-world.frcp`. Choose a fresh output filename.
 
+## World scale
+
+New games in the browser, multiplayer server and MCP use [generation.json](../../examples/world/generation.json). Rebuild the relevant binaries and run `npm run world` after editing this file. The settings apply to generator version 2.
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| `biomeScale` | 0.50 | Horizontal distances between climate centers, transition widths and the relief associated with each region |
+| `waterScale` | 0.75 | Horizontal scale of coastlines, lakes and rivers, including their banks |
+| `formationScale` | 1.00 | Horizontal footprint and spacing of formations. Arches retain the template dimensions and scale only their spacing |
+
+Each multiplier accepts 0.50 through 2.00 in steps of 0.01. A value of 0.50 halves distances along both axes. The length of a walk through a biome also depends on water and adjacent regions of the same type. Each biome's `regionSize` still adjusts its share of land relative to its neighbors. Plot size, bricks, buildings, vegetation templates and vertical measurements stay in the same units. Formation dimensions round to whole plots and leave room for linked channels, banks and outlets.
+
+Use `World::configured(seed, pack)` to match new games. Use `World::with_scales(seed, pack, 2, scales)` for a custom `WorldScales` profile. The Rust example above uses `World::new`, which keeps all three scales at 1 for authored coordinates. Saves carry their own scale fields alongside the seed. Missing fields in a save mean 1. Changing the defaults leaves existing saves and authored tours in place.
+
 ## Coordinates and geometry
 
 | Quantity | Unit and origin |
@@ -82,7 +96,7 @@ The seed determines bed depth (2–54 layers), current direction and speed, beac
 
 Some unoccupied [shore plots](src/terrain/contours.rs) contain a mixture of land and water. The `shore` field on `Plot`, `VisiblePlot` and `PlotInfo` gives the finer terrain. Each of its 16 heights covers a 2 × 2 stud cell, ordered by increasing Z and then X. `shore.height_at([x, z])` takes absolute stud coordinates and returns the signed height in Quad layers. A positive height marks dry land. A negative height marks the bed of a water column extending to zero. Use `shore.kind` and `shore.water` for the water type and packed sRGB color.
 
-On version 2, plot `[0, -6]` of seed 201 straddles a lake shore. In the version 1 reef tour on seed 42, plot `[4, -8]` has a dry center and a submerged southern edge. `VisiblePlot.plates` groups equal-height cells into sampling rectangles for the minimap, picking and water. For a rectangle at local stud coordinates `(x, z)`, read the top from `shore.heights[(z / 2 * 4 + x / 2) as usize]` and the rotated footprint from the design ID.
+With the bundled scales, plot `[0, -5]` of seed 201 straddles a lake shore. In the version 1 reef tour on seed 42, plot `[4, -8]` has a dry center and a submerged southern edge. `VisiblePlot.plates` groups equal-height cells into sampling rectangles for the minimap, picking and water. For a rectangle at local stud coordinates `(x, z)`, read the top from `shore.heights[(z / 2 * 4 + x / 2) as usize]` and the rotated footprint from the design ID.
 
 The [layer generator](src/shore_layers.rs) starts each shore on a shared 8 × 8 support at `shore.base() - 1`. Full bricks go first and any remaining Quads go on top. At each height the generator groups compatible pieces by thickness, paint, direction and finish. It tries the largest rectangles first, up to 8 × 8 studs. If the new layout would take more pieces, it retries with joins that keep each input rectangle whole. This lets two 2 × 8 Quads form a 4 × 8 even when a larger rectangle elsewhere would leave extra fragments. The generator also tries strips along both axes and moves a seam only if this reduces the count. For example, a 6 × 4 plate with two 2 × 2 ends along one side can become a 2 × 8 strip and a 4 × 4 square. A brick can sit partly under a taller step. For example, the sand at Z = −42 on seed 201 uses a 2 × 8 Quad, a 2 × 6 Quad and a 2 × 2 Quad from bottom to top.
 
@@ -140,9 +154,9 @@ The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carr
 
 ## Minas Tirith in Alpine
 
-Version 2 looks for one dry 7 × 7 chunk square entirely in Alpine. The seed and pack determine the site. The world levels the footprint at the southern approach, blends the edges into the hills and clears vegetation. The city's 404 × 310 stud model comes from an [editable JSON blueprint](../../examples/minas-tirith/README.md#multiplayer-blueprint). The Rust build packs the IDs and positions and computes a skyline for distant views. The detailed geometry and collision index are shared across world snapshots and initialized on first use.
+Version 2 looks for one dry 7 × 7 chunk square entirely in Alpine. The seed, scales and pack determine the site. The world levels the footprint at the southern approach, blends the edges into the hills and clears vegetation. The city's 404 × 310 stud model comes from an [editable JSON blueprint](../../examples/minas-tirith/README.md#multiplayer-blueprint). The Rust build packs the IDs and positions and computes a skyline for distant views. The detailed geometry and collision index are shared across world snapshots and initialized on first use.
 
-Use **? → View Minas Tirith** to move the explorer camera to the approach. On seed 201 with the bundled pack this is plot `[-32, 238]`. Walk north through the Great Gate and turn east to climb the outer wall. In multiplayer, the camera shortcut leaves the player in place. For a local test near the gate, start a separate server with `--db :memory: --seed 201 --spawn -250 1908`.
+Use **? → View Minas Tirith** to move the explorer camera to the approach. On seed 201 the bundled scales place the approach at `[-384, -690]`. With all scales set to 1 it is at `[-32, 238]`. Walk north through the Great Gate and turn east to climb the outer wall. In multiplayer, the camera shortcut leaves the player in place. For a local test near the gate, start a separate server with `--db :memory: --seed 201 --spawn -3066 -5516`.
 
 `World::minas_tirith_approach()` returns the destination or `None` if no suitable site is found, the world uses version 1 or an older save has conflicting edits. When a saved plot or structure overlaps the graded area the existing work takes priority. The `skipMinasTirith` flag carries this decision to regions that cannot see the edit. The city consumes no save slots. Its occupied plots and approach are reserved against new edits.
 
@@ -182,7 +196,7 @@ fn build(world: &mut World) -> Result<(), String> {
 
 The anchor is the northwest plot of the rotated footprint. A building levels the site, covers any water and replaces generated vegetation. It reserves every plot, including those in adjacent chunks. The world rejects any overlap with another saved building or an explicit plot edit before changing the site. Reuse an ID to relocate a building or change its plan. `remove_building` restores the generated terrain. Regenerating a chunk also removes whole buildings touching it.
 
-At seed 201 in version 2, the house stair at X = −89, Z = 18 uses one 4 × 4 Full brick across the X = −88 plot boundary. Plot `[-12, 2]` owns the brick. Both plots index the whole brick for collision queries, so a player or camera can approach from either side. A query spanning both plots sees it once. At a chunk boundary the generator keeps separate pieces so either chunk can unload.
+At seed 201 in version 2 with all scales set to 1, the house stair at X = −89, Z = 18 uses one 4 × 4 Full brick across the X = −88 plot boundary. Plot `[-12, 2]` owns the brick. Both plots index the whole brick for collision queries, so a player or camera can approach from either side. A query spanning both plots sees it once. At a chunk boundary the generator keeps separate pieces so either chunk can unload.
 
 An outward-opening door can reach 2.35 studs into the next plot. Opening it checks the full swing against surrounding solids, including terrain and other doors across chunk boundaries. At threshold height the panel clears a smooth tile. For studded surfaces the swing checks each stud’s square base in its rotated position, including partial rows on slopes and corners. For a ramp, corner or ridge tile it checks only the part that reaches the panel, including the underside of an inverted slope. A blocked request leaves the entrance unchanged. Close the door before placing an obstacle in its path. Loading an older save closes any obstructed leaves and keeps their designs, handles and swing directions. A multiplayer region uses the poses checked by the server, since the region can omit neighbouring edits.
 

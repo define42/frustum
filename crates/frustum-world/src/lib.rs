@@ -18,6 +18,7 @@ mod physics;
 mod plates;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod prediction;
+mod scale;
 mod scenery;
 mod settlement;
 mod shore_layers;
@@ -34,6 +35,7 @@ pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
 pub use grid::{LOCAL_REACH, MAX_ELEVATION, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
+pub use scale::{Scale, WorldScales};
 pub use settlement::{DoorLeaf, Paving, Structure, MAX_BUILDINGS};
 pub use shore_layers::{ShoreBrick, ShoreLayers};
 pub use studs::{stud_rows, StudCoverage};
@@ -126,6 +128,8 @@ pub struct Changes {
     pub seed: u32,
     pub generator_version: u32,
     pub content_checksum: u32,
+    #[serde(flatten, skip_serializing_if = "WorldScales::is_unit")]
+    pub scales: WorldScales,
     /// Preserve player work if an older save already occupies the city site.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_minas_tirith: bool,
@@ -223,12 +227,30 @@ pub struct World {
 }
 
 impl World {
+    /// Start a game using the JSON generation profile.
+    pub fn configured(seed: u32, pack: Pack) -> Result<Self, String> {
+        Self::with_scales(seed, pack, GENERATOR_VERSION, WorldScales::configured()?)
+    }
+
+    /// Base generator with native plot dimensions, for authored worlds.
     pub fn new(seed: u32, pack: Pack) -> Result<Self, String> {
         Self::new_with_version(seed, pack, GENERATOR_VERSION)
     }
 
     /// Reproduce a seeded world or a historical tour with a known generator.
     pub fn new_with_version(seed: u32, pack: Pack, version: u32) -> Result<Self, String> {
+        Self::with_scales(seed, pack, version, WorldScales::default())
+    }
+
+    pub fn with_scales(
+        seed: u32,
+        pack: Pack,
+        version: u32,
+        scales: WorldScales,
+    ) -> Result<Self, String> {
+        if version == 1 && !scales.is_unit() {
+            return Err("World scales require generator version 2".into());
+        }
         if !supports_generator(version) {
             return Err("Unsupported world generator version".into());
         }
@@ -247,6 +269,7 @@ impl World {
             seed,
             generator_version: version,
             content_checksum: pack.checksum(),
+            scales,
             skip_minas_tirith: false,
             edits: Vec::new(),
             buildings: Vec::new(),
@@ -265,9 +288,10 @@ impl World {
                     .surface_id = Some(id.to_owned());
             }
         }
+        let generator = terrain::Generator::scaled(seed, version, water.terrain, scales);
         let world = Self {
-            generator: terrain::Generator::new(seed, version, water.terrain),
-            landmark: landmark::select(seed, version, &pack),
+            generator,
+            landmark: landmark::select(generator, &pack),
             pack: Arc::new(pack),
             templates: Arc::new(templates),
             changes,
@@ -316,7 +340,12 @@ impl World {
         if changes.edits.len() > MAX_EDITS {
             return Err(format!("Save exceeds {MAX_EDITS} plot edits"));
         }
-        let mut world = Self::new_with_version(changes.seed, pack, changes.generator_version)?;
+        let mut world = Self::with_scales(
+            changes.seed,
+            pack,
+            changes.generator_version,
+            changes.scales,
+        )?;
         let site = world.landmark.take();
         let mut edits = changes.edits;
         edits.sort_unstable_by_key(|e| e.plot);

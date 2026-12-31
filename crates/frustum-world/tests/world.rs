@@ -26,6 +26,42 @@ fn pack() -> Pack {
 }
 
 #[test]
+fn world_scale_is_validated_saved_and_used_by_the_landmark_survey() {
+    use frustum_world::WorldScales;
+    use serde_json::{from_value, json, to_value};
+    for bad in [0., -1., 0.49, 2.01, 0.555] {
+        assert!(from_value::<WorldScales>(json!({"waterScale":bad})).is_err());
+    }
+    assert!(from_value::<WorldScales>(json!({"biomesScale":1})).is_err());
+    let native = World::new(201, pack()).unwrap();
+    let mut save = to_value(native.changes()).unwrap();
+    assert!(save.get("biomeScale").is_none());
+    save["biomesScale"] = json!(1);
+    assert!(from_value::<Changes>(save).is_err());
+    let scales = from_value(json!({"biomeScale":0.5,"waterScale":0.75})).unwrap();
+    assert!(World::with_scales(201, pack(), 1, scales).is_err());
+    let mut world = World::with_scales(201, pack(), 2, scales).unwrap();
+    assert!(world.minas_tirith_approach().is_some());
+    assert_ne!(
+        world.minas_tirith_approach(),
+        native.minas_tirith_approach()
+    );
+    world.edit_terrain([0, 0], 24).unwrap();
+    let save = to_value(world.changes()).unwrap();
+    assert_eq!(save["formationScale"], 1.0);
+    let restored = World::restore(from_value(save).unwrap(), pack()).unwrap();
+    assert_eq!(restored.changes(), world.changes());
+    assert_eq!(
+        restored.minas_tirith_approach(),
+        world.minas_tirith_approach()
+    );
+    assert_eq!(restored.sample([0, 0]).elevation, 24);
+    for p in [[-8, 7], [8, -9], [i32::MIN, i32::MAX], [i32::MAX, i32::MIN]] {
+        assert_eq!(restored.sample(p), world.sample(p));
+    }
+}
+
+#[test]
 fn seeded_and_explicit_features_share_merged_parts_without_changing_the_pack() {
     // The pair straddles the template's origin but fits inside one centered plot.
     let pair = |id: &str| Asset::Template {

@@ -1681,6 +1681,9 @@ fn restoring_a_legacy_world_keeps_its_terrain_and_generator_on_save() {
     let query = json!({"chunk":[0,0],"details":true,"includeChanges":true});
     let mut save = s.run("inspect_chunk", query.clone())["changes"].take();
     save["seed"] = json!(42);
+    for key in ["biomeScale", "waterScale", "formationScale"] {
+        save.as_object_mut().unwrap().remove(key);
+    }
     save["generatorVersion"] = json!(1);
     let restored = s.run("create_world", json!({"changes":save}));
     assert_eq!(restored["generatorVersion"], 1);
@@ -1725,6 +1728,9 @@ fn shoreline_validation_shares_support_across_plots_at_different_depths() {
     )["changes"]
         .take();
     save["seed"] = json!(42);
+    for key in ["biomeScale", "waterScale", "formationScale"] {
+        save.as_object_mut().unwrap().remove(key);
+    }
     save["generatorVersion"] = json!(1);
     s.run("create_world", json!({"changes":save}));
     let survey = s.run("inspect_chunk", json!({"chunk":[0,-1],"details":true}));

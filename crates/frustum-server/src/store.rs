@@ -1,6 +1,8 @@
 //! One authoritative world and private reconnect checkpoints. A world edit and
 //! the affected players are written in one SQLite transaction.
-use frustum_world::{supports_generator, Changes, MAX_BUILDINGS, MAX_EDITS, PLOT_STUDS};
+use frustum_world::{
+    supports_generator, Changes, WorldScales, MAX_BUILDINGS, MAX_EDITS, PLOT_STUDS,
+};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{collections::HashSet, fs::OpenOptions, io::ErrorKind, path::Path, time::Duration};
 
@@ -10,7 +12,7 @@ const LOAD_PLAYER: &str = "SELECT x,y,z,sx,sy,sz FROM players WHERE token=?1";
 pub(super) struct Store {
     db: Connection,
     revision: u64,
-    world: (u32, u32, u32),
+    world: (u32, u32, u32, WorldScales),
 }
 
 struct Replacement<'a> {
@@ -72,8 +74,8 @@ fn connect(path: &Path) -> Result<Connection, String> {
     .map_err(db_error)
 }
 
-fn identity(c: &Changes) -> (u32, u32, u32) {
-    (c.seed, c.generator_version, c.content_checksum)
+fn identity(c: &Changes) -> (u32, u32, u32, WorldScales) {
+    (c.seed, c.generator_version, c.content_checksum, c.scales)
 }
 
 fn read_world(db: &Connection) -> Result<(Changes, u64), String> {
@@ -235,7 +237,7 @@ impl Store {
         self.write(revision, changes, players, None)
     }
 
-    /// Only a whole-world replacement may change the seed or content. The
+    /// Only a whole-world replacement may change the seed, scales or content. The
     /// caller validates the candidate against the supplied pack before commit.
     pub(super) fn replace(
         &mut self,
@@ -340,6 +342,7 @@ mod tests {
             seed: 42,
             generator_version: GENERATOR_VERSION,
             content_checksum: 123,
+            scales: Default::default(),
             skip_minas_tirith: false,
             edits: vec![],
             buildings: vec![],
@@ -448,6 +451,7 @@ mod tests {
         let replacement = Changes {
             seed: 777,
             content_checksum: 321,
+            scales: serde_json::from_str(r#"{"biomeScale":0.5,"waterScale":0.75}"#).unwrap(),
             ..world()
         };
         let pack = b"example content";
@@ -457,6 +461,9 @@ mod tests {
         assert!(store.load(&player(2).token).unwrap().is_none());
         assert!(store.save(3, Some(&world()), &[]).is_err());
         let mut modified = replacement;
+        let scales = std::mem::take(&mut modified.scales);
+        assert!(store.save(3, Some(&modified), &[]).is_err());
+        modified.scales = scales;
         modified.edits = edited().edits;
         store.save(3, Some(&modified), &[]).unwrap();
         drop(store);
