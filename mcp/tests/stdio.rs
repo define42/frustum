@@ -1660,7 +1660,10 @@ fn world_server() -> Server {
             "create_content",
             json!({"asset":{
                 "kind":"biome","id":id,"version":1,"ground":"0x173000015891B4E7",
-                "temperature":[0,30],"moisture":[0,100],"density":0
+                "temperature":[0,30],"moisture":[0,100],"density":0,
+                "world":if id == "ocean" {
+                    json!({"water":{"beachBiome":"desert","reclaimedLand":"grassland"}})
+                } else { json!({}) }
             }}),
         );
     }

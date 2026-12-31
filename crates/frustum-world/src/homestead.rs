@@ -4,6 +4,7 @@ use crate::building_parts::{partition, BuildingPlot};
 use crate::{chunk_of, door::StreetDoor, origin, terrain, Structure, World};
 use frustum_architecture::{generate, Palette, Plan};
 use frustum_brick::DOOR_DESIGNS;
+use frustum_content::HouseStyle;
 use std::sync::{Mutex, OnceLock};
 
 const PALETTES: [Palette; 3] = [Palette::Classic, Palette::Coastal, Palette::Orchard];
@@ -214,16 +215,24 @@ impl World {
                 continue;
             }
             if clearing([x + 1 + 3 * dx, z + 1 + 3 * dz]).is_some_and(|h| h.abs_diff(y) <= 4) {
+                let settings = self.pack.biome(centre.biome)?;
+                let styles = &settings.house_styles;
+                let doors = &settings.door_designs;
+                let style = styles[((bits >> 4) % styles.len() as u64) as usize];
                 return Some(Home {
                     plot: [x, z],
                     elevation: y,
                     direction,
-                    palette: ((bits >> 4) % 3) as usize,
+                    palette: match style {
+                        HouseStyle::Classic => 0,
+                        HouseStyle::Coastal => 1,
+                        HouseStyle::Orchard => 2,
+                    },
                     // Preserve historical tours and the default plan of v1 saves.
                     door_design: if self.changes.generator_version == 1 {
-                        0
+                        doors[0]
                     } else {
-                        ((bits >> 32) % DOOR_DESIGNS.len() as u64) as u8
+                        doors[((bits >> 32) % doors.len() as u64) as usize]
                     },
                 });
             }

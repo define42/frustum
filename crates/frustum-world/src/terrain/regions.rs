@@ -1,12 +1,11 @@
 //! Version 2. Climate varies on the scale of a journey, with local relief
 //! and shore detail independent of the spacing of the climate centres.
-use super::{hash, noise, Generator, Site, BIOMES};
-use frustum_content::Pack;
+use super::{hash, noise, Generator, Site};
+use frustum_content::{BiomeSettings, Pack};
 
 // Site::axes rotates the plot grid and scales distances by sqrt(5).
 // Thus 300 units are about 1,073 studs and a half band is about 79 studs.
 const SPACING: i64 = 300;
-const HALF_BAND: i64 = 22;
 const JITTER: i64 = SPACING / 4;
 
 #[derive(Clone, Copy)]
@@ -27,9 +26,9 @@ impl Centre {
         moisture: 0,
     };
 
-    fn biome(self, pack: &Pack) -> &'static str {
-        pack.closest_biome(&BIOMES[..4], self.temperature, self.moisture)
-            .expect("World::new requires every land biome")
+    fn biome(self, pack: &Pack) -> (&str, &BiomeSettings) {
+        pack.land_biome(self.temperature, self.moisture)
+            .expect("validated land biomes")
     }
 }
 
@@ -61,7 +60,7 @@ impl Site {
         3 * lake
     }
 
-    pub(super) fn region(&self) -> Region {
+    pub(super) fn region(&self, pack: &Pack) -> Region {
         let (a, b) = self.axes();
         // Two wavelengths displace the sampling point before finding the
         // closest climates. Both sides see the same warped boundary.
@@ -70,15 +69,16 @@ impl Site {
         let [cx, cz] = [x, z].map(|v| (v + SPACING / 2).div_euclid(SPACING));
         let (mut first, mut second) = (Centre::FAR, Centre::FAR);
         let mut uplift = 0;
-        // Quarter-cell jitter keeps every possible winner and every
-        // centre influencing the transition within this 3x3 neighbourhood.
-        for i in cx - 1..=cx + 1 {
-            for j in cz - 1..=cz + 1 {
+        // The default climate fits in 3x3 centres. Include one more ring
+        // for enlarged cells and wide transitions, even at grid boundaries.
+        let radius = if pack.variable_regions() { 2 } else { 1 };
+        for i in cx - radius..=cx + radius {
+            for j in cz - radius..=cz + radius {
                 let key = hash(self.seed, i, j, 38);
                 let u = i * SPACING + (key % (2 * JITTER + 1) as u64) as i64 - JITTER;
                 let v = j * SPACING + ((key >> 16) % (2 * JITTER + 1) as u64) as i64 - JITTER;
                 let distance2 = (u - x).pow(2) + (v - z).pow(2);
-                let centre = Centre {
+                let mut centre = Centre {
                     x: u,
                     z: v,
                     distance2,
@@ -90,10 +90,16 @@ impl Site {
                 let mass = (13 - i64::from(centre.temperature)) * 7
                     - distance2 * 125 / (SPACING * SPACING);
                 uplift = uplift.max(mass);
-                if distance2 < first.distance2 {
+                // Power diagram. Vary cell area without moving peaks or
+                // rescaling world coordinates on opposite sides of a seam.
+                if pack.variable_regions() {
+                    let size = i64::from(centre.biome(pack).1.region_size);
+                    centre.distance2 += (100 - size) * SPACING * SPACING / 200;
+                }
+                if centre.distance2 < first.distance2 {
                     second = first;
                     first = centre;
-                } else if distance2 < second.distance2 {
+                } else if centre.distance2 < second.distance2 {
                     second = centre;
                 }
             }
@@ -107,11 +113,11 @@ impl Site {
 }
 
 impl Region {
-    pub(super) fn biome(&self, pack: &Pack) -> &'static str {
+    pub(super) fn biome<'a>(&self, pack: &'a Pack) -> (&'a str, &'a BiomeSettings) {
         self.first.biome(pack)
     }
 
-    pub(super) fn elevation(&self, site: &Site, [coast, lake, bank]: [i64; 3]) -> i64 {
+    pub(super) fn elevation(&self, site: &Site) -> i64 {
         let (a, b) = site.axes();
         let hills = 20
             + noise(site.seed, site.x, site.z, 52, 9) / 100
@@ -120,30 +126,33 @@ impl Region {
         // same two-dimensional climate in a valley between snowy ridges.
         let ridge = 1024 - noise(site.seed, a, 2 * b, 125, 39).abs();
         let summit = noise(site.seed, site.x, site.z, 13, 40) / 46;
-        let height = hills + self.uplift * (48 + ridge / 16 + summit) / 100;
-        let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
-        height.min(shore).clamp(1, 144)
+        hills + self.uplift * (48 + ridge / 16 + summit) / 100
     }
 }
 
 /// Adjacent biome and percentage to borrow from it for paint and vegetation.
 /// A point on the perpendicular bisector gets exactly half from each side.
-pub(crate) fn transition(
+pub(crate) fn transition<'a>(
     generator: Generator,
     plot: [i32; 2],
-    pack: &Pack,
+    pack: &'a Pack,
     primary: &str,
-) -> Option<(&'static str, u8)> {
+) -> Option<(&'a str, u8)> {
     if !generator.regional {
         return None;
     }
-    let Region { first, second, .. } = Site::new(generator, plot).region();
-    let delta = second.distance2 - first.distance2;
-    let d2 = (second.x - first.x).pow(2) + (second.z - first.z).pow(2);
-    if delta * delta >= 4 * HALF_BAND * HALF_BAND * d2 {
+    let Region { first, second, .. } = Site::new(generator, plot).region(pack);
+    let (neighbour, other) = second.biome(pack);
+    let width = pack.biome(primary)?.transition_width;
+    if width == 0 || other.transition_width == 0 || neighbour == primary {
         return None;
     }
-    let neighbour = second.biome(pack);
-    let weight = 50 - 25 * delta / (HALF_BAND * d2.isqrt());
-    (neighbour != primary && weight > 0).then_some((neighbour, weight as u8))
+    let half_band = (i64::from(width) + i64::from(other.transition_width)) / 2;
+    let delta = second.distance2 - first.distance2;
+    let d2 = (second.x - first.x).pow(2) + (second.z - first.z).pow(2);
+    if delta * delta >= 4 * half_band * half_band * d2 {
+        return None;
+    }
+    let weight = 50 - 25 * delta / (half_band * d2.isqrt());
+    (weight > 0).then_some((neighbour, weight as u8))
 }

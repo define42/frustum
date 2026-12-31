@@ -97,8 +97,7 @@ impl Column<'_> {
             }));
         }
         let shade = terrain::noise(seed, i64::from(x), i64::from(z), 3, 14) / 360;
-        let green = matches!(self.surface.biome, "forest" | "grassland");
-        design.color = tint(design.color, shade as i8, green);
+        design.color = tint(design.color, shade as i8, self.green_tint);
         Ok(BrickId::encode(design).map_err(|e| e.to_string())?.raw())
     }
 
@@ -210,6 +209,7 @@ mod tests {
             shore: None,
             beach: false,
             ground: 0,
+            green_tint: true,
             feature: Some(Feature {
                 id: "dense",
                 offset: [0, 0],

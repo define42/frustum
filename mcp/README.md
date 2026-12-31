@@ -241,8 +241,8 @@ Each stdio process controls its own guest. All clients of the same hosted HTTP e
 
 ### Change biomes in the live world
 
-1. Read `get_content` with `{"id":"forest"}`. Keep the returned asset, increase its `version` and adjust its ground, density, vegetation, building weights or climate ranges. The generator uses `forest`, `grassland`, `desert`, `alpine` and `ocean`.
-2. Send the complete asset to `update_content` with its previous version as `expectedVersion`. Check the result using `preview_biome` or create a fresh draft with `create_world`.
+1. To add a biome, pass the [jungle example](../crates/frustum-content/README.md#world-biome-settings) as `asset` to `create_content`. To edit one, read `get_content` with `{"id":"forest"}`, adjust the asset, increase its `version` and send the complete asset to `update_content` with its previous version as `expectedVersion`.
+2. Inspect single-plot choices with `preview_biome`. To test actual terrain, start a fresh draft with `create_world` and check its `biomeIds`. Use `find_location` with a biome ID and `preview_world` around a matching plot. For a small biome you may need to search several areas or seeds.
 3. Call `publish_content` and keep the returned `release`. Each release includes the entire library. Publication alone leaves the multiplayer world unchanged.
 4. Call `inspect_live_world` and pass its revision and the release number to `reload_live_world`, for example `{"revision":12,"contentRelease":3}`. The server validates the existing builds and plot edits against the selected pack before switching. Players see the new biome rules automatically.
 
@@ -252,7 +252,7 @@ To reapply a previous release, repeat step 4 with its number and the current liv
 
 Remote MCP starts with a private copy of the game’s source library. For stdio, add `--content-dir /absolute/path/to/content` to enable these tools. The directory holds editable JSON definitions in `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
 
-If you used named bricks, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v3` beside the game database and leaves the previous `mcp/content` intact.
+If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v4` beside the game database and leaves earlier workspaces intact.
 
 In a template, give each part a unique `key`, its grid position `at` and either a `brickId` for one brick or an `asset` naming another template. Optional `direction` adds clockwise quarter turns. A biome’s `ground` holds the Brick ID of a studded 8 × 8 Quad brick. Write [Brick IDs](../docs/brick-id.md) as hex strings so all 64 bits survive JSON round trips.
 
@@ -287,7 +287,7 @@ All previews accept an optional `camera` with the same fields as `render_model`.
 
 ### Explore a world
 
-For stdio, start with `--content-dir /absolute/path/to/frustum/examples/world/content` to try the [sample library](../examples/world/content). The world needs five biome IDs named `forest`, `grassland`, `desert`, `alpine` and `ocean`. Each `create_world` takes a snapshot of the loaded library and replaces the session’s previous world on success. Later library changes take effect when you create another world. World edits leave the open model, its revision and undo history unchanged.
+For stdio, start with `--content-dir /absolute/path/to/frustum/examples/world/content` to try the [sample library](../examples/world/content). The world discovers biome IDs automatically. Include at least one land biome and exactly one biome defining [`world.water`](../crates/frustum-content/README.md#water-and-shorelines). Each `create_world` takes a snapshot of the loaded library and replaces the session’s previous world on success. Later library changes take effect when you create another world. World edits leave the open model, its revision and undo history unchanged.
 
 A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 studs. Both use signed `[x,z]` coordinates. Plot `[-1,0]` lies in chunk `[-1,0]`, which spans plots −8 through −1 on X and 0 through 7 on Z. Try raising this plot and building a cottage.
 

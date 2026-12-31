@@ -48,6 +48,14 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+/// Shared base colours for the browser radar and MCP overview.
+/// Water kinds and biome IDs are independent namespaces.
+#[derive(Serialize)]
+pub struct MapColors<'a> {
+    pub biomes: BTreeMap<&'a str, [u8; 3]>,
+    pub water: BTreeMap<&'static str, [u8; 3]>,
+}
+
 /// Newly seeded worlds use regional climates. Existing saves pin their generator.
 pub const GENERATOR_VERSION: u32 = 2;
 
@@ -76,8 +84,6 @@ fn check_feature(feature: Feature<'_>) -> Result<(), String> {
     }
     Ok(())
 }
-
-pub const BIOMES: [&str; 5] = ["forest", "grassland", "desert", "alpine", "ocean"];
 
 /// Divide with floor semantics so plot -1 belongs to chunk -1.
 pub fn chunk_of(plot: [i32; 2]) -> [i32; 2] {
@@ -140,7 +146,7 @@ pub struct Plot {
 /// Visible geometry for a renderer. The feature borrows the same placements
 /// as collision queries. Buried fill does not need to be expanded into bricks.
 pub struct VisiblePlot<'a> {
-    pub surface: Surface,
+    pub surface: Surface<&'a str>,
     pub basin: Option<Basin>,
     pub shore: Option<Shore>,
     pub beach: bool,
@@ -180,6 +186,9 @@ pub struct Chunk {
 // colours depend on the original brick sizes and are cached separately.
 #[derive(Debug, Default)]
 struct CachedTemplate {
+    // Beds use plot-local offsets and land uses centered, merged geometry.
+    // Keep distinct renderer cache keys even when they share the same template.
+    reef_id: OnceLock<String>,
     merged: OnceLock<Option<Box<[Placement]>>>,
     tree: OnceLock<Box<[brick_page::Tier]>>,
     coverage: OnceLock<([i32; 2], StudCoverage)>,
@@ -210,19 +219,18 @@ impl World {
         if !supports_generator(version) {
             return Err("Unsupported world generator version".into());
         }
-        for name in BIOMES {
-            if pack.index().get(name).is_none_or(|m| m.kind != "biome") {
-                return Err(format!(
-                    "Missing {name} biome. Use a world pack such as examples/world/content"
-                ));
-            }
+        let (water_id, water) = pack
+            .water_biome()
+            .ok_or("World requires one biome with world.water and a land biome")?;
+        for (name, _) in pack.biomes() {
             for template in pack.biome_templates(name)? {
                 check_feature(pack.feature(template)?)?;
             }
         }
-        // The ocean ground is a single design throughout the content pack.
-        // Cache its color for the wet cells of otherwise dry plots.
-        let ocean = pack.sample_plot("ocean", seed, [0; 2])?.ground;
+        for rule in &water.underwater {
+            check_feature(pack.feature(&rule.template)?)?;
+        }
+        let ocean = pack.sample_plot(water_id, seed, [0; 2])?.ground;
         let water_color = BrickId::try_from(ocean)
             .map_err(|e| e.to_string())?
             .decode()
@@ -242,7 +250,7 @@ impl World {
             .map(|(id, _)| (id.clone(), CachedTemplate::default()))
             .collect();
         Ok(Self {
-            generator: terrain::Generator::new(seed, version),
+            generator: terrain::Generator::new(seed, version, water.terrain),
             landmark: landmark::select(seed, version, &pack),
             pack: Arc::new(pack),
             templates: Arc::new(templates),
@@ -278,14 +286,18 @@ impl World {
     // A streamed region can omit terrain edits immediately beyond its edge.
     // The full world has already checked clearance for its doors.
     fn restore_region(changes: Changes, pack: Pack) -> Result<Self, String> {
-        // Saves reference entire templates. Merging pairs of trunk bricks
-        // and inlining Brick IDs both preserve template IDs and occupied cells.
+        // The bundled trunk merge, inline IDs and configurable biomes
+        // preserve the template IDs and occupied cells used by saves.
         // Only upgrade known bundled saves to the matching bundled pack.
         const SPLIT_TRUNKS: u32 = 3_302_048_539;
         const SOLID_TRUNKS: u32 = 1_599_389_256;
-        const INLINE_BRICKS: u32 = 2_782_130_782;
-        let bundled_upgrade = pack.checksum() == INLINE_BRICKS
-            && matches!(changes.content_checksum, SPLIT_TRUNKS | SOLID_TRUNKS);
+        const INLINE_IDS: u32 = 2_782_130_782;
+        const CONFIGURED_BIOMES: u32 = 282_477_842;
+        let bundled_upgrade = pack.checksum() == CONFIGURED_BIOMES
+            && matches!(
+                changes.content_checksum,
+                SPLIT_TRUNKS | SOLID_TRUNKS | INLINE_IDS
+            );
         if changes.content_checksum != pack.checksum() && !bundled_upgrade {
             return Err("The save requires a different content pack".into());
         }
@@ -329,6 +341,19 @@ impl World {
         &self.pack
     }
 
+    pub fn map_colors(&self) -> MapColors<'_> {
+        let water = self.water_rules().terrain;
+        MapColors {
+            biomes: self
+                .pack
+                .biomes()
+                .map(|(id, _)| (id, self.pack.map_color(id).unwrap()))
+                .collect(),
+            // The ocean uses the water biome's own map colour.
+            water: BTreeMap::from([("lake", water.lake_color), ("river", water.river_color)]),
+        }
+    }
+
     pub fn seed(&self) -> u32 {
         self.changes.seed
     }
@@ -342,11 +367,15 @@ impl World {
     }
 
     /// Sample only the terrain. No bricks are allocated.
-    pub fn sample(&self, plot: [i32; 2]) -> Surface {
+    pub fn sample(&self, plot: [i32; 2]) -> Surface<&str> {
         self.surface_at(plot, self.home_at(plot))
     }
 
-    fn surface_at(&self, plot: [i32; 2], home: Option<homestead::Home>) -> Surface {
+    fn water_rules(&self) -> &frustum_content::WaterSettings {
+        self.pack.water_biome().expect("validated world water").1
+    }
+
+    fn surface_at(&self, plot: [i32; 2], home: Option<homestead::Home>) -> Surface<&str> {
         let mut surface = terrain::sample(self.generator, plot, &self.pack);
         if let Some(site) = self.landmark {
             surface.elevation = site.grade(plot, surface.elevation);
@@ -360,7 +389,7 @@ impl World {
         {
             surface.elevation = y;
             if surface.water.take().is_some() {
-                surface.biome = "grassland";
+                surface.biome = &self.water_rules().reclaimed_land;
             }
         }
         surface
@@ -448,7 +477,7 @@ impl World {
         if let Some(kind) = column.surface.water {
             let basin = self.basin(coord, kind);
             column.basin = Some(basin);
-            column.feature = water::reef(self.seed(), coord, kind, basin.depth);
+            column.feature = self.reef(coord, kind, basin.depth);
         } else if let Some(geometry) = self.landmark_geometry(coord) {
             column.feature = Some(geometry.feature(landmark::FEATURE));
             column.building = Some(geometry);
@@ -480,7 +509,8 @@ impl World {
             && !self.landmark_reserved(coord)
             && column.basin.is_none_or(|b| b.spring.is_none())
         {
-            if let Some((kind, heights)) = terrain::shoreline(self.generator, coord, column.surface)
+            if let Some((kind, heights)) =
+                terrain::shoreline(self.generator, coord, column.surface, &self.pack)
             {
                 column.shore = Some(Shore {
                     kind,
@@ -497,7 +527,7 @@ impl World {
     fn natural(
         &self,
         coord: [i32; 2],
-        surface: Surface,
+        surface: Surface<&str>,
     ) -> Result<(frustum_content::Sample<'_>, Option<Blend>), String> {
         let mut sample = self.pack.sample_plot(surface.biome, self.seed(), coord)?;
         let blend = if surface.water.is_none() {
@@ -524,16 +554,22 @@ impl World {
 
     // Shared by local bricks and distant samples. Keep architectural
     // geometry lazy so a terrain query never needs to construct a house.
-    fn ground(&self, coord: [i32; 2], surface: Surface) -> Result<Column<'_>, String> {
+    fn ground<'a>(
+        &'a self,
+        coord: [i32; 2],
+        surface: Surface<&'a str>,
+    ) -> Result<Column<'a>, String> {
         let (sample, blend) = self.natural(coord, surface)?;
         let edit = self.edit(coord);
         // A template replaces scenery only. A height override replaces the bank.
         let beach = surface.water.is_none()
-            && surface.elevation <= 4
+            && surface.elevation <= i32::from(self.generator.water.beach_height)
             && edit.is_none_or(|e| e.elevation.is_none())
             && terrain::beach(self.generator, coord);
         let ground = if beach {
-            self.pack.sample_plot("desert", self.seed(), coord)?.ground
+            self.pack
+                .sample_plot(&self.water_rules().beach_biome, self.seed(), coord)?
+                .ground
         } else {
             sample.ground
         };
@@ -555,6 +591,7 @@ impl World {
             shore: None,
             beach,
             ground,
+            green_tint: self.pack.biome(surface.biome).unwrap().green_tint,
             blend: if beach || edit.is_some_and(|e| e.elevation.is_some()) {
                 None
             } else {
@@ -594,7 +631,7 @@ impl World {
             &mut parts,
         )?;
         Ok(Plot {
-            surface: column.surface,
+            surface: column.surface.into_owned(),
             basin: column.basin,
             shore: column.shore,
             beach: column.beach,
@@ -642,7 +679,7 @@ impl World {
             )?;
             plots.push(PlotInfo {
                 coord,
-                surface: column.surface,
+                surface: column.surface.into_owned(),
                 basin: column.basin,
                 shore: column.shore,
                 beach: column.beach,
@@ -673,7 +710,8 @@ struct Blend {
 struct Column<'a> {
     building: Option<&'a building_parts::BuildingPlot>,
     blend: Option<Blend>,
-    surface: Surface,
+    surface: Surface<&'a str>,
+    green_tint: bool,
     basin: Option<Basin>,
     shore: Option<Shore>,
     beach: bool,

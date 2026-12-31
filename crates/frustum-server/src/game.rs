@@ -1004,7 +1004,7 @@ mod tests {
 
     #[test]
     fn bundled_pack_upgrades_keep_edits_and_checkpoints_across_restarts() {
-        for checksum in [3_302_048_539, 1_599_389_256] {
+        for checksum in [3_302_048_539, 1_599_389_256, 2_782_130_782] {
             check_bundled_upgrade(checksum);
         }
     }

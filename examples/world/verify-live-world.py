@@ -203,7 +203,9 @@ def check(page, url, call, db_path):
     call("create_world", seed=reset["seed"])
     biome = page.locator("#biome").inner_text().lower()
     asset = call("get_content", id=biome)["asset"]
-    alpine_ground = call("get_content", id="alpine")["asset"]["ground"]
+    alpine = call("get_content", id="alpine")["asset"]
+    alpine_ground = alpine["ground"]
+    asset["world"]["mapColor"] = alpine["world"]["mapColor"]
     assert asset["ground"] != alpine_ground
     version = asset["version"]
     asset["version"] += 1

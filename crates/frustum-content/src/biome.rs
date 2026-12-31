@@ -1,9 +1,10 @@
 //! A tile is addressed in world space, but placements are relative to the preview.
 //! Sampling uses only the world coordinate, seed and channel, never a stream cursor.
 
-use crate::{Asset, Assets, Placement, Resolved, MAX_PARTS};
+use crate::{Asset, Assets, BiomeSettings, Placement, Resolved, WaterSettings, MAX_PARTS};
 use frustum_brick::{architecture::Piece, id::BrickId, Height, Shape};
 use std::collections::{btree_map::Entry, BTreeMap};
+use std::sync::OnceLock;
 
 pub(crate) const TILE: i32 = 8;
 
@@ -45,12 +46,17 @@ pub(crate) fn center(parts: &[Placement]) -> Result<[i32; 2], String> {
 #[derive(Debug, Default)]
 pub(crate) struct Biomes {
     zones: Vec<Zone>,
+    water: Option<usize>,
+    climate: OnceLock<Box<[OnceLock<usize>]>>,
+    pub(crate) variable_regions: bool,
 }
 
 #[derive(Debug)]
 struct Zone {
     id: String,
     ground: u64,
+    settings: Box<BiomeSettings>,
+    color: [u8; 3],
     temperature: [i32; 2],
     moisture: [i32; 2],
     density: u8,
@@ -67,10 +73,12 @@ struct Choice {
 
 pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, String> {
     let mut zones = Vec::new();
+    let mut water_index = None;
     let mut offsets = BTreeMap::new();
     for (id, asset) in assets {
         let Asset::Biome {
             ground,
+            world,
             temperature: [cold, hot],
             moisture: [dry, wet],
             vegetation,
@@ -105,6 +113,39 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
         if (b.shape, b.height, b.studs_x, b.studs_z) != (Shape::Brick, Height::Quad, 8, 8) {
             return Err(format!("{id}: ground {ground} must be an 8×8 Quad brick"));
         }
+        world.validate().map_err(|why| format!("{id}: {why}"))?;
+        if let Some(water) = &world.water {
+            if water_index.replace(zones.len()).is_some() {
+                return Err("Only one biome may define world.water".into());
+            }
+            for land in [&water.beach_biome, &water.reclaimed_land] {
+                if !matches!(assets.get(land), Some(Asset::Biome {world, ..}) if world.water.is_none())
+                {
+                    return Err(format!("{id}: expected land biome {land}"));
+                }
+            }
+            for rule in &water.underwater {
+                let name = &rule.template;
+                let parts = resolved
+                    .get(name)
+                    .ok_or_else(|| format!("{id}: unknown underwater template {name}"))?;
+                center(parts).map_err(|e| format!("{id}/{name}: {e}"))?;
+                for part in parts {
+                    let [x, y, z] = part.at;
+                    let b = brick(part)?;
+                    let top = y + b.height_layers();
+                    let [w, d] = Piece::new(part.at, b).footprint();
+                    if x < 0
+                        || z < 0
+                        || x + w > TILE
+                        || z + d > TILE
+                        || top + 2 > i32::from(rule.depth[0])
+                    {
+                        return Err(format!("{id}/{name}: underwater template must fit inside the plot and leave two layers of water"));
+                    }
+                }
+            }
+        }
         let mut weights = BTreeMap::<&str, u64>::new();
         for w in vegetation.iter().chain(buildings) {
             let name = w.template.as_str();
@@ -135,6 +176,11 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
         zones.push(Zone {
             id: id.clone(),
             ground: code.raw(),
+            settings: world.clone(),
+            color: world.map_color.unwrap_or_else(|| {
+                let [_, r, g, b] = code.decode().color.to_be_bytes();
+                [r, g, b]
+            }),
             temperature: [i32::from(*cold), i32::from(*hot)],
             moisture: [i32::from(*dry), i32::from(*wet)],
             density: *density,
@@ -142,7 +188,16 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             choices,
         });
     }
-    Ok(Biomes { zones })
+    let variable_regions = zones.iter().any(|z| {
+        z.settings.water.is_none()
+            && (z.settings.region_size != 100 || z.settings.transition_width > 22)
+    });
+    Ok(Biomes {
+        water: water_index,
+        variable_regions,
+        climate: OnceLock::new(),
+        zones,
+    })
 }
 
 // SplitMix64's finalizer on a coordinate-specific counter. Explicit wrapping
@@ -168,7 +223,7 @@ fn field(seed: u32, x: i64, z: i64, channel: u64) -> i32 {
 }
 
 // Prefer a containing rectangle. In gaps, use the distance to the nearest
-// edge. Break ties by distance to the centre, then by the sorted asset IDs.
+// edge. Break ties by priority, distance to the centre and sorted asset ID.
 fn distance(value: i32, [min, max]: [i32; 2]) -> (i32, i32) {
     (
         (value - value.clamp(min, max)).pow(2),
@@ -177,10 +232,10 @@ fn distance(value: i32, [min, max]: [i32; 2]) -> (i32, i32) {
 }
 
 impl Zone {
-    fn score(&self, t: i32, m: i32) -> (i32, i32) {
+    fn score(&self, t: i32, m: i32) -> (i32, std::cmp::Reverse<i16>, i32) {
         let (dt, ct) = distance(t, self.temperature);
         let (dm, cm) = distance(m, self.moisture);
-        (dt + dm, ct + cm)
+        (dt + dm, std::cmp::Reverse(self.settings.priority), ct + cm)
     }
 
     fn choose(&self, seed: u32, x: i64, z: i64) -> Option<&Choice> {
@@ -210,6 +265,44 @@ pub struct Sample<'a> {
 }
 
 impl Biomes {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &BiomeSettings)> {
+        self.zones
+            .iter()
+            .map(|z| (z.id.as_str(), z.settings.as_ref()))
+    }
+
+    pub(crate) fn settings(&self, id: &str) -> Option<&BiomeSettings> {
+        self.named(id).ok().map(|z| z.settings.as_ref())
+    }
+
+    pub(crate) fn color(&self, id: &str) -> Option<[u8; 3]> {
+        self.named(id).ok().map(|z| z.color)
+    }
+
+    pub(crate) fn water(&self) -> Option<(&str, &WaterSettings)> {
+        let zone = &self.zones[self.water?];
+        Some((&zone.id, zone.settings.water.as_deref()?))
+    }
+
+    pub(crate) fn land(&self, temperature: i16, moisture: u8) -> Option<(&str, &BiomeSettings)> {
+        let t = i32::from(temperature.clamp(-50, 50));
+        let m = i32::from(moisture.min(100));
+        let climate = self
+            .climate
+            .get_or_init(|| (0..101 * 101).map(|_| OnceLock::new()).collect());
+        let slot = &climate[((t + 50) * 101 + m) as usize];
+        let index = slot.get_or_init(|| {
+            self.zones
+                .iter()
+                .enumerate()
+                .filter(|(_, z)| z.settings.water.is_none())
+                .min_by_key(|(_, z)| z.score(t, m))
+                .map_or(usize::MAX, |(i, _)| i)
+        });
+        let z = self.zones.get(*index)?;
+        Some((&z.id, &z.settings))
+    }
+
     pub(crate) fn house_chance(&self, id: &str) -> u8 {
         self.named(id).map_or(0, |zone| zone.house_chance)
     }

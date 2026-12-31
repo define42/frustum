@@ -97,7 +97,7 @@ fn check_chunk_queries(world: World) {
             assert_eq!(info.coord, [x + dx, z + dz]);
             assert_eq!(chunk_of(info.coord), coord);
             let plot = world.plot(info.coord).unwrap();
-            assert_eq!(world.sample(info.coord), plot.surface);
+            assert_eq!(world.sample(info.coord).into_owned(), plot.surface);
             assert_eq!(info.surface, plot.surface);
             assert_eq!(info.feature, plot.feature);
             assert_eq!(info.basin, plot.basin);
@@ -217,7 +217,7 @@ fn check_ground_finish(mut world: World) {
         let plot = world.plot(pos).unwrap();
         let ground = world
             .pack()
-            .sample_plot(plot.surface.biome, world.seed(), pos)
+            .sample_plot(&plot.surface.biome, world.seed(), pos)
             .unwrap()
             .ground;
         let id = check_flat_stack(&world, pos, &plot);
@@ -255,7 +255,7 @@ fn check_foundations(mut world: World) {
             check_flat_stack(&world, pos, &plot),
             world
                 .pack()
-                .sample_plot(plot.surface.biome, world.seed(), pos)
+                .sample_plot(&plot.surface.biome, world.seed(), pos)
                 .unwrap()
                 .ground
         );
@@ -322,12 +322,12 @@ fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
     assert_eq!(beach.feature.as_deref(), Some("flowers"));
     assert!(beach.beach);
     assert_eq!(
-        (beach.surface.biome, beach.surface.elevation),
+        (beach.surface.biome.as_str(), beach.surface.elevation),
         ("forest", 4)
     );
     let bank = world.plot([18, -15]).unwrap();
     assert_eq!(
-        (bank.surface.biome, bank.surface.elevation),
+        (bank.surface.biome.as_str(), bank.surface.elevation),
         ("grassland", 11)
     );
     assert_eq!(bank.feature.as_deref(), Some("tall-oak"));
@@ -350,7 +350,7 @@ fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
 }
 
 #[test]
-fn bundled_saves_upgrade_to_inline_ids_only_with_the_bundled_pack() {
+fn bundled_saves_upgrade_only_with_the_bundled_pack() {
     let mut world = World::new(201, pack()).unwrap();
     world.edit_terrain([0, 0], 12).unwrap();
     world.place_structure([0, 0], "tall-oak").unwrap();
@@ -361,7 +361,7 @@ fn bundled_saves_upgrade_to_inline_ids_only_with_the_bundled_pack() {
     };
     *version += 1;
     let custom = Registry::new(assets).unwrap().compile().unwrap();
-    for checksum in [3_302_048_539, 1_599_389_256] {
+    for checksum in [3_302_048_539, 1_599_389_256, 2_782_130_782] {
         let mut save = world.changes().clone();
         save.content_checksum = checksum;
         let restored = World::restore(save.clone(), pack()).unwrap();

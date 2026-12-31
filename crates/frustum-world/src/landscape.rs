@@ -159,7 +159,7 @@ impl Mesh {
 
 // Four taps keep snowy summits from vanishing and let narrow channels
 // continue through coarser terrain. Select a real plot, including its biome.
-fn representative(world: &World, [x, z]: [i32; 2], size: i32) -> ([i32; 2], Surface) {
+fn representative(world: &World, [x, z]: [i32; 2], size: i32) -> ([i32; 2], Surface<&str>) {
     if size == 1 {
         return ([x, z], world.sample([x, z]));
     }
@@ -170,14 +170,19 @@ fn representative(world: &World, [x, z]: [i32; 2], size: i32) -> ([i32; 2], Surf
         (p, world.sample(p))
     });
     samples.sort_unstable_by_key(|(_, s)| s.elevation);
-    if samples[3].1.biome == "alpine" {
+    if world
+        .pack()
+        .biome(samples[3].1.biome)
+        .unwrap()
+        .preserve_peaks
+    {
         samples[3]
     } else {
         samples[1]
     }
 }
 
-fn water_code(surface: Surface) -> u8 {
+fn water_code(surface: Surface<&str>) -> u8 {
     match surface.water {
         Some("ocean") => 0,
         Some("lake") => 1,

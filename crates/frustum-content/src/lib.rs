@@ -7,6 +7,7 @@ mod door;
 mod merge;
 mod pack;
 mod resolve;
+mod settings;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
@@ -21,6 +22,7 @@ pub use merge::{
     join_cells, merge_bricks, merge_chunk_bricks, pack_cells, repack_chunk_bricks, sweep_cells,
 };
 pub use pack::{Metadata, Pack};
+pub use settings::{BiomeSettings, Habitat, HouseStyle, Hydrology, Underwater, WaterSettings};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{PreparedStore, Store};
 
@@ -163,6 +165,9 @@ pub enum Asset {
         /// Hexadecimal Brick ID of a studded 8x8 Quad brick.
         #[schemars(regex(pattern = "^0[xX][0-9a-fA-F]{16}$"))]
         ground: String,
+        /// Terrain, map, architecture and optional water rules.
+        #[serde(default)]
+        world: Box<BiomeSettings>,
         /// Inclusive temperature range in degrees Celsius.
         #[schemars(inner(range(min = -50, max = 50)))]
         temperature: [i16; 2],

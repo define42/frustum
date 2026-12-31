@@ -115,7 +115,7 @@ The [village save](examples/world/harbor.json) uses [frustum-architecture](crate
 
 Use [Docker](crates/frustum-server/README.md#run-with-docker) or run `npm ci` and `npm run multiplayer` after the [world explorer setup](#explore-a-procedural-world). Open [the game](http://127.0.0.1:8080/) in two tabs. The default multiplayer world and offline explorer both open on seed **201**, beside a lake where grassland meets forest. Existing worlds retain their original terrain. You can also [load Harbor Row or choose another seed](crates/frustum-server/README.md#select-a-world).
 
-The [Rust multiplayer server](crates/frustum-server/README.md) runs physics, streams nearby changes and saves player checkpoints and world edits to SQLite. The generator creates terrain across all five biomes as you explore. The [live MCP tools](mcp/README.md#edit-a-live-multiplayer-world) can inspect and edit the world while players are connected.
+The [Rust multiplayer server](crates/frustum-server/README.md) runs physics, streams nearby changes and saves player checkpoints and world edits to SQLite. The generator discovers [biomes from JSON](crates/frustum-content/README.md#world-biome-settings) and creates terrain as you explore. The [live MCP tools](mcp/README.md#edit-a-live-multiplayer-world) can inspect and edit the world while players are connected.
 
 To see the game through MCP, use [`render_live_region` or `render_player_view`](mcp/README.md#render-the-live-world). They return an isometric overview or a player's eye-level PNG along with the exact world revision and tick captured.
 

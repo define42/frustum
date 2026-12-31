@@ -75,9 +75,71 @@ The snow pine combines the pine template with one extra brick.
 - Keys are unique within each template. The placement `tree/stump` keeps its identity when the part list is reordered. Missing references, cycles and invalid brick designs fail validation.
 - A biome uses a studded 8 × 8 Quad ground brick. Each plot can hold one centered template with minimum Y of zero and an 8 × 8 or smaller footprint. `density` is a percentage. The positive integer weights of `vegetation` and `buildings` form one pool. Both lists may be empty.
 - Optional `houseChance` (0–100, default 0) lets [Frustum World](../frustum-world/README.md#generated-houses) try one full-size house per chunk. The flat content preview and `sample_plot` use only the single-plot choices.
-- Automatic selection uses temperature in °C from −50 to 50 and moisture in percent from 0 to 100. The closest climate range wins. Ties use distance to the range center, then asset ID. A fixed seed and world plot coordinates produce the same features across adjacent or overlapping requests.
+- Automatic selection uses temperature in °C from −50 to 50 and moisture in percent from 0 to 100. The closest climate range wins. Ties use higher `world.priority`, then distance to the range center, then asset ID. A fixed seed and world plot coordinates produce the same features across adjacent or overlapping requests.
 
 The native loader accepts 10,000 definitions, 16 MiB per file and 64 MiB total. Expansion allows 32 template levels, 100,000 parts per template or region and 500,000 cached placements across the registry. A region covers 1–16 plots on each axis. These limits apply to the content library independently of the model editor.
+
+## World biome settings
+
+Frustum World discovers biome IDs in the pack. A playable world needs at least one land biome and exactly one biome with `world.water`. The library also accepts standalone assets for editing and flat previews. The [bundled library](../../examples/world/content/biomes) has four land biomes and one water biome.
+
+To add a sixth biome, save the following as `biomes/jungle.json` in a copy of the bundled library, or send the object as `asset` to MCP `create_content`. The new biome wins the warm, wet part of the existing forest range. The ground ID stays a string so JavaScript preserves all 64 bits.
+
+```json
+{
+  "kind": "biome",
+  "id": "jungle",
+  "version": 1,
+  "ground": "0x1730000159D3B4E7",
+  "temperature": [22, 32],
+  "moisture": [49, 63],
+  "density": 70,
+  "vegetation": [{"template": "tall-oak", "weight": 3}, {"template": "hazel-bush", "weight": 1}],
+  "buildings": [],
+  "houseChance": 8,
+  "world": {
+    "priority": 1,
+    "mapColor": [17, 88, 45],
+    "regionSize": 110,
+    "transitionWidth": 14,
+    "elevationOffset": 2,
+    "roughness": 120,
+    "greenTint": true,
+    "houseStyles": ["coastal", "orchard"],
+    "doorDesigns": [0, 3]
+  }
+}
+```
+
+All land settings in `world` are optional. Generator 2 samples regional centers from −7 to 32 °C and 10 to 63% moisture. Choose ranges that intersect those values. A biome might be far from the spawn point for a given seed. Generator 1 samples a local climate for each plot. With the bundled library and the example above, try generator 2, seed 42, plot `[-52,-22]` to visit the jungle.
+
+| Field | Effect |
+| --- | --- |
+| `priority` | Signed integer from −32768 to 32767, default 0. Higher values win equal climate distances. |
+| `mapColor` | Three RGB bytes for the radar and MCP overview before shading. Defaults to the ground color. |
+| `regionSize` | Relative influence on neighboring regions in generator 2, from 50 to 150. Default 100. Increasing every region equally leaves their relative sizes unchanged. |
+| `transitionWidth` | Half-width of the generator 2 ground and vegetation blend in grid units of roughly 3.58 studs. Range 0–60, default 22. Adjacent regions average their widths. Zero on either side makes the boundary sharp. |
+| `elevationOffset`, `roughness` | Add −144 to 144 Quad layers and scale relief by 0–300%. Defaults are 0 and 100. Zero roughness gives a level base of 20 layers in generator 2 or 24 in generator 1. Shores still slope down. Land stays within 1–144 layers. |
+| `greenTint`, `preservePeaks`, `landmark` | Enable greener ground variation, preserve peaks on the horizon, or allow the city landmark at suitable sites. Each defaults to false. |
+| `houseStyles`, `doorDesigns` | Choose from the built-in house palettes `classic`, `coastal`, `orchard` and door indices 0–4. Each list has 1–64 entries and defaults to all choices. Repeat entries for extra weight. Generator 1 uses the first door. The separate `houseChance` setting and site checks govern placement. |
+
+### Water and shorelines
+
+The [ocean example](../../examples/world/content/biomes/ocean.json) defines the settings shared by oceans, lakes and rivers. The water biome supplies the water brick color. Set `beachBiome` to the land biome supplying sand and `reclaimedLand` to the biome for raised water plots. Both references are required, even for an all-dry world.
+
+In `world.water.terrain`, arrays use ocean, lake, river order.
+
+| Field | Effect |
+| --- | --- |
+| `oceans`, `lakes`, `seaLevel`, `lakeLevel` | Both enabled by default. Level offsets range from −800 to 800 in terrain field units, default 0. Positive offsets expand water. The water surface stays at Y = 0. |
+| `riverWidth`, `riverSpacing` | Channel half-width in 64ths of a plot, 0–256, default 84. Zero disables rivers. Spacing is 32–1024 plots, default 208 in generator 2 or 52 in generator 1. |
+| `depthLimits` | Maximum bed depths of 4–54 Quad layers, default `[54,30,18]`. |
+| `beachWidths`, `beachHeight` | Sand widths in each water field’s units, 0–1024, default `[72,0,18]`. Height limit in Quad layers, 0–144, default 4. |
+| `lakeColor`, `riverColor` | RGB bytes for the radar and MCP map. Oceans use the water biome's `mapColor`. |
+
+`world.water.underwater` holds up to 64 rules in priority order. Each rule requires a `template`, a `habitat` of `any`, `ocean`, `lake` or `river`, an inclusive `depth` range in layers (2–54), a `patch` noise range (−1024 to 1024) and a `chance` threshold (0–100). The first matching rule wins. Rules share one seeded integer roll from 0 to 99 per plot. For example, a threshold of 6 followed by 34 gives the second rule rolls 6–33 where both rules qualify. Omitting the list leaves beds bare.
+
+Underwater templates keep their X and Z positions inside the 8 × 8 plot. They start at Y = 0 on the bed and must leave at least two Quad layers clear at the shallowest configured depth. See [coral](../../examples/world/content/templates/coral.json), [kelp](../../examples/world/content/templates/kelp.json) and [rocks](../../examples/world/content/templates/rocks.json).
 
 ## Load a pack in Rust
 
@@ -106,7 +168,7 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v3 stores placements and biome ground as 64-bit IDs, with a `houseChance` value in each biome. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v4 stores placements and biome ground as 64-bit IDs along with biome settings and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
@@ -114,9 +176,10 @@ The bundled libraries are already converted. Loading or seeding a library fails 
 
 1. Copy the templates and biomes. For each template part that refers to a brick, replace `"asset": "trunk"` with the corresponding `"brickId": "0x17300001C48CB021"` from the old definition. Keep the keys, coordinates, rotations and nested template references.
 2. In each biome, replace the ground name with the corresponding hexadecimal ID. Keep the weighted template names. Only `templates/` and `biomes/` belong in the new source directory.
-3. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. FRCP v1 and v2 releases require the older reader.
+3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
+4. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v4.
 
-Remote MCP starts a new workspace in `mcp/content-v3` beside the database and preserves the old drafts and releases in `mcp/content`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. [Bundled worlds](../frustum-world/README.md#bundled-content-upgrades) upgrade automatically.
+Remote MCP starts a new workspace in `mcp/content-v4` beside the database and preserves older workspaces including `mcp/content-v3`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. [Bundled worlds](../frustum-world/README.md#bundled-content-upgrades) upgrade automatically.
 
 ## Run checks
 

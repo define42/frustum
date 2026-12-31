@@ -1,0 +1,15 @@
+{
+  "kind": "template",
+  "id": "kelp",
+  "version": 1,
+  "parts": [
+    {"key": "piece-0", "brickId": "0x1730000056D48000", "at": [3, 0, 3]},
+    {"key": "piece-1", "brickId": "0x173000012A148401", "at": [2, 4, 3]},
+    {"key": "piece-2", "brickId": "0x17300000B9558000", "at": [3, 5, 3]},
+    {"key": "piece-3", "brickId": "0x17300001AB518401", "at": [3, 9, 3]},
+    {"key": "piece-4", "brickId": "0x173000026C968400", "at": [4, 10, 3]},
+    {"key": "piece-5", "brickId": "0x1730000098148000", "at": [5, 0, 5]},
+    {"key": "piece-6", "brickId": "0x173000015A548420", "at": [5, 4, 4]},
+    {"key": "piece-7", "brickId": "0x173000023BD18400", "at": [5, 5, 4]}
+  ]
+}

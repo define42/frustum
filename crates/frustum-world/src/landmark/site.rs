@@ -43,14 +43,20 @@ pub(super) fn find(seed: u32, pack: &Pack) -> Option<Site> {
 }
 
 fn survey(seed: u32, pack: &Pack) -> Option<Site> {
-    let generator = terrain::Generator::new(seed, 2);
+    if !pack
+        .biomes()
+        .any(|(_, settings)| settings.landmark && settings.water.is_none())
+    {
+        return None;
+    }
+    let generator = terrain::Generator::new(seed, 2, pack.water_biome()?.1.terrain);
     let sample = |p| terrain::sample(generator, p, pack);
     let candidate = |[x, z]: [i32; 2]| {
         // Match the first natural plot outside the gate. Keep its path
         // clear of vegetation, including trees borrowed from another biome.
         let approach = [x + APPROACH_X, z + SIDE];
         let gate = sample(approach);
-        if gate.biome != "alpine"
+        if !pack.biome(gate.biome)?.landmark
             || gate.elevation <= 4
             || pack
                 .sample_plot(gate.biome, seed, approach)
@@ -66,7 +72,7 @@ fn survey(seed: u32, pack: &Pack) -> Option<Site> {
         for u in [0, SIDE / 2, SIDE - 1] {
             for v in [0, SIDE / 2, SIDE - 1] {
                 let s = sample([x + u, z + v]);
-                if s.biome != "alpine" || s.elevation.abs_diff(gate.elevation) > 48 {
+                if s.biome != gate.biome || s.elevation.abs_diff(gate.elevation) > 48 {
                     return None;
                 }
             }
@@ -74,7 +80,7 @@ fn survey(seed: u32, pack: &Pack) -> Option<Site> {
         for j in z..z + SIDE {
             for i in x..x + SIDE {
                 let s = sample([i, j]);
-                if s.biome != "alpine" || s.water.is_some() {
+                if s.biome != gate.biome || s.water.is_some() {
                     return None;
                 }
             }
@@ -107,7 +113,7 @@ fn default_site_is_dry_alpine_before_grading() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
     let registry = frustum_content::Registry::load(path).unwrap();
     let pack = Pack::from_bytes(&registry.compile().unwrap()).unwrap();
-    let generator = terrain::Generator::new(201, 2);
+    let generator = terrain::Generator::new(201, 2, pack.water_biome().unwrap().1.terrain);
     let site = find(201, &pack).unwrap();
     assert_eq!(site.origin, [-56, 184]);
     let [x, z] = site.origin;

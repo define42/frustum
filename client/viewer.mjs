@@ -8,7 +8,7 @@ const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
 const decoder = new TextDecoder();
 let api, pack, finishes, renderer, landscape, preload, lighting, anchor, current, chunkEdits, previousView, message;
-let frameReport, trace;
+let frameReport, trace, mapColors;
 let width, height, dirty = true, stopped = false;
 
 function parseBytes(encoded) {
@@ -74,6 +74,7 @@ function loadRegion(seed, changes, content = pack) {
   // Workers must receive the corrected poses when importing an older save.
   const snapshot = !online && changes
     ? new Uint8Array(api.memory.buffer, result, api.output_len()).slice() : save;
+  if (current?.contentChecksum !== next.contentChecksum) mapColors = read(api.read_map_colors());
   refreshRegion(next, content, snapshot);
 }
 
@@ -129,11 +130,15 @@ function openWorld(seed, changes) {
 }
 
 function radarColor(t) {
-  if (t.basin?.depth <= 3) return '#48c7c7';
+  if (t.water) {
+    const base = mapColors.water[t.water] ?? mapColors.biomes[t.biome];
+    const rgb = t.basin?.depth <= 3 ? base.map(c => Math.round(c + (255-c)*.22)) : base;
+    return 'rgb(' + rgb.join(',') + ')';
+  }
   if (t.feature?.startsWith('building.')) return '#d0784d';
   if (t.feature?.startsWith('paving.')) return '#f4ddae';
-  const rgb = topColor(t).map(c => {
-    const x = c * (.82 + t.elevation/280);
+  const rgb = mapColors.biomes[t.biome].map(c => {
+    const x = linear(c) * (.82 + t.elevation/280);
     return Math.round(255 * (x <= .0031308 ? 12.92*x : 1.055*x**(1/2.4)-.055));
   });
   return 'rgb(' + rgb.join(',') + ')';

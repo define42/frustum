@@ -3,6 +3,16 @@
   "id": "grassland",
   "version": 2,
   "ground": "0x173000026C95B4E7",
+  "world": {
+    "mapColor": [147, 189, 112],
+    "regionSize": 100,
+    "transitionWidth": 22,
+    "elevationOffset": 0,
+    "roughness": 100,
+    "greenTint": true,
+    "houseStyles": ["classic", "coastal", "orchard"],
+    "doorDesigns": [0, 1, 2, 3, 4]
+  },
   "temperature": [1, 50],
   "moisture": [23, 43],
   "density": 27,

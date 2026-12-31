@@ -536,7 +536,7 @@ async function verifyLivePlayers(observer,other) {
   console.log('WebSocket player saw HTTP and stdio MCP guests join, walk and leave independently.');
 }
 
-async function compareChunks(client,forestGround) {
+async function compareChunks(client,forestGround,expected = ['alpine','desert','forest','grassland','ocean']) {
   const pack = client.pack ? Buffer.from(client.pack,'base64') : await readFile('target/world/world.frcp');
   const wasm = (await WebAssembly.instantiate(await readFile(
     'target/wasm32-unknown-unknown/release/frustum_world.wasm'))).instance.exports;
@@ -554,6 +554,8 @@ async function compareChunks(client,forestGround) {
     const restored = read(wasm.init_region(0,pack.length));
     assert.ifError(restored.error);
     assert.equal(restored.generatorVersion,client.changes.generatorVersion);
+    const palette = read(wasm.read_map_colors());
+    if (expected.includes('jungle')) assert.deepEqual(palette.biomes.jungle,[17,88,45]);
     const tiles = read(wasm.read_chunk(...chunk));
     verifyTerrain(tiles,read(wasm.read_scene_chunk(...chunk, false)));
     const native = (await call('inspect_live_world',{chunk})).chunk;
@@ -564,8 +566,8 @@ async function compareChunks(client,forestGround) {
       return {coord:[chunk[0]*8+i%8,chunk[1]*8+Math.floor(i/8)],partCount:count,feature,basin,beach,shore,surface};
     }));
   }
-  assert.deepEqual([...biomes].sort(),['alpine','desert','forest','grassland','ocean']);
-  console.log(`All five biomes and signed grid extremes match across the server and Wasm for generator v${client.changes.generatorVersion}.`);
+  assert.deepEqual([...biomes].sort(),expected);
+  console.log(`${expected.join(', ')} and signed grid extremes match across the server and Wasm for generator v${client.changes.generatorVersion}.`);
 }
 
 const inspect = () => call('inspect_live_world',{includeChanges:true});
@@ -632,6 +634,23 @@ async function verifyWorldSwitches() {
   assert.equal(reset.generatorVersion,2);
   assert.equal(reset.editCount,0);
   assert.equal(reset.buildingCount,0);
+  // A new high-priority biome wins all land climates. Exercise discovery in
+  // a draft, both connected Wasm clients and the native server without a rebuild.
+  const jungle = {...asset,id:'jungle',version:1,density:0,temperature:[-50,50],moisture:[0,100],
+    world:{priority:1,mapColor:[17,88,45],regionSize:120,transitionWidth:0,roughness:0,elevationOffset:4}};
+  await remoteCall('create_content',{asset:jungle});
+  const first = await remoteCall('create_world',{seed:0});
+  assert.ok(first.biomeIds.includes('jungle'));
+  const found = await remoteCall('find_location',{biome:'jungle',radius:8});
+  assert.equal(found.surface.biome,'jungle');
+  const map = await remoteCall('preview_world',{origin:found.plot,size:[1,1]});
+  assert.equal(map.legend.jungle,'#11582D');
+  assert.equal(map.biomes.jungle,1);
+  const added = await remoteCall('publish_content');
+  const switched = await change('reload_live_world',{contentRelease:added.release});
+  assert.equal(switched.contentChecksum,first.contentChecksum);
+  assert.equal(a.pack,b.pack);
+  await compareChunks(a,undefined,['jungle','ocean']);
   await change('replace_live_world',{changes:active.changes,contentRelease:release});
   assert.deepEqual((await inspect()).changes,active.changes);
   await stop();
@@ -646,7 +665,7 @@ async function verifyWorldSwitches() {
 
 try {
   // A pre-upgrade editor may have unpublished work in the previous format.
-  const legacy = join(dir,'mcp','content','templates');
+  const legacy = join(dir,'mcp','content-v3','templates');
   const draft = '{"kind":"template","id":"custom","version":1,"parts":[{"key":"log","asset":"timber","at":[0,0,0]}]}';
   await mkdir(legacy,{recursive:true});
   await writeFile(join(legacy,'custom.json'),draft);

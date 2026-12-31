@@ -1,0 +1,11 @@
+{
+  "kind": "template",
+  "id": "rocks",
+  "version": 1,
+  "parts": [
+    {"key": "piece-0", "brickId": "0x17300001B75D8022", "at": [2, 0, 3]},
+    {"key": "piece-1", "brickId": "0x1730000249258421", "at": [5, 0, 2]},
+    {"key": "piece-2", "brickId": "0x1730000218628401", "at": [5, 1, 3]},
+    {"key": "piece-3", "brickId": "0x17300002BAA68401", "at": [1, 0, 5]}
+  ]
+}

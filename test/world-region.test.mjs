@@ -20,6 +20,7 @@ function viewer() {
   const wasm = {
     memory, reserve_input(size) { length = size; return 8; },
     init_world() { return 8; }, output_len() { return length; },
+    read_map_colors:()=>reply({biomes:{},water:{}}),
     toggle_door:()=>reply({id:'house'}), saved_buildings:()=>reply(wasm.plans),
   };
   function reply(value) {

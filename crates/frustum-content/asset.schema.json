@@ -110,6 +110,34 @@
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 1
+        },
+        "world": {
+          "description": "Terrain, map, architecture and optional water rules.",
+          "$ref": "#/$defs/BiomeSettings",
+          "default": {
+            "doorDesigns": [
+              0,
+              1,
+              2,
+              3,
+              4
+            ],
+            "elevationOffset": 0,
+            "greenTint": false,
+            "houseStyles": [
+              "classic",
+              "coastal",
+              "orchard"
+            ],
+            "landmark": false,
+            "mapColor": null,
+            "preservePeaks": false,
+            "priority": 0,
+            "regionSize": 100,
+            "roughness": 100,
+            "transitionWidth": 22,
+            "water": null
+          }
         }
       },
       "additionalProperties": false,
@@ -125,6 +153,267 @@
     }
   ],
   "$defs": {
+    "BiomeSettings": {
+      "type": "object",
+      "properties": {
+        "doorDesigns": {
+          "description": "Allowed door design indices. Repeated entries give extra weight.",
+          "type": "array",
+          "default": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 4,
+            "minimum": 0
+          },
+          "maxItems": 64,
+          "minItems": 1
+        },
+        "elevationOffset": {
+          "description": "Extra Quad layers above the natural land elevation.",
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 144,
+          "minimum": -144
+        },
+        "greenTint": {
+          "description": "Use the greener low-frequency ground tint.",
+          "type": "boolean",
+          "default": false
+        },
+        "houseStyles": {
+          "description": "Equally likely palette choices. Repeated entries give extra weight.",
+          "type": "array",
+          "default": [
+            "classic",
+            "coastal",
+            "orchard"
+          ],
+          "items": {
+            "$ref": "#/$defs/HouseStyle"
+          },
+          "maxItems": 64,
+          "minItems": 1
+        },
+        "landmark": {
+          "description": "Allow the shared city landmark on suitable sites in this biome.",
+          "type": "boolean",
+          "default": false
+        },
+        "mapColor": {
+          "description": "RGB bytes for the overview map. Defaults to the ground brick's colour.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "preservePeaks": {
+          "description": "Keep peaks when sampling the distant landscape.",
+          "type": "boolean",
+          "default": false
+        },
+        "priority": {
+          "description": "Higher priority wins when multiple climate ranges match.",
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "regionSize": {
+          "description": "Relative influence on neighbouring regional cells. Neutral at 100.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 100,
+          "maximum": 150,
+          "minimum": 50
+        },
+        "roughness": {
+          "description": "Percent of natural relief, including mountain ridges.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 100,
+          "maximum": 300,
+          "minimum": 0
+        },
+        "transitionWidth": {
+          "description": "Half width of the regional blend in climate grid units. Zero disables it.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 22,
+          "maximum": 60,
+          "minimum": 0
+        },
+        "water": {
+          "description": "Only the water biome defines this block. Other biomes compete for land.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaterSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "Habitat": {
+      "type": "string",
+      "enum": [
+        "any",
+        "ocean",
+        "lake",
+        "river"
+      ]
+    },
+    "HouseStyle": {
+      "type": "string",
+      "enum": [
+        "classic",
+        "coastal",
+        "orchard"
+      ]
+    },
+    "Hydrology": {
+      "type": "object",
+      "properties": {
+        "beachHeight": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 4,
+          "maximum": 144,
+          "minimum": 0
+        },
+        "beachWidths": {
+          "description": "Width of sand along the coast, lakes and rivers in their own margin units.",
+          "type": "array",
+          "default": [
+            72,
+            0,
+            18
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 1024,
+            "minimum": 0
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "depthLimits": {
+          "description": "Depth caps in Quad layers for ocean, lake and river respectively.",
+          "type": "array",
+          "default": [
+            54,
+            30,
+            18
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 54,
+            "minimum": 4
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "lakeColor": {
+          "type": "array",
+          "default": [
+            51,
+            155,
+            194
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "lakeLevel": {
+          "description": "Positive values expand lakes.",
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 800,
+          "minimum": -800
+        },
+        "lakes": {
+          "type": "boolean",
+          "default": true
+        },
+        "oceans": {
+          "type": "boolean",
+          "default": true
+        },
+        "riverColor": {
+          "type": "array",
+          "default": [
+            92,
+            202,
+            217
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "riverSpacing": {
+          "description": "Distance between river channels in plots. Omit for generator defaults.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 1024,
+          "minimum": 32
+        },
+        "riverWidth": {
+          "description": "Half width in 64ths of a plot. Zero disables rivers.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 84,
+          "maximum": 256,
+          "minimum": 0
+        },
+        "seaLevel": {
+          "description": "Positive values expand water along the coastline.",
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 800,
+          "minimum": -800
+        }
+      },
+      "additionalProperties": false
+    },
     "Reference": {
       "description": "A named placement of a brick or another template.",
       "type": "object",
@@ -188,6 +477,115 @@
         "at"
       ],
       "unevaluatedProperties": false
+    },
+    "Underwater": {
+      "type": "object",
+      "properties": {
+        "chance": {
+          "description": "Exclusive threshold for a seeded roll in 0..100.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0
+        },
+        "depth": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 54,
+            "minimum": 2
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "habitat": {
+          "$ref": "#/$defs/Habitat"
+        },
+        "patch": {
+          "description": "Inclusive range of the local patch noise.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 1024,
+            "minimum": -1024
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "template": {
+          "description": "Template with plot-local X/Z positions and base at Y=0 on the bed.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "template",
+        "habitat",
+        "depth",
+        "chance",
+        "patch"
+      ]
+    },
+    "WaterSettings": {
+      "type": "object",
+      "properties": {
+        "beachBiome": {
+          "description": "Ground source for exposed sand.",
+          "type": "string"
+        },
+        "reclaimedLand": {
+          "description": "Land biome used when an edit raises a submerged plot.",
+          "type": "string"
+        },
+        "terrain": {
+          "$ref": "#/$defs/Hydrology",
+          "default": {
+            "beachHeight": 4,
+            "beachWidths": [
+              72,
+              0,
+              18
+            ],
+            "depthLimits": [
+              54,
+              30,
+              18
+            ],
+            "lakeColor": [
+              51,
+              155,
+              194
+            ],
+            "lakeLevel": 0,
+            "lakes": true,
+            "oceans": true,
+            "riverColor": [
+              92,
+              202,
+              217
+            ],
+            "riverSpacing": null,
+            "riverWidth": 84,
+            "seaLevel": 0
+          }
+        },
+        "underwater": {
+          "description": "Ordered, first matching rule wins. Each rule uses the same seeded roll.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Underwater"
+          },
+          "maxItems": 64
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "beachBiome",
+        "reclaimedLand"
+      ]
     },
     "Weighted": {
       "type": "object",

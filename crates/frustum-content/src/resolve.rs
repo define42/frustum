@@ -285,6 +285,7 @@ mod tests {
             moisture: [0, 20],
             density: 0,
             house_chance: 0,
+            world: Box::default(),
             vegetation: vec![],
             buildings: vec![],
         };

@@ -7,7 +7,6 @@ use frustum_brick::{
     Height,
 };
 use frustum_content::{Feature, Placement};
-use std::sync::LazyLock;
 
 /// Render and inspect the same water column used by the controller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -30,7 +29,7 @@ impl World {
     }
 
     fn spring(&self, [x, z]: [i32; 2]) -> Option<[i32; 3]> {
-        let [dx, dz] = terrain::waterfall(self.generator, [x, z])?;
+        let [dx, dz] = terrain::waterfall(self.generator, [x, z], &self.pack)?;
         let source = [x.checked_add(dx)?, z.checked_add(dz)?];
         // Don't pour water out of a newly built wall or an edited bank.
         if self.landmark_reserved(source)
@@ -236,62 +235,20 @@ fn brick(w: u8, d: u8, color: u32, height: Height) -> u64 {
         .raw()
 }
 
-fn part(at: [i32; 3], size: [u8; 2], color: u32, height: Height) -> Placement {
-    let [x, y, z] = at;
-    Placement {
-        swing: 0,
-        key: format!("piece-{x}-{y}-{z}"),
-        at,
-        brick_id: brick(size[0], size[1], color, height),
+impl World {
+    pub(super) fn reef(&self, plot: [i32; 2], kind: &str, depth: i32) -> Option<Feature<'_>> {
+        let id = terrain::underwater(self.water_rules(), self.seed(), plot, kind, depth)?;
+        Some(Feature {
+            id: self.templates[id]
+                .reef_id
+                .get_or_init(|| format!("reef.{id}")),
+            parts: self
+                .pack
+                .resolve(id)
+                .expect("validated underwater template"),
+            offset: [0, 0],
+        })
     }
-}
-
-// The seed chooses where each formation grows. Parts stay relative to the
-// bed so even reefs at different depths share one template in the viewer.
-pub(super) fn reef(seed: u32, plot: [i32; 2], kind: &str, depth: i32) -> Option<Feature<'static>> {
-    use Height::{Full, Quad};
-    static CORAL: LazyLock<Vec<Placement>> = LazyLock::new(|| {
-        vec![
-            part([2, 0, 3], [4, 2], 0xcc4a43, Quad),
-            part([2, 1, 3], [1, 1], 0xf06055, Full),
-            part([5, 1, 4], [1, 1], 0xf89155, Full),
-            part([3, 1, 3], [2, 2], 0xe15d57, Quad),
-            part([3, 2, 4], [1, 1], 0xff9868, Quad),
-            part([4, 2, 3], [1, 1], 0xf8906a, Quad),
-            part([4, 3, 3], [1, 1], 0xffb185, Quad),
-        ]
-    });
-    static KELP: LazyLock<Vec<Placement>> = LazyLock::new(|| {
-        vec![
-            part([3, 0, 3], [1, 1], 0x156c52, Full),
-            part([2, 4, 3], [2, 1], 0x48a251, Quad),
-            part([3, 5, 3], [1, 1], 0x2d9455, Full),
-            part([3, 9, 3], [2, 1], 0x68b846, Quad),
-            part([4, 10, 3], [1, 1], 0x9aca59, Quad),
-            part([5, 0, 5], [1, 1], 0x248351, Full),
-            part([5, 4, 4], [1, 2], 0x56a552, Quad),
-            part([5, 5, 4], [1, 1], 0x8dbf45, Quad),
-        ]
-    });
-    static ROCKS: LazyLock<Vec<Placement>> = LazyLock::new(|| {
-        vec![
-            part([2, 0, 3], [3, 2], 0x6e7477, Full),
-            part([5, 0, 2], [2, 2], 0x909394, Quad),
-            part([5, 1, 3], [2, 1], 0x85878a, Quad),
-            part([1, 0, 5], [2, 1], 0xb0a899, Quad),
-        ]
-    });
-    let (id, parts) = match terrain::underwater(seed, plot, kind, depth)? {
-        "coral" => ("reef.coral", &CORAL),
-        "kelp" => ("reef.kelp", &KELP),
-        "rocks" => ("reef.rocks", &ROCKS),
-        _ => return None,
-    };
-    Some(Feature {
-        id,
-        parts,
-        offset: [0, 0],
-    })
 }
 
 #[cfg(test)]

@@ -48,6 +48,7 @@ function viewer() {
         location(x,z,degrees*rad);
         dirty = false;
       },
+      color(tile, palette) { mapColors = palette; return radarColor(tile); },
       edit() { cache.delete('0,0'); anchor.stale = true; },
       dirty:()=>dirty,
     })
@@ -55,6 +56,14 @@ function viewer() {
     matchMedia:query=>query.includes('any-pointer') ? compact : {}});
   return {calls,nodes,compact,...state};
 }
+
+test('the radar shades each pack’s own biome colours, including renamed ocean and lake land', () => {
+  const {color} = viewer();
+  const palette = {biomes:{lagoon:[7,40,89], lake:[100,0,50]}, water:{lake:[20,80,40]}};
+  assert.equal(color({biome:'lagoon',water:'ocean'},palette),'rgb(7,40,89)');
+  assert.equal(color({biome:'lagoon',water:'lake'},palette),'rgb(20,80,40)');
+  assert.equal(color({biome:'lake',elevation:50},palette),'rgb(100,0,50)');
+});
 
 test('turns only redraw the arrow, and edits, plot changes and resizes refresh the map', () => {
   const {render,edit,calls,nodes} = viewer();

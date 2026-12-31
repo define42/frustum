@@ -94,6 +94,15 @@ fn initialize(
     })
 }
 
+/// Read once per pack change, independently of streamed chunk data.
+#[no_mangle]
+pub extern "C" fn read_map_colors() -> *const u8 {
+    output(|s| {
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        serde_json::to_vec(&world.map_colors()).map_err(|e| e.to_string())
+    })
+}
+
 /// Explorer destination in plot coordinates, or null when the site is absent.
 #[no_mangle]
 pub extern "C" fn minas_tirith_approach() -> *const u8 {
@@ -197,7 +206,7 @@ enum ScenePart {
 #[derive(Serialize)]
 struct Tile<'a> {
     #[serde(flatten)]
-    surface: crate::Surface,
+    surface: crate::Surface<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<i32>,
     #[serde(rename = "wallBase", skip_serializing_if = "Option::is_none")]

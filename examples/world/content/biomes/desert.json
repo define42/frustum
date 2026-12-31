@@ -3,6 +3,13 @@
   "id": "desert",
   "version": 1,
   "ground": "0x17300003DCDEB4E7",
+  "world": {
+    "mapColor": [233, 191, 126],
+    "regionSize": 100,
+    "transitionWidth": 22,
+    "elevationOffset": 0,
+    "roughness": 100
+  },
   "temperature": [1, 50],
   "moisture": [0, 22],
   "density": 16,

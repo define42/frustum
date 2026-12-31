@@ -3,6 +3,30 @@
   "id": "ocean",
   "version": 1,
   "ground": "0x17300000C8F3B4E7",
+  "world": {
+    "mapColor": [38, 106, 156],
+    "water": {
+      "beachBiome": "desert",
+      "reclaimedLand": "grassland",
+      "terrain": {
+        "oceans": true,
+        "lakes": true,
+        "seaLevel": 0,
+        "lakeLevel": 0,
+        "riverWidth": 84,
+        "depthLimits": [54, 30, 18],
+        "beachWidths": [72, 0, 18],
+        "beachHeight": 4,
+        "lakeColor": [51, 155, 194],
+        "riverColor": [92, 202, 217]
+      },
+      "underwater": [
+        {"template": "rocks", "habitat": "any", "depth": [6, 54], "chance": 6, "patch": [-1024, 1024]},
+        {"template": "coral", "habitat": "ocean", "depth": [7, 24], "chance": 34, "patch": [91, 1024]},
+        {"template": "kelp", "habitat": "ocean", "depth": [13, 40], "chance": 34, "patch": [-1024, -91]}
+      ]
+    }
+  },
   "temperature": [1, 50],
   "moisture": [89, 100],
   "density": 0,

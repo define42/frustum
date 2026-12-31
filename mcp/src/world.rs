@@ -3,8 +3,7 @@
 use crate::{content, editor::Editor, image, render, Frustum};
 use frustum_content::{Pack, Placement};
 use frustum_world::{
-    chunk_of, Changes, Input, Paving, Player, State, Structure, Surface, World, BIOMES, DT, PLOTS,
-    PLOT_STUDS, STUDS,
+    chunk_of, Changes, Input, Paving, Player, State, Structure, World, DT, PLOTS, PLOT_STUDS, STUDS,
 };
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use schemars::JsonSchema;
@@ -59,7 +58,7 @@ struct Find {
     /// Search radius in plots, 0–128. Defaults to 64.
     #[schemars(range(max = 128))]
     radius: Option<u8>,
-    /// forest, grassland, desert, alpine or ocean.
+    /// Any biome ID in this world, as returned by create_world.
     biome: Option<String>,
     /// dry, river, lake or ocean.
     water: Option<String>,
@@ -290,7 +289,7 @@ fn inspect(world: &World, args: Inspect) -> Result<Value, String> {
     result["chunk"] = json!(args.chunk);
     result["brickCount"] = json!(chunk.parts.len());
     result["plotCount"] = json!(chunk.plots.len());
-    result["biomes"] = counts(chunk.plots.iter().map(|p| p.surface.biome));
+    result["biomes"] = counts(chunk.plots.iter().map(|p| p.surface.biome.as_str()));
     result["water"] = counts(chunk.plots.iter().filter_map(|p| p.surface.water));
     result["features"] = counts(chunk.plots.iter().filter_map(|p| p.feature.as_deref()));
     let buildings: BTreeMap<_, _> = chunk
@@ -320,7 +319,7 @@ impl Find {
         }
         let biome = self.biome.as_deref();
         let water = self.water.as_deref();
-        if biome.is_some_and(|b| !BIOMES.contains(&b)) {
+        if biome.is_some_and(|b| world.pack().biome(b).is_none()) {
             return Err("Unknown biome".into());
         }
         if !matches!(water, None | Some("dry" | "lake" | "river" | "ocean")) {
@@ -353,25 +352,9 @@ impl Find {
     }
 }
 
-// Colour by cover, with light from the northwest to show relief. Water
-// overrides the underlying biome. Streets and buildings use flat colours.
-const COLORS: [(&str, u32); 7] = [
-    ("forest", 0x32745b),
-    ("grassland", 0x93bd70),
-    ("desert", 0xe9bf7e),
-    ("alpine", 0xdbe7ed),
-    ("ocean", 0x266a9c),
-    ("lake", 0x339bc2),
-    ("river", 0x5ccad9),
-];
-
-fn shade(s: Surface, light: i32) -> [u8; 3] {
-    let kind = s.water.unwrap_or(s.biome);
-    let color = COLORS
-        .iter()
-        .find(|(k, _)| *k == kind)
-        .map_or(0x808080, |(_, c)| *c);
-    [16, 8, 0].map(|shift| (((color >> shift) & 255) as i32 + light).clamp(0, 255) as u8)
+// Shade the same pack colours that we publish in the map legend.
+fn shade(color: [u8; 3], light: i32) -> [u8; 3] {
+    color.map(|c| (i32::from(c) + light).clamp(0, 255) as u8)
 }
 
 fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
@@ -405,6 +388,7 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
         .iter()
         .filter_map(|edit| Some((edit.plot, edit.paving?)))
         .collect();
+    let colors = world.map_colors();
     let mut extra = BTreeMap::new();
     let mut pixels = Vec::with_capacity(3 * w * h * scale * scale);
     for z in 1..=h {
@@ -432,7 +416,11 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
                 let [_, r, g, b] = rgb.to_be_bytes();
                 [r, g, b]
             } else {
-                shade(surface, light)
+                let base = surface
+                    .water
+                    .and_then(|kind| colors.water.get(kind))
+                    .unwrap_or_else(|| &colors.biomes[surface.biome]);
+                shade(*base, light)
             };
             for _ in 0..scale {
                 pixels.extend(color);
@@ -455,8 +443,20 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
         .flat_map(|row| &row[1..=w]);
     report["biomes"] = counts(visible.clone().map(|s| s.biome));
     report["water"] = counts(visible.filter_map(|s| s.water));
-    for (name, rgb) in COLORS.into_iter().chain(extra) {
-        report["legend"][name] = json!(format!("#{rgb:06X}"));
+    for (name, [r, g, b]) in colors.biomes {
+        report["legend"][name] = json!(format!("#{r:02X}{g:02X}{b:02X}"));
+    }
+    for (name, [r, g, b]) in colors.water {
+        extra.insert(name, u32::from_be_bytes([0, r, g, b]));
+    }
+    for (name, rgb) in extra {
+        // A custom biome can itself be called "lake" or "road".
+        let key = if report["legend"].get(name).is_some() {
+            format!("map.{name}")
+        } else {
+            name.to_owned()
+        };
+        report["legend"][key] = json!(format!("#{rgb:06X}"));
     }
     let mut result = CallToolResult::structured(report);
     result.content.push(image(png));
@@ -576,7 +576,7 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
 #[tool_router(router = world_router, vis = "pub(crate)")]
 impl Frustum {
     #[tool(
-        description = "Create or restore a session-local world using a snapshot of the loaded content library. Replaces any previous world and its edits. Requires forest, grassland, desert, alpine and ocean biomes. Leaves the model unchanged.",
+        description = "Create or restore a session-local world using a snapshot of the loaded content library. Replaces any previous world and its edits. Requires at least one land biome and one biome defining world.water. Leaves the model unchanged.",
         annotations(open_world_hint = false)
     )]
     async fn create_world(&self, Parameters(args): Parameters<Create>) -> CallToolResult {
@@ -593,6 +593,7 @@ impl Frustum {
                 World::new(args.seed.unwrap_or(42), pack)?
             };
             let mut result = status(&world);
+            result["biomeIds"] = json!(world.pack().biomes().map(|(id, _)| id).collect::<Vec<_>>());
             result["plotsPerChunkSide"] = json!(PLOTS);
             result["studsPerChunkSide"] = json!(STUDS);
             e.world = Some(Session {

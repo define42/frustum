@@ -3,6 +3,14 @@
   "id": "forest",
   "version": 2,
   "ground": "0x1730000159D3B4E7",
+  "world": {
+    "mapColor": [50, 116, 91],
+    "regionSize": 100,
+    "transitionWidth": 22,
+    "elevationOffset": 0,
+    "roughness": 100,
+    "greenTint": true
+  },
   "temperature": [1, 35],
   "moisture": [44, 88],
   "density": 49,

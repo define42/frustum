@@ -8,7 +8,7 @@ use frustum_brick::id::BrickId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"FRCP\x03";
+const MAGIC: &[u8] = b"FRCP\x04";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the
@@ -18,6 +18,7 @@ enum Entry {
     Template(Vec<Placement>),
     Biome {
         ground: u64,
+        world: Box<crate::BiomeSettings>,
         temperature: [i16; 2],
         moisture: [u8; 2],
         density: u8,
@@ -39,6 +40,7 @@ impl Registry {
                 Asset::Template { .. } => Entry::Template(self.resolved[id].clone()),
                 Asset::Biome {
                     ground,
+                    world,
                     temperature,
                     moisture,
                     density,
@@ -47,6 +49,7 @@ impl Registry {
                     buildings,
                     ..
                 } => Entry::Biome {
+                    world: world.clone(),
                     ground: ground.parse::<BrickId>().map_err(|e| e.to_string())?.raw(),
                     temperature: *temperature,
                     moisture: *moisture,
@@ -122,6 +125,7 @@ impl Pack {
                 Entry::Template(parts) => parts,
                 Entry::Biome {
                     ground,
+                    world,
                     house_chance,
                     temperature,
                     moisture,
@@ -135,6 +139,7 @@ impl Pack {
                             house_chance,
                             id,
                             version,
+                            world,
                             ground: format!("0x{ground:016X}"),
                             temperature,
                             moisture,
@@ -175,6 +180,36 @@ impl Pack {
     /// CRC32 of the payload for detecting accidental changes between releases.
     pub fn checksum(&self) -> u32 {
         self.checksum
+    }
+
+    /// Biome IDs in stable order with their generation settings.
+    pub fn biomes(&self) -> impl Iterator<Item = (&str, &crate::BiomeSettings)> {
+        self.biomes.iter()
+    }
+
+    pub fn biome(&self, id: &str) -> Option<&crate::BiomeSettings> {
+        self.biomes.settings(id)
+    }
+
+    pub fn map_color(&self, id: &str) -> Option<[u8; 3]> {
+        self.biomes.color(id)
+    }
+
+    pub fn water_biome(&self) -> Option<(&str, &crate::WaterSettings)> {
+        self.biomes.water()
+    }
+
+    pub fn variable_regions(&self) -> bool {
+        self.biomes.variable_regions
+    }
+
+    /// The winning land climate, memoized once per integer climate pair per pack.
+    pub fn land_biome(
+        &self,
+        temperature: i16,
+        moisture: u8,
+    ) -> Option<(&str, &crate::BiomeSettings)> {
+        self.biomes.land(temperature, moisture)
     }
 
     /// Chance of a house site per chunk, as a percentage. Defaults to zero.

@@ -26,7 +26,7 @@ impl Site {
         let width = noise(self.seed, channel.strip * 64, along, 64, 21) / 56;
         let edge = if offset < 0 { 22 } else { 23 };
         let scallop = noise(self.seed, channel.strip * 23, along, 23, edge) / 92;
-        offset.abs() - 84 - width - scallop
+        offset.abs() - channel.width - width - scallop
     }
 
     // Reserve a rim around each candidate so neighbouring cells never
@@ -79,14 +79,14 @@ fn grade(margin: i64, rise: i64, depth: i32) -> i32 {
     }
 }
 
-fn feeds_spring(generator: Generator, plot: [i32; 2]) -> bool {
+fn feeds_spring(generator: Generator, plot: [i32; 2], pack: &super::Pack) -> bool {
     [[1, 0], [-1, 0], [0, 1], [0, -1]]
         .into_iter()
         .any(|[dx, dz]| {
             let (Some(x), Some(z)) = (plot[0].checked_sub(dx), plot[1].checked_sub(dz)) else {
                 return false;
             };
-            waterfall(generator, [x, z]) == Some([dx, dz])
+            waterfall(generator, [x, z], pack) == Some([dx, dz])
                 && Site::new(generator, [x, z]).river().bank() <= 0
         })
 }
@@ -96,7 +96,8 @@ fn feeds_spring(generator: Generator, plot: [i32; 2]) -> bool {
 pub(crate) fn shoreline(
     generator: Generator,
     plot: [i32; 2],
-    surface: Surface,
+    surface: Surface<&str>,
+    pack: &super::Pack,
 ) -> Option<(&'static str, [i32; 16])> {
     if surface.elevation > 15 {
         return None;
@@ -118,8 +119,10 @@ pub(crate) fn shoreline(
     if bank <= 72 && surface.water.is_none() {
         // Keep level landings along sandbars, except where a lake cuts
         // through the bank. Springs always need a level bank lip.
-        if (lake > 105 && surface.elevation <= 4 && super::beach(generator, plot))
-            || (surface.elevation >= 6 && feeds_spring(generator, plot))
+        if (lake > 105
+            && surface.elevation <= i32::from(generator.water.beach_height)
+            && super::beach(generator, plot))
+            || (surface.elevation >= 6 && feeds_spring(generator, plot, pack))
         {
             return None;
         }
@@ -129,6 +132,7 @@ pub(crate) fn shoreline(
     if lake < -110 && island.is_none() {
         return None;
     }
+    let [sea_depth, lake_depth, river_depth] = generator.water.depth_limits.map(i64::from);
     let heights = std::array::from_fn(|i| {
         let dx = 2 * (i as i64 % 4) - 3;
         let dz = 2 * (i as i64 / 4) - 3;
@@ -140,22 +144,18 @@ pub(crate) fn shoreline(
         let mut h = surface.elevation + 4;
         if coast <= 64 {
             let m = p.coast(SIDE) + noise(seed, p.x, p.z, 27, 25) / 64;
-            h = h.min(grade(
-                m,
-                6,
-                bed(-m, 24, 10, i64::from(crate::MAX_WATER_DEPTH)),
-            ));
+            h = h.min(grade(m, 6, bed(-m, 24, 10, sea_depth)));
         }
         // Where a river crosses a lake, carve both into the same bank.
         if lake <= 105 {
             let lobe = noise(seed, p.x, p.z, 29, 26);
             let m = p.lake(SIDE) - lobe / 32;
-            h = h.min(grade(m, 7, bed(-m, 36, 9, 30)));
+            h = h.min(grade(m, 7, bed(-m, 36, 9, lake_depth)));
         }
         if bank <= 72 {
             let m = site.river_edge(dx, dz);
             let bar = noise(seed, p.x, p.z, 5 * SIDE, 17).max(0) / 42;
-            h = h.min(grade(m, 5, bed(-m - bar, 12, 3, 18)));
+            h = h.min(grade(m, 5, bed(-m - bar, 12, 3, river_depth)));
         }
         if let Some([x, z, a, b]) = island {
             let radius = (((x + dx) * b).pow(2) + ((z + dz) * a).pow(2)).isqrt();
