@@ -125,6 +125,53 @@ def check_wall(page, args, backend):
     check_sky(renderer, wall)
     check_walking_shadows(renderer)
     check_staged_chunks(renderer, wall)
+    check_support_sides(renderer)
+
+
+def check_support_sides(renderer):
+    """Match adjacent supports across chunk zero in both colour and inspection passes."""
+    renderer.evaluate("""r => {
+      const far = new Uint8Array(64), near = new Uint8Array(64).fill(2);
+      function column(x, plot) {
+        const rows = new Float32Array([
+          0,x,-6,24, 8,12,8, .2,.7,.3,1,
+          -13,x,-6,24, 8,12,8, .2,.7,.3,0,
+          0,x,17/3,24, 8,1/3,8, .2,.7,.3,3,
+        ]);
+        const selectors = new Uint32Array([plot|2<<16|12<<24, plot|2<<8|12<<24, plot|2<<8]);
+        return [rows,selectors];
+      }
+      function expect(camera, shadows) {
+        if (!r.render() || r.cameraTriangles !== camera + 1 ||
+            r.diagnosticTriangles !== camera || r.shadowTriangles !== shadows)
+          throw Error('Terrain sides: '+[r.cameraTriangles,r.diagnosticTriangles,r.shadowTriangles]);
+      }
+      r.scene(new Float32Array(),3);
+      r.setSolarTick(2400);
+      r.setShadows(true,false);
+      r.setXray(true);
+      const [west,selectors] = column(56,31);
+      r.sceneChunk(-1,0,west,true,selectors,far);
+      r.sceneWindow(0,0,2,3);
+      r.walk([0,10,48],[0,4,28],1.2,1.5,0,[0,-100,0]);
+      r.stageChunk(0,0,...column(0,24),far);
+      expect(12,12); // A staged neighbour cannot hide a visible edge.
+      if (!r.useChunk(0,0,far)) throw Error('Lost adjacent support');
+      r.sceneWindow(0,0,2,3);
+      expect(20,20); // Two cubes minus their two shared faces.
+      r.sceneDetail(0,0,near);
+      expect(34,0); // Keep the taller side and add the separate cap.
+      r.sceneDetail(-1,0,near);
+      expect(44,0);
+      r.setSolarTick(2401);
+      expect(44,20); // Shadow geometry is independent of cap selection.
+      r.sceneWindow(0,0,0,3);
+      expect(24,12); // Restore the exposed face after eviction.
+      r.setXray(false);
+      r.scene(new Float32Array(),3);
+      if (!r.render() || r.cameraTriangles !== 1) throw Error('Stale terrain after reset');
+    }""")
+    print("Verified shared terrain faces, detail changes, overlays and eviction", flush=True)
 
 
 def check_staged_chunks(renderer, wall):

@@ -1,5 +1,6 @@
 pub(crate) mod occlusion;
 mod shore;
+pub(crate) mod terrain;
 pub(crate) mod visibility;
 
 use crate::page;
@@ -225,6 +226,7 @@ pub struct Scene {
     pub instances: Vec<Instance>,
     pub columns: Vec<Bounds>,
     walls: Rc<visibility::Walls>,
+    pub supports: Rc<terrain::Supports>,
     static_count: usize,
     static_glass: usize,
     variants: Vec<Variants>,
@@ -246,6 +248,7 @@ pub struct Prepared {
     groups: Groups,
     // The solid faces stay the same when a neighbouring shore changes.
     walls: Rc<visibility::Walls>,
+    pub supports: Rc<terrain::Supports>,
     pub columns: Vec<Bounds>,
 }
 
@@ -271,6 +274,7 @@ impl Prepared {
         let mut groups = Groups::new();
         let mut columns = Vec::new();
         let mut walls = visibility::Walls::default();
+        let mut supports = terrain::Supports::default();
         for (i, row) in records.as_chunks::<11>().0.iter().enumerate() {
             let selector = selectors.get(i).copied().unwrap_or_default();
             let [_, required, excluded, depth] = selector.to_le_bytes();
@@ -354,6 +358,11 @@ impl Prepared {
             }
             if walking && surface == Surface::Solid {
                 walls.push(selector, mesh, meshes[mesh], instance, clipped_bank);
+                // Keep physical and occlusion bounds intact. Only the draw
+                // moves to the shared window once neighbouring LODs are known.
+                if clipped && supports.insert(selector, instance) {
+                    continue;
+                }
             }
             let selector = if required | excluded == 0 {
                 0
@@ -373,6 +382,7 @@ impl Prepared {
         Self {
             groups,
             walls: Rc::new(walls),
+            supports: Rc::new(supports),
             columns,
         }
     }
@@ -395,6 +405,7 @@ impl Prepared {
         let mut scene = Scene {
             columns: self.columns.clone(),
             walls: Rc::clone(&self.walls),
+            supports: Rc::clone(&self.supports),
             instances: Vec::with_capacity(self.groups.values().map(Vec::len).sum()),
             ..Scene::default()
         };
@@ -737,15 +748,19 @@ mod tests {
                 [-layers, 8., -6., 0., 8., 12., 8., 1., 1., 1., -1.25],
             ];
             let selectors = [[1, 0, 1, 6], [1, 1, 0, 6]].map(u32::from_le_bytes);
-            let mut scene =
-                Prepared::with_selectors(rows.as_flattened(), &meshes, true, &selectors)
-                    .finish(&meshes, &[]);
+            let scene = Prepared::with_selectors(rows.as_flattened(), &meshes, true, &selectors)
+                .finish(&meshes, &[]);
             assert_eq!(scene.columns.len(), 1);
             assert_eq!(scene.columns[0].min.y, -6.);
             assert_eq!(scene.columns[0].max.y, 6.);
             for level in [0, 1] {
-                scene.select(&[0, level]);
-                let wall = scene.instances[scene.batches[0].start as usize / size_of::<Instance>()];
+                let mut window = terrain::Window::default();
+                window.rebuild(
+                    IVec2::ZERO,
+                    std::iter::once((IVec2::ZERO, &*scene.supports, &[0, level][..])),
+                );
+                assert_eq!(window.instances.len(), 1);
+                let wall = window.instances[0];
                 assert_eq!(wall.offset[1], 4.);
                 if level == 0 {
                     assert_eq!(wall.scale[1], 2.);
@@ -780,7 +795,7 @@ mod tests {
                 let selector = u32::from_le_bytes([0, 1, 0, depth]);
                 let scene =
                     Prepared::with_selectors(&row, &meshes, true, &[selector]).finish(&meshes, &[]);
-                let wall = scene.instances[0];
+                let wall = scene.supports.active(&[1]).next().unwrap();
                 let end = (top - cap) as f32 / 3.;
                 let actual = wall.offset[1] + wall.scale[1];
                 assert!(actual >= end && actual - end < 0.00001);
@@ -817,11 +832,14 @@ mod tests {
         }
         let scene = prepared.finish(&meshes, &[]);
         let before = original.finish(&meshes, &[]);
-        assert!(scene.instances[..3]
+        assert_eq!(scene.supports.active(&[]).count(), 0);
+        let skirt = scene.supports.active(&[32]).next().unwrap();
+        assert_eq!(skirt.offset[1], -10. / 3.);
+        assert!(scene.instances[..2]
             .iter()
             .all(|i| i.offset[1] == -10. / 3.));
         assert_eq!(
-            bytemuck::bytes_of(&scene.instances[3]),
+            bytemuck::bytes_of(&scene.instances[2]),
             bytemuck::bytes_of(&before.instances[3])
         );
     }

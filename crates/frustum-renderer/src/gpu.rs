@@ -4,7 +4,7 @@ use crate::{
     lighting::{Lighting, DAY},
     page,
     pipeline::{self, Frame, OverlayKind, Pipelines, Targets},
-    scene::{self, visibility::Visibility, Bounds, Instance, Prepared, Scene, Vertex},
+    scene::{self, terrain, visibility::Visibility, Bounds, Instance, Prepared, Scene, Vertex},
 };
 use bytemuck::{bytes_of, cast_slice, Zeroable};
 use glam::{IVec2, Mat4, Vec3};
@@ -121,6 +121,50 @@ impl Stream {
     }
 }
 
+// The colour and inspection passes share a selection. Shadow casters
+// always use the coarse supports and survive camera detail changes.
+struct Terrain {
+    window: terrain::Window,
+    buffer: Stream,
+    dirty: bool,
+}
+
+impl Terrain {
+    fn new(device: &w::Device) -> Self {
+        Self {
+            window: terrain::Window::default(),
+            buffer: Stream::new(device, 4),
+            dirty: false,
+        }
+    }
+
+    fn update(
+        &mut self,
+        device: &w::Device,
+        queue: &w::Queue,
+        chunks: &HashMap<IVec2, Chunk>,
+        center: IVec2,
+        shadow: bool,
+    ) {
+        if !std::mem::take(&mut self.dirty) {
+            return;
+        }
+        self.window.rebuild(
+            center,
+            chunks.iter().map(|(&key, chunk)| {
+                let levels = if shadow {
+                    &[][..]
+                } else {
+                    chunk.levels.as_slice()
+                };
+                (key, &*chunk.scene.supports, levels)
+            }),
+        );
+        self.buffer
+            .upload(device, queue, cast_slice(&self.window.instances));
+    }
+}
+
 // Keep CPU culling and picking bounds local. GPU positions use the same
 // wrapped coordinates as distant pages, so moving the origin costs one uniform.
 struct Chunk {
@@ -152,14 +196,17 @@ impl Chunk {
             .map_or(&self.scene.columns, |p| &p.columns)
     }
 
-    fn select(&mut self, levels: &[u8]) {
+    fn select(&mut self, levels: &[u8]) -> bool {
         let levels = levels.try_into().unwrap_or([0; 64]);
-        if self.levels != levels {
-            self.levels = levels;
-            if !self.dirty {
-                self.scene.select(&levels);
-            }
+        if self.levels == levels {
+            return false;
         }
+        let changed = self.scene.supports.changed(&self.levels, &levels);
+        self.levels = levels;
+        if !self.dirty {
+            self.scene.select(&levels);
+        }
+        changed
     }
 
     fn install(&mut self, mut scene: Scene) {
@@ -276,6 +323,10 @@ pub struct Renderer {
     frame: Frame,
     uniform: w::Buffer,
     meshes: Vec<Mesh>,
+    support_meshes: w::Buffer,
+    support_ranges: [Range<u32>; 16],
+    terrain: Terrain,
+    terrain_casters: Terrain,
     bounds: Vec<Bounds>,
     chunks: HashMap<IVec2, Chunk>,
     // Hidden predictions and recently departed walking chunks never enter
@@ -360,6 +411,7 @@ impl Renderer {
         let lost = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&lost);
         device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
+        let (supports, support_ranges) = terrain::meshes();
         let mut renderer = Self {
             backend: backend.into(),
             pending: (backend == "webgpu").then(|| Arc::new(AtomicU32::new(0))),
@@ -382,6 +434,10 @@ impl Renderer {
             uniform,
             frame: Frame::zeroed(),
             meshes: Vec::new(),
+            support_meshes: vertex_buffer(&device, "Terrain supports", cast_slice(&supports)),
+            support_ranges,
+            terrain: Terrain::new(&device),
+            terrain_casters: Terrain::new(&device),
             bounds: Vec::new(),
             chunks: HashMap::new(),
             staged: HashMap::new(),
@@ -832,7 +888,7 @@ impl Renderer {
         if let Some(chunk) = self.chunks.get_mut(&IVec2::new(cx, cz)) {
             self.scenery.invalidate();
             self.visibility.invalidate();
-            chunk.select(levels);
+            self.terrain.dirty |= chunk.select(levels);
         }
     }
 
@@ -1155,6 +1211,8 @@ impl Renderer {
     }
 
     fn scene_lod(&mut self, lod: u32) {
+        self.terrain.dirty = true;
+        self.terrain_casters.dirty = true;
         self.scenery.invalidate();
         self.visibility.invalidate();
         self.shadow_extent = match lod {
@@ -1229,8 +1287,26 @@ impl Renderer {
         let planes = scene::planes(Mat4::from_cols_array_2d(&matrix));
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
-        let mut last = None;
         let mut triangles = 0;
+        let terrain = if kind == WorldPass::Shadow {
+            &self.terrain_casters
+        } else {
+            &self.terrain
+        };
+        if !terrain.window.instances.is_empty() {
+            pass.set_vertex_buffer(0, self.support_meshes.slice(..));
+        }
+        for (mask, range) in terrain.window.visible(|key, bounds| {
+            let b = bounds.translated(chunk_offset(key - self.brick_center));
+            b.visible(&planes) && (kind == WorldPass::Shadow || !self.visibility.walls.hides(b))
+        }) {
+            let start = u64::from(range.start) * size_of::<Instance>() as u64;
+            pass.set_vertex_buffer(1, terrain.buffer.0.slice(start..));
+            let vertices = self.support_ranges[mask].clone();
+            triangles += (vertices.len() / 3 * range.len()) as u64;
+            pass.draw(vertices, 0..range.len() as u32);
+        }
+        let mut last = None;
         let mut special = false;
         for (chunk, offset) in self.local_chunks() {
             if kind == WorldPass::Solid && special != chunk.scene.special_opaque {
@@ -1494,7 +1570,13 @@ impl Renderer {
         } else {
             f32::from(self.visibility.animated)
         };
+        self.terrain
+            .update(&self.device, &self.queue, &self.chunks, center, false);
         let refresh_shadow = self.shadow_refresh();
+        if refresh_shadow.is_some() {
+            self.terrain_casters
+                .update(&self.device, &self.queue, &self.chunks, center, true);
+        }
         if let Some(center) = refresh_shadow {
             self.frame.light = self.frame.lighting.projection(center, self.shadow_extent);
         }

@@ -42,6 +42,7 @@ impl Face {
 #[derive(Default)]
 pub(crate) struct Occlusion {
     eye: Vec3,
+    axis_weight: Vec3,
     planes: [Vec4; 6],
     near: Option<Vec3>,
     faces: Vec<Face>,
@@ -53,9 +54,13 @@ impl Occlusion {
         self.eye = eye;
         self.planes = planes(clip);
         self.near = None;
-        if clip.row(3).truncate() == Vec3::ZERO {
+        let forward = clip.row(3).truncate();
+        if forward == Vec3::ZERO {
             return; // Orthographic cameras have parallel rays.
         }
+        // A face perpendicular to the view can hide scenery straight
+        // ahead. Side-on faces still matter towards the screen edges.
+        self.axis_weight = forward.abs() + Vec3::splat(0.125);
         // Bound the near rectangle on each world axis, including lens shift.
         // A face beyond this bound cannot be clipped away on any visible ray.
         let inverse = clip.inverse();
@@ -93,25 +98,31 @@ impl Occlusion {
             if width <= 0. || height <= 0. {
                 continue;
             }
-            // Prefer nearby walls covering a large angle. This ranking affects
-            // only the amount culled, never the coverage test.
-            let priority = width * height / distance_sq;
-            let index = self.faces.partition_point(|f| f.priority >= priority);
-            if index < MAX_FACES {
-                if self.faces.len() == MAX_FACES {
-                    self.faces.pop();
-                }
-                self.faces.insert(
-                    index,
-                    Face {
-                        axis,
-                        positive: b.min[axis] > 0.,
-                        distance,
-                        slopes: edges / distance,
-                        priority,
-                    },
-                );
+            // Estimate the shorter angular span at the face centre. The
+            // distance/range factor accounts for foreshortening. This keeps
+            // long strips and nearby floor tiles from displacing useful
+            // walls. Only Face::hides actually rejects a batch.
+            let mut center = (b.min + b.max) * 0.5;
+            center[axis] = distance;
+            let priority =
+                self.axis_weight[axis] * width.min(height) * distance / center.length_squared();
+            if self.faces.len() == MAX_FACES && self.faces[MAX_FACES - 1].priority >= priority {
+                continue;
             }
+            let index = self.faces.partition_point(|f| f.priority >= priority);
+            if self.faces.len() == MAX_FACES {
+                self.faces.pop();
+            }
+            self.faces.insert(
+                index,
+                Face {
+                    axis,
+                    positive: b.min[axis] > 0.,
+                    distance,
+                    slopes: edges / distance,
+                    priority,
+                },
+            );
         }
     }
 
@@ -245,5 +256,31 @@ mod tests {
         o.add(rect([-2., -2., 4.], [2., 2., 5.]));
         assert_eq!(o.faces.len(), MAX_FACES);
         assert!(o.hides(rect([-2., -1., 6.], [2., 1., 7.])));
+    }
+
+    #[test]
+    fn a_wall_ahead_survives_a_full_budget_of_ground_and_floor_faces() {
+        let wall = rect([-2., -2., 16.], [2., 2., 17.]);
+        let trees = rect([-3., -3., 32.], [3., 3., 48.]);
+        for wall_first in [true, false] {
+            let mut o = forward();
+            if wall_first {
+                o.add(wall);
+            }
+            for x in [-8., 0.] {
+                for z in [2., 10.] {
+                    for y in [-4., 3.] {
+                        o.add(rect([x, y, z], [x + 8., y + 1., z + 8.]));
+                    }
+                }
+            }
+            if !wall_first {
+                assert!(!o.hides(trees));
+                o.add(wall);
+            }
+            assert_eq!(o.faces.len(), MAX_FACES);
+            assert!(o.hides(trees));
+            assert!(!o.hides(trees.translated(Vec3::X * 2.)));
+        }
     }
 }
