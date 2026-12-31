@@ -1450,6 +1450,21 @@ def check_brick_faces(renderer, wall):
       const box = new Float32Array([0,8,2,8,8,8,8,1,0,0,0]);
       r.meshedBrickPage(0,-4,box,designs,quad);
       expect(0,9);   // Three box faces, one quad and the sky.
+
+      // One chunk and mesh. Groups are 32 studs apart horizontally, 16 vertically.
+      const groups = [[8,4,24],[40,4,24],[8,20,24],[8,4,56]];
+      const boxes = [], faces = new Uint8Array(16*groups.length);
+      groups.forEach(([x,y,z],i) => {
+        boxes.push(0,x,y,z-2,4,4,2,1,0,0,0);
+        new Int16Array(faces.buffer,i*16,6).set([x+4,3*y,z,5,4,12]);
+        faces.set([0,255,0,0],i*16+12);
+      });
+      r.meshedBrickPage(0,-4,new Float32Array(boxes),designs,faces);
+      expect(0,33);  // All four box/quad pairs.
+      r.walk([12,6,-222],[12,6,-223],1,1.5,0,[12,0,-222]);
+      expect(0,9);   // Only the first pair is in view.
+      r.walk([28,14,-222],[28,14,-223],1,1.5,0,[28,8,-222]);
+      expect(0,1);   // Even the gap between groups must hide the ridge.
       r.brickPage(0,-4,none,designs);
       expect(0,2);   // Eviction restores the ridge.
     }""")

@@ -47,7 +47,9 @@ Both tests use solid boxes and opaque rectangular brick bodies at the active det
 
 Neighbouring terrain supports share a mesh that omits their internal faces. When the eye or near plane touches an active support, the renderer temporarily skips these supports as blockers across the walking window and bypasses the ground test for water. Other solid walls still block scenery. Moving clear of the support restores both tests without rebuilding the terrain.
 
-A [distant chunk](src/page.rs) that straddles the screen edge or overlaps partial grid coverage gets a second check per existing face, mesh and glass range. The chunk still replaces its coarse landscape even if every range is hidden. Adjacent surviving ranges with the same mesh can share a draw. The camera and inspection overlays use the same result.
+Each [distant chunk](src/page.rs) still replaces its coarse landscape even if all its geometry is hidden. When a chunk crosses a view boundary or has partial wall coverage, the renderer checks its mesh, glass and packed face ranges. Ranges that are still partly visible get a finer check in **32 × 32 × 16 stud groups** (X × Z × height).
+
+The renderer indexes each item by its centre at upload time. A group's bounds include the full extent of every member, including doors and long faces that cross a boundary. Groups can span multiple runs in the original buffer order. The camera and inspection overlays share the resulting draws. To limit draw calls, compatible opaque runs can span small hidden gaps of up to 48 quads, 16 boxes or four other mesh instances. Glass keeps its original order and skips every hidden gap.
 
 ### Inspecting triangles
 

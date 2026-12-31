@@ -1,10 +1,10 @@
 //! Cached 4 × 4 chunk pages for the walking brick layer. Only the GPU
-//! instances and bounds for the existing draw ranges survive the initial upload.
+//! records, draw ranges and their bounds survive the initial upload.
 use crate::scene::{
     occlusion::{Coverage, Occlusion},
     planes, Bounds, GlassOrder, Instance, Vertex,
 };
-use bytemuck::{bytes_of, cast_slice, pod_read_unaligned, Pod, Zeroable};
+use bytemuck::{bytes_of, pod_read_unaligned, Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec4};
 use std::{collections::BTreeMap, ops::Range};
 
@@ -80,6 +80,13 @@ pub struct View<'a> {
     covered: [[bool; WIDTH]; WIDTH],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Hidden,
+    Whole,
+    Refine,
+}
+
 impl View<'_> {
     pub fn new(matrix: Mat4, eye: Vec3) -> Self {
         let eye = Vec2::new(eye.x, eye.z);
@@ -99,6 +106,18 @@ impl View<'_> {
 
     pub fn visible(&self, bounds: Bounds) -> bool {
         bounds.visible(&self.planes) && self.coverage(bounds) != Coverage::Full
+    }
+
+    fn classify(&self, bounds: Bounds) -> Visibility {
+        if !bounds.visible(&self.planes) {
+            return Visibility::Hidden;
+        }
+        match self.coverage(bounds) {
+            Coverage::Full => Visibility::Hidden,
+            Coverage::Partial => Visibility::Refine,
+            Coverage::Clear if self.crosses_plane(bounds) => Visibility::Refine,
+            Coverage::Clear => Visibility::Whole,
+        }
     }
 
     // Only called after passing the positive corner test in Bounds::visible.
@@ -137,7 +156,7 @@ impl View<'_> {
     }
 }
 
-/// Merge consecutive visible chunks that share the same design and buffer.
+/// Merge consecutive visible ranges that share the same design and buffer.
 pub fn merged(
     ranges: impl Iterator<Item = (usize, Range<u32>)>,
 ) -> impl Iterator<Item = (usize, Range<u32>)> {
@@ -186,24 +205,178 @@ impl Face {
     }
 }
 
+// X and Z span half a chunk. Y is in studs, including for packed faces.
+// A long face or a swung door belongs to one group by its center, but the
+// visibility test always uses the full extent of every member.
+const GROUP_SIZE: Vec3 = Vec3::new(32., 16., 32.);
+
+struct Group {
+    bounds: Bounds,
+    visible: bool,
+}
+
+// Keep the original GPU order, including coplanar faces and tinted glass.
+// A spatial group can occur in several runs, but needs only one test.
+struct Run {
+    group: u32,
+    end: u32,
+}
+
 struct Batch {
     mesh: usize,
     cell: usize,
     bounds: Bounds,
     range: Range<u32>,
+    groups: Range<usize>,
+    runs: Range<usize>,
+}
+
+enum Pass {
+    Opaque,
+    Glass,
+    Faces,
+}
+
+impl Pass {
+    // Splitting a draw for every short hidden run costs more CPU time than
+    // drawing a few extra opaque triangles. Allow up to 96 triangles for
+    // quads and camera boxes, with a smaller instance limit for other meshes.
+    fn gap_limit(&self, mesh: usize) -> u32 {
+        const TRIANGLES: u32 = 96;
+        match self {
+            Self::Faces => TRIANGLES / 2,
+            Self::Opaque if mesh == 0 => TRIANGLES / 6,
+            Self::Opaque => 4,
+            Self::Glass => 0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Stream {
+    batches: Vec<Batch>,
+    groups: Vec<Group>,
+    runs: Vec<Run>,
+    draws: Vec<(usize, Range<u32>)>,
+}
+
+impl Stream {
+    // Build the index once during upload. Keys and individual item bounds
+    // are discarded before the first frame.
+    fn push(
+        &mut self,
+        mesh: usize,
+        cell: usize,
+        start: u32,
+        items: impl Iterator<Item = Result<Bounds, &'static str>>,
+    ) -> Result<(), &'static str> {
+        let first = self.groups.len();
+        let begin = self.runs.len();
+        let mut end = start;
+        let mut bounds = Bounds::EMPTY;
+        let mut indices = BTreeMap::new();
+        for item in items {
+            let b = item?;
+            bounds.include(b);
+            let center = (b.min + b.max) * 0.5;
+            let key = (center / GROUP_SIZE).floor().as_ivec3().to_array();
+            let index = *indices.entry(key).or_insert_with(|| {
+                self.groups.push(Group {
+                    bounds: Bounds::EMPTY,
+                    visible: false,
+                });
+                self.groups.len() - 1
+            });
+            self.groups[index].bounds.include(b);
+            end += 1;
+            let group = index as u32;
+            if let Some(run) = self.runs[begin..].last_mut().filter(|r| r.group == group) {
+                run.end = end;
+            } else {
+                self.runs.push(Run { group, end });
+            }
+        }
+        // One group has exactly the same bounds and range as its batch.
+        if self.groups.len() == first + 1 {
+            self.groups.truncate(first);
+            self.runs.truncate(begin);
+        }
+        self.batches.push(Batch {
+            mesh,
+            cell,
+            bounds,
+            range: start..end,
+            groups: first..self.groups.len(),
+            runs: begin..self.runs.len(),
+        });
+        Ok(())
+    }
+
+    fn cull(
+        &mut self,
+        pass: Pass,
+        view: &View,
+        shift: Vec3,
+        cells: &[Visibility],
+        bounds: &[Bounds],
+    ) {
+        self.draws.clear();
+        // Keep passes separate and never bridge a wholly rejected batch.
+        let mut first = 0;
+        for batch in &self.batches {
+            let mut visibility = cells[batch.cell];
+            if visibility == Visibility::Refine && bounds[batch.cell] != batch.bounds {
+                visibility = view.classify(batch.bounds.translated(shift));
+            }
+            if visibility == Visibility::Hidden {
+                first = self.draws.len();
+                continue;
+            }
+
+            let gap = pass.gap_limit(batch.mesh);
+            let mut append = |range: Range<u32>| {
+                if let Some((mesh, prev)) = self.draws[first..].last_mut() {
+                    if *mesh == batch.mesh && range.start - prev.end <= gap {
+                        prev.end = range.end;
+                        return;
+                    }
+                }
+                self.draws.push((batch.mesh, range));
+            };
+            if visibility == Visibility::Whole || batch.groups.is_empty() {
+                append(batch.range.clone());
+                continue;
+            }
+            let mut visible = 0;
+            for group in &mut self.groups[batch.groups.clone()] {
+                group.visible = view.visible(group.bounds.translated(shift));
+                visible += usize::from(group.visible);
+            }
+            if visible == 0 {
+                first = self.draws.len();
+                continue;
+            }
+            if visible == batch.groups.len() {
+                append(batch.range.clone());
+                continue;
+            }
+            let mut from = batch.range.start;
+            for run in &self.runs[batch.runs.clone()] {
+                if self.groups[run.group as usize].visible {
+                    append(from..run.end);
+                }
+                from = run.end;
+            }
+        }
+    }
 }
 
 pub struct Page {
     bounds: [Bounds; SIDE * SIDE],
-    multiple_ranges: [bool; SIDE * SIDE],
-    batches: Vec<Batch>,
-    glass_start: usize,
-    face_bounds: [Bounds; SIDE * SIDE],
-    face_ranges: [Range<u32>; SIDE * SIDE],
+    opaque: Stream,
+    glass: Stream,
+    faces: Stream,
     pub face_offset: u64,
-    face_draws: Vec<Range<u32>>,
-    draws: Vec<(usize, Range<u32>)>,
-    glass_draws: usize,
 }
 
 impl Page {
@@ -225,8 +398,7 @@ impl Page {
         }
         let base = origin(chunk);
         let mut bounds = [Bounds::EMPTY; SIDE * SIDE];
-        let mut multiple_ranges = [false; SIDE * SIDE];
-        let mut groups = BTreeMap::new();
+        let mut instances = BTreeMap::new();
         let mut order = GlassOrder::default();
         for row in rows {
             let id = row[0] as usize;
@@ -259,10 +431,9 @@ impl Page {
                 (x / STUDS) as usize + SIDE * (z / STUDS) as usize
             };
             let glass = crate::is_transparent(instance.material);
-            let (batch, group) = groups
-                .entry((glass, order.key(mesh, glass), cell))
-                .or_insert_with(|| (Bounds::EMPTY, Vec::new()));
-            batch.extend(*meshes.get(mesh).ok_or("Unknown page mesh")?, instance);
+            let mut b = Bounds::EMPTY;
+            b.extend(*meshes.get(mesh).ok_or("Unknown page mesh")?, instance);
+            bounds[cell].include(b);
             instance.offset[0] += base.x;
             instance.offset[2] += base.z;
             if glass {
@@ -270,81 +441,78 @@ impl Page {
                 // wrapped page coordinates even in a camera-relative scene.
                 instance.material -= OWNER_STRIDE;
             }
-            group.push(instance);
+            instances
+                .entry((glass, order.key(mesh, glass), cell))
+                .or_insert_with(Vec::new)
+                .push((b, instance));
         }
-        let mut batches = Vec::with_capacity(groups.len());
         // Both streams share a single GPU upload. Bind the appropriate byte
         // range for each pipeline with a zero first-instance index for WebGL.
         let face_offset = rows.len() * size_of::<Instance>();
         let mut data = Vec::with_capacity(face_offset + packed.len());
-        let mut start = 0;
-        let mut glass_start = groups.len();
-        for ((glass, (_, mesh), cell), (batch, group)) in groups {
-            if glass {
-                glass_start = glass_start.min(batches.len());
-            }
-            let end = start + group.len() as u32;
-            data.extend_from_slice(cast_slice(&group));
-            multiple_ranges[cell] = bounds[cell].min.x.is_finite();
-            bounds[cell].include(batch);
-            batches.push(Batch {
+        let mut opaque = Stream::default();
+        let mut glass = Stream::default();
+        let mut cursor = 0;
+        for ((transparent, (_, mesh), cell), items) in instances {
+            let stream = if transparent { &mut glass } else { &mut opaque };
+            let count = items.len() as u32;
+            stream.push(
                 mesh,
                 cell,
-                bounds: batch,
-                range: start..end,
-            });
-            start = end;
+                cursor,
+                items.into_iter().map(|(b, instance)| {
+                    data.extend_from_slice(bytes_of(&instance));
+                    Ok(b)
+                }),
+            )?;
+            cursor += count;
         }
-        let mut face_bounds = [Bounds::EMPTY; SIDE * SIDE];
-        let mut face_ranges = std::array::from_fn(|_| 0..0);
-        for (i, row) in faces.iter().enumerate() {
-            let mut face: Face = pod_read_unaligned(row);
-            let cell = usize::from(face.flags >> 3);
-            let b = face.bounds(cell)?;
-            face_bounds[cell].include(b);
-            let range = &mut face_ranges[cell];
-            if range.end == 0 {
-                range.start = i as u32;
-            } else if range.end != i as u32 {
+
+        let mut quads = Stream::default();
+        let mut seen = [false; SIDE * SIDE];
+        let owner =
+            |row: &[u8; FACE_STRIDE]| usize::from(pod_read_unaligned::<Face>(row).flags >> 3);
+        cursor = 0;
+        for rows in faces.chunk_by(|a, b| owner(a) == owner(b)) {
+            let cell = owner(&rows[0]);
+            let used = seen.get_mut(cell).ok_or("Invalid brick face")?;
+            if *used {
                 return Err("Brick faces must be grouped by chunk");
             }
-            range.end = i as u32 + 1;
-            face.corner[0] += base.x as i16;
-            face.corner[2] += base.z as i16;
-            data.extend_from_slice(bytes_of(&face));
-        }
-        for (i, face) in face_bounds.iter().enumerate() {
-            if face.min.x.is_finite() {
-                multiple_ranges[i] = bounds[i].min.x.is_finite();
-                bounds[i].include(*face);
-            }
+            *used = true;
+            quads.push(
+                0,
+                cell,
+                cursor,
+                rows.iter().map(|row| {
+                    let mut face: Face = pod_read_unaligned(row);
+                    let b = face.bounds(cell)?;
+                    bounds[cell].include(b);
+                    face.corner[0] += base.x as i16;
+                    face.corner[2] += base.z as i16;
+                    data.extend_from_slice(bytes_of(&face));
+                    Ok(b)
+                }),
+            )?;
+            cursor += rows.len() as u32;
         }
         Ok((
             Self {
                 bounds,
-                multiple_ranges,
-                batches,
-                glass_start,
-                face_bounds,
-                face_ranges,
+                opaque,
+                glass,
+                faces: quads,
                 face_offset: face_offset as u64,
-                face_draws: Vec::new(),
-                draws: Vec::new(),
-                glass_draws: 0,
             },
             data,
         ))
     }
 
-    /// Keep ownership at chunk granularity. Refine only existing draw ranges
-    /// where a frustum plane or a wall could separate their visibility.
+    /// Claim whole chunks for the landscape. Only inspect the groups inside
+    /// a batch when part of its parent can be hidden.
     pub fn cull(&mut self, offset: IVec2, view: &mut View) {
         let shift = Vec3::new(offset.x as f32, 0., offset.y as f32) * STUDS;
-        let mut visible = [false; SIDE * SIDE];
-        let mut refine = [false; SIDE * SIDE];
-        self.face_draws.clear();
-        self.draws.clear();
-        self.glass_draws = 0;
+        let mut cells = [Visibility::Hidden; SIDE * SIDE];
         for (i, bounds) in self.bounds.iter().enumerate() {
             let chunk = offset + IVec2::new((i % SIDE) as i32, (i / SIDE) as i32);
             // Even off-screen bricks replace their simplified terrain. A
@@ -352,63 +520,33 @@ impl Page {
             if !bounds.min.x.is_finite() || !view.claim(chunk) {
                 continue;
             }
-            let parent = bounds.translated(shift);
-            if !parent.visible(&view.planes) {
-                continue;
-            }
-            let coverage = view.coverage(parent);
-            if coverage == Coverage::Full {
-                continue;
-            }
-            visible[i] = true;
-            refine[i] = self.multiple_ranges[i]
-                && (coverage == Coverage::Partial || view.crosses_plane(parent));
-            let faces = &self.face_ranges[i];
-            if !faces.is_empty()
-                && (!refine[i] || view.visible(self.face_bounds[i].translated(shift)))
-            {
-                if let Some(last) = self
-                    .face_draws
-                    .last_mut()
-                    .filter(|last| last.end == faces.start)
-                {
-                    last.end = faces.end;
-                } else {
-                    self.face_draws.push(faces.clone());
-                }
+            cells[i] = view.classify(bounds.translated(shift));
+        }
+        let hidden = cells.iter().all(|v| *v == Visibility::Hidden);
+        for (pass, stream) in [
+            (Pass::Opaque, &mut self.opaque),
+            (Pass::Glass, &mut self.glass),
+            (Pass::Faces, &mut self.faces),
+        ] {
+            if hidden {
+                stream.draws.clear();
+            } else {
+                stream.cull(pass, view, shift, &cells, &self.bounds);
             }
         }
-        if !visible.contains(&true) {
-            return;
-        }
-        // Keep the accepted, merged draws for cached water frames and overlays.
-        // Never join across the opaque/glass boundary, even for the same mesh.
-        let select = |batch: &Batch| {
-            let i = batch.cell;
-            (visible[i] && (!refine[i] || view.visible(batch.bounds.translated(shift))))
-                .then(|| (batch.mesh, batch.range.clone()))
-        };
-        let (solid, glass) = self.batches.split_at(self.glass_start);
-        self.draws.extend(merged(solid.iter().filter_map(select)));
-        self.glass_draws = self.draws.len();
-        self.draws.extend(merged(glass.iter().filter_map(select)));
     }
 
     pub fn has_visible_glass(&self) -> bool {
-        self.glass_draws < self.draws.len()
+        !self.glass.draws.is_empty()
     }
 
     pub fn bricks(&self, glass: bool) -> impl Iterator<Item = (usize, Range<u32>)> + '_ {
-        let range = if glass {
-            self.glass_draws..self.draws.len()
-        } else {
-            0..self.glass_draws
-        };
-        self.draws[range].iter().cloned()
+        let stream = if glass { &self.glass } else { &self.opaque };
+        stream.draws.iter().cloned()
     }
 
     pub fn faces(&self) -> impl Iterator<Item = Range<u32>> + '_ {
-        self.face_draws.iter().cloned()
+        self.faces.draws.iter().map(|(_, r)| r.clone())
     }
 }
 
@@ -416,6 +554,7 @@ impl Page {
 mod tests {
     use super::*;
     use crate::scene::{cube, perspective, Landscape, LANDSCAPE_STRIDE};
+    use bytemuck::cast_slice;
 
     fn view(eye: Vec3) -> View<'static> {
         View::new(perspective(eye, eye - Vec3::Z, 1., 1.5, 0.), eye)
@@ -497,6 +636,96 @@ mod tests {
         }
     }
 
+    fn page_window(left: f32, right: f32, bottom: f32, top: f32) -> View<'static> {
+        View::new(
+            Mat4::orthographic_rh(left, right, bottom, top, 0.08, 1000.),
+            Vec3::ZERO,
+        )
+    }
+
+    #[test]
+    fn interleaved_glass_runs_keep_upload_order_and_never_fill_a_hidden_gap() {
+        let anchor = IVec2::new(0, -4);
+        let glass = crate::packed_material(4 << 14);
+        let rows = [2., 42., 6.].map(|x| [0., x, 0., 4., 1., 1., 1., 1., 0., 0., glass]);
+        let mesh = Bounds::from_vertices(&cube());
+        let (mut page, data) = Page::build(anchor, rows.as_flattened(), &[], &[mesh], &[]).unwrap();
+        let xs = data
+            .as_chunks::<{ size_of::<Instance>() }>()
+            .0
+            .iter()
+            .map(|row| pod_read_unaligned::<Instance>(row).offset[0]);
+        assert!(xs.eq([2., 42., 6.]));
+
+        // Both A runs must survive when only B is outside the viewport.
+        for _ in 0..2 {
+            page.cull(anchor, &mut page_window(0., 12., -1., 2.));
+            assert!(page.has_visible_glass());
+            assert!(page.bricks(true).eq([(0, 0..1), (0, 2..3)]));
+            assert!(page.bricks(false).next().is_none());
+            page.cull(anchor, &mut page_window(40., 48., -1., 2.));
+            assert!(page.bricks(true).eq([(0, 1..2)]));
+            page.cull(anchor, &mut page_window(0., 64., -1., 2.));
+            assert!(page.bricks(true).eq([(0, 0..3)]));
+            let mut gap = page_window(20., 24., -1., 2.);
+            page.cull(anchor, &mut gap);
+            assert!(gap.covered(anchor));
+            assert!(!page.has_visible_glass());
+            assert!(page.bricks(true).next().is_none());
+        }
+    }
+
+    #[test]
+    fn a_brick_centered_on_the_boundary_keeps_its_overhanging_side() {
+        let anchor = IVec2::new(0, -4);
+        let rows = [(4., 2.), (28., 8.), (50., 2.)]
+            .map(|(x, w)| [0., x, 0., 4., w, 1., 1., 1., 0., 0., 0.]);
+        let mesh = Bounds::from_vertices(&cube());
+        let (mut page, _) = Page::build(anchor, rows.as_flattened(), &[], &[mesh], &[]).unwrap();
+        // The middle brick's center is exactly X=32. Its left edge must
+        // make the right-hand group visible even when X=32 is offscreen.
+        page.cull(anchor, &mut page_window(28.5, 30., -1., 2.));
+        assert!(page.bricks(false).eq([(0, 1..3)]));
+        page.cull(anchor, &mut page_window(3., 7., -1., 2.));
+        assert!(page.bricks(false).eq([(0, 0..1)]));
+    }
+
+    #[test]
+    fn packed_faces_use_signed_sixteen_stud_bands_across_sea_level() {
+        let anchor = IVec2::new(0, -4);
+        // A band spans 48 Quads. Floor division puts -1 and -42 together.
+        let faces = [-42, -1, 1, 36, 48].map(|y| Face {
+            corner: [4, y, 4],
+            flags: 3,
+            span: [4, 4],
+            paint: [1, 2, 3, 0],
+        });
+        let (mut page, _) = Page::build(anchor, &[], &[], &[], cast_slice(&faces)).unwrap();
+        for (low, high, range) in [
+            (-0.5, -0.1, 0..2),
+            (11., 13., 2..4),
+            (15.5, 16.5, 4..5),
+            (-15., 17., 0..5),
+        ] {
+            page.cull(anchor, &mut page_window(0., 12., low, high));
+            assert!(page.faces().eq(std::iter::once(range)));
+        }
+    }
+
+    #[test]
+    fn short_opaque_gaps_never_restore_a_rejected_chunk() {
+        let anchor = IVec2::new(4, -4);
+        // The middle chunk straddles the view but neither group is visible.
+        let rows = [(24., 4.), (2., 68.), (42., 68.), (24., 132.)]
+            .map(|(x, z)| [0., x, 0., z, 1., 1., 1., 1., 0., 0., 0.]);
+        let mesh = Bounds::from_vertices(&cube());
+        let (mut page, _) = Page::build(anchor, rows.as_flattened(), &[], &[mesh], &[]).unwrap();
+        let mut clip = page_window(276., 286., -1., 2.);
+        page.cull(anchor, &mut clip);
+        assert!(clip.covered(anchor + IVec2::Y));
+        assert!(page.bricks(false).eq([(0, 0..1), (0, 3..4)]));
+    }
+
     #[test]
     fn edge_chunks_refine_faces_meshes_and_glass_without_changing_ownership() {
         let anchor = IVec2::new(0, -4);
@@ -522,12 +751,7 @@ mod tests {
             bytes_of(&floor),
         )
         .unwrap();
-        let clip = |left, right| {
-            View::new(
-                Mat4::orthographic_rh(left, right, -5., 5., 0.08, 1000.),
-                Vec3::ZERO,
-            )
-        };
+        let clip = |left, right| page_window(left, right, -5., 5.);
         page.cull(anchor, &mut clip(0., 10.));
         assert!(page.bricks(false).eq([(0, 0..2)]));
         assert!(page.faces().next().is_none() && page.bricks(true).next().is_none());
@@ -549,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_wall_coverage_skips_a_face_but_keeps_glass_in_the_same_chunk() {
+    fn partial_wall_coverage_skips_one_face_group_but_keeps_its_neighbour_and_glass() {
         let anchor = IVec2::new(0, -4);
         let glass = crate::packed_material(4 << 14);
         let pane = [0., 63., 0., 40., 1., 24., 1., 1., 1., 1., glass];
@@ -559,12 +783,17 @@ mod tests {
             span: [38, 72],
             paint: [1, 2, 3, 0],
         };
+        let neighbour = Face {
+            corner: [63, 0, 40],
+            span: [1, 72],
+            ..face
+        };
         let (mut page, _) = Page::build(
             anchor,
             &pane,
             &[],
             &[Bounds::from_vertices(&cube())],
-            bytes_of(&face),
+            cast_slice(&[face, neighbour]),
         )
         .unwrap();
         let eye = Vec3::new(32., 12., 32.);
@@ -583,7 +812,8 @@ mod tests {
             page.cull(anchor, &mut view);
             assert!(view.covered(anchor));
             assert!(page.bricks(true).eq([(0, 0..1)]));
-            assert_eq!(page.faces().count(), usize::from(count != 2));
+            let start = u32::from(count == 2);
+            assert!(page.faces().eq(std::iter::once(start..2)));
         }
     }
 
@@ -670,7 +900,7 @@ mod tests {
             for (material, cell) in [(finish, 0), (finish - 2. * OWNER_STRIDE, 1)] {
                 let (page, data) = build(material).unwrap();
                 assert_eq!(page.bounds[cell].min.x, 63.65);
-                assert_eq!(page.glass_start < page.batches.len(), glass);
+                assert_eq!(!page.glass.batches.is_empty(), glass);
                 let instance: Instance = pod_read_unaligned(&data);
                 assert_eq!(
                     instance.material,
