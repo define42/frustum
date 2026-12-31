@@ -6,37 +6,6 @@
     {
       "type": "object",
       "properties": {
-        "brickId": {
-          "description": "Frustum v1 design ID with material, orientation and colour.",
-          "type": "string",
-          "pattern": "^0[xX][0-9a-fA-F]{16}$"
-        },
-        "id": {
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
-        },
-        "kind": {
-          "type": "string",
-          "const": "brick"
-        },
-        "version": {
-          "type": "integer",
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 1
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "id",
-        "version",
-        "brickId"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
         "id": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]{0,63}$"
@@ -86,9 +55,9 @@
           "minimum": 0
         },
         "ground": {
-          "description": "ID of a studded 8x8 Quad brick.",
+          "description": "Hexadecimal Brick ID of a studded 8x8 Quad brick.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          "pattern": "^0[xX][0-9a-fA-F]{16}$"
         },
         "houseChance": {
           "description": "Percentage of chunks to consider for a walk-in house in this biome.\nFrustum World also checks slope, water, entrance clearance and edits.",
@@ -160,10 +129,6 @@
       "description": "A named placement of a brick or another template.",
       "type": "object",
       "properties": {
-        "asset": {
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
-        },
         "at": {
           "description": "Studs on X and Z, Quad layers on Y. A brick's minimum corner or a child template's origin.",
           "type": "array",
@@ -190,12 +155,39 @@
           "pattern": "^[a-z][a-z0-9_-]{0,63}$"
         }
       },
-      "additionalProperties": false,
+      "oneOf": [
+        {
+          "description": "Frustum v1 design ID with material, orientation and colour.",
+          "type": "object",
+          "properties": {
+            "brickId": {
+              "type": "string",
+              "pattern": "^0[xX][0-9a-fA-F]{16}$"
+            }
+          },
+          "required": [
+            "brickId"
+          ]
+        },
+        {
+          "description": "ID of a reusable template.",
+          "type": "object",
+          "properties": {
+            "asset": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+            }
+          },
+          "required": [
+            "asset"
+          ]
+        }
+      ],
       "required": [
         "key",
-        "asset",
         "at"
-      ]
+      ],
+      "unevaluatedProperties": false
     },
     "Weighted": {
       "type": "object",

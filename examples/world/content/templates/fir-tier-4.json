@@ -3,10 +3,10 @@
   "id": "fir-tier-4",
   "version": 1,
   "parts": [
-    {"key": "branch", "asset": "fir-spar", "at": [0, 0, 0], "direction": 2},
-    {"key": "base", "asset": "fir-fan", "at": [0, 4, 0]},
-    {"key": "end", "asset": "fir-fan", "at": [0, 4, 2]},
-    {"key": "sweep", "asset": "fir-blade", "at": [0, 8, 2], "direction": 2},
-    {"key": "hood", "asset": "fir-mantle", "at": [0, 8, 0], "direction": 2}
+    {"key": "branch", "brickId": "0x1730001453CFA040", "at": [0, 0, 0], "direction": 2},
+    {"key": "base", "brickId": "0x173000006553A021", "at": [0, 4, 0]},
+    {"key": "end", "brickId": "0x173000006553A021", "at": [0, 4, 2]},
+    {"key": "sweep", "brickId": "0x1730000487D8A021", "at": [0, 8, 2], "direction": 2},
+    {"key": "hood", "brickId": "0x1730001087D8A022", "at": [0, 8, 0], "direction": 2}
   ]
 }

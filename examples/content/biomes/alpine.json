@@ -2,7 +2,7 @@
   "kind": "biome",
   "id": "alpine",
   "version": 1,
-  "ground": "snow",
+  "ground": "0x173000039F3EB4E7",
   "temperature": [
     -50,
     0

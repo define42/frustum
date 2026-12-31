@@ -3,12 +3,12 @@
   "id": "flowers",
   "version": 1,
   "parts": [
-    {"key": "bank", "asset": "bank", "at": [0, 0, 0]},
-    {"key": "stem", "asset": "stem", "at": [0, 1, 1]},
-    {"key": "leaf", "asset": "stem", "at": [2, 1, 0]},
-    {"key": "neck", "asset": "stem", "at": [2, 2, 0]},
-    {"key": "poppy", "asset": "poppy", "at": [0, 2, 1]},
-    {"key": "daisy", "asset": "daisy", "at": [1, 1, 0]},
-    {"key": "buttercup", "asset": "buttercup", "at": [2, 3, 0]}
+    {"key": "bank", "brickId": "0x173000017A52B422", "at": [0, 0, 0]},
+    {"key": "stem", "brickId": "0x173000010912B400", "at": [0, 1, 1]},
+    {"key": "leaf", "brickId": "0x173000010912B400", "at": [2, 1, 0]},
+    {"key": "neck", "brickId": "0x173000010912B400", "at": [2, 2, 0]},
+    {"key": "poppy", "brickId": "0x17300003C3D1B400", "at": [0, 2, 1]},
+    {"key": "daisy", "brickId": "0x17300003FFB9B400", "at": [1, 1, 0]},
+    {"key": "buttercup", "brickId": "0x17300003FCC5B400", "at": [2, 3, 0]}
   ]
 }

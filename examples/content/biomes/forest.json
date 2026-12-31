@@ -2,7 +2,7 @@
   "kind": "biome",
   "id": "forest",
   "version": 1,
-  "ground": "grass",
+  "ground": "0x17300001E995B4E7",
   "temperature": [
     1,
     30

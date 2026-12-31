@@ -9,6 +9,6 @@ See the [browser client](../../client/README.md) for build instructions, control
 | [Swim the reef](../../client/README.md#swim-the-reef) | Wade into the sea on seed 42 and dive to the coral. |
 | [Riverbank village](riverbank.json) | Inspect 15 plots edited through MCP. |
 
-The [content library](content) defines bricks, templates and biomes. See [Customize the world](../../client/README.md#customize-the-world) to edit the library or regenerate trees with [grow-trees.mjs](grow-trees.mjs).
+The [content library](content) stores [Brick IDs](../../docs/brick-id.md) directly in template parts and biome ground fields. Nested templates refer to each other by name. See [Customize the world](../../client/README.md#customize-the-world) to edit the library or regenerate trees with [grow-trees.mjs](grow-trees.mjs).
 
 This directory also contains the [client verification scripts](../../client/README.md#verify-the-build), [terrain benchmark](benchmark-brick-pages.mjs) and [multiplayer benchmark](benchmark-live-render.py).

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -144,7 +144,11 @@ async function verifyRemoteEditor() {
   assert.equal(resource.text,await readFile(join(dir,'mcp','exports','sapling.json'),'utf8'));
   assert.equal(JSON.parse(resource.text).parts.length,model.brickCount);
 
-  assert.deepEqual((await remoteCall('list_content')).assets,(await call('list_content')).assets);
+  const {assets} = await remoteCall('list_content');
+  assert.deepEqual(assets,(await call('list_content')).assets);
+  assert.deepEqual([...new Set(assets.map(a => a.kind))].sort(),['biome','template']);
+  const {asset:oak} = await remoteCall('get_content',{id:'oak'});
+  assert.match(oak.parts.find(p => p.key === 'trunk').brickId,/^0x[0-9a-f]{16}$/i);
   const seed = 17427;
   await remoteCall('create_world',{seed});
   const chunk = await remoteCall('inspect_chunk',{chunk:[0,0],includeChanges:true});
@@ -590,9 +594,11 @@ async function verifyWorldSwitches() {
   const draft = await remoteCall('create_world',{seed:17427});
   await remoteCall('edit_terrain',{plot:[1,1],elevation:19});
   const {asset} = await remoteCall('get_content',{id:'forest'});
-  const {asset:meadow} = await remoteCall('get_content',{id:'meadow'});
+  const {asset:grassland} = await remoteCall('get_content',{id:'grassland'});
+  assert.match(grassland.ground,/^0x[0-9a-f]{16}$/i);
+  assert.notEqual(asset.ground,grassland.ground);
   await remoteCall('update_content',{expectedVersion:asset.version,
-    asset:{...asset,version:asset.version+1,ground:'meadow',density:0}});
+    asset:{...asset,version:asset.version+1,ground:grassland.ground,density:0}});
   const {release} = await remoteCall('publish_content');
   assert.deepEqual((await inspect()).changes,original.changes);
   await change('reload_live_world',{},call);
@@ -603,7 +609,7 @@ async function verifyWorldSwitches() {
   assert.deepEqual(active.changes,{...original.changes,contentChecksum:migrated.contentChecksum});
   assert.equal(typeof a.pack,'string');
   assert.equal(b.pack,a.pack);
-  await compareChunks(b,meadow.brickId);
+  await compareChunks(b,grassland.ground);
   await remoteCall('reset_live_world',{revision:revision-1,seed:0},/stale/i);
   await remoteCall('reload_live_world',{revision,contentRelease:release+1},/invalid content release/i);
   await remoteCall('replace_live_world',{revision,changes:original.changes},/different content pack/);
@@ -639,7 +645,13 @@ async function verifyWorldSwitches() {
 }
 
 try {
+  // A pre-upgrade editor may have unpublished work in the previous format.
+  const legacy = join(dir,'mcp','content','templates');
+  const draft = '{"kind":"template","id":"custom","version":1,"parts":[{"key":"log","asset":"timber","at":[0,0,0]}]}';
+  await mkdir(legacy,{recursive:true});
+  await writeFile(join(legacy,'custom.json'),draft);
   await verifyFreshWorld();
+  assert.equal(await readFile(join(legacy,'custom.json'),'utf8'),draft);
   await start(remoteToken);
   await verifyStudio();
   assert.equal((await fetch(new URL('api/live',url),{method:'POST',body:'{}'})).status,401);

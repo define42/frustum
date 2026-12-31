@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
@@ -73,11 +73,9 @@ fn player<'a>(snapshot: &'a Value, id: &Value) -> Option<&'a Value> {
         .find(|p| p["id"] == *id)
 }
 
-#[tokio::test]
-async fn movement_regions_and_reconnect_are_authoritative() {
-    let dir = tempfile::tempdir().unwrap();
+fn server_command(dir: &Path) -> Command {
     let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world");
-    let assets = dir.path().join("assets");
+    let assets = dir.join("assets");
     fs::create_dir(&assets).unwrap();
     fs::write(
         assets.join("index.html"),
@@ -89,26 +87,76 @@ async fn movement_regions_and_reconnect_are_authoritative() {
         .compile()
         .unwrap();
     fs::write(assets.join("world.frcp"), pack).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_frustum-server"));
+    command
+        .env_remove("FRUSTUM_MCP_TOKEN")
+        .env_remove("FRUSTUM_OAUTH_SIGNING_KEY")
+        .current_dir(dir)
+        .args(["--db", "game.sqlite", "--token-file", "admin.token"])
+        .arg("--assets")
+        .arg(assets)
+        .arg("--world")
+        .arg(world.join("harbor.json"))
+        .args(["--spawn", "4", "36"]);
+    command
+}
+
+async fn startup_error(dir: &Path, content: &Path) -> String {
+    let mut server = Server(
+        server_command(dir)
+            .env("FRUSTUM_MCP_TOKEN", "test-token")
+            .args(["--bind", "127.0.0.1:0", "--mcp-content"])
+            .arg(content)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    timeout(Duration::from_secs(10), async {
+        while server.0.try_wait().unwrap().is_none() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("server unexpectedly kept running");
+    assert!(!server.0.wait().unwrap().success());
+    std::io::read_to_string(server.0.stderr.take().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn rejected_database_does_not_seed_remote_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world");
+    let db = rusqlite::Connection::open(dir.path().join("game.sqlite")).unwrap();
+    db.execute_batch("PRAGMA user_version=999").unwrap();
+    drop(db);
+    let error = startup_error(dir.path(), &world.join("content")).await;
+    assert!(error.contains("unsupported schema version"), "{error}");
+    assert!(!dir.path().join("mcp/content-v3").exists());
+}
+
+#[tokio::test]
+async fn rejected_remote_library_does_not_initialize_the_world() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("source/bricks")).unwrap();
+    fs::write(dir.path().join("source/bricks/clay.json"), "{}").unwrap();
+    let error = startup_error(dir.path(), Path::new("source")).await;
+    assert!(error.contains("clay.json"), "{error}");
+    assert!(!dir.path().join("game.sqlite").exists());
+    assert!(!dir.path().join("mcp/content-v3").exists());
+}
+
+#[tokio::test]
+async fn movement_regions_and_reconnect_are_authoritative() {
+    let dir = tempfile::tempdir().unwrap();
 
     let addr = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();
     let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_frustum-server"))
-            .env_remove("FRUSTUM_MCP_TOKEN")
-            .current_dir(dir.path())
+        server_command(dir.path())
             .arg("--bind")
             .arg(addr.to_string())
-            .arg("--db")
-            .arg(dir.path().join("game.sqlite"))
-            .arg("--token-file")
-            .arg(dir.path().join("admin.token"))
-            .arg("--assets")
-            .arg(&assets)
-            .arg("--world")
-            .arg(world.join("harbor.json"))
-            .args(["--spawn", "4", "36"])
             .spawn()
             .unwrap(),
     );

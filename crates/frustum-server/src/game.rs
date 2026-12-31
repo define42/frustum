@@ -1003,12 +1003,18 @@ mod tests {
     }
 
     #[test]
-    fn solid_trunk_upgrade_keeps_edits_and_checkpoints_across_restarts() {
+    fn bundled_pack_upgrades_keep_edits_and_checkpoints_across_restarts() {
+        for checksum in [3_302_048_539, 1_599_389_256] {
+            check_bundled_upgrade(checksum);
+        }
+    }
+
+    fn check_bundled_upgrade(checksum: u32) {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("game.sqlite");
         let current = game();
         let mut old = current.world.changes().clone();
-        old.content_checksum = 3_302_048_539;
+        old.content_checksum = checksum;
         let checkpoint = Checkpoint {
             token: "1".repeat(64),
             position: [1., 2., 3.],

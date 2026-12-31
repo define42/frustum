@@ -3,10 +3,10 @@
   "id": "pine",
   "version": 1,
   "parts": [
-    {"key": "stump", "asset": "trunk", "at": [2, 0, 2]},
-    {"key": "stem", "asset": "trunk", "at": [2, 4, 2]},
-    {"key": "lower", "asset": "boughs", "at": [0, 8, 0]},
-    {"key": "middle", "asset": "needles", "at": [1, 12, 1]},
-    {"key": "crown", "asset": "treetop", "at": [2, 16, 2]}
+    {"key": "stump", "brickId": "0x17300001C48CB021", "at": [2, 0, 2]},
+    {"key": "stem", "brickId": "0x17300001C48CB021", "at": [2, 4, 2]},
+    {"key": "lower", "brickId": "0x1730000064D1B0A5", "at": [0, 8, 0]},
+    {"key": "middle", "brickId": "0x173000008612B063", "at": [1, 12, 1]},
+    {"key": "crown", "brickId": "0x17300000B7D6B021", "at": [2, 16, 2]}
   ]
 }

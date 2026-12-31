@@ -3,9 +3,9 @@
   "id": "butte",
   "version": 1,
   "parts": [
-    {"key": "base", "asset": "sandstone", "at": [0, 0, 0]},
-    {"key": "seam", "asset": "stratum", "at": [0, 4, 0]},
-    {"key": "bluff", "asset": "bluff", "at": [0, 5, 0], "direction": 1},
-    {"key": "spur", "asset": "spur", "at": [3, 4, 1], "direction": 2}
+    {"key": "base", "brickId": "0x17300002D60DB043", "at": [0, 0, 0]},
+    {"key": "seam", "brickId": "0x17300003DB56B422", "at": [0, 4, 0]},
+    {"key": "bluff", "brickId": "0x173000076751B041", "at": [0, 5, 0], "direction": 1},
+    {"key": "spur", "brickId": "0x17300007C911B020", "at": [3, 4, 1], "direction": 2}
   ]
 }

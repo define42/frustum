@@ -3,8 +3,8 @@
   "id": "fir-tier-3",
   "version": 1,
   "parts": [
-    {"key": "shoulder", "asset": "fir-flare", "at": [0, 0, 0], "direction": 2},
-    {"key": "middle", "asset": "fir-spray-3", "at": [0, 4, 0]},
-    {"key": "hood", "asset": "fir-mantle", "at": [0, 8, 0], "direction": 2}
+    {"key": "shoulder", "brickId": "0x1730001853CFA021", "at": [0, 0, 0], "direction": 2},
+    {"key": "middle", "brickId": "0x173000006553A022", "at": [0, 4, 0]},
+    {"key": "hood", "brickId": "0x1730001087D8A022", "at": [0, 8, 0], "direction": 2}
   ]
 }

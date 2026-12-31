@@ -164,9 +164,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    let remote = net::RemoteMcp::from_env(&db, &mcp_content)?;
+    // Validate the MCP source before creating a world. Only install it once
+    // the saved world, pack and spawn are known to be usable.
+    let remote = net::PreparedMcp::from_env(&db, &mcp_content)?;
     let admin_token = token_file(&token)?;
     let game = game::Game::open(&db, &bytes, initial, spawn)?;
+    let remote = remote.map(net::PreparedMcp::open).transpose()?;
     println!(
         "Frustum listening on http://{}\nClient {version}\nDatabase {}\nLocal MCP token file {}",
         listener.local_addr()?,

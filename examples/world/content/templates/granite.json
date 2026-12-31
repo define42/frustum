@@ -3,10 +3,10 @@
   "id": "granite",
   "version": 1,
   "parts": [
-    {"key": "base", "asset": "outcrop", "at": [0, 0, 0]},
-    {"key": "slab", "asset": "slab", "at": [0, 1, 0]},
-    {"key": "crag", "asset": "crag", "at": [2, 1, 0], "direction": 1},
-    {"key": "spur", "asset": "shard", "at": [2, 1, 2], "direction": 2},
-    {"key": "ice", "asset": "ice", "at": [1, 5, 1]}
+    {"key": "base", "brickId": "0x17300001569FB443", "at": [0, 0, 0]},
+    {"key": "slab", "brickId": "0x17300011F969B041", "at": [0, 1, 0]},
+    {"key": "crag", "brickId": "0x173000124A6EB021", "at": [2, 1, 0], "direction": 1},
+    {"key": "spur", "brickId": "0x17300006DC33B001", "at": [2, 1, 2], "direction": 2},
+    {"key": "ice", "brickId": "0x17300023AFBFB021", "at": [1, 5, 1]}
   ]
 }

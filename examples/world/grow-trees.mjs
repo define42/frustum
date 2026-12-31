@@ -6,23 +6,21 @@ import {
   encodeBrickId, formatBrickId,
 } from '../../src/brick-id.mjs';
 
-function brick(id, x, z, color, shapeType = RECTANGULAR, version = 1) {
-  const code = encodeBrickId(x, z, 'full', color, {shapeType, roughness: 10});
-  const brick = {kind: 'brick', id, version, brickId: formatBrickId(code)};
-  writeFileSync(new URL(`./content/bricks/${id}.json`, import.meta.url),
-    JSON.stringify(brick, null, 2) + '\n');
-  return id;
+function brick(x, z, color, shapeType = RECTANGULAR, roughness = 10) {
+  const code = encodeBrickId(x, z, 'full', color, {shapeType, roughness});
+  return {brickId: formatBrickId(code)};
 }
 
-function part(key, asset, x, y, z, direction = 0) {
-  return {key, asset, at: [x, y, z], ...(direction ? {direction} : {})};
+function part(key, source, x, y, z, direction = 0) {
+  return {key, ...source, at: [x, y, z], direction};
 }
 
 function template(id, parts, version = 1) {
   // One line per placement, like the hand-written world templates.
-  const rows = parts.map(({key, asset, at, direction}) => {
+  const rows = parts.map(({key, brickId, asset, at, direction}) => {
+    const source = brickId ? `"brickId": "${brickId}"` : `"asset": "${asset}"`;
     const turn = direction ? `, "direction": ${direction}` : '';
-    return `    {"key": "${key}", "asset": "${asset}", "at": [${at.join(', ')}]${turn}}`;
+    return `    {"key": "${key}", ${source}, "at": [${at.join(', ')}]${turn}}`;
   });
   writeFileSync(new URL(`./content/templates/${id}.json`, import.meta.url), `{
   "kind": "template",
@@ -33,20 +31,21 @@ ${rows.join(',\n')}
   ]
 }
 `);
-  return id;
+  return {asset: id};
 }
 
-const bark = brick('bark', 2, 2, '#774132', RECTANGULAR, 2);
-const twig = brick('twig', 1, 1, '#784234');
-const fork = brick('limb', 1, 2, '#8e5030', INVERTED_SLOPE);
+const timber = brick(2, 2, '#925131', RECTANGULAR, 11);
+const bark = brick(2, 2, '#774132');
+const twig = brick(1, 1, '#784234');
+const fork = brick(1, 2, '#8e5030', INVERTED_SLOPE);
 
 // One 2×2 Full brick per trunk layer. Keep the lighter timber at the
 // base and every third layer, with the first branch above head height.
 function trunk(height) {
-  const parts = [part('base', 'timber', -1, 0, -1)];
+  const parts = [part('base', timber, -1, 0, -1)];
   for (let y = 4; y < height; y += 4) {
     if (y % 12 === 0) {
-      parts.push(part('knot-' + y, 'timber', -1, y, -1));
+      parts.push(part('knot-' + y, timber, -1, y, -1));
     } else {
       parts.push(part('trunk-' + y, bark, -1, y, -1));
     }
@@ -56,13 +55,13 @@ function trunk(height) {
 
 // Each limb grows in one quadrant from its own stud on top of the trunk.
 // A stepped fork carries a spreading crown, with sloped leaves at the rim.
-function broadleaf(species, height, stagger, [shade, green, light]) {
-  const name = suffix => species + '-' + suffix;
-  const heart = brick(name('heart'), 2, 2, shade);
-  const spread = brick(name('spray'), 2, 3, green);
-  const tip = brick(name('tuft'), 2, 2, light);
-  const rim = brick(name('rim'), 2, 2, green, SLOPE);
-  const limb = template(name('limb'), [
+function broadleaf(species, height, stagger, [shade, green, light, highlight]) {
+  const heart = brick(2, 2, shade);
+  const spread = brick(2, 3, green);
+  const tip = brick(2, 2, light);
+  const rim = brick(2, 2, green, SLOPE);
+  const bud = brick(2, 2, highlight, CONVEX_CORNER, 11);
+  const limb = template(species + '-limb', [
     part('fork', fork, 0, 0, 0, 2),
     part('branch', fork, 0, 4, 1, 1),
     part('shade', heart, 0, 8, 0),
@@ -72,11 +71,11 @@ function broadleaf(species, height, stagger, [shade, green, light]) {
     part('core', heart, 0, 20, 0),
     part('outer', tip, 2, 20, 0),
     part('lower-tip', rim, 0, 20, 2, 2),
-    part('diagonal', name('bud'), 1, 24, 2, 2),
+    part('diagonal', bud, 1, 24, 2, 2),
     part('upper', tip, 0, 24, 0),
-    part('outer-tip', name('bud'), 2, 24, 0, 2),
+    part('outer-tip', bud, 2, 24, 0, 2),
     part('rise', rim, 0, 28, 0, 1),
-    part('crest', name('bud'), 0, 32, 0, 2),
+    part('crest', bud, 0, 32, 0, 2),
   ]);
   const parts = trunk(height);
   stagger.forEach((levels, i) => {
@@ -90,21 +89,21 @@ function broadleaf(species, height, stagger, [shade, green, light]) {
   template('tall-' + species, parts, 2);
 }
 
-broadleaf('oak', 24, [1, 0, 2, 1], ['#26613e', '#4d913d', '#87b844']);
-broadleaf('maple', 20, [0, 2, 1, 3], ['#a33b2c', '#d75724', '#f69123']);
+broadleaf('oak', 24, [1, 0, 2, 1], ['#26613e', '#4d913d', '#87b844', '#aece45']);
+broadleaf('maple', 20, [0, 2, 1, 3], ['#a33b2c', '#d75724', '#f69123', '#ffc63d']);
 
 // Interlocked whorls. The inner corner of the upper slope carries the next
 // course. The outer spray reaches further on the lowest course only.
 function conifer(species, height, tiers, [shade, middle, sun, peak]) {
   const name = suffix => species + '-' + suffix;
-  const spar = brick(name('spar'), 1, 3, shade, INVERTED_SLOPE);
-  const fan = brick(name('fan'), 2, 2, middle);
-  const flared = brick(name('flare'), 2, 2, shade, CONVEX_INVERTED_SLOPE);
-  const blade = brick(name('blade'), 2, 2, sun, SLOPE);
-  const mantle = brick(name('mantle'), 3, 2, sun, CONVEX_CORNER);
-  const needle = brick(name('needle'), 2, 2, peak, CONVEX_CORNER);
-  const tuft = brick(name('treetop'), 1, 1, peak, CONVEX_CORNER);
-  const spray = brick(name('spray-3'), 3, 2, middle);
+  const spar = brick(1, 3, shade, INVERTED_SLOPE);
+  const fan = brick(2, 2, middle);
+  const flared = brick(2, 2, shade, CONVEX_INVERTED_SLOPE);
+  const blade = brick(2, 2, sun, SLOPE);
+  const mantle = brick(3, 2, sun, CONVEX_CORNER);
+  const needle = brick(2, 2, peak, CONVEX_CORNER);
+  const tuft = brick(1, 1, peak, CONVEX_CORNER);
+  const spray = brick(3, 2, middle);
   const bough = {
     4: template(name('tier-4'), [
       part('branch', spar, 0, 0, 0, 2),

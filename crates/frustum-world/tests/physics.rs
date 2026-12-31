@@ -232,21 +232,13 @@ fn rotated_cottage_roof_and_walls_exclude_spawn_on_occupied_ground() {
 #[test]
 fn seated_figures_reach_past_both_plot_edges_after_rotation() {
     let mut assets: Vec<_> = registry().iter().cloned().collect();
-    assets.push(Asset::Brick {
-        id: "seated".into(),
-        version: 1,
-        brick_id: "0x173000AB62498404".into(),
-    });
     assets.push(Asset::Template {
         id: "pair".into(),
         version: 1,
         parts: [("west", 0, 1), ("east", 7, 3)]
             .into_iter()
-            .map(|(key, x, direction)| Reference {
-                key: key.into(),
-                asset: "seated".into(),
-                at: [x, 0, 0],
-                direction,
+            .map(|(key, x, direction)| {
+                Reference::brick(key, "0x173000AB62498404", [x, 0, 0], direction)
             })
             .collect(),
     });

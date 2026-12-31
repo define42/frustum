@@ -250,21 +250,23 @@ To reapply a previous release, repeat step 4 with its number and the current liv
 
 ### Manage a content library
 
-Remote MCP starts with a private copy of the game’s source library. For stdio, add `--content-dir /absolute/path/to/content` to enable these tools. The directory holds editable JSON definitions in `bricks/`, `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
+Remote MCP starts with a private copy of the game’s source library. For stdio, add `--content-dir /absolute/path/to/content` to enable these tools. The directory holds editable JSON definitions in `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
 
-Try these calls in an empty library. Create the two bricks first, then the template and biome that refer to them.
+If you used named bricks, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v3` beside the game database and leaves the previous `mcp/content` intact.
+
+In a template, give each part a unique `key`, its grid position `at` and either a `brickId` for one brick or an `asset` naming another template. Optional `direction` adds clockwise quarter turns. A biome’s `ground` holds the Brick ID of a studded 8 × 8 Quad brick. Write [Brick IDs](../docs/brick-id.md) as hex strings so all 64 bits survive JSON round trips.
+
+Try these calls in an empty library. Create the post first, then place it in a meadow and change its top brick.
 
 | Tool | Example arguments |
 | --- | --- |
 | `get_content_schema` | `{}` |
-| `create_content` | `{"asset":{"kind":"brick","id":"grass","version":1,"brickId":"0x173000015891B4E7"}}` |
-| `create_content` | `{"asset":{"kind":"brick","id":"clay","version":1,"brickId":"0x17300003678CB001"}}` |
-| `create_content` | `{"asset":{"kind":"template","id":"post","version":1,"parts":[{"key":"bottom","asset":"clay","at":[0,0,0]},{"key":"top","asset":"clay","at":[0,4,0]}]}}` |
-| `create_content` | `{"asset":{"kind":"biome","id":"meadow","version":1,"ground":"grass","temperature":[0,30],"moisture":[0,100],"density":100,"vegetation":[{"template":"post","weight":1}]}}` |
+| `create_content` | `{"asset":{"kind":"template","id":"post","version":1,"parts":[{"key":"bottom","brickId":"0x17300003678CB001","at":[0,0,0]},{"key":"top","brickId":"0x17300003678CB001","at":[0,4,0]}]}}` |
+| `create_content` | `{"asset":{"kind":"biome","id":"meadow","version":1,"ground":"0x173000015891B4E7","temperature":[0,30],"moisture":[0,100],"density":100,"vegetation":[{"template":"post","weight":1}]}}` |
 | `list_content` | `{}` |
-| `get_content` | `{"id":"clay"}` |
-| `validate_content` | `{"asset":{"kind":"brick","id":"clay","version":2,"brickId":"0x17300002A658B001"}}` |
-| `update_content` | `{"expectedVersion":1,"asset":{"kind":"brick","id":"clay","version":2,"brickId":"0x17300002A658B001"}}` |
+| `get_content` | `{"id":"post"}` |
+| `validate_content` | `{"asset":{"kind":"template","id":"post","version":2,"parts":[{"key":"bottom","brickId":"0x17300003678CB001","at":[0,0,0]},{"key":"top","brickId":"0x17300002A658B001","at":[0,4,0]}]}}` |
+| `update_content` | `{"expectedVersion":1,"asset":{"kind":"template","id":"post","version":2,"parts":[{"key":"bottom","brickId":"0x17300003678CB001","at":[0,0,0]},{"key":"top","brickId":"0x17300002A658B001","at":[0,4,0]}]}}` |
 | `reload_content` | `{}` |
 | `preview_template` | `{"id":"post","camera":{"width":512,"height":512}}` |
 | `preview_biome` | `{"id":"meadow","seed":7,"origin":[-5,6],"size":[2,1]}` |
@@ -277,9 +279,9 @@ Use `validate_content` with an `asset` to check a candidate and its dependants a
 
 The three previews return a PNG, counts and grid `validation` for a temporary model of up to 1,000,000 triangles. Preview IDs are local to the result. For each ID in `validation.collisions[].instanceIds` or `validation.separated`, `validation.placementKeys` provides the stable placement key, such as `tile/-4/6/post/top`. Separate ground plates can appear as disconnected components.
 
-All previews accept an optional `camera` with the same fields as `render_model`. For a brick or template use `preview_template`. For a fixed biome use `preview_biome`, or let `preview_region` choose by climate. Both default to seed 42, origin `[0,0]` and size `[2,2]`. Origin and size use 8 × 8 stud plots, with 1–16 plots per axis.
+All previews accept an optional `camera` with the same fields as `render_model`. For a single template use `preview_template`. For a fixed biome use `preview_biome`, or let `preview_region` choose by climate. Both default to seed 42, origin `[0,0]` and size `[2,2]`. Origin and size use 8 × 8 stud plots, with 1–16 plots per axis.
 
-`insert_content` places the minimum corner of a brick or expanded template at `[x,layer,z]` as one undoable group with fresh instance IDs. Run `validate_model` to check the fit. Previews and insertions preserve all six material codes, including when a template rotates the brick.
+`insert_content` places the minimum corner of an expanded template at `[x,layer,z]` as one undoable group with fresh instance IDs. Run `validate_model` to check the fit. Previews and insertions preserve all six material codes, including when a template rotates the brick.
 
 `publish_content` saves an immutable numbered local pack in `.frustum/` and returns its `release`. `rollback_content` switches the published pointer to an existing release. Both leave the working definitions and active model unchanged. Previews and insertions always use the loaded working definitions.
 

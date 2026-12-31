@@ -3,8 +3,8 @@
   "id": "pine-tier-3",
   "version": 1,
   "parts": [
-    {"key": "shoulder", "asset": "pine-flare", "at": [0, 0, 0], "direction": 2},
-    {"key": "middle", "asset": "pine-spray-3", "at": [0, 4, 0]},
-    {"key": "hood", "asset": "pine-mantle", "at": [0, 8, 0], "direction": 2}
+    {"key": "shoulder", "brickId": "0x1730001884CEA021", "at": [0, 0, 0], "direction": 2},
+    {"key": "middle", "brickId": "0x17300000B714A022", "at": [0, 4, 0]},
+    {"key": "hood", "brickId": "0x173000113955A022", "at": [0, 8, 0], "direction": 2}
   ]
 }

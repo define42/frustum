@@ -3,19 +3,19 @@
   "id": "snow-fir",
   "version": 1,
   "parts": [
-    {"key": "trunk", "asset": "timber", "at": [-1, 0, -1]},
-    {"key": "stem", "asset": "timber", "at": [-1, 4, -1]},
-    {"key": "skirt-nw", "asset": "frost-skirt", "at": [-3, 8, -3]},
-    {"key": "skirt-ne", "asset": "frost-skirt", "at": [0, 8, -3], "direction": 1},
-    {"key": "skirt-se", "asset": "frost-skirt", "at": [0, 8, 0], "direction": 2},
-    {"key": "skirt-sw", "asset": "frost-skirt", "at": [-3, 8, 0], "direction": 3},
-    {"key": "bough-nw", "asset": "frost-bough", "at": [-2, 12, -2]},
-    {"key": "bough-ne", "asset": "frost-bough", "at": [0, 12, -2], "direction": 1},
-    {"key": "bough-se", "asset": "frost-bough", "at": [0, 12, 0], "direction": 2},
-    {"key": "bough-sw", "asset": "frost-bough", "at": [-2, 12, 0], "direction": 3},
-    {"key": "spire-nw", "asset": "frost-tip", "at": [-1, 16, -1]},
-    {"key": "spire-ne", "asset": "frost-tip", "at": [0, 16, -1], "direction": 1},
-    {"key": "spire-se", "asset": "frost-tip", "at": [0, 16, 0], "direction": 2},
-    {"key": "spire-sw", "asset": "frost-tip", "at": [-1, 16, 0], "direction": 3}
+    {"key": "trunk", "brickId": "0x17300002450CB021", "at": [-1, 0, -1]},
+    {"key": "stem", "brickId": "0x17300002450CB021", "at": [-1, 4, -1]},
+    {"key": "skirt-nw", "brickId": "0x17300010A61DB042", "at": [-3, 8, -3]},
+    {"key": "skirt-ne", "brickId": "0x17300010A61DB042", "at": [0, 8, -3], "direction": 1},
+    {"key": "skirt-se", "brickId": "0x17300010A61DB042", "at": [0, 8, 0], "direction": 2},
+    {"key": "skirt-sw", "brickId": "0x17300010A61DB042", "at": [-3, 8, 0], "direction": 3},
+    {"key": "bough-nw", "brickId": "0x17300012AD79B021", "at": [-2, 12, -2]},
+    {"key": "bough-ne", "brickId": "0x17300012AD79B021", "at": [0, 12, -2], "direction": 1},
+    {"key": "bough-se", "brickId": "0x17300012AD79B021", "at": [0, 12, 0], "direction": 2},
+    {"key": "bough-sw", "brickId": "0x17300012AD79B021", "at": [-2, 12, 0], "direction": 3},
+    {"key": "spire-nw", "brickId": "0x17300013DFBFB000", "at": [-1, 16, -1]},
+    {"key": "spire-ne", "brickId": "0x17300013DFBFB000", "at": [0, 16, -1], "direction": 1},
+    {"key": "spire-se", "brickId": "0x17300013DFBFB000", "at": [0, 16, 0], "direction": 2},
+    {"key": "spire-sw", "brickId": "0x17300013DFBFB000", "at": [-1, 16, 0], "direction": 3}
   ]
 }

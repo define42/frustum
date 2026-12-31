@@ -8,12 +8,22 @@ use axum::{
     response::{IntoResponse, Response},
     Router,
 };
-use frustum_content::Store;
+use frustum_content::{PreparedStore, Store};
 use frustum_mcp::Frustum;
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
-use std::{env, path::Path, sync::Arc};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub struct PreparedMcp {
+    auth: Auth,
+    content: PreparedStore,
+    exports: PathBuf,
+}
 
 pub struct RemoteMcp {
     auth: Auth,
@@ -26,7 +36,7 @@ struct Auth {
     oauth: Option<Arc<OAuth>>,
 }
 
-impl RemoteMcp {
+impl PreparedMcp {
     pub fn from_env(db: &Path, source: &Path) -> Result<Option<Self>, String> {
         let token =
             match env::var("FRUSTUM_MCP_TOKEN") {
@@ -46,14 +56,24 @@ impl RemoteMcp {
             .parent()
             .ok_or("Missing database directory")?
             .join("mcp");
-        let content = Store::open_or_seed(root.join("content"), source)?;
-        let editor = Frustum::new(None, root.join("exports"), Some(content))?;
+        // Seed the inline-ID library separately. The previous workspace may
+        // contain edited drafts and published packs in the older format.
         Ok(Some(Self {
             auth: Auth { token, oauth },
-            editor,
+            content: Store::prepare(root.join("content-v3"), source)?,
+            exports: root.join("exports"),
         }))
     }
 
+    pub fn open(self) -> Result<RemoteMcp, String> {
+        Ok(RemoteMcp {
+            auth: self.auth,
+            editor: Frustum::new(None, self.exports, Some(self.content.open()?))?,
+        })
+    }
+}
+
+impl RemoteMcp {
     pub(super) fn router(self, server: Arc<Server>) -> Router {
         let editor = Arc::new(self.editor.with_live(move |op| {
             let server = server.clone();

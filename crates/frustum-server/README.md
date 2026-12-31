@@ -99,7 +99,9 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 
 Fresh worlds use generator version 2. Existing databases and imported saves keep their generator version, seed and edits. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
 
-The [solid tree trunk update](../frustum-world/README.md#solid-tree-trunks) upgrades the previous bundled library on first start. After validating the world and spawn, the server writes the new checksum and advances the revision once. Player checkpoints and edits are preserved. Installed custom packs stay pinned. To roll back, restore the pre-upgrade database with the previous server and client assets.
+The server [upgrades saves from either previous bundled pack](../frustum-world/README.md#bundled-content-upgrades) on first start. After validating the world and spawn, it writes the new checksum and advances the revision once. Player checkpoints and edits are preserved.
+
+SQLite pins installed custom packs. A database pinned to an older pack format needs a separate migration. Keep a backup with the previous server and client assets. [Rebuild custom packs](../frustum-content/README.md#upgrade-a-library) from templates and biomes with inline Brick IDs before using them with the new server.
 
 ## Biomes and streaming
 
@@ -154,7 +156,9 @@ These operations validate the world and spawn points, then commit the world, pac
 
 Send `Authorization: Bearer <token>` on every request. Use HTTPS outside loopback and keep the secret out of URLs, browser code and source control. Anyone with this token has full editor, content, export and live world access. The endpoint rejects missing or invalid credentials (401) and requests with an `Origin` header (403). HTTP MCP requests are limited to 16 MiB.
 
-All authenticated clients share one editor per server process. The model, undo history, checkpoints and draft world stay in memory until restart. The server keeps an editable copy of the JSON library in `mcp/content` beside the database. It stores prefabs and exports in `mcp/exports` there. These files survive restarts with a persistent data volume. For custom builds, pass the source directory used to compile your pack to `--mcp-content` on first use.
+All authenticated clients share one editor per server process. The model, undo history, checkpoints and draft world stay in memory until restart. The server keeps an editable copy of the JSON library in `mcp/content-v3` beside the database and stores prefabs and exports in `mcp/exports`. These files survive restarts with a persistent data volume. The old `mcp/content` remains untouched. See [upgrading a library](../frustum-content/README.md#upgrade-a-library) for custom drafts.
+
+For custom builds, pass the source directory used to compile your pack to `--mcp-content` on first use. The server validates the library before creating a world and installs the working copy only after the world, pack and spawn pass validation. If the world fails to load, you can retry with a different source. Once the working copy exists, subsequent starts reuse its drafts and releases.
 
 Use `create_world` to test the current library in a separate draft. Publishing or rolling back a library leaves the running game unchanged until you explicitly select a release. To retrieve a model export remotely, pass `"embed": true` to `export_model`.
 

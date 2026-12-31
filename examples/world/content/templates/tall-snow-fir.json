@@ -3,11 +3,11 @@
   "id": "tall-snow-fir",
   "version": 2,
   "parts": [
-    {"key": "base", "asset": "timber", "at": [-1, 0, -1]},
-    {"key": "trunk-4", "asset": "bark", "at": [-1, 4, -1]},
-    {"key": "trunk-8", "asset": "bark", "at": [-1, 8, -1]},
-    {"key": "knot-12", "asset": "timber", "at": [-1, 12, -1]},
-    {"key": "trunk-16", "asset": "bark", "at": [-1, 16, -1]},
+    {"key": "base", "brickId": "0x17300002450CB021", "at": [-1, 0, -1]},
+    {"key": "trunk-4", "brickId": "0x17300001D40CA021", "at": [-1, 4, -1]},
+    {"key": "trunk-8", "brickId": "0x17300001D40CA021", "at": [-1, 8, -1]},
+    {"key": "knot-12", "brickId": "0x17300002450CB021", "at": [-1, 12, -1]},
+    {"key": "trunk-16", "brickId": "0x17300001D40CA021", "at": [-1, 16, -1]},
     {"key": "tier-0-0", "asset": "snow-fir-tier-4", "at": [0, 20, 0]},
     {"key": "tier-0-1", "asset": "snow-fir-tier-4", "at": [0, 20, 0], "direction": 1},
     {"key": "tier-0-2", "asset": "snow-fir-tier-4", "at": [0, 20, 0], "direction": 2},
@@ -24,9 +24,9 @@
     {"key": "tier-3-1", "asset": "snow-fir-tier-2", "at": [0, 56, 0], "direction": 1},
     {"key": "tier-3-2", "asset": "snow-fir-tier-2", "at": [0, 56, 0], "direction": 2},
     {"key": "tier-3-3", "asset": "snow-fir-tier-2", "at": [0, 56, 0], "direction": 3},
-    {"key": "tip-0", "asset": "snow-fir-treetop", "at": [-1, 64, -1]},
-    {"key": "tip-1", "asset": "snow-fir-treetop", "at": [0, 64, -1], "direction": 1},
-    {"key": "tip-2", "asset": "snow-fir-treetop", "at": [-1, 64, 0], "direction": 3},
-    {"key": "tip-3", "asset": "snow-fir-treetop", "at": [0, 64, 0], "direction": 2}
+    {"key": "tip-0", "brickId": "0x17300013CFBFA000", "at": [-1, 64, -1]},
+    {"key": "tip-1", "brickId": "0x17300013CFBFA000", "at": [0, 64, -1], "direction": 1},
+    {"key": "tip-2", "brickId": "0x17300013CFBFA000", "at": [-1, 64, 0], "direction": 3},
+    {"key": "tip-3", "brickId": "0x17300013CFBFA000", "at": [0, 64, 0], "direction": 2}
   ]
 }

@@ -1463,9 +1463,14 @@ fn content_server() -> Server {
 fn content_versions_reload_and_publication_are_separate_from_model_edits() {
     let mut s = content_server();
     let schema = s.run("get_content_schema", json!({}));
-    assert!(schema["schema"].to_string().contains("brickId"));
+    assert_eq!(
+        schema["schema"],
+        serde_json::to_value(frustum_content::schema()).unwrap()
+    );
     let initial = s.run("get_statistics", json!({}));
-    let mut asset = json!({"kind":"brick","id":"clay","version":1,"brickId":"0x17300003678CB001"});
+    let mut asset = json!({"kind":"template","id":"clay","version":1,"parts":[
+        {"key":"base","brickId":"0x17300003678CB001","at":[0,0,0],"direction":1}
+    ]});
     assert_eq!(
         s.run("validate_content", json!({"asset":asset}))["valid"],
         true
@@ -1480,7 +1485,7 @@ fn content_versions_reload_and_publication_are_separate_from_model_edits() {
         .as_u64()
         .unwrap();
     asset["version"] = json!(2);
-    asset["brickId"] = json!("0x17300002A6588001");
+    asset["parts"][0]["brickId"] = json!("0x17300002A6588001");
     s.run("update_content", json!({"asset":asset,"expectedVersion":1}));
     let second = s.run("publish_content", json!({}))["release"]
         .as_u64()
@@ -1496,7 +1501,7 @@ fn content_versions_reload_and_publication_are_separate_from_model_edits() {
         s.call("update_content", json!({"asset":asset,"expectedVersion":1}))["isError"],
         true
     );
-    let file = s.dir.join("content/bricks/clay.json");
+    let file = s.dir.join("content/templates/clay.json");
     fs::write(&file, b"{").unwrap();
     for tool in ["validate_content", "reload_content"] {
         assert_eq!(s.call(tool, json!({}))["isError"], true);
@@ -1519,27 +1524,37 @@ fn content_previews_are_isolated_and_insertion_is_one_prefab_edit() {
         json!({"bricks":[{"at":[23,0,7],"size":[2,1],"color":"#257ACC"}]}),
     );
     let before = s.run("get_statistics", json!({}));
-    let draft = json!({"kind":"template","id":"post","version":1,"parts":[
-        {"key":"bottom","asset":"clay","at":[-4,0,2],"direction":1},
-        {"key":"top","asset":"clay","at":[-4,4,2],"direction":1}
+    let post = json!({"kind":"template","id":"post","version":1,"parts":[
+        {"key":"bottom","brickId":"0x16341502A6585001","at":[-4,0,2],"direction":1},
+        {"key":"top","brickId":"0x16341502A6585001","at":[-4,4,2],"direction":1}
     ]});
+    let meadow = json!({"kind":"biome","id":"meadow","version":1,"ground":"0x173000015891B4E7",
+        "temperature":[0,30],"moisture":[0,100],"density":100,
+        "vegetation":[{"template":"post","weight":1}]});
+    // An inline brick needs no separate definition. A named template still must exist.
+    let mut invalid = post.clone();
+    invalid["parts"][0]["brickId"] = json!("0x27303003FD407461");
+    for candidate in [&invalid, &meadow] {
+        assert_eq!(
+            s.call("validate_content", json!({"asset":candidate}))["isError"],
+            true
+        );
+    }
+    s.run("create_content", json!({"asset":post}));
+    let mut bad_ground = meadow.clone();
+    bad_ground["ground"] = post["parts"][0]["brickId"].clone();
     assert_eq!(
-        s.call("validate_content", json!({"asset":draft}))["isError"],
+        s.call("validate_content", json!({"asset":bad_ground}))["isError"],
         true
     );
-    for asset in [
-        json!({"kind":"brick","id":"grass","version":1,"brickId":"0x173000015891B4E7"}),
-        json!({"kind":"brick","id":"clay","version":1,"brickId":"0x16341502A6585001"}),
-        draft,
-        json!({"kind":"biome","id":"meadow","version":1,"ground":"grass","temperature":[0,30],
-           "moisture":[0,100],"density":100,"vegetation":[{"template":"post","weight":1}]}),
-    ] {
-        s.run("create_content", json!({"asset":asset}));
-    }
+    s.run("create_content", json!({"asset":meadow}));
+    assert_eq!(
+        s.run("get_content", json!({"id":"meadow"}))["asset"]["ground"],
+        meadow["ground"]
+    );
     let camera = json!({"width":96,"height":64});
     let mut biome_image = Value::Null;
     for (tool, mut args, count, components) in [
-        ("preview_template", json!({"id":"grass"}), 1, 1),
         ("preview_template", json!({"id":"post"}), 2, 1),
         (
             "preview_biome",
@@ -1609,13 +1624,13 @@ fn content_previews_are_isolated_and_insertion_is_one_prefab_edit() {
     assert_eq!(after["brickCount"], 1);
     assert_eq!(after["groupCount"], 0);
     assert_eq!(after["undoDepth"], before["undoDepth"]);
-    assert_eq!(s.run("list_content", json!({}))["count"], 4);
+    assert_eq!(s.run("list_content", json!({}))["count"], 2);
 
     s.run(
         "create_content",
         json!({"asset":{"kind":"template","id":"overlap","version":1,"parts":[
             {"key":"pillar","asset":"post","at":[4,0,-2]},
-            {"key":"extra","asset":"clay","at":[0,0,0],"direction":1}
+            {"key":"extra","brickId":"0x16341502A6585001","at":[0,0,0],"direction":1}
         ]}}),
     );
     let bad = s.run("preview_template", json!({"id":"overlap","camera":camera}));
@@ -1629,15 +1644,13 @@ fn world_server() -> Server {
     let mut s = content_server();
     assert_eq!(s.call("create_world", json!({}))["isError"], true);
     for asset in [
-        json!({"kind":"brick","id":"base","version":1,"brickId":"0x173000015891B4E7"}),
-        json!({"kind":"brick","id":"clay","version":1,"brickId":"0x17300003678CB001"}),
         json!({"kind":"template","id":"post","version":1,"parts":[
-            {"key":"bottom","asset":"clay","at":[0,0,0]}
+            {"key":"bottom","brickId":"0x17300003678CB001","at":[0,0,0]}
         ]}),
         json!({"kind":"template","id":"overlap","version":1,"parts":[
-            {"key":"a","asset":"clay","at":[0,0,0]},
-            {"key":"b","asset":"clay","at":[0,0,0]},
-            {"key":"floating","asset":"clay","at":[0,8,0]}
+            {"key":"a","brickId":"0x17300003678CB001","at":[0,0,0]},
+            {"key":"b","brickId":"0x17300003678CB001","at":[0,0,0]},
+            {"key":"floating","brickId":"0x17300003678CB001","at":[0,8,0]}
         ]}),
     ] {
         s.run("create_content", json!({"asset":asset}));
@@ -1646,7 +1659,7 @@ fn world_server() -> Server {
         s.run(
             "create_content",
             json!({"asset":{
-                "kind":"biome","id":id,"version":1,"ground":"base",
+                "kind":"biome","id":id,"version":1,"ground":"0x173000015891B4E7",
                 "temperature":[0,30],"moisture":[0,100],"density":0
             }}),
         );
@@ -1775,8 +1788,9 @@ fn world_edits_round_trip_and_keep_content_and_model_independent() {
     // Updating or reloading the library doesn't change the running world's pack.
     s.run(
         "update_content",
-        json!({"asset":{"kind":"brick","id":"clay","version":2,
-        "brickId":"0x17300002A658B001"},"expectedVersion":1}),
+        json!({"asset":{"kind":"template","id":"post","version":2,"parts":[
+            {"key":"bottom","brickId":"0x17300002A658B001","at":[0,0,0]}
+        ]},"expectedVersion":1}),
     );
     s.run("reload_content", json!({}));
     assert_eq!(s.call("create_world", restore)["isError"], true);

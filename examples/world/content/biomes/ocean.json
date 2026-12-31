@@ -2,7 +2,7 @@
   "kind": "biome",
   "id": "ocean",
   "version": 1,
-  "ground": "water",
+  "ground": "0x17300000C8F3B4E7",
   "temperature": [1, 50],
   "moisture": [89, 100],
   "density": 0,

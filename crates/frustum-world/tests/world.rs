@@ -32,12 +32,7 @@ fn seeded_and_explicit_features_share_merged_parts_without_changing_the_pack() {
         id: id.into(),
         version: 1,
         parts: [("west", -1), ("east", 0)]
-            .map(|(key, x)| Reference {
-                key: key.into(),
-                asset: "twig".into(),
-                at: [x, 0, 0],
-                direction: 0,
-            })
+            .map(|(key, x)| Reference::brick(key, "0x17300001E40DA000", [x, 0, 0], 0))
             .to_vec(),
     };
     let mut assets: Vec<_> = registry().iter().cloned().collect();
@@ -355,17 +350,28 @@ fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
 }
 
 #[test]
-fn split_trunk_saves_still_reject_a_custom_pack() {
-    let mut save = World::new(201, pack()).unwrap().changes().clone();
-    save.content_checksum = 3_302_048_539;
+fn bundled_saves_upgrade_to_inline_ids_only_with_the_bundled_pack() {
+    let mut world = World::new(201, pack()).unwrap();
+    world.edit_terrain([0, 0], 12).unwrap();
+    world.place_structure([0, 0], "tall-oak").unwrap();
     let mut assets: Vec<_> = registry().iter().cloned().collect();
-    let Asset::Brick { version, .. } = assets.iter_mut().find(|a| a.id() == "bark").unwrap() else {
+    let Asset::Template { version, .. } = assets.iter_mut().find(|a| a.id() == "tall-oak").unwrap()
+    else {
         unreachable!()
     };
     *version += 1;
-    let bytes = Registry::new(assets).unwrap().compile().unwrap();
-    let custom = Pack::from_bytes(&bytes).unwrap();
-    assert!(World::restore(save, custom).is_err());
+    let custom = Registry::new(assets).unwrap().compile().unwrap();
+    for checksum in [3_302_048_539, 1_599_389_256] {
+        let mut save = world.changes().clone();
+        save.content_checksum = checksum;
+        let restored = World::restore(save.clone(), pack()).unwrap();
+        assert_eq!(restored.changes(), world.changes());
+        assert_eq!(
+            restored.chunk([0, 0]).unwrap(),
+            world.chunk([0, 0]).unwrap()
+        );
+        assert!(World::restore(save, Pack::from_bytes(&custom).unwrap()).is_err());
+    }
 }
 
 #[test]
@@ -414,7 +420,7 @@ fn restore_rejects_mismatched_metadata_or_invalid_edits() {
         }],
         vec![edit(Some(0), None)],
         vec![edit(Some(145), None)],
-        vec![edit(Some(1), Some("meadow"))], // brick instead of template
+        vec![edit(Some(1), Some("grassland"))], // biome instead of template
         vec![edit(Some(1), Some("unknown"))],
         vec![edit(Some(1), None), edit(Some(2), None)],
         (0..=MAX_EDITS)
@@ -804,14 +810,14 @@ fn sand_courses_span_plots_and_split_when_the_neighbor_is_edited() {
 #[test]
 fn shore_courses_preserve_quarter_turned_ground() {
     let mut assets: Vec<_> = registry().iter().cloned().collect();
-    let Asset::Brick { brick_id, .. } = assets.iter_mut().find(|a| a.id() == "sand").unwrap()
+    let Asset::Biome { ground, .. } = assets.iter_mut().find(|a| a.id() == "desert").unwrap()
     else {
         unreachable!()
     };
-    let mut sand = brick_id.parse::<BrickId>().unwrap().decode();
+    let mut sand = ground.parse::<BrickId>().unwrap().decode();
     sand.direction = 1;
     sand.roughness = 3;
-    *brick_id = BrickId::encode(sand).unwrap().to_string();
+    *ground = BrickId::encode(sand).unwrap().to_string();
     let bytes = Registry::new(assets).unwrap().compile().unwrap();
     let world = World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap();
     check_shore_chunk(&world, [0, -1]);

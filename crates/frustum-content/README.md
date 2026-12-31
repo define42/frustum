@@ -51,12 +51,13 @@ Each JSON file contains one definition. The directory matches its kind and the f
 
 | File | Contents |
 | --- | --- |
-| [bricks/trunk.json](../../examples/content/bricks/trunk.json) | A named [Frustum v1 design ID](../../docs/brick-id.md). Keep the 64-bit ID as a hex string so JavaScript reads it exactly. |
-| [templates/pine.json](../../examples/content/templates/pine.json) | Brick references with stable keys, grid coordinates and optional rotations. |
+| [templates/pine.json](../../examples/content/templates/pine.json) | Inline Brick IDs with stable keys, grid coordinates and optional rotations. |
 | [templates/snow-pine.json](../../examples/content/templates/snow-pine.json) | A nested pine with a separate cap. |
 | [biomes/forest.json](../../examples/content/biomes/forest.json) | A ground brick, climate ranges, density and weighted template choices. |
 
-For example, this is the complete snow pine.
+Each part has exactly one source. Use `brickId` for a brick or `asset` for another template. Both `brickId` and the biome’s `ground` field hold a [Frustum design ID](../../docs/brick-id.md) as a quoted `0x` followed by 16 hexadecimal digits, such as `"0x17300001E995B4E7"`. The string preserves all 64 bits in JavaScript. JSON numbers are rejected.
+
+The snow pine combines the pine template with one extra brick.
 
 ```json
 {
@@ -65,7 +66,7 @@ For example, this is the complete snow pine.
   "version": 1,
   "parts": [
     {"key": "tree", "asset": "pine", "at": [0, 0, 0]},
-    {"key": "snowcap", "asset": "frost", "at": [1, 20, 1]}
+    {"key": "snowcap", "brickId": "0x17300003AF7EB463", "at": [1, 20, 1]}
   ]
 }
 ```
@@ -105,7 +106,17 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. The compiler retains v1 for libraries without house rules. With any nonzero `houseChance`, it writes v2 with a table of biome IDs and percentages. The reader accepts both versions. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v3 stores placements and biome ground as 64-bit IDs, with a `houseChance` value in each biome. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+
+## Upgrade a library
+
+The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade a custom library, work in a fresh directory and keep the original as a backup.
+
+1. Copy the templates and biomes. For each template part that refers to a brick, replace `"asset": "trunk"` with the corresponding `"brickId": "0x17300001C48CB021"` from the old definition. Keep the keys, coordinates, rotations and nested template references.
+2. In each biome, replace the ground name with the corresponding hexadecimal ID. Keep the weighted template names. Only `templates/` and `biomes/` belong in the new source directory.
+3. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. FRCP v1 and v2 releases require the older reader.
+
+Remote MCP starts a new workspace in `mcp/content-v3` beside the database and preserves the old drafts and releases in `mcp/content`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. [Bundled worlds](../frustum-world/README.md#bundled-content-upgrades) upgrade automatically.
 
 ## Run checks
 

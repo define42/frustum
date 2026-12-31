@@ -201,12 +201,14 @@ World saves include terrain, paving, building plans and door states. Player and 
 
 [Version 2](src/terrain/regions.rs) places climate centers about 1,070 studs apart and warps their boundaries with two scales of noise. Neighboring biomes share ground colors and vegetation across a band roughly 160 studs wide. Each plot keeps a single biome ID. Cold regions lift connected mountain ridges and keep snow across the valleys between peaks. Large ocean and lake basins retain 2 × 2 stud detail along the shore. A deterministic translation seeks dry starting ground without moving individual shorelines.
 
-Both versions use integer coordinates. A plot uses the same inputs regardless of which neighboring chunks have loaded. Ground bricks, climate ranges and weighted features come from the [five world biomes](../../examples/world/content/biomes). The `ocean` ground covers all water types. Each dry plot has room for one centered template with minimum Y of zero.
+Both versions use integer coordinates. A plot uses the same inputs regardless of which neighboring chunks have loaded. Each of the [five world biomes](../../examples/world/content/biomes) specifies its ground Brick ID, climate ranges and weighted templates. A template places bricks by hexadecimal `brickId` and nests other templates by name. The `ocean` ground covers all water types. Each dry plot has room for one centered template with minimum Y of zero.
 
 A terrain edit replaces the ground height and clears the previous feature. Raising water creates grassland. Placing a structure replaces the feature while preserving height. A world accepts up to 4,096 edited plots and 128 saved building plans. For a chunk to stay within the 100,000-part budget at every elevation, each feature may contain up to 1,523 parts. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings.
 
 Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides and building plans. Existing version 1 saves without buildings or paving remain readable. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. The [multiplayer server](../frustum-server/README.md) uses `WorldAction` to validate and apply [live edits from MCP](../../mcp/README.md#edit-a-live-multiplayer-world).
 
-### Solid tree trunks
+### Bundled content upgrades
 
-`World::restore` accepts one specific library upgrade. A save from the previous bundled pack (`3302048539`) can use the pack with solid tree trunks (`1599389256`). The five tall tree templates keep their names and occupy the same space. Each pair of 2 × 1 bark bricks becomes a single 2 × 2 Full brick. The restored world reports the new checksum on its next save. All other pack changes require matching checksums.
+`World::restore` accepts saves from both the split-trunk pack (`3302048539`) and the solid-trunk pack (`1599389256`) with the bundled inline Brick ID pack (`2782130782`). Saves refer to templates by name. Both updates preserve their names and occupied space. The restored world reports the new checksum on its next save.
+
+Custom content requires a matching pack checksum. See [Upgrade a library](../frustum-content/README.md#upgrade-a-library) for instructions on converting and rebuilding old definitions.

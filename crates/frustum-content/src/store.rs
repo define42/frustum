@@ -81,6 +81,8 @@ fn read_sources_into(
     let mut assets = Vec::new();
     let mut remaining = MAX_INPUT;
     let mut replaced_bytes = 0;
+    // Check the legacy directory first so an old library cannot silently
+    // compile or seed an empty workspace.
     for kind in ["brick", "template", "biome"] {
         let dir = root.join(format!("{kind}s"));
         if !directory(&dir, false)? {
@@ -91,6 +93,13 @@ fn read_sources_into(
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
+            }
+            if kind == "brick" {
+                return Err(format!(
+                    "{}: legacy brick definition. Copy the hexadecimal IDs into template \
+                     brickId and biome ground fields, then move bricks/ outside the library.",
+                    path.display()
+                ));
             }
             if assets.len() >= MAX_ASSETS {
                 return Err("Too many content files".into());
@@ -150,14 +159,45 @@ pub struct Store {
     published: Option<u64>,
 }
 
+/// A validated workspace. Dropping it discards any unpublished seed directory.
+pub struct PreparedStore {
+    store: Store,
+    staging: Option<tempfile::TempDir>,
+}
+
+impl PreparedStore {
+    /// Install a new workspace atomically, or return the existing one untouched.
+    pub fn open(mut self) -> Result<Store, String> {
+        if let Some(staging) = self.staging {
+            let root = &self.store.root;
+            fs::rename(staging.path(), root).map_err(at(root))?;
+            let _ = staging.keep();
+            self.store.root = root.canonicalize().map_err(at(root))?;
+        }
+        Ok(self.store)
+    }
+}
+
 impl Store {
     /// Seed a missing workspace from the original JSON definitions. Runtime
     /// packs flatten template references, so they cannot be used for authoring.
     /// Once the workspace exists its drafts and releases take precedence.
     pub fn open_or_seed(root: impl AsRef<Path>, source: impl AsRef<Path>) -> Result<Self, String> {
+        Self::prepare(root, source)?.open()
+    }
+
+    /// Validate the workspace before opening a world. Defer installation of a
+    /// new library until the caller has accepted the world and its pack.
+    pub fn prepare(
+        root: impl AsRef<Path>,
+        source: impl AsRef<Path>,
+    ) -> Result<PreparedStore, String> {
         let root = root.as_ref();
         if directory(root, false)? {
-            return Self::open(root);
+            return Ok(PreparedStore {
+                store: Self::open(root)?,
+                staging: None,
+            });
         }
         let parent = root.parent().ok_or("Missing content parent")?;
         fs::create_dir_all(parent).map_err(at(parent))?;
@@ -165,13 +205,13 @@ impl Store {
         // Copy only the bytes we validate, never unrelated files or release
         // state. Publish the entire graph in a single rename after validation.
         let (assets, _) = read_sources_into(source.as_ref(), None, Some(staging.path()))?;
-        let registry = Registry::new(assets)?;
-        fs::rename(staging.path(), root).map_err(at(root))?;
-        let _ = staging.keep();
-        Ok(Self {
-            root: root.canonicalize().map_err(at(root))?,
-            registry,
-            published: None,
+        Ok(PreparedStore {
+            store: Self {
+                root: root.to_owned(),
+                registry: Registry::new(assets)?,
+                published: None,
+            },
+            staging: Some(staging),
         })
     }
 
@@ -382,6 +422,54 @@ impl Pack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_brick_files_block_loading_and_seeding() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let root = temp.path().join("content");
+        fs::create_dir_all(source.join("bricks")).unwrap();
+        fs::write(
+            source.join("bricks/clay.json"),
+            r#"{"kind":"brick","id":"clay","version":1,"brickId":"0x17300003678CB001"}"#,
+        )
+        .unwrap();
+        let error = Registry::load(&source).unwrap_err();
+        assert!(
+            error.contains("clay.json") && error.contains("brickId") && error.contains("ground")
+        );
+        assert_eq!(Store::open_or_seed(&root, &source).unwrap_err(), error);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn unrelated_files_in_a_legacy_directory_do_not_block_empty_libraries() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let root = temp.path().join("content");
+        fs::create_dir_all(source.join("bricks")).unwrap();
+        fs::write(source.join("bricks/notes.txt"), "notes").unwrap();
+        let store = Store::open_or_seed(&root, &source).unwrap();
+        assert_eq!(store.registry().iter().len(), 0);
+        assert!(!root.join("bricks").exists());
+    }
+
+    #[test]
+    fn cancelled_seed_leaves_the_next_source_in_control() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("content");
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let pending = Store::prepare(&root, examples.join("world/content")).unwrap();
+        assert!(!root.exists());
+        drop(pending);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+
+        let source = examples.join("content");
+        let store = Store::open_or_seed(&root, &source).unwrap();
+        let expected = Registry::load(source).unwrap();
+        assert!(store.registry().iter().eq(expected.iter()));
+        assert!(Registry::load(root).unwrap().iter().eq(expected.iter()));
+    }
 
     #[test]
     fn seeding_preserves_the_graph_and_never_resets_drafts_or_releases() {

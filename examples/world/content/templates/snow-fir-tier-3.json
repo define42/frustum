@@ -3,8 +3,8 @@
   "id": "snow-fir-tier-3",
   "version": 1,
   "parts": [
-    {"key": "shoulder", "asset": "snow-fir-flare", "at": [0, 0, 0], "direction": 2},
-    {"key": "middle", "asset": "snow-fir-spray-3", "at": [0, 4, 0]},
-    {"key": "hood", "asset": "snow-fir-mantle", "at": [0, 8, 0], "direction": 2}
+    {"key": "shoulder", "brickId": "0x1730001884D6A021", "at": [0, 0, 0], "direction": 2},
+    {"key": "middle", "brickId": "0x17300000D75DA022", "at": [0, 4, 0]},
+    {"key": "hood", "brickId": "0x17300012CD77A022", "at": [0, 8, 0], "direction": 2}
   ]
 }

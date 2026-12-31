@@ -3,7 +3,7 @@ name = "frustum-content"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Versioned Frustum brick, template and biome definitions"
+description = "Versioned Frustum templates and biomes with inline Brick IDs"
 repository = "https://github.com/define42/frustum"
 
 [dependencies]

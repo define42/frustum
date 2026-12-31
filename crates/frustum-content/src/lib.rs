@@ -22,7 +22,7 @@ pub use merge::{
 };
 pub use pack::{Metadata, Pack};
 #[cfg(not(target_arch = "wasm32"))]
-pub use store::Store;
+pub use store::{PreparedStore, Store};
 
 /// Upper bound on an expanded template or generated region.
 pub const MAX_PARTS: usize = 100_000;
@@ -42,6 +42,17 @@ pub fn valid_id(s: &str) -> bool {
         )
 }
 
+/// A template part has exactly one source. Only nested templates use a name.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum Source {
+    /// Frustum v1 design ID with material, orientation and colour.
+    #[serde(rename = "brickId")]
+    Brick(#[schemars(regex(pattern = "^0[xX][0-9a-fA-F]{16}$"))] String),
+    /// ID of a reusable template.
+    #[serde(rename = "asset")]
+    Template(#[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))] String),
+}
+
 /// A named placement of a brick or another template.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -49,8 +60,8 @@ pub struct Reference {
     /// Local stable name, unique within this template.
     #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
     pub key: String,
-    #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
-    pub asset: String,
+    #[serde(flatten)]
+    pub source: Source,
     /// Studs on X and Z, Quad layers on Y. A brick's minimum corner or a child template's origin.
     #[schemars(inner(range(min = -32800, max = 32800)))]
     pub at: [i32; 3],
@@ -58,6 +69,36 @@ pub struct Reference {
     #[serde(default)]
     #[schemars(range(min = 0, max = 3))]
     pub direction: u8,
+}
+
+impl Reference {
+    pub fn brick(
+        key: impl Into<String>,
+        brick_id: impl Into<String>,
+        at: [i32; 3],
+        direction: u8,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            source: Source::Brick(brick_id.into()),
+            at,
+            direction,
+        }
+    }
+
+    pub fn template(
+        key: impl Into<String>,
+        asset: impl Into<String>,
+        at: [i32; 3],
+        direction: u8,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            source: Source::Template(asset.into()),
+            at,
+            direction,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -105,16 +146,6 @@ where
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Asset {
-    Brick {
-        #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
-        id: String,
-        #[schemars(range(min = 1, max = u32::MAX))]
-        version: u32,
-        /// Frustum v1 design ID with material, orientation and colour.
-        #[serde(rename = "brickId")]
-        #[schemars(regex(pattern = "^0[xX][0-9a-fA-F]{16}$"))]
-        brick_id: String,
-    },
     Template {
         #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
         id: String,
@@ -129,8 +160,8 @@ pub enum Asset {
         id: String,
         #[schemars(range(min = 1, max = u32::MAX))]
         version: u32,
-        /// ID of a studded 8x8 Quad brick.
-        #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
+        /// Hexadecimal Brick ID of a studded 8x8 Quad brick.
+        #[schemars(regex(pattern = "^0[xX][0-9a-fA-F]{16}$"))]
         ground: String,
         /// Inclusive temperature range in degrees Celsius.
         #[schemars(inner(range(min = -50, max = 50)))]
@@ -160,19 +191,16 @@ fn no_houses(chance: &u8) -> bool {
 impl Asset {
     pub fn id(&self) -> &str {
         match self {
-            Self::Brick { id, .. } | Self::Template { id, .. } | Self::Biome { id, .. } => id,
+            Self::Template { id, .. } | Self::Biome { id, .. } => id,
         }
     }
     pub fn version(&self) -> u32 {
         match self {
-            Self::Brick { version, .. }
-            | Self::Template { version, .. }
-            | Self::Biome { version, .. } => *version,
+            Self::Template { version, .. } | Self::Biome { version, .. } => *version,
         }
     }
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Brick { .. } => "brick",
             Self::Template { .. } => "template",
             Self::Biome { .. } => "biome",
         }
@@ -230,7 +258,7 @@ impl Registry {
             }
         }
         let resolved = resolve::resolve(&assets)?;
-        let biomes = biome::prepare(&assets, &resolved, |id| assets.get(id).map(Asset::kind))?;
+        let biomes = biome::prepare(&assets, &resolved)?;
         Ok(Self {
             assets,
             resolved,
@@ -238,7 +266,7 @@ impl Registry {
         })
     }
 
-    /// Load the working JSON definitions in bricks/, templates/ and biomes/.
+    /// Load the working JSON definitions in templates/ and biomes/.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load(root: impl AsRef<Path>) -> Result<Self, String> {
         store::load(root.as_ref())
@@ -251,12 +279,12 @@ impl Registry {
         self.assets.get(id)
     }
 
-    /// Look up the already expanded parts of a brick or template.
+    /// Look up the already expanded parts of a template.
     pub fn resolve(&self, id: &str) -> Result<&[Placement], String> {
         self.resolved
             .get(id)
             .map(Vec::as_slice)
-            .ok_or_else(|| format!("Expected a brick or template, got {id:?}"))
+            .ok_or_else(|| format!("Unknown template {id:?}"))
     }
 
     /// Sample 1–16 by 1–16 plots. Origin is in world plots, returned positions

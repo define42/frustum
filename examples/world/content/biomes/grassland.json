@@ -2,7 +2,7 @@
   "kind": "biome",
   "id": "grassland",
   "version": 2,
-  "ground": "meadow",
+  "ground": "0x173000026C95B4E7",
   "temperature": [1, 50],
   "moisture": [23, 43],
   "density": 27,

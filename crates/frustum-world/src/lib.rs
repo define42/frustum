@@ -278,14 +278,15 @@ impl World {
     // A streamed region can omit terrain edits immediately beyond its edge.
     // The full world has already checked clearance for its doors.
     fn restore_region(changes: Changes, pack: Pack) -> Result<Self, String> {
-        // Only this bundled update replaces pairs of bark bricks with a
-        // single 2×2. Saves reference whole templates, whose footprints,
-        // occupied cells and IDs are unchanged. Re-save with the new pack ID.
+        // Saves reference entire templates. Merging pairs of trunk bricks
+        // and inlining Brick IDs both preserve template IDs and occupied cells.
+        // Only upgrade known bundled saves to the matching bundled pack.
         const SPLIT_TRUNKS: u32 = 3_302_048_539;
         const SOLID_TRUNKS: u32 = 1_599_389_256;
-        let trunk_update =
-            (changes.content_checksum, pack.checksum()) == (SPLIT_TRUNKS, SOLID_TRUNKS);
-        if changes.content_checksum != pack.checksum() && !trunk_update {
+        const INLINE_BRICKS: u32 = 2_782_130_782;
+        let bundled_upgrade = pack.checksum() == INLINE_BRICKS
+            && matches!(changes.content_checksum, SPLIT_TRUNKS | SOLID_TRUNKS);
+        if changes.content_checksum != pack.checksum() && !bundled_upgrade {
             return Err("The save requires a different content pack".into());
         }
         if changes.edits.len() > MAX_EDITS {

@@ -8,15 +8,13 @@ use std::{collections::BTreeSet, path::Path};
 fn each_trunk_layer_is_one_centered_full_brick() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
     let registry = Registry::load(path).unwrap();
-    let trunk_id = |name| {
-        let id = registry.resolve(name).unwrap()[0].brick_id;
+    let timber = 0x1730_0002_450C_B021;
+    let bark = 0x1730_0001_D40C_A021;
+    for id in [timber, bark] {
         let brick = BrickId::try_from(id).unwrap().brick().unwrap();
         assert_eq!((brick.shape, brick.height), (Shape::Brick, Height::Full));
         assert_eq!([brick.studs_x, brick.studs_z], [2, 2]);
-        id
-    };
-    let timber = trunk_id("timber");
-    let bark = trunk_id("bark");
+    }
     for (name, height) in [
         ("tall-oak", 24),
         ("tall-maple", 20),

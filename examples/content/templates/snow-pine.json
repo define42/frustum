@@ -4,6 +4,6 @@
   "version": 1,
   "parts": [
     {"key": "tree", "asset": "pine", "at": [0, 0, 0]},
-    {"key": "snowcap", "asset": "frost", "at": [1, 20, 1]}
+    {"key": "snowcap", "brickId": "0x17300003AF7EB463", "at": [1, 20, 1]}
   ]
 }

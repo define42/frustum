@@ -576,15 +576,19 @@ mod tests {
         assert_eq!(design(ids[1]).handle_color, 6);
     }
 
+    fn authored_color(parts: &[Placement], key: &str) -> u32 {
+        let part = parts.iter().find(|p| p.key == key).unwrap();
+        design(part.brick_id).color
+    }
+
     #[test]
     fn distant_pine_keeps_its_green_lower_branches() {
         // The last 2×2 trunk brick shares a tier with equal-sized pine fans.
         let world = sample_world(201, crate::GENERATOR_VERSION);
-        let pack = world.pack();
-        let pine = world.tree_tiers(pack.feature("tall-pine").unwrap());
-        let color = |id| design(pack.resolve(id).unwrap()[0].brick_id).color;
-        assert_eq!(pine[0].color, color("timber"));
-        assert_eq!(pine[1].color, color("pine-fan"));
+        let tree = world.pack().feature("tall-pine").unwrap();
+        let pine = world.tree_tiers(tree);
+        assert_eq!(pine[0].color, authored_color(tree.parts, "base"));
+        assert_eq!(pine[1].color, authored_color(tree.parts, "tier-0-0/base"));
     }
 
     #[test]
@@ -593,11 +597,10 @@ mod tests {
         world.edit_terrain([0, 0], 12).unwrap();
         world.place_structure([0, 0], "tall-snow-fir").unwrap();
         let tree = world.column([0, 0]).unwrap().feature.unwrap();
-        let pack = world.pack();
-        assert!(tree.parts.len() < pack.resolve(tree.id).unwrap().len());
+        let authored = world.pack().resolve(tree.id).unwrap();
+        assert!(tree.parts.len() < authored.len());
         let cached = world.tree_tiers(tree);
-        let mantle = design(pack.resolve("snow-fir-mantle").unwrap()[0].brick_id);
-        assert_eq!(cached[1].color, mantle.color);
+        assert_eq!(cached[1].color, authored_color(authored, "tier-0-0/hood"));
         assert_eq!(cached[1].min, [0, 20, 0]);
         assert_eq!(cached[1].max, [8, 32, 8]);
         assert!(std::ptr::eq(cached, world.clone().tree_tiers(tree)));

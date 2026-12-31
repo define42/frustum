@@ -26,21 +26,11 @@ fn house(door_layout: DoorLayout, elevation: i32, template: &str) -> World {
     ] {
         let mut p = Parameters::new(w, d, 0x888888);
         p.shape_type = shape as u8;
-        let asset = format!("{name}-brick");
-        assets.push(Asset::Brick {
-            id: asset.clone(),
-            version: 1,
-            brick_id: BrickId::encode(p).unwrap().to_string(),
-        });
+        let brick_id = BrickId::encode(p).unwrap().to_string();
         assets.push(Asset::Template {
             id: name.into(),
             version: 1,
-            parts: vec![Reference {
-                key: "step".into(),
-                asset,
-                at: [0; 3],
-                direction,
-            }],
+            parts: vec![Reference::brick("step", brick_id, [0; 3], direction)],
         });
     }
     let bytes = Registry::new(assets).unwrap().compile().unwrap();

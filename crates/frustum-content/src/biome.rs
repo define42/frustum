@@ -65,11 +65,7 @@ struct Choice {
     end: u64,
 }
 
-pub(crate) fn prepare(
-    assets: &Assets,
-    resolved: &Resolved,
-    kind: impl Fn(&str) -> Option<&'static str>,
-) -> Result<Biomes, String> {
+pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, String> {
     let mut zones = Vec::new();
     let mut offsets = BTreeMap::new();
     for (id, asset) in assets {
@@ -102,14 +98,10 @@ pub(crate) fn prepare(
         if *density > 100 {
             return Err(format!("{id}: density must be 0..100"));
         }
-        if kind(ground) != Some("brick") {
-            return Err(format!("{id}: ground {ground} must reference a brick"));
-        }
-        let p = resolved
-            .get(ground)
-            .and_then(|v| v.first())
-            .ok_or_else(|| format!("{id}: unresolved ground {ground}"))?;
-        let b = brick(p)?;
+        let code = ground
+            .parse::<BrickId>()
+            .map_err(|e| format!("{id}: ground: {e}"))?;
+        let b = code.brick().map_err(|e| format!("{id}: ground: {e}"))?;
         if (b.shape, b.height, b.studs_x, b.studs_z) != (Shape::Brick, Height::Quad, 8, 8) {
             return Err(format!("{id}: ground {ground} must be an 8×8 Quad brick"));
         }
@@ -118,9 +110,6 @@ pub(crate) fn prepare(
             let name = w.template.as_str();
             if w.weight == 0 {
                 return Err(format!("{id}: weight for {name} must be positive"));
-            }
-            if kind(name) != Some("template") {
-                return Err(format!("{id}: {name} must reference a template"));
             }
             if let Entry::Vacant(slot) = offsets.entry(name) {
                 let parts = resolved
@@ -145,7 +134,7 @@ pub(crate) fn prepare(
             .collect();
         zones.push(Zone {
             id: id.clone(),
-            ground: p.brick_id,
+            ground: code.raw(),
             temperature: [i32::from(*cold), i32::from(*hot)],
             moisture: [i32::from(*dry), i32::from(*wet)],
             density: *density,
@@ -337,19 +326,16 @@ mod tests {
     fn assets() -> Vec<Asset> {
         serde_json::from_str(
             r#"[
-          {"kind":"brick","id":"snow","version":1,"brickId":"0x17300003FFFF84E7"},
-          {"kind":"brick","id":"grass","version":1,"brickId":"0x17300000000084E7"},
-          {"kind":"brick","id":"bar","version":1,"brickId":"0x1730000362498060"},
           {"kind":"template","id":"reed","version":1,"parts":[
-            {"key":"stem","asset":"bar","at":[-17,0,9],"direction":1}
+            {"key":"stem","brickId":"0x1730000362498060","at":[-17,0,9],"direction":1}
           ]},
           {"kind":"template","id":"tower","version":1,"parts":[
-            {"key":"base","asset":"bar","at":[0,0,0]},
-            {"key":"cap","asset":"bar","at":[0,4,0]}
+            {"key":"base","brickId":"0x1730000362498060","at":[0,0,0]},
+            {"key":"cap","brickId":"0x1730000362498060","at":[0,4,0]}
           ]},
-          {"kind":"biome","id":"cold","version":1,"ground":"snow",
+          {"kind":"biome","id":"cold","version":1,"ground":"0x17300003FFFF84E7",
            "temperature":[-50,-20],"moisture":[0,100],"density":0},
-          {"kind":"biome","id":"warm","version":1,"ground":"grass",
+          {"kind":"biome","id":"warm","version":1,"ground":"0x17300000000084E7",
            "temperature":[20,50],"moisture":[0,100],"density":70,
            "vegetation":[{"template":"reed","weight":3}],
            "buildings":[{"template":"tower","weight":1}]}
@@ -364,7 +350,7 @@ mod tests {
         // Both samples lie in the gap between the temperature ranges.
         let cold = reg.preview(None, 42, [-6, 0], [1, 1]).unwrap();
         assert_eq!(cold.len(), 1);
-        assert_eq!(cold[0].brick_id, reg.resolve("snow").unwrap()[0].brick_id);
+        assert_eq!(cold[0].brick_id, 0x1730_0003_FFFF_84E7);
         let warm = reg.preview(None, 42, [0, 0], [1, 1]).unwrap();
         assert_eq!(warm[0].key, "tile/0/0/ground");
         assert_eq!(warm[1].key, "tile/0/0/reed/stem");
@@ -422,7 +408,7 @@ mod tests {
         assert_eq!(bare.len(), 6);
         assert_eq!(bare[5].at, [8, 0, 16]);
         assert_eq!(bare[5].key, "tile/2147483648/-2147483646/ground");
-        assert!(reg.preview(Some("bar"), 0, origin, [1, 1]).is_err());
+        assert!(reg.preview(Some("reed"), 0, origin, [1, 1]).is_err());
         for size in [[0, 2], [2, 17]] {
             assert!(reg.preview(None, 0, origin, size).is_err());
         }
@@ -451,7 +437,9 @@ mod tests {
             ("moisture", json!([50, 49])),
             ("density", json!(101)),
             ("houseChance", json!(101)),
-            ("ground", json!("bar")),
+            ("ground", json!("grass")),
+            ("ground", json!("0x1730000362498060")),
+            ("ground", json!("0x27300003FFFF84E7")),
             ("vegetation", json!([{"template":"reed","weight":0}])),
             ("buildings", json!([{"template":"grass","weight":1}])),
         ] {
@@ -463,7 +451,7 @@ mod tests {
         }
         for at in [[0, 1, 0], [8, 0, 0], [0, -1, 0]] {
             let mut defs = assets();
-            if let Asset::Template { parts, .. } = &mut defs[4] {
+            if let Asset::Template { parts, .. } = &mut defs[1] {
                 parts[0].at = at
             }
             assert!(Registry::new(defs).is_err());
@@ -473,7 +461,7 @@ mod tests {
     #[test]
     fn part_limit_counts_repeated_templates() {
         let mut defs = assets();
-        if let Asset::Template { parts, .. } = &mut defs[3] {
+        if let Asset::Template { parts, .. } = &mut defs[0] {
             let base = parts.pop().unwrap();
             for i in 0..400 {
                 parts.push(crate::Reference {

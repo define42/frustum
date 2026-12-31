@@ -3,7 +3,7 @@
 //! sockets without losing a region update or blocking another player.
 mod mcp;
 mod oauth;
-pub use mcp::RemoteMcp;
+pub use mcp::{PreparedMcp, RemoteMcp};
 
 use crate::game::{AdminReply, Command, Game};
 use axum::{

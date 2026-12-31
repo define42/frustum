@@ -3,7 +3,7 @@
   "id": "pine-tier-2",
   "version": 1,
   "parts": [
-    {"key": "shoulder", "asset": "pine-flare", "at": [0, 0, 0], "direction": 2},
-    {"key": "hood", "asset": "pine-needle", "at": [0, 4, 0], "direction": 2}
+    {"key": "shoulder", "brickId": "0x1730001884CEA021", "at": [0, 0, 0], "direction": 2},
+    {"key": "hood", "brickId": "0x173000120B55A021", "at": [0, 4, 0], "direction": 2}
   ]
 }

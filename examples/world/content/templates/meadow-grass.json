@@ -3,13 +3,13 @@
   "id": "meadow-grass",
   "version": 1,
   "parts": [
-    {"key": "bank", "asset": "bank", "at": [0, 0, 0]},
-    {"key": "stem", "asset": "stem", "at": [1, 1, 0]},
-    {"key": "neck", "asset": "bud", "at": [1, 2, 0]},
-    {"key": "tall", "asset": "pine-treetop", "at": [1, 3, 0], "direction": 1},
-    {"key": "left", "asset": "pine-tip", "at": [0, 1, 0]},
-    {"key": "right", "asset": "pine-tip", "at": [2, 1, 1], "direction": 2},
-    {"key": "young", "asset": "bud", "at": [0, 1, 1]},
-    {"key": "bud", "asset": "buttercup", "at": [0, 2, 1]}
+    {"key": "bank", "brickId": "0x173000017A52B422", "at": [0, 0, 0]},
+    {"key": "stem", "brickId": "0x173000010912B400", "at": [1, 1, 0]},
+    {"key": "neck", "brickId": "0x17300001BBD4B400", "at": [1, 2, 0]},
+    {"key": "tall", "brickId": "0x173000120B55A000", "at": [1, 3, 0], "direction": 1},
+    {"key": "left", "brickId": "0x173000117B93B000", "at": [0, 1, 0]},
+    {"key": "right", "brickId": "0x173000117B93B000", "at": [2, 1, 1], "direction": 2},
+    {"key": "young", "brickId": "0x17300001BBD4B400", "at": [0, 1, 1]},
+    {"key": "bud", "brickId": "0x17300003FCC5B400", "at": [0, 2, 1]}
   ]
 }

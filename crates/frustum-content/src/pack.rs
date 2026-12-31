@@ -8,21 +8,20 @@ use frustum_brick::id::BrickId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"FRCP\x01";
-const WITH_HOUSES: &[u8] = b"FRCP\x02";
+const MAGIC: &[u8] = b"FRCP\x03";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the
 // internally tagged JSON schema. Bump MAGIC when changing the wire layout.
 #[derive(Serialize, Deserialize)]
 enum Entry {
-    Brick(u64),
     Template(Vec<Placement>),
     Biome {
-        ground: String,
+        ground: u64,
         temperature: [i16; 2],
         moisture: [u8; 2],
         density: u8,
+        house_chance: u8,
         vegetation: Vec<Weighted>,
         buildings: Vec<Weighted>,
     },
@@ -33,53 +32,38 @@ type Entries = BTreeMap<String, (u32, Entry)>;
 impl Registry {
     /// Compile validated definitions to a deterministic, versioned Postcard pack.
     pub fn compile(&self) -> Result<Vec<u8>, String> {
-        let mut houses = BTreeMap::new();
-        let entries: Entries = self
-            .iter()
-            .map(|asset| {
-                let id = asset.id();
-                let entry = match asset {
-                    Asset::Brick { .. } => Entry::Brick(self.resolved[id][0].brick_id),
-                    Asset::Template { .. } => Entry::Template(self.resolved[id].clone()),
-                    Asset::Biome {
-                        ground,
-                        temperature,
-                        moisture,
-                        density,
-                        vegetation,
-                        buildings,
-                        house_chance,
-                        ..
-                    } => {
-                        if *house_chance > 0 {
-                            houses.insert(id, *house_chance);
-                        }
-                        Entry::Biome {
-                            ground: ground.clone(),
-                            temperature: *temperature,
-                            moisture: *moisture,
-                            density: *density,
-                            vegetation: vegetation.clone(),
-                            buildings: buildings.clone(),
-                        }
-                    }
-                };
-                (id.to_owned(), (asset.version(), entry))
-            })
-            .collect();
-        // Preserve v1 checksums for libraries without houses. V2 appends a
-        // sparse table of biome rules to the original entries.
-        let (magic, data) = if houses.is_empty() {
-            (MAGIC, postcard::to_allocvec(&entries))
-        } else {
-            (WITH_HOUSES, postcard::to_allocvec(&(entries, houses)))
-        };
-        let data = data.map_err(|e| e.to_string())?;
+        let mut entries = Entries::new();
+        for asset in self.iter() {
+            let id = asset.id();
+            let entry = match asset {
+                Asset::Template { .. } => Entry::Template(self.resolved[id].clone()),
+                Asset::Biome {
+                    ground,
+                    temperature,
+                    moisture,
+                    density,
+                    house_chance,
+                    vegetation,
+                    buildings,
+                    ..
+                } => Entry::Biome {
+                    ground: ground.parse::<BrickId>().map_err(|e| e.to_string())?.raw(),
+                    temperature: *temperature,
+                    moisture: *moisture,
+                    density: *density,
+                    house_chance: *house_chance,
+                    vegetation: vegetation.clone(),
+                    buildings: buildings.clone(),
+                },
+            };
+            entries.insert(id.to_owned(), (asset.version(), entry));
+        }
+        let data = postcard::to_allocvec(&entries).map_err(|e| e.to_string())?;
         if data.len() + MAGIC.len() + 4 > MAX_BYTES {
             return Err("Compiled pack exceeds 128 MiB".into());
         }
         let mut bytes = Vec::with_capacity(MAGIC.len() + 4 + data.len());
-        bytes.extend(magic);
+        bytes.extend(MAGIC);
         bytes.extend(crc32fast::hash(&data).to_le_bytes());
         bytes.extend(data);
         Ok(bytes)
@@ -109,9 +93,8 @@ impl Pack {
         if bytes.len() > MAX_BYTES {
             return Err("Pack exceeds 128 MiB".into());
         }
-        let has_houses = bytes.starts_with(WITH_HOUSES);
         let (checksum, data) = bytes
-            .strip_prefix(if has_houses { WITH_HOUSES } else { MAGIC })
+            .strip_prefix(MAGIC)
             .and_then(|b| b.split_at_checked(4))
             .ok_or("Unsupported or truncated Frustum content pack")?;
         let actual = crc32fast::hash(data);
@@ -120,11 +103,6 @@ impl Pack {
         }
         let (entries, tail) =
             postcard::take_from_bytes::<Entries>(data).map_err(|e| e.to_string())?;
-        let (mut houses, tail) = if has_houses {
-            postcard::take_from_bytes::<BTreeMap<String, u8>>(tail).map_err(|e| e.to_string())?
-        } else {
-            (BTreeMap::new(), tail)
-        };
         if !tail.is_empty() || entries.len() > MAX_ASSETS {
             return Err("Invalid content pack".into());
         }
@@ -136,21 +114,15 @@ impl Pack {
                 return Err(format!("Invalid pack entry {id:?}"));
             }
             let kind = match &entry {
-                Entry::Brick(_) => "brick",
                 Entry::Template(_) => "template",
                 Entry::Biome { .. } => "biome",
             };
             index.insert(id.clone(), Metadata { kind, version });
             let parts = match entry {
-                Entry::Brick(brick_id) => vec![Placement {
-                    swing: 0,
-                    key: id.clone(),
-                    brick_id,
-                    at: [0; 3],
-                }],
                 Entry::Template(parts) => parts,
                 Entry::Biome {
                     ground,
+                    house_chance,
                     temperature,
                     moisture,
                     density,
@@ -160,10 +132,10 @@ impl Pack {
                     biomes.insert(
                         id.clone(),
                         Asset::Biome {
-                            house_chance: houses.remove(&id).unwrap_or_default(),
+                            house_chance,
                             id,
                             version,
-                            ground,
+                            ground: format!("0x{ground:016X}"),
                             temperature,
                             moisture,
                             density,
@@ -191,10 +163,7 @@ impl Pack {
             }
             resolved.insert(id, parts);
         }
-        if !houses.is_empty() {
-            return Err("Unknown biome in house rules".into());
-        }
-        let biomes = biome::prepare(&biomes, &resolved, |id| index.get(id).map(|m| m.kind))?;
+        let biomes = biome::prepare(&biomes, &resolved)?;
         Ok(Self {
             checksum: actual,
             index,
@@ -263,7 +232,7 @@ impl Pack {
         self.resolved
             .get(id)
             .map(Vec::as_slice)
-            .ok_or_else(|| format!("Expected a brick or template, got {id:?}"))
+            .ok_or_else(|| format!("Unknown template {id:?}"))
     }
 
     /// Same deterministic sampling as [Registry::preview].

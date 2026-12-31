@@ -3,10 +3,10 @@
   "id": "pier",
   "version": 1,
   "parts": [
-    {"key": "course-1", "asset": "limestone", "at": [0, 0, 0]},
-    {"key": "course-2", "asset": "limestone", "at": [0, 4, 0]},
-    {"key": "course-3", "asset": "limestone", "at": [0, 8, 0]},
-    {"key": "course-4", "asset": "limestone", "at": [0, 12, 0]},
-    {"key": "course-5", "asset": "limestone", "at": [0, 16, 0]}
+    {"key": "course-1", "brickId": "0x17300003BE32B020", "at": [0, 0, 0]},
+    {"key": "course-2", "brickId": "0x17300003BE32B020", "at": [0, 4, 0]},
+    {"key": "course-3", "brickId": "0x17300003BE32B020", "at": [0, 8, 0]},
+    {"key": "course-4", "brickId": "0x17300003BE32B020", "at": [0, 12, 0]},
+    {"key": "course-5", "brickId": "0x17300003BE32B020", "at": [0, 16, 0]}
   ]
 }

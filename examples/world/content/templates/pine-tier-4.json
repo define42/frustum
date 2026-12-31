@@ -3,10 +3,10 @@
   "id": "pine-tier-4",
   "version": 1,
   "parts": [
-    {"key": "branch", "asset": "pine-spar", "at": [0, 0, 0], "direction": 2},
-    {"key": "base", "asset": "pine-fan", "at": [0, 4, 0]},
-    {"key": "end", "asset": "pine-fan", "at": [0, 4, 2]},
-    {"key": "sweep", "asset": "pine-blade", "at": [0, 8, 2], "direction": 2},
-    {"key": "hood", "asset": "pine-mantle", "at": [0, 8, 0], "direction": 2}
+    {"key": "branch", "brickId": "0x1730001484CEA040", "at": [0, 0, 0], "direction": 2},
+    {"key": "base", "brickId": "0x17300000B714A021", "at": [0, 4, 0]},
+    {"key": "end", "brickId": "0x17300000B714A021", "at": [0, 4, 2]},
+    {"key": "sweep", "brickId": "0x173000053955A021", "at": [0, 8, 2], "direction": 2},
+    {"key": "hood", "brickId": "0x173000113955A022", "at": [0, 8, 0], "direction": 2}
   ]
 }

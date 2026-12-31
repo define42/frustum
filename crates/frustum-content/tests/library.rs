@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use frustum_content::{valid_id, Asset, Pack, Registry, Store};
+use frustum_content::{valid_id, Asset, Pack, Reference, Registry, Store};
 use serde_json::json;
 use std::{fs, path::Path};
 
@@ -11,12 +11,67 @@ fn sample() -> &'static Path {
     ))
 }
 
-fn brick(version: u32) -> Asset {
-    Asset::Brick {
+fn clay(version: u32) -> Asset {
+    Asset::Template {
         id: "clay".into(),
         version,
-        brick_id: "0x17300003678CB001".into(),
+        parts: vec![Reference::brick("base", "0x17300003678CB001", [0; 3], 0)],
     }
+}
+
+#[test]
+fn template_parts_require_one_source_and_preserve_every_bit() {
+    // These two codes would become the same number in a JavaScript double.
+    let a = "0x17300003678CB000";
+    let b = "0x17300003678CB001";
+    let asset: Asset = serde_json::from_value(json!({
+        "kind":"template", "id":"pair", "version":1, "parts":[
+            {"key":"first","brickId":a,"at":[0,0,0]},
+            {"key":"second","brickId":b,"at":[0,4,0]}
+        ]
+    }))
+    .unwrap();
+    let json = serde_json::to_value(&asset).unwrap();
+    assert_eq!(json["parts"][0]["brickId"], a);
+    assert_eq!(json["parts"][1]["brickId"], b);
+    let reg = Registry::new([asset]).unwrap();
+    let pack = Pack::from_bytes(&reg.compile().unwrap()).unwrap();
+    assert_eq!(pack.index().len(), 1);
+    let parts = pack.resolve("pair").unwrap();
+    assert_eq!(parts[0].brick_id, 0x1730_0003_678C_B000);
+    assert_eq!(parts[1].brick_id, 0x1730_0003_678C_B001);
+    for source in [
+        json!({}),
+        json!({"brickId":a,"asset":"pair"}),
+        json!({"brickId":a,"color":"red"}),
+        json!({"brickId":0x1730_0003_678C_B001_u64}),
+        json!({"asset":null}),
+    ] {
+        let mut part = source;
+        part["key"] = json!("base");
+        part["at"] = json!([0, 0, 0]);
+        let bad = json!({"kind":"template","id":"bad","version":1,"parts":[part]});
+        assert!(
+            serde_json::from_value::<Asset>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+    let old = json!({"kind":"brick","id":"clay","version":1,"brickId":b});
+    assert!(serde_json::from_value::<Asset>(old).is_err());
+}
+
+#[test]
+fn ground_uses_a_hex_string_in_json_and_a_full_id_in_the_pack() {
+    let registry = Registry::load(sample()).unwrap();
+    let mut biome = serde_json::to_value(registry.get("desert").unwrap()).unwrap();
+    assert_eq!(biome["ground"], "0x173000039BDFB4E7");
+    let pack = Pack::from_bytes(&registry.compile().unwrap()).unwrap();
+    assert_eq!(
+        pack.sample_plot("desert", 1, [0; 2]).unwrap().ground,
+        0x1730_0003_9BDF_B4E7
+    );
+    biome["ground"] = json!(0x1730_0003_9BDF_B4E7_u64);
+    assert!(serde_json::from_value::<Asset>(biome).is_err());
 }
 
 #[test]
@@ -36,11 +91,11 @@ fn house_rules_are_opt_in_and_checked_when_compiling_biomes() {
         });
         Registry::new(edited)?.compile()
     };
-    let old = compile(0).unwrap();
-    assert!(old.starts_with(b"FRCP\x01"));
-    assert_eq!(Pack::from_bytes(&old).unwrap().house_chance("forest"), 0);
+    let plain = compile(0).unwrap();
+    assert!(plain.starts_with(b"FRCP\x03"));
+    assert_eq!(Pack::from_bytes(&plain).unwrap().house_chance("forest"), 0);
     let bytes = compile(48).unwrap();
-    assert!(bytes.starts_with(b"FRCP\x02"));
+    assert!(bytes.starts_with(b"FRCP\x03"));
     let updated = Pack::from_bytes(&bytes).unwrap();
     assert_eq!(updated.house_chance("forest"), 48);
     assert_eq!(updated.house_chance("desert"), 0);
@@ -101,17 +156,17 @@ fn identity_and_layout_checks_precede_writes() {
         &"a".repeat(65),
     ] {
         assert!(!valid_id(id));
-        let bad = Asset::Brick {
+        let bad = Asset::Template {
             id: id.into(),
             version: 1,
-            brick_id: "0x17300003678CB001".into(),
+            parts: vec![Reference::brick("base", "0x17300003678CB001", [0; 3], 0)],
         };
         assert!(store.create(bad).is_err());
     }
     assert!(valid_id("clay-block_1"));
-    assert!(store.create(brick(0)).is_err());
-    assert!(Registry::new([brick(1), brick(2)]).is_err());
-    let mut extra = serde_json::to_value(brick(1)).unwrap();
+    assert!(store.create(clay(0)).is_err());
+    assert!(Registry::new([clay(1), clay(2)]).is_err());
+    let mut extra = serde_json::to_value(clay(1)).unwrap();
     extra["colour"] = json!("red");
     assert!(serde_json::from_value::<Asset>(extra).is_err());
     let unnamed_part = json!({
@@ -122,31 +177,31 @@ fn identity_and_layout_checks_precede_writes() {
         serde_json::to_value(Registry::load(sample()).unwrap().get("forest").unwrap()).unwrap();
     biome["vegetation"] = json!([["pine", 1]]);
     assert!(serde_json::from_value::<Asset>(biome).is_err());
-    store.create(brick(1)).unwrap();
-    assert!(store.create(brick(2)).is_err());
-    assert!(store.update(brick(1), 1).is_err());
-    assert!(store.update(brick(2), 2).is_err());
-    let wrong_kind = Asset::Template {
-        id: "clay".into(),
-        version: 2,
-        parts: Vec::new(),
-    };
+    store.create(clay(1)).unwrap();
+    assert!(store.create(clay(2)).is_err());
+    assert!(store.update(clay(1), 1).is_err());
+    assert!(store.update(clay(2), 2).is_err());
+    let mut wrong_kind =
+        serde_json::to_value(Registry::load(sample()).unwrap().get("forest").unwrap()).unwrap();
+    wrong_kind["id"] = json!("clay");
+    wrong_kind["version"] = json!(2);
+    let wrong_kind = serde_json::from_value(wrong_kind).unwrap();
     assert!(store.update(wrong_kind, 1).is_err());
-    let file = root.join("bricks/clay.json");
+    let file = root.join("templates/clay.json");
     assert_eq!(
         serde_json::from_slice::<Asset>(&fs::read(&file).unwrap()).unwrap(),
-        brick(1)
+        clay(1)
     );
-    fs::rename(&file, root.join("bricks/mismatch.json")).unwrap();
+    fs::rename(&file, root.join("templates/mismatch.json")).unwrap();
     assert!(store.reload().is_err());
-    fs::create_dir(root.join("templates")).unwrap();
+    fs::create_dir(root.join("biomes")).unwrap();
     fs::rename(
-        root.join("bricks/mismatch.json"),
-        root.join("templates/clay.json"),
+        root.join("templates/mismatch.json"),
+        root.join("biomes/clay.json"),
     )
     .unwrap();
     assert!(store.reload().is_err());
-    assert_eq!(store.registry().get("clay"), Some(&brick(1)));
+    assert_eq!(store.registry().get("clay"), Some(&clay(1)));
 }
 
 #[test]
@@ -154,28 +209,21 @@ fn invalidating_a_dependent_biome_aborts_the_whole_update() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let assets = Registry::load(sample()).unwrap();
-    for id in [
-        "sand",
-        "limestone",
-        "arch",
-        "coping",
-        "pier",
-        "gate",
-        "desert",
-    ] {
+    for id in ["pier", "gate", "desert"] {
         store.create(assets.get(id).unwrap().clone()).unwrap();
     }
-    let file = dir.path().join("bricks/sand.json");
+    let file = dir.path().join("templates/pier.json");
     let before = fs::read(&file).unwrap();
-    let invalid = Asset::Brick {
-        id: "sand".into(),
+    // A wider pier is valid by itself, but the nested gate now exceeds its plot.
+    let invalid = Asset::Template {
+        id: "pier".into(),
         version: 2,
-        brick_id: "0x17300003678CB001".into(),
+        parts: vec![Reference::brick("wide", "0x17300003678CB001", [0; 3], 0)],
     };
     assert!(store.validate(&invalid).unwrap_err().contains("desert"));
     assert!(store.update(invalid, 1).is_err());
     assert_eq!(fs::read(file).unwrap(), before);
-    assert_eq!(store.registry().get("sand"), assets.get("sand"));
+    assert_eq!(store.registry().get("pier"), assets.get("pier"));
 }
 
 #[test]
@@ -183,11 +231,11 @@ fn stale_writers_and_bad_drafts_cannot_replace_the_live_release() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut store = Store::open(root).unwrap();
-    store.create(brick(1)).unwrap();
+    store.create(clay(1)).unwrap();
     assert_eq!(store.publish().unwrap(), 1);
     let mut stale = Store::open(root).unwrap();
-    store.update(brick(2), 1).unwrap();
-    assert!(stale.update(brick(3), 1).is_err());
+    store.update(clay(2), 1).unwrap();
+    assert!(stale.update(clay(3), 1).is_err());
     assert!(stale.publish().is_err());
     assert_eq!(
         Pack::open_published(root).unwrap().1.index()["clay"].version,
@@ -196,18 +244,18 @@ fn stale_writers_and_bad_drafts_cannot_replace_the_live_release() {
     assert_eq!(store.publish().unwrap(), 2);
     assert!(stale.rollback(1).is_err());
     stale.reload().unwrap();
-    assert_eq!(stale.registry().get("clay"), Some(&brick(2)));
+    assert_eq!(stale.registry().get("clay"), Some(&clay(2)));
     store.rollback(1).unwrap();
     assert_eq!(Pack::open_published(root).unwrap().0, 1);
-    assert_eq!(store.registry().get("clay"), Some(&brick(2)));
+    assert_eq!(store.registry().get("clay"), Some(&clay(2)));
     assert_eq!(store.publish().unwrap(), 3);
     fs::write(root.join(".frustum/2.frcp"), b"corrupt").unwrap();
     assert!(store.rollback(2).is_err());
     assert!(store.rollback(99).is_err());
-    fs::write(root.join("bricks/clay.json"), "{").unwrap();
+    fs::write(root.join("templates/clay.json"), "{").unwrap();
     assert!(store.reload().is_err());
     assert!(store.publish().is_err());
-    assert_eq!(store.registry().get("clay"), Some(&brick(2)));
+    assert_eq!(store.registry().get("clay"), Some(&clay(2)));
     let (release, live) = Pack::open_published(root).unwrap();
     assert_eq!((release, live.index()["clay"].version), (3, 2));
     assert_eq!(
@@ -223,12 +271,15 @@ fn refuses_symlinks_in_the_library() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let external = tempfile::tempdir().unwrap();
-    let file = external.path().join("clay.json");
-    fs::write(&file, serde_json::to_vec(&brick(1)).unwrap()).unwrap();
     symlink(external.path(), root.join("bricks")).unwrap();
-    assert!(Store::open(root).is_err());
+    assert!(Registry::load(root).is_err());
     fs::remove_file(root.join("bricks")).unwrap();
-    fs::create_dir(root.join("bricks")).unwrap();
-    symlink(file, root.join("bricks/clay.json")).unwrap();
+    let file = external.path().join("clay.json");
+    fs::write(&file, serde_json::to_vec(&clay(1)).unwrap()).unwrap();
+    symlink(external.path(), root.join("templates")).unwrap();
+    assert!(Store::open(root).is_err());
+    fs::remove_file(root.join("templates")).unwrap();
+    fs::create_dir(root.join("templates")).unwrap();
+    symlink(file, root.join("templates/clay.json")).unwrap();
     assert!(Registry::load(root).is_err());
 }

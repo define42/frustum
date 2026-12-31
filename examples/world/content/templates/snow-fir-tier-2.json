@@ -3,7 +3,7 @@
   "id": "snow-fir-tier-2",
   "version": 1,
   "parts": [
-    {"key": "shoulder", "asset": "snow-fir-flare", "at": [0, 0, 0], "direction": 2},
-    {"key": "hood", "asset": "snow-fir-needle", "at": [0, 4, 0], "direction": 2}
+    {"key": "shoulder", "brickId": "0x1730001884D6A021", "at": [0, 0, 0], "direction": 2},
+    {"key": "hood", "brickId": "0x17300013CFBFA021", "at": [0, 4, 0], "direction": 2}
   ]
 }

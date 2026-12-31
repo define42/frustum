@@ -5,7 +5,7 @@
   "parts": [
     {"key": "west", "asset": "pier", "at": [0, 0, 0]},
     {"key": "east", "asset": "pier", "at": [7, 0, 0]},
-    {"key": "entrance", "asset": "arch", "at": [0, 20, 0]},
-    {"key": "cap", "asset": "coping", "at": [0, 24, 0]}
+    {"key": "entrance", "brickId": "0x1730002BDEF6B027", "at": [0, 20, 0]},
+    {"key": "cap", "brickId": "0x17300021161EB427", "at": [0, 24, 0]}
   ]
 }

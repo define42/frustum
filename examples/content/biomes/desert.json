@@ -2,7 +2,7 @@
   "kind": "biome",
   "id": "desert",
   "version": 1,
-  "ground": "sand",
+  "ground": "0x173000039BDFB4E7",
   "temperature": [
     10,
     50

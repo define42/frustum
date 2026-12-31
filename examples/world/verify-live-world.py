@@ -203,9 +203,11 @@ def check(page, url, call, db_path):
     call("create_world", seed=reset["seed"])
     biome = page.locator("#biome").inner_text().lower()
     asset = call("get_content", id=biome)["asset"]
+    alpine_ground = call("get_content", id="alpine")["asset"]["ground"]
+    assert asset["ground"] != alpine_ground
     version = asset["version"]
     asset["version"] += 1
-    asset["ground"] = "snow" if asset["ground"] != "snow" else "meadow"
+    asset["ground"] = alpine_ground
     call("update_content", asset=asset, expectedVersion=version)
     release = call("publish_content")["release"]
 

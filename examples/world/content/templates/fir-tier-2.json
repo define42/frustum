@@ -3,7 +3,7 @@
   "id": "fir-tier-2",
   "version": 1,
   "parts": [
-    {"key": "shoulder", "asset": "fir-flare", "at": [0, 0, 0], "direction": 2},
-    {"key": "hood", "asset": "fir-needle", "at": [0, 4, 0], "direction": 2}
+    {"key": "shoulder", "brickId": "0x1730001853CFA021", "at": [0, 0, 0], "direction": 2},
+    {"key": "hood", "brickId": "0x173000116ADDA021", "at": [0, 4, 0], "direction": 2}
   ]
 }

@@ -51,7 +51,7 @@ struct Release {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Template {
-    /// A brick or template ID.
+    /// Template ID returned by list_content.
     id: String,
     camera: Option<render::Camera>,
 }
@@ -81,7 +81,7 @@ struct Biome {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Insert {
-    /// A brick or template ID.
+    /// Template ID returned by list_content.
     id: String,
     /// New minimum [x, layer, z] of the expanded assembly.
     #[schemars(inner(range(min = -32800, max = 32800)))]
@@ -199,7 +199,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Read a complete brick, template or biome definition by ID in the loaded working registry.",
+        description = "Read a complete template or biome definition by ID in the loaded working registry.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_content(&self, Parameters(args): Parameters<Id>) -> CallToolResult {
@@ -241,7 +241,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Create a versioned brick, template or biome in the configured working registry. This persists independently of model undo.",
+        description = "Create a versioned template or biome. Use a hex brickId for each brick, asset for a nested template, and a hex Brick ID for biome ground. Changes persist independently of model undo.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_content(&self, Parameters(args): Parameters<Create>) -> CallToolResult {
@@ -301,7 +301,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Resolve a brick or template in isolation and return a PNG, counts and grid validation. Leaves the model unchanged.",
+        description = "Resolve a template in isolation and return a PNG, counts and grid validation. Leaves the model unchanged.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn preview_template(&self, Parameters(args): Parameters<Template>) -> CallToolResult {
@@ -334,7 +334,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Insert a brick or template as a named group with fresh instance IDs. One undoable edit, using the working registry.",
+        description = "Insert a template as a named group with fresh instance IDs. One undoable edit, using the working registry.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn insert_content(&self, Parameters(args): Parameters<Insert>) -> CallToolResult {

@@ -3,11 +3,11 @@
   "id": "maple",
   "version": 1,
   "parts": [
-    {"key": "trunk", "asset": "timber", "at": [-1, 0, -1]},
-    {"key": "canopy", "asset": "maple-canopy", "at": [-2, 4, -2]},
-    {"key": "west", "asset": "maple-leaves", "at": [-3, 8, -2]},
-    {"key": "east", "asset": "maple-leaves", "at": [0, 8, -1]},
-    {"key": "shoot", "asset": "maple-crown", "at": [-2, 12, -2]},
-    {"key": "bud", "asset": "maple-bud", "at": [1, 12, 0], "direction": 2}
+    {"key": "trunk", "brickId": "0x17300002450CB021", "at": [-1, 0, -1]},
+    {"key": "canopy", "brickId": "0x17300002E48AB063", "at": [-2, 4, -2]},
+    {"key": "west", "brickId": "0x17300003D88AB062", "at": [-3, 8, -2]},
+    {"key": "east", "brickId": "0x17300003D88AB062", "at": [0, 8, -1]},
+    {"key": "shoot", "brickId": "0x17300003FC4FB042", "at": [-2, 12, -2]},
+    {"key": "bud", "brickId": "0x17300013FC4FB021", "at": [1, 12, 0], "direction": 2}
   ]
 }

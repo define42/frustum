@@ -3,16 +3,16 @@
   "id": "hazel-bush",
   "version": 1,
   "parts": [
-    {"key": "bank", "asset": "bank", "at": [0, 0, 0]},
-    {"key": "branch", "asset": "oak-heart", "at": [0, 1, 0]},
-    {"key": "frond", "asset": "oak-rim", "at": [-1, 5, 0], "direction": 3},
-    {"key": "spray", "asset": "oak-bud", "at": [1, 5, -1], "direction": 1},
-    {"key": "leaf", "asset": "pine-tip", "at": [1, 5, 1], "direction": 2},
-    {"key": "crest", "asset": "pine-tip", "at": [0, 9, 0]},
-    {"key": "blossom", "asset": "blossom", "at": [0, 9, 1]},
-    {"key": "bud", "asset": "bud", "at": [1, 9, 0]},
-    {"key": "berry", "asset": "poppy", "at": [1, 10, 0]},
-    {"key": "shoot", "asset": "pine-tip", "at": [2, 1, 0], "direction": 1},
-    {"key": "new-leaf", "asset": "bud", "at": [2, 1, 1]}
+    {"key": "bank", "brickId": "0x173000017A52B422", "at": [0, 0, 0]},
+    {"key": "branch", "brickId": "0x17300000960FA021", "at": [0, 1, 0]},
+    {"key": "frond", "brickId": "0x17300005390FA021", "at": [-1, 5, 0], "direction": 3},
+    {"key": "spray", "brickId": "0x17300012BCD1B021", "at": [1, 5, -1], "direction": 1},
+    {"key": "leaf", "brickId": "0x173000117B93B000", "at": [1, 5, 1], "direction": 2},
+    {"key": "crest", "brickId": "0x173000117B93B000", "at": [0, 9, 0]},
+    {"key": "blossom", "brickId": "0x17300003D51DB400", "at": [0, 9, 1]},
+    {"key": "bud", "brickId": "0x17300001BBD4B400", "at": [1, 9, 0]},
+    {"key": "berry", "brickId": "0x17300003C3D1B400", "at": [1, 10, 0]},
+    {"key": "shoot", "brickId": "0x173000117B93B000", "at": [2, 1, 0], "direction": 1},
+    {"key": "new-leaf", "brickId": "0x17300001BBD4B400", "at": [2, 1, 1]}
   ]
 }

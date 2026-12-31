@@ -2,7 +2,7 @@
   "kind": "biome",
   "id": "forest",
   "version": 2,
-  "ground": "moss",
+  "ground": "0x1730000159D3B4E7",
   "temperature": [1, 35],
   "moisture": [44, 88],
   "density": 49,
