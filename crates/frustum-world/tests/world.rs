@@ -592,6 +592,54 @@ fn cell_design(id: u64) -> Parameters {
     design
 }
 
+#[test]
+fn generated_chunks_leave_no_matching_pairs_that_fit_one_brick() {
+    // Ocean, river and lake shores, plus woodland and the house at home--2x0.
+    for (version, seed, chunks) in [
+        (1, 42, [[0, -1], [2, -2], [6, 5], [-2, 5], [6, 0]]),
+        (2, 201, [[-3, -4], [0, -7], [0, -1], [1, -1], [-2, 0]]),
+    ] {
+        let world = World::new_with_version(seed, pack(), version).unwrap();
+        for coord in chunks {
+            let chunk = world.chunk(coord).unwrap();
+            let mut anchors = BTreeMap::new();
+            for part in &chunk.parts {
+                let brick = BrickId::try_from(part.brick_id).unwrap().brick().unwrap();
+                // Door leaves need independent thresholds and panes keep their own surfaces.
+                if !matches!(brick.shape, Shape::Brick | Shape::Tile)
+                    || part.key.contains("/threshold-")
+                {
+                    continue;
+                }
+                let size = Piece::new([0; 3], brick).footprint();
+                let mut design = cell_design(part.brick_id);
+                design.direction = 0;
+                if size != [PLOT_STUDS; 2] && design.transmission == 0 && design.opacity == 7 {
+                    anchors.insert(part.at, (design, size, &part.key));
+                }
+            }
+            // A rectangular pair shares a full east or south edge, in either export order.
+            for (&[x, y, z], &(design, [w, d], key)) in &anchors {
+                for at in [[x + w, y, z], [x, y, z + d]] {
+                    let Some(&(other, [u, v], neighbor)) = anchors.get(&at) else {
+                        continue;
+                    };
+                    let fits = if at[0] == x {
+                        w == u && d + v <= PLOT_STUDS
+                    } else {
+                        d == v && w + u <= PLOT_STUDS
+                    };
+                    assert!(
+                        !fits || design != other,
+                        "v{version} seed {seed} chunk {coord:?}: {key} {w}×{d} at [{x},{y},{z}] \
+                         and {neighbor} {u}×{v} at {at:?} can merge"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn reference_courses(world: &World, chunk: &Chunk) -> BTreeMap<[i32; 3], (Parameters, bool)> {
     let mut expected = BTreeMap::new();
     for info in &chunk.plots {

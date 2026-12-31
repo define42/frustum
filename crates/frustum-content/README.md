@@ -9,7 +9,7 @@ For generated worlds, the [rectangle packer](src/merge.rs) considers the largest
 - `merge_bricks` works within each 8 × 8 plot. Fully covered bricks stay separate from exposed bricks so the viewer can skip hidden studs. The coverage test uses the same rotated contact cells as the renderer, including the solid rear of an inverted slope.
 - `merge_chunk_bricks` can join pieces across plot edges within a 64 × 64 stud chunk. Pass a chunk corner in the same X/Z coordinates as the placements and a predicate for protected parts. The world computes coverage per stud after merging.
 - `repack_chunk_bricks` first joins whole opaque pieces and then tries moving the joints in matching courses. For example, a 4 + 8 + 4 stud run can become 8 + 8. The [second pass](src/merge/repack.rs) tries bands along both axes and changes the layout only when it needs fewer pieces. It requires a supporting stud on a flat brick for each replacement above the base. Use it for generated buildings before assigning instance IDs. A key can move with a new joint.
-- `pack_cells` lays out each shoreline layer from a mask of 2 × 2 stud cells. If that increases the piece count, `join_cells` finds joins that preserve whole input rectangles.
+- `pack_cells` lays out each shoreline layer from a mask of 2 × 2 stud cells. If that increases the piece count, `join_cells` finds joins that preserve whole input rectangles. For stepped edges, `sweep_cells` uses the same strip algorithm as buildings along either axis. The shoreline generator keeps a new layout only when it saves pieces.
 
 ## Try the starter library
 

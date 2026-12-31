@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use biome::{Feature, Sample};
-pub use merge::{join_cells, merge_bricks, merge_chunk_bricks, pack_cells, repack_chunk_bricks};
+pub use merge::{
+    join_cells, merge_bricks, merge_chunk_bricks, pack_cells, repack_chunk_bricks, sweep_cells,
+};
 pub use pack::{Metadata, Pack};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::Store;

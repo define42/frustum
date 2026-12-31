@@ -2,7 +2,7 @@
 //! with a taller neighbour, including across plot edges within a chunk.
 use crate::{chunk_of, Shore, World, PLOTS, PLOT_STUDS, STUDS};
 use frustum_brick::{id::BrickId, Height};
-use frustum_content::{join_cells, pack_cells};
+use frustum_content::{join_cells, pack_cells, sweep_cells};
 use std::collections::BTreeMap;
 
 /// One physical brick above a detailed shore's shared foundation.
@@ -72,7 +72,7 @@ impl Rect {
     }
 }
 
-fn pack(original: Vec<Rect>) -> Vec<Rect> {
+fn pack(mut original: Vec<Rect>) -> Vec<Rect> {
     if original.len() < 2 {
         return original;
     }
@@ -87,9 +87,10 @@ fn pack(original: Vec<Rect>) -> Vec<Rect> {
             }
         }
     }
-    let mut packed = Vec::with_capacity(original.len());
+    let limit = original.len();
+    let mut packed = Vec::with_capacity(limit);
     let emit = |packed: &mut Vec<Rect>, x: u8, z: u8, w: u8, d: u8| {
-        if packed.len() == original.len() {
+        if packed.len() == limit {
             return false;
         }
         let mask = ((1u32 << w) - 1) << x;
@@ -110,21 +111,33 @@ fn pack(original: Vec<Rect>) -> Vec<Rect> {
         });
         true
     };
-    if pack_cells(cells, |x, z, w, d| emit(&mut packed, x, z, w, d)) {
-        return packed;
+    if !pack_cells(cells, |x, z, w, d| emit(&mut packed, x, z, w, d)) {
+        // Greedy packing can strand fragments. Keep safe joins elsewhere
+        // by trying again without cutting any input piece.
+        packed.clear();
+        let pieces = original.iter().map(|r| [r.x, r.z, r.w, r.d]);
+        if !join_cells(pieces, |x, z, w, d| emit(&mut packed, x, z, w, d)) || packed.len() == limit
+        {
+            std::mem::swap(&mut packed, &mut original);
+        }
     }
 
-    // Greedy packing can strand fragments in one part of a layer. Retain
-    // safe joins elsewhere by trying again without cutting any input piece.
-    packed.clear();
-    let pieces = original.iter().map(|r| [r.x, r.z, r.w, r.d]);
-    if join_cells(pieces, |x, z, w, d| emit(&mut packed, x, z, w, d))
-        && packed.len() < original.len()
-    {
-        packed
-    } else {
-        original
+    // A wide plate across a step can leave a small piece on each end.
+    // Reuse the input buffer for trials. Stop before emitting a tie so
+    // a different seam alone never replaces the large-plate layout.
+    let mut trial = original;
+    for turned in [false, true] {
+        if packed.len() <= 2 {
+            break;
+        }
+        trial.clear();
+        if sweep_cells(cells, turned, |x, z, w, d| {
+            trial.len() + 1 < packed.len() && emit(&mut trial, x, z, w, d)
+        }) {
+            std::mem::swap(&mut packed, &mut trial);
+        }
     }
+    packed
 }
 
 /// Each key fixes bottom Y, body height, paint, direction and every finish
@@ -227,6 +240,43 @@ mod tests {
         // Taking a 6×4 plate in the middle leaves two isolated corner cells.
         let original = vec![rect(2, 0, 1, 4), rect(0, 1, 2, 2)];
         assert_eq!(pack(original.clone()), original);
+    }
+
+    #[test]
+    fn recut_a_stepped_shore_in_both_directions_without_exposing_buried_studs() {
+        // A 6×4 plate with a 2×2 at either end of its right edge.
+        // Shift the seam to make a 2×8 and a 4×4 at the far chunk corner.
+        let middle = Rect {
+            exposed: false,
+            ..rect(29, 29, 3, 2)
+        };
+        let input = [middle, rect(31, 28, 1, 1), rect(31, 31, 1, 1)];
+        let strip = Rect {
+            buried: 0x0110,
+            ..rect(31, 28, 1, 4)
+        };
+        let square = Rect { w: 2, ..middle };
+        assert_eq!(pack(input.to_vec()), [strip, square]);
+
+        let transpose = |r: Rect| Rect {
+            x: r.z,
+            z: r.x,
+            w: r.d,
+            d: r.w,
+            ..r
+        };
+        let turned = Rect {
+            buried: 0b0110,
+            ..transpose(strip)
+        };
+        assert_eq!(pack(input.map(transpose).to_vec()), [turned, square]);
+    }
+
+    #[test]
+    fn keep_the_longer_plate_when_strips_would_only_move_a_seam() {
+        let island = rect(10, 10, 1, 1);
+        let input = vec![rect(1, 0, 3, 1), rect(0, 0, 1, 3), island];
+        assert_eq!(pack(input), [rect(0, 0, 4, 1), rect(0, 1, 1, 2), island]);
     }
 
     #[test]

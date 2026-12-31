@@ -4,8 +4,8 @@ use super::{merge_group, BrickId, Placement, Rect, CHUNK, PLOT};
 
 type Rows = [u64; CHUNK];
 
-fn transpose(input: &Rows) -> Rows {
-    let mut out = [0; CHUNK];
+fn transpose<const N: usize>(input: &[u64; N]) -> [u64; N] {
+    let mut out = [0; N];
     for (z, &row) in input.iter().enumerate() {
         let mut bits = row;
         while bits != 0 {
@@ -14,6 +14,71 @@ fn transpose(input: &Rows) -> Rows {
         }
     }
     out
+}
+
+// Group adjacent columns that start and end together. Buildings cut at
+// band boundaries. Shorelines can take a full strip from any starting row.
+fn strips<const MAX: usize>(
+    rows: &mut [u64],
+    band: std::ops::Range<usize>,
+    turned: bool,
+    mut emit: impl FnMut(Rect) -> bool,
+) -> bool {
+    let boundary = band.end;
+    for z in band {
+        let high = (z + MAX).min(boundary);
+        while rows[z] != 0 {
+            let shift = rows[z].leading_zeros();
+            let bit = (1u64 << 63) >> shift;
+            let mut end = z + 1;
+            let mut same = rows[z];
+            while end < high && rows[end] & bit != 0 {
+                same &= rows[end];
+                end += 1;
+            }
+            if end < high {
+                same &= !rows[end];
+            }
+            let w = ((same << shift).leading_ones() as usize).min(MAX);
+            let x = u64::BITS as usize - shift as usize - w;
+            let d = end - z;
+            let r = Rect { x, z, w, d };
+            for row in &mut rows[z..end] {
+                *row &= !r.mask();
+            }
+            let piece = if turned {
+                Rect {
+                    x: z,
+                    z: x,
+                    w: d,
+                    d: w,
+                }
+            } else {
+                r
+            };
+            if !emit(piece) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Sweep a layer of 2×2 stud cells in strips up to four cells long.
+/// With `turned`, sweep along X instead of Z. Output coordinates always
+/// use the original axes. Returning false from the callback stops the scan.
+pub fn sweep_cells(
+    cells: [u32; CHUNK / 2],
+    turned: bool,
+    mut emit: impl FnMut(u8, u8, u8, u8) -> bool,
+) -> bool {
+    let mut rows = cells.map(u64::from);
+    if turned {
+        rows = transpose(&rows);
+    }
+    strips::<{ PLOT / 2 }>(&mut rows, 0..CHUNK / 2, turned, |r| {
+        emit(r.x as u8, r.z as u8, r.w as u8, r.d as u8)
+    })
 }
 
 // In each band take contiguous columns with the same vertical extent.
@@ -30,40 +95,11 @@ fn sweep(mut rows: Rows, turned: bool, from_end: bool, limit: usize, out: &mut V
         } else {
             (low + PLOT).min(last)
         };
-        for z in low..high {
-            while rows[z] != 0 {
-                let shift = rows[z].leading_zeros();
-                let bit = (1u64 << 63) >> shift;
-                let mut end = z + 1;
-                let mut same = rows[z];
-                while end < high && rows[end] & bit != 0 {
-                    same &= rows[end];
-                    end += 1;
-                }
-                if end < high {
-                    same &= !rows[end];
-                }
-                let w = ((same << shift).leading_ones() as usize).min(PLOT);
-                let x = CHUNK - shift as usize - w;
-                let d = end - z;
-                let r = Rect { x, z, w, d };
-                for row in &mut rows[z..end] {
-                    *row &= !r.mask();
-                }
-                out.push(if turned {
-                    Rect {
-                        x: z,
-                        z: x,
-                        w: d,
-                        d: w,
-                    }
-                } else {
-                    r
-                });
-                if out.len() == limit {
-                    return;
-                }
-            }
+        if !strips::<PLOT>(&mut rows, low..high, turned, |r| {
+            out.push(r);
+            out.len() < limit
+        }) {
+            return;
         }
         low = high;
     }

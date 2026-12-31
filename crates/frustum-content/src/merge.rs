@@ -4,6 +4,7 @@ use frustum_brick::{id::BrickId, Height, Shape};
 use std::{cmp::Reverse, collections::BTreeMap};
 
 mod repack;
+pub use repack::sweep_cells;
 
 const PLOT: usize = TILE as usize;
 const CHUNK: usize = 64;
