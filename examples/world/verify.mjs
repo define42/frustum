@@ -284,6 +284,12 @@ try {
   assert.deepEqual(init(region, wasm.init_region), region);
 
   const original = init();
+  const effects = output(wasm.read_map_colors());
+  assert.deepEqual(fresh.particlesByBiome,effects.particles);
+  assert.deepEqual(fresh.particlesBySurface.lava,effects.surfaces.lava.particles);
+  assert.equal(effects.particles.glacier[0].shape,'flake');
+  assert.equal(effects.particles.forest[0].source,'vegetation');
+  assert.equal(effects.particles.volcanic[0].brickId,'0x1737000FF9C95461');
   assert.equal(original.generatorVersion, 2);
   const profile = JSON.parse(await readFile('examples/world/generation.json'));
   for (const [k,v] of Object.entries(profile)) {

@@ -93,49 +93,7 @@ pub struct SurfaceSettings {
     pub allow_spawn: bool,
     #[serde(default)]
     #[schemars(length(max = 4))]
-    pub particles: Vec<Particle>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ParticleKind {
-    Smoke,
-    Steam,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Particle {
-    #[serde(rename = "type")]
-    pub kind: ParticleKind,
-    /// Probability per plot, stored in ten-thousandths in the compiled pack.
-    #[serde(with = "density")]
-    #[schemars(with = "f64", range(min = 0.0, max = 1.0))]
-    pub density: u16,
-    /// Optional sRGB tint.
-    pub color: Option<[u8; 3]>,
-}
-
-mod density {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(value: &u16, s: S) -> Result<S::Ok, S::Error> {
-        if s.is_human_readable() {
-            s.serialize_f64(f64::from(*value) / 10000.)
-        } else {
-            s.serialize_u16(*value)
-        }
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
-        if !d.is_human_readable() {
-            return u16::deserialize(d);
-        }
-        let x = f64::deserialize(d)?;
-        if !(0.0..=1.0).contains(&x) {
-            return Err(serde::de::Error::custom("particle density must be 0–1"));
-        }
-        Ok((x * 10000.).round() as u16)
-    }
+    pub particles: Vec<crate::Particle>,
 }
 
 impl Formation {
@@ -244,9 +202,7 @@ pub(super) fn validate(
         if s.damage_per_second > 6000 || (s.damage_per_second != 0 && s.allow_spawn) {
             return Err("damagePerSecond must be 0–6000 and a damaging surface cannot allowSpawn");
         }
-        if s.particles.len() > 4 || s.particles.iter().any(|p| p.density > 10000) {
-            return Err("expected at most four particles with density 0–1");
-        }
+        crate::particle::validate(&s.particles, true)?;
     }
     if forms.len() > 32 {
         return Err("at most 32 formations per biome");

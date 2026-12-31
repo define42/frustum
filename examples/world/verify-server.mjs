@@ -564,6 +564,7 @@ async function compareChunks(client,forestGround,expected = ['alpine','desert','
     assert.ifError(restored.error);
     assert.equal(restored.generatorVersion,client.changes.generatorVersion);
     const palette = read(wasm.read_map_colors());
+    if (forestGround) assert.equal(palette.particles.forest[0].color,'#9ADCF4');
     if (expected.includes('jungle')) assert.deepEqual(palette.biomes.jungle,[17,88,45]);
     const tiles = read(wasm.read_chunk(...chunk));
     verifyTerrain(tiles,read(wasm.read_scene_chunk(...chunk, false)));
@@ -608,6 +609,8 @@ async function verifyWorldSwitches() {
   const {asset:grassland} = await remoteCall('get_content',{id:'grassland'});
   assert.match(grassland.ground,/^0x[0-9a-f]{16}$/i);
   assert.notEqual(asset.ground,grassland.ground);
+  assert.equal(draft.particlesByBiome.forest[0].shape,'leaf');
+  asset.world.particles[0].color = '#9ADCF4';
   await remoteCall('update_content',{expectedVersion:asset.version,
     asset:{...asset,version:asset.version+1,ground:grassland.ground,density:0}});
   const {release} = await remoteCall('publish_content');
@@ -674,7 +677,7 @@ async function verifyWorldSwitches() {
 
 try {
   // A pre-upgrade editor may have unpublished work in the previous format.
-  const legacy = join(dir,'mcp','content-v7','templates');
+  const legacy = join(dir,'mcp','content-v8','templates');
   const draft = '{"kind":"template","id":"custom","version":1,"parts":[{"key":"log","asset":"timber","at":[0,0,0]}]}';
   await mkdir(legacy,{recursive:true});
   await writeFile(join(legacy,'custom.json'),draft);

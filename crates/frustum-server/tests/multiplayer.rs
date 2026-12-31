@@ -131,7 +131,7 @@ async fn rejected_database_does_not_seed_remote_content() {
     drop(db);
     let error = startup_error(dir.path(), &world.join("content")).await;
     assert!(error.contains("unsupported schema version"), "{error}");
-    assert!(!dir.path().join("mcp/content-v8").exists());
+    assert!(!dir.path().join("mcp/content-v9").exists());
 }
 
 #[tokio::test]
@@ -142,7 +142,7 @@ async fn rejected_remote_library_does_not_initialize_the_world() {
     let error = startup_error(dir.path(), Path::new("source")).await;
     assert!(error.contains("clay.json"), "{error}");
     assert!(!dir.path().join("game.sqlite").exists());
-    assert!(!dir.path().join("mcp/content-v8").exists());
+    assert!(!dir.path().join("mcp/content-v9").exists());
 }
 
 #[tokio::test]

@@ -1,9 +1,12 @@
 {
   "kind": "biome",
   "id": "desert",
-  "version": 1,
+  "version": 2,
   "ground": "0x17300003DCDEB4E7",
   "world": {
+    "particles": [
+      {"source": "terrain", "shape": "mist", "color": "#EEC085", "size": 0.58, "growth": 2.4, "density": 0.08, "velocity": [3.1, 0.25, 0.6], "offset": 0.4, "wind": 0.42, "lifetime": 3, "opacity": 0.16, "spread": 1.5, "count": 5}
+    ],
     "formations": [
       {"id": "red-gorge", "type": "canyon", "spacing": 56, "length": 38, "width": 9, "depth": 16},
       {"id": "table-rock", "type": "mesa", "spacing": 38, "radius": 7, "height": 26},

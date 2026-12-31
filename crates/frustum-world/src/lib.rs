@@ -57,6 +57,7 @@ use std::{
 pub struct MapColors<'a> {
     pub biomes: BTreeMap<&'a str, [u8; 3]>,
     pub water: BTreeMap<&'static str, [u8; 3]>,
+    pub particles: BTreeMap<&'a str, &'a [frustum_content::Particle]>,
     pub surfaces: BTreeMap<&'a str, &'a frustum_content::SurfaceSettings>,
 }
 
@@ -387,6 +388,12 @@ impl World {
         let water = self.water_rules().terrain;
         MapColors {
             surfaces: self.pack.surfaces().collect(),
+            particles: self
+                .pack
+                .biomes()
+                .filter(|(_, b)| !b.particles.is_empty())
+                .map(|(id, b)| (id, b.particles.as_slice()))
+                .collect(),
             biomes: self
                 .pack
                 .biomes()

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
-const viewer = ['landscape','chunks','preload','diagnostics'].map(script).join('\n') + '\n' +
+const viewer = ['landscape','chunks','particles','preload','diagnostics'].map(script).join('\n') + '\n' +
   script('viewer').split('function location(')[0];
 const generator = script('chunks') + '\n' + script('chunk-worker');
 

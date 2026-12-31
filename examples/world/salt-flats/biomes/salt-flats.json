@@ -24,7 +24,7 @@
         "templates": ["brine-crust"],
         "mapColor": [32, 124, 136],
         "damagePerSecond": 7,
-        "particles": [{"type": "steam", "density": 0.65, "color": [175, 226, 218]}]
+        "particles": [{"shape": "mist", "density": 0.65, "color": "#AFE2DA", "size": 0.26, "velocity": [0.4, 2.6, 0.2], "wind": 0.6, "lifetime": 2.7, "growth": 6, "opacity": 0.34}]
       }
     }
   }

@@ -1015,39 +1015,75 @@ struct Sky {
     return vec4f(encode(color),1.0);
 }
 
-// Six independently phased particles per fissure. The sign of w selects
-// pale, fast steam or slower smoke. Integer cycle counts close over 128 s.
-struct Puff {
+// One quad per sprite, all materials in the same alpha-blended draw.
+// Shape indices follow particleShape in client/particles.mjs.
+struct Sprite {
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
     @location(1) tint: vec4f,
+    @location(2) @interpolate(flat) shape: u32,
 }
-@vertex fn puff_vertex(@location(0) vent: vec4f, @location(1) paint: vec4f, @builtin(vertex_index) index: u32) -> Puff {
+
+@vertex fn particle_vertex(@location(0) origin: vec4f, @location(1) paint: vec4f,
+        @location(2) motion: vec4f, @location(3) style: vec4f, @location(4) flags: vec4f,
+        @builtin(vertex_index) index: u32) -> Sprite {
     let uv = array<vec2f,6>(vec2f(-1,-1),vec2f(-1,1),vec2f(1,-1),
-                            vec2f(1,-1),vec2f(-1,1),vec2f(1,1))[index%6u];
-    let steam = vent.w < 0.0;
-    let seed = abs(vent.w);
-    let id = f32(index / 6u);
-    let phase = frame.viewport.z * select(26.0,48.0,steam) / 6.2831853;
-    let age = fract(phase + seed + id / 6.0);
-    let curl = seed*36.0 + id*2.4 + age*4.0;
-    let drift = vec3f(3.8*age*age + sin(curl)*age,
-                      age*select(12.0,7.0,steam),
-                      1.3*age + cos(curl)*age);
-    let center = vent.xyz + drift;
-    let radius = (0.38 + age*2.3)*select(1.0,0.68,steam);
+                            vec2f(1,-1),vec2f(-1,1),vec2f(1,1))[index];
+    let shape = u32(flags.x);
+    let age = flags.z;
+    let seed = origin.w;
+    let angle = seed*6.2831853;
+    let birth = style.z*sqrt(fract(seed*19.73))*vec2f(cos(angle),sin(angle));
+    let curl = seed*32.0 + age*6.2831853;
+    let drift = birth + style.w*vec2f(sin(curl),cos(curl*0.73))*smoothstep(0.,0.35,age);
+    let center = origin.xyz + motion.xyz*(age*motion.w) + vec3f(drift.x,0.,drift.y);
+    let radius = style.x*mix(1.,style.y,age);
     let right = normalize(vec3f(frame.view_proj[0].x,frame.view_proj[1].x,frame.view_proj[2].x));
     let up = normalize(vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y));
-    let point = center + radius*(uv.x*right + uv.y*up);
-    let alpha = smoothstep(0.0,0.12,age)*(1.0-smoothstep(0.28,1.0,age));
-    let light = 0.36 + 0.64*frame.cycle.x;
-    let tint = linear_rgb(paint.rgb) * light;
-    let distance_fade = select(1.0,1.0-smoothstep(84.0,112.0,distance(vent.xyz,frame.eye.xyz)),frame.eye.w>0.0);
-    return Puff(frame.view_proj*vec4f(point,1.),uv,vec4f(tint,alpha*distance_fade*select(0.52,0.34,steam)));
+    var offset = uv;
+    if shape == 3u {
+        // Align streaks to the projected travel direction, including crosswind.
+        let axis = vec2f(dot(right,motion.xyz), dot(up,motion.xyz));
+        let dir = select(vec2f(0.,1.),axis/max(length(axis),0.0001),length(axis)>0.0001);
+        offset = dir*uv.y + vec2f(dir.y,-dir.x)*uv.x*0.18;
+    } else if shape == 2u || shape == 4u {
+        let spin = angle + age*select(2.,5.,shape == 4u);
+        if shape == 4u { offset.x *= 0.6+0.4*sin(curl*1.7); }
+        offset = mat2x2f(cos(spin),sin(spin),-sin(spin),cos(spin))*offset;
+    }
+    let point = center + radius*(offset.x*right + offset.y*up);
+    let fade = smoothstep(0.,0.10,age)*(1.-smoothstep(select(0.78,0.28,shape==1u),1.,age));
+    let light = mix(0.36 + 0.64*frame.cycle.x,1.,flags.y);
+    let tint = vec4f(linear_rgb(paint.rgb)*light,paint.a*fade);
+    return Sprite(frame.view_proj*vec4f(point,1.),uv,tint,shape);
 }
-@fragment fn puff_color(v:Puff) -> @location(0) vec4f {
-    let edge = dot(v.uv,v.uv) + 0.08*sin(v.uv.x*7.0)*sin(v.uv.y*8.0);
-    return vec4f(encode(v.tint.rgb),v.tint.a*(1.0-smoothstep(0.04,0.95,edge)));
+
+@fragment fn particle_color(v:Sprite) -> @location(0) vec4f {
+    let p = v.uv;
+    let d = dot(p,p);
+    var a = 1.-smoothstep(0.58,0.98,d);
+    var rgb = v.tint.rgb;
+    switch v.shape {
+        case 1u: { // Soft, uneven vapor.
+            let edge = d + 0.08*sin(p.x*7.)*sin(p.y*8.);
+            a = 1.-smoothstep(0.04,0.95,edge);
+        }
+        case 2u: { // Three intersecting axes form a six-pointed flake.
+            let q = abs(p);
+            let spoke = min(q.x,abs(dot(q,vec2f(0.5,-0.8660254))));
+            a *= 1.-smoothstep(0.08,0.28,spoke);
+        }
+        case 3u: { a = (1.-p.x*p.x)*(1.-p.y*p.y); }
+        case 4u: {
+            let rib = abs(p.x+0.1*(1.-p.y*p.y));
+            a = 1.-smoothstep(0.85,1.,p.y*p.y+1.6*rib);
+            rgb *= 0.75+0.25*smoothstep(0.,0.10,rib);
+        }
+        case 5u: { a = 0.8*exp(-22.*d)+0.4*exp(-4.*d); }
+        case 6u: { a *= smoothstep(0.28,0.54,d); }
+        default: {}
+    }
+    return vec4f(encode(rgb),v.tint.a*min(a,1.));
 }
 
 struct Label {

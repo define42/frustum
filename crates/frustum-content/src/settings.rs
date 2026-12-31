@@ -51,6 +51,9 @@ pub struct BiomeSettings {
     pub formations: Vec<crate::Formation>,
     /// Material, contact and particle rules indexed by surface ID.
     pub surfaces: std::collections::BTreeMap<String, crate::SurfaceSettings>,
+    /// Ambient, terrain, water, vegetation and brick particle emitters.
+    #[schemars(length(max = 4))]
+    pub particles: Vec<crate::Particle>,
     /// Only the water biome defines this block. Other biomes compete for land.
     pub water: Option<Box<WaterSettings>>,
 }
@@ -75,6 +78,7 @@ impl Default for BiomeSettings {
             ],
             door_designs: (0..frustum_brick::DOOR_DESIGNS.len() as u8).collect(),
             formations: Vec::new(),
+            particles: Vec::new(),
             surfaces: Default::default(),
             water: None,
         }
@@ -195,6 +199,7 @@ impl BiomeSettings {
         if self.water.is_some() && (!self.formations.is_empty() || !self.surfaces.is_empty()) {
             return Err("formations and surfaces belong to land biomes");
         }
+        crate::particle::validate(&self.particles, false)?;
         let groups = crate::formation::validate(
             &self.formations,
             Self::REGIONAL_BASELINE + i64::from(self.elevation_offset),

@@ -151,8 +151,8 @@ In a land biome, put terrain shapes in `world.formations` and name the material 
       "damagePerSecond": 60,
       "allowSpawn": false,
       "particles": [
-        {"type": "smoke", "density": 0.16, "color": [83, 74, 78]},
-        {"type": "steam", "density": 0.22, "color": [240, 232, 218]}
+        {"shape": "mist", "color": "#534A4E", "size": 0.38, "growth": 7, "density": 0.16, "velocity": [0.75, 2.4, 0.26], "wind": 1, "lifetime": 5, "opacity": 0.52, "spread": 0.35},
+        {"shape": "mist", "color": "#F0E8DA", "size": 0.26, "growth": 7, "density": 0.22, "velocity": [1.4, 2.6, 0.48], "wind": 0.65, "lifetime": 2.7, "opacity": 0.34, "spread": 0.25}
       ]
     }
   }
@@ -198,9 +198,51 @@ For a crater, choose a `depth` that leaves at least one layer of supporting terr
 
 Each surface needs an RGB `mapColor` and 1–16 template choices. Each template must cover one 8 × 8 plot exactly once at Y = 0 with opaque, non-transmissive Quad tiles. The Brick IDs supply color and emission. The generator chooses a template by seed and plot. Use separate templates for ordinary scenery. A deck template belongs to one surface ID across the pack, so a manually placed deck has the same behavior. Biomes sharing an ID must supply identical definitions.
 
-`damagePerSecond` is an integer from 0 to 6000, default 0. `allowSpawn` defaults to false and may only be enabled when damage is zero. Each of up to four optional particle entries has a `type` of `steam` or `smoke`, a `density` from 0 to 1 (probability per plot, rounded to four decimal places) and an optional RGB tint. Surfaces are solid. Use water settings for swimming and currents.
+`damagePerSecond` is an integer from 0 to 6000, default 0. `allowSpawn` defaults to false and may only be enabled when damage is zero. Surfaces are solid. Use water settings for swimming and currents.
 
 The [Glacier biome](../../examples/world/content/biomes/glacier.json) starts with an independent `basin` and sets `source` to `"basin"` on its channel. Both shapes use the `ice` surface. Its three tile patterns allow spawning and use the default of zero damage. Translucent ice appears in separate scenery templates such as the [ice pinnacle](../../examples/world/content/templates/glacier-pinnacle.json).
+
+### Particle rules
+
+A biome can have up to four rules in `world.particles`. Each named surface can have up to four more in `world.surfaces.<id>.particles`. The client reads both from the published pack. An empty array disables emission for that group. Particles are visual effects and have no collision or contact damage.
+
+For snowfall, add this array to the biome's `world` object. The [Glacier example](../../examples/world/content/biomes/glacier.json) uses this effect. For rain, choose `streak`, reduce `wind` and give Y a larger negative velocity.
+
+```json
+{
+  "particles": [
+    {
+      "shape": "flake", "color": "#FFFFFF", "size": 0.12,
+      "density": 0.4, "count": 12, "spread": 5,
+      "velocity": [0.2, -1.5, 0], "wind": 0.6,
+      "lifetime": 8, "opacity": 0.8, "emissive": false
+    }
+  ]
+}
+```
+
+| `source` | Origin and selection |
+| --- | --- |
+| `atmosphere` | Default for biome rules. Falling sprites start one lifetime above the plot's landing height. Building plots are skipped. |
+| `terrain` | Dry, uncovered terrain. Skips paving, buildings and named surfaces. |
+| `water` | Water level in a water biome. Use a negative `offset` for bubbles. Shallow plots that would bury the origin are skipped. |
+| `vegetation` | Top of a placed vegetation template. Set `template` to an entry from the biome's vegetation list. |
+| `brick` | Top center of a feature brick. Set `brickId` to its exact 16-digit hexadecimal ID including rotation and finish. Uses the first eight matching placements per plot per rule after merging. |
+| `surface` | Top of the named deck. This is the default and only source for surface rules, including hand-placed decks. |
+
+The four required fields are `shape`, `color`, `size` and `lifetime`. Use at most four decimal places for numeric parameters.
+
+| Parameter | Meaning |
+| --- | --- |
+| `shape`, `color` | Choose `dot`, `mist`, `flake`, `streak`, `leaf`, `glow` or `ring`. Provide sRGB color as `"#RRGGBB"`. |
+| `size`, `growth` | Starting radius in studs (0.01–4). Final radius is size times growth (0–8, default 1). |
+| `lifetime`, `velocity` | Lifetime in seconds (0.1–30). Velocity in studs per second along X, Y, Z (each −64 to 64, default zero). Positive Y rises. |
+| `spread`, `wind`, `offset` | Horizontal spawn radius and sway in studs (0–8), then vertical offset (−64 to 64). All default to zero. |
+| `density`, `count` | Seeded probability per source (0–1, default 1) and simultaneous sprites per active source (integer 1–16, default 6). |
+| `opacity`, `emissive` | Peak opacity (0–1, default 1). Set `emissive` to true for full brightness at night. It casts no light onto surrounding bricks. |
+| `time` | `always` (default), `day` or `night`. Brightness changes gradually at sunrise and sunset. |
+
+Use [Forest](../../examples/world/content/biomes/forest.json) for maple leaves, [Grassland](../../examples/world/content/biomes/grassland.json) for night fireflies and [Volcanic](../../examples/world/content/biomes/volcanic.json) for glowing sparks, smoke and steam. All three use the same renderer. The client keeps up to 480 visible sprites in one instanced draw, culls paths outside the view and fades distant sources out by 112 studs. Reduced motion freezes the animation. Mesh diagnostics omit particles.
 
 ### Water and shorelines
 
@@ -247,7 +289,7 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v8 stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v9 stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
@@ -256,9 +298,10 @@ The bundled libraries are already converted. Loading or seeding a library fails 
 1. Copy the templates and biomes. For each template part that refers to a brick, replace `"asset": "trunk"` with the corresponding `"brickId": "0x17300001C48CB021"` from the old definition. Keep the keys, coordinates, rotations and nested template references.
 2. In each biome, replace the ground name with the corresponding hexadecimal ID. Keep the weighted template names. Only `templates/` and `biomes/` belong in the new source directory.
 3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
-4. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v8.
+4. Replace legacy `type` entries for smoke and steam with [particle rules](#particle-rules) using the `mist` shape. Convert any RGB arrays for particles to hex colors.
+5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v9.
 
-Remote MCP starts a new workspace in `mcp/content-v8` beside the database and preserves older workspaces including `mcp/content-v7`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
+Remote MCP starts a new workspace in `mcp/content-v9` beside the database and preserves older workspaces including `mcp/content-v8`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
 
 ## Run checks
 

@@ -200,6 +200,16 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             return Err(format!("{id}: ground {ground} must be an 8×8 Quad brick"));
         }
         let groups = world.validate().map_err(|why| format!("{id}: {why}"))?;
+        for rule in &world.particles {
+            if let Some(name) = &rule.template {
+                if !vegetation.iter().any(|entry| &entry.template == name) {
+                    return Err(format!("{id}: unknown particle vegetation template {name}"));
+                }
+            }
+            if rule.source == Some(crate::ParticleSource::Water) && world.water.is_none() {
+                return Err(format!("{id}: water particles require a water biome"));
+            }
+        }
         let mut arches = Vec::new();
         for (index, f) in world.formations.iter().enumerate() {
             if let Some(name) = &f.template {

@@ -21,6 +21,8 @@ pub mod headless;
 mod lighting;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod page;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod particles;
 #[cfg(any(target_arch = "wasm32", feature = "headless"))]
 mod pipeline;
 #[cfg(any(test, target_arch = "wasm32"))]

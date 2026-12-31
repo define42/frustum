@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "volcanic",
-  "version": 1,
+  "version": 2,
   "ground": "0x1730000113D0B4E7",
   "temperature": [
     24,
@@ -29,6 +29,9 @@
   "buildings": [],
   "houseChance": 0,
   "world": {
+    "particles": [
+      {"source": "brick", "brickId": "0x1737000FF9C95461", "shape": "streak", "color": "#FFBA38", "emissive": true, "size": 0.14, "growth": 0.3, "velocity": [0.34, 3.6, 0], "wind": 0.45, "lifetime": 1.3, "spread": 0.4, "count": 4}
+    ],
     "priority": 1,
     "mapColor": [
       131,
@@ -79,24 +82,8 @@
         "damagePerSecond": 60,
         "allowSpawn": false,
         "particles": [
-          {
-            "type": "smoke",
-            "density": 0.16,
-            "color": [
-              83,
-              74,
-              78
-            ]
-          },
-          {
-            "type": "steam",
-            "density": 0.22,
-            "color": [
-              240,
-              232,
-              218
-            ]
-          }
+          {"shape": "mist", "color": "#534A4E", "size": 0.38, "growth": 7, "density": 0.16, "velocity": [0.75, 2.4, 0.26], "wind": 1, "lifetime": 5, "opacity": 0.52, "spread": 0.35},
+          {"shape": "mist", "color": "#F0E8DA", "size": 0.26, "growth": 7, "density": 0.22, "velocity": [1.4, 2.6, 0.48], "wind": 0.65, "lifetime": 2.7, "opacity": 0.34, "spread": 0.25}
         ]
       }
     }

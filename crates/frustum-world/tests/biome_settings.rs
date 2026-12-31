@@ -273,6 +273,55 @@ fn json_salt_flats_support_harmless_ice_and_non_emissive_damaging_brine() {
 }
 
 #[test]
+fn generic_particle_rules_round_trip_and_reject_invalid_emitters() {
+    let mut assets = custom();
+    let snow = json!({"shape":"flake","color":"#FFFFFF","size":0.12,"density":0.4,
+        "velocity":[0.2,-1.5,0],"wind":0.6,"lifetime":8,"opacity":0.8,"emissive":false});
+    assets[0]["world"]["particles"] = json!([snow]);
+    assets[1]["world"]["particles"] = json!([{"shape":"ring","color":"#cceeff",
+        "source":"water","size":0.2,"lifetime":2.5,"offset":-2,"time":"night"}]);
+    let world = World::new(73, compile(&assets).unwrap()).unwrap();
+    let rules = serde_json::to_value(world.map_colors()).unwrap();
+    let flake = &rules["particles"]["jungle"][0];
+    assert_eq!(flake["velocity"][1], -1.5);
+    assert_eq!(flake["size"], 0.12);
+    assert_eq!(flake["count"], 6);
+    assert_eq!(rules["particles"]["lagoon"][0]["time"], "night");
+    for (field, invalid) in [
+        ("shape", json!("blizzard")),
+        ("source", json!("surface")),
+        ("source", json!("water")),
+        ("source", json!("brick")),
+        ("source", json!("vegetation")),
+        ("template", json!("missing")),
+        ("brickId", json!("0x1730000159D3B4E7")),
+        ("lifetime", json!(0)),
+        ("velocity", json!([1, 2])),
+        ("velocity", json!([0, 65, 0])),
+        ("color", json!("#12345g")),
+        ("opacity", json!(-0.1)),
+        ("wind", json!(9)),
+        ("time", json!("noon")),
+        ("count", json!(17)),
+        ("size", json!(0)),
+        ("spread", json!(-1)),
+        ("growth", json!(9)),
+        ("density", json!(0.66666)),
+        ("typo", json!(true)),
+    ] {
+        let mut bad = assets.clone();
+        bad[0]["world"]["particles"][0][field] = invalid;
+        assert!(compile(&bad).is_err(), "{field}");
+    }
+    let rule = &mut assets[0]["world"]["particles"][0];
+    rule["source"] = json!("brick");
+    rule["brickId"] = json!("0xFFFF");
+    assert!(compile(&assets).is_err());
+    assets[0]["world"]["particles"] = json!(vec![snow; 5]);
+    assert!(compile(&assets).is_err());
+}
+
+#[test]
 fn surface_validation_rejects_bad_links_dimensions_contacts_and_particles() {
     for (path, value) in [
         ("/world/formations/0/source", json!("crater")),
@@ -282,7 +331,7 @@ fn surface_validation_rejects_bad_links_dimensions_contacts_and_particles() {
         ("/world/surfaces/ice/templates/0", json!("brine-crust")),
         ("/world/surfaces/brine/damagePerSecond", json!(6001)),
         ("/world/surfaces/brine/particles/0/density", json!(1.1)),
-        ("/world/surfaces/brine/particles/0/type", json!("unknown")),
+        ("/world/surfaces/brine/particles/0/shape", json!("unknown")),
     ] {
         let mut assets = salt_flats();
         *assets[0].pointer_mut(path).unwrap() = value;

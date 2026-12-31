@@ -1,9 +1,12 @@
 {
   "kind": "biome",
   "id": "alpine",
-  "version": 2,
+  "version": 3,
   "ground": "0x173000037EFEB4E7",
   "world": {
+    "particles": [
+      {"source": "atmosphere", "shape": "flake", "color": "#E8F4FF", "size": 0.095, "density": 0.24, "velocity": [-0.65, -2.4, 0.3], "wind": 0.9, "lifetime": 6, "opacity": 0.78, "spread": 5, "count": 9}
+    ],
     "formations": [
       {"id": "escarpment", "type": "cliff", "spacing": 50, "length": 32, "width": 9, "height": 34},
       {"id": "high-spine", "type": "ridge", "spacing": 44, "length": 34, "width": 12, "height": 30}

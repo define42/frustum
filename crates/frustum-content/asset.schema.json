@@ -132,6 +132,7 @@
             ],
             "landmark": false,
             "mapColor": null,
+            "particles": [],
             "peakBoost": 0,
             "preservePeaks": false,
             "priority": 0,
@@ -234,6 +235,15 @@
           },
           "maxItems": 3,
           "minItems": 3
+        },
+        "particles": {
+          "description": "Ambient, terrain, water, vegetation and brick particle emitters.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Particle"
+          },
+          "maxItems": 4
         },
         "peakBoost": {
           "description": "Extra Quad layers on high ground, ramping from zero at layer 80\nto this amount at layer 144. Lowlands and lake beds stay unchanged.",
@@ -581,43 +591,172 @@
     "Particle": {
       "type": "object",
       "properties": {
-        "color": {
-          "description": "Optional sRGB tint.",
+        "brickId": {
+          "description": "Required for brick sources. Match the rendered ID, including rotation.",
           "type": [
-            "array",
+            "string",
             "null"
           ],
+          "pattern": "^0[xX][0-9a-fA-F]{16}$"
+        },
+        "color": {
+          "description": "sRGB in #RRGGBB form.",
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "count": {
+          "description": "Simultaneous sprites at one source.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 6,
+          "maximum": 16,
+          "minimum": 1
+        },
+        "density": {
+          "description": "Probability of activating each candidate source.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0
+        },
+        "emissive": {
+          "type": "boolean",
+          "default": false
+        },
+        "growth": {
+          "description": "End radius divided by initial radius.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0,
+          "maximum": 8.0,
+          "minimum": 0.0
+        },
+        "lifetime": {
+          "description": "Seconds from birth to expiry.",
+          "type": "number",
+          "format": "double",
+          "maximum": 30.0,
+          "minimum": 0.1
+        },
+        "offset": {
+          "description": "Height adjustment in studs.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0,
+          "maximum": 64.0,
+          "minimum": -64.0
+        },
+        "opacity": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0
+        },
+        "shape": {
+          "$ref": "#/$defs/ParticleShape"
+        },
+        "size": {
+          "description": "Initial radius in studs.",
+          "type": "number",
+          "format": "double",
+          "maximum": 4.0,
+          "minimum": 0.01
+        },
+        "source": {
+          "description": "Defaults to atmosphere in world.particles or the deck on a named surface.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParticleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spread": {
+          "description": "Horizontal spawn radius in studs.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0,
+          "maximum": 8.0,
+          "minimum": 0.0
+        },
+        "template": {
+          "description": "Required for vegetation. Match one of the biome's vegetation templates.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time": {
+          "$ref": "#/$defs/ParticleTime",
+          "default": "always"
+        },
+        "velocity": {
+          "description": "X, Y, Z in studs per second.",
+          "type": "array",
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
           "items": {
-            "type": "integer",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0
+            "type": "number",
+            "format": "double",
+            "maximum": 64.0,
+            "minimum": -64.0
           },
           "maxItems": 3,
           "minItems": 3
         },
-        "density": {
-          "description": "Probability per plot, stored in ten-thousandths in the compiled pack.",
+        "wind": {
+          "description": "Maximum sideways sway in studs.",
           "type": "number",
           "format": "double",
-          "maximum": 1.0,
+          "default": 0.0,
+          "maximum": 8.0,
           "minimum": 0.0
-        },
-        "type": {
-          "$ref": "#/$defs/ParticleKind"
         }
       },
       "additionalProperties": false,
       "required": [
-        "type",
-        "density"
+        "shape",
+        "color",
+        "size",
+        "lifetime"
       ]
     },
-    "ParticleKind": {
+    "ParticleShape": {
       "type": "string",
       "enum": [
-        "smoke",
-        "steam"
+        "dot",
+        "mist",
+        "flake",
+        "streak",
+        "leaf",
+        "glow",
+        "ring"
+      ]
+    },
+    "ParticleSource": {
+      "type": "string",
+      "enum": [
+        "atmosphere",
+        "terrain",
+        "water",
+        "vegetation",
+        "brick",
+        "surface"
+      ]
+    },
+    "ParticleTime": {
+      "type": "string",
+      "enum": [
+        "always",
+        "day",
+        "night"
       ]
     },
     "Reference": {

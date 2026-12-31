@@ -695,6 +695,14 @@ impl Frustum {
                 .surfaces()
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>());
+            let palette = world.map_colors();
+            result["particlesByBiome"] = json!(palette.particles);
+            result["particlesBySurface"] = json!(palette
+                .surfaces
+                .iter()
+                .filter(|(_, s)| !s.particles.is_empty())
+                .map(|(id, s)| (*id, &s.particles))
+                .collect::<BTreeMap<_, _>>());
             result["formationsByBiome"] = json!(world
                 .pack()
                 .biomes()

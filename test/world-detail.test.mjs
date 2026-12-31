@@ -6,7 +6,7 @@ import {encodeBrickId, DOOR, MINIFIGURE, RECTANGULAR, TILE, SLOPE,
   ROUND_BRICK, ARCH_BRICK, INVERTED_SLOPE} from '../src/brick-id.mjs';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
-const source = [script('landscape'), script('chunks'), script('viewer').split('function location(')[0]].join('\n');
+const source = [script('landscape'), script('chunks'), script('particles'), script('viewer').split('function location(')[0]].join('\n');
 const grass = {elevation:18, base:-1, plates:[['grass',0,0]], parts:[], count:5};
 const river = {...grass, water:'river', tone:'water', elevation:0, base:-4, basin:{depth:3}};
 const brick = {size:[8,1/3,8],color:[.2,.6,.1], material:-1,shape:0};

@@ -120,7 +120,11 @@ On the default seed **201**, use **? → Jump to a plot** in Explore to visit th
 
 Choose **? → Visit volcano** in the bundled offline game or open [the crater rim on seed 17427](http://127.0.0.1:4173/web/world.html#volcano). The river runs through the breach on your left. Orange areas on the map mark lava. Step back onto basalt to stop taking damage. At zero health you return to your dry spawn.
 
-Smoke and steam use depth-tested particles in one instanced draw. Reduced motion freezes their animation. Diagnostic overlays omit particles so the mesh stays readable.
+### Particle effects
+
+Use **? → Cross the glacier** for snow or **? → Visit volcano** for steam, smoke and glowing sparks. Look for falling maple leaves in Forest, dust in Desert, bubbles in water and fireflies in Grassland at night. Customize them in the biome's [particle rules](../crates/frustum-content/README.md#particle-rules). Rebuild the offline bundle with `npm run world` or publish and reload the multiplayer pack through MCP.
+
+The viewer caches emitters with the chunk and reuses their phase across window shifts. WebGPU and WebGL 2 draw up to 480 depth-tested sprites in one instanced draw. Reduced motion freezes their animation. Diagnostic overlays omit particles so the mesh stays readable.
 
 ## Swim the reef
 

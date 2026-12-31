@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "glacier",
-  "version": 1,
+  "version": 2,
   "ground": "0x173000038F3ED4E7",
   "temperature": [-50, -2],
   "moisture": [48, 100],
@@ -19,6 +19,9 @@
     {"template": "glacier-refuge", "weight": 1}
   ],
   "world": {
+    "particles": [
+      {"shape": "flake", "color": "#FFFFFF", "size": 0.12, "density": 0.4, "velocity": [0.2, -1.5, 0], "wind": 0.6, "lifetime": 8, "opacity": 0.8, "emissive": false, "spread": 5, "count": 12}
+    ],
     "priority": 1,
     "mapColor": [151, 212, 240],
     "transitionWidth": 14,

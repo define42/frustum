@@ -234,7 +234,7 @@ pub struct Pipelines {
     #[cfg(target_arch = "wasm32")]
     pub label: w::RenderPipeline,
     #[cfg(target_arch = "wasm32")]
-    pub plumes: Pass,
+    pub particles: Pass,
     pub shadow_map: w::TextureView,
 }
 
@@ -619,13 +619,13 @@ impl Pipelines {
             sky: outdoor(create("sky", Some("atmosphere"), &[], false, None)),
             shadow: simple(create("shadow_vertex", None, &BRICKS, true, None)),
             #[cfg(target_arch = "wasm32")]
-            plumes: simple(create(
-                "puff_vertex",
-                Some("puff_color"),
+            particles: simple(create(
+                "particle_vertex",
+                Some("particle_color"),
                 &[w::VertexBufferLayout {
-                    array_stride: 32,
+                    array_stride: 80,
                     step_mode: w::VertexStepMode::Instance,
-                    attributes: &w::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+                    attributes: &w::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4],
                 }],
                 false,
                 Some(w::BlendState::ALPHA_BLENDING),

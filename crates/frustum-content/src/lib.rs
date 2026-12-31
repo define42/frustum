@@ -7,6 +7,7 @@ mod door;
 mod formation;
 mod merge;
 mod pack;
+mod particle;
 mod resolve;
 mod settings;
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,13 +20,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use biome::{Feature, Footprint, Sample, Scenery, MAX_SCENERY_PLOTS};
-pub use formation::{
-    Formation, FormationGroup, FormationKind, Particle, ParticleKind, SurfaceSettings,
-};
+pub use formation::{Formation, FormationGroup, FormationKind, SurfaceSettings};
 pub use merge::{
     join_cells, merge_bricks, merge_chunk_bricks, pack_cells, repack_chunk_bricks, sweep_cells,
 };
 pub use pack::{Metadata, Pack};
+pub use particle::{Particle, ParticleShape, ParticleSource, ParticleTime, ParticleValue};
 pub use settings::{BiomeSettings, Habitat, HouseStyle, Hydrology, Underwater, WaterSettings};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{PreparedStore, Store};

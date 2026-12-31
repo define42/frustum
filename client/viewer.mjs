@@ -213,35 +213,6 @@ function windowAxis(value, previous) {
   return Math.floor(value/64);
 }
 
-// Chunk coordinates are signed. Hash absolute plot positions before rebasing
-// them so vents do not jump or change phase as the player crosses a boundary.
-let hasVents = false;
-function updateVents(cx,cz) {
-  const sources = [];
-  for (const {x,z,tiles} of cache.values()) {
-    for (let i=0; i<tiles.length; i++) {
-      const t = tiles[i];
-      if (!t.surfaceId) continue;
-      const particles = mapColors.surfaces[t.surfaceId].particles;
-      const px = x*8 + i%8, pz = z*8 + (i>>3);
-      const seed = Math.imul(px,0x9e3779b1) ^ Math.imul(pz,0x85ebca77) ^ current.seed;
-      for (let j=0; j<particles.length; j++) {
-        const {density,type,color} = particles[j];
-        const key = seed ^ Math.imul(j+1,0xc2b2ae35);
-        const h = Math.imul(key ^ key>>>16,0x7feb352d) >>> 0;
-        if (h >= density*0x100000000) continue;
-        const steam = type === 'steam';
-        const [r,g,b] = color ?? (steam ? [240,232,218] : [83,74,78]);
-        sources.push((px-cx*8)*8+2+(h&255)/64,(t.elevation+1)/3,
-          (pz-cz*8)*8+2+((h>>>8)&255)/64,(steam ? -1 : 1)*((h>>>16)+1)/65536,
-          r/255,g/255,b/255,0);
-      }
-    }
-  }
-  if (sources.length || hasVents) renderer.particleSources(new Float32Array(sources));
-  hasVents = sources.length > 0;
-}
-
 function stream(cx, cz, radius, lod, eye) {
   const moved = !anchor || anchor.stale || cx !== anchor.cx || cz !== anchor.cz ||
     radius !== anchor.radius || lod !== anchor.lod;
@@ -273,7 +244,7 @@ function stream(cx, cz, radius, lod, eye) {
       }
     }
     anchor = {cx, cz, radius, lod};
-    updateVents(cx,cz);
+    updateParticles(cx,cz);
     trace?.phase('landscapeMs');
     landscape.move(cx,cz,lod === 3);
     trace?.phase('chunksMs');
@@ -868,7 +839,7 @@ function advance(time) {
   const [cx,cz] = player ? walkingWindow(view.x,view.z) : [windowAxis(view.x),windowAxis(view.z)];
   trace?.phase('otherMs');
   if (online?.crowd.draw(cx,cz,time)) dirty = true;
-  if (!reducedMotion.matches && (renderer.waterVisible || renderer.plumesVisible) && time-lastDraw >= 1000/24) dirty = true;
+  if (!reducedMotion.matches && (renderer.waterVisible || renderer.particlesVisible) && time-lastDraw >= 1000/24) dirty = true;
   return dirty && current && draw(cx,cz);
 }
 
