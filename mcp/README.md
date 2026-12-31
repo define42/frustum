@@ -310,22 +310,26 @@ The terrain PNG shows relief, biomes and water. Reserved building footprints, ro
 
 ### Build a street and check access
 
-In a fresh world, build a house with a path outside the front door. Check the same walk twice. The closed door blocks the first attempt. With the door open, the player should reach the upstairs landing.
+In a fresh world, build a house with a path outside the front door. Check the same walk twice. The closed door blocks the first attempt. With the door open, the player walks north through the entrance, moves west to the side stairs, climbs north and crosses the landing east to the middle window.
 
 | Tool | Example arguments |
 | --- | --- |
 | `create_world` | `{"seed":17427}` |
 | `place_building` | `{"id":"home","plot":[7,-1],"elevation":12,"plan":{"kind":"house","open":false}}` |
 | `pave_street` | `{"from":[7,2],"to":[9,2],"elevation":12,"paving":"path"}` |
-| `check_route` | `{"near":[68,19],"target":[68,-5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":210}]}` |
+| `check_route` | `{"near":[68,19],"target":[68,-5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":69},{"movement":[-1,0],"steps":56},{"movement":[0,-1],"steps":110},{"movement":[1,0],"steps":60}]}` |
 | `set_door` | `{"id":"home","open":true}` |
-| `check_route` | `{"near":[68,19],"target":[68,-5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":210}]}` |
+| `check_route` | `{"near":[68,19],"target":[68,-5],"targetY":13.333,"inputs":[{"movement":[0,-1],"steps":69},{"movement":[-1,0],"steps":56},{"movement":[0,-1],"steps":110},{"movement":[1,0],"steps":60}]}` |
 | `validate_world` | `{"chunk":[0,-1]}` |
 | `remove_building` | `{"id":"home"}` |
 
-`place_building` flattens the site to `elevation` in Quad layers. The northwest corner after rotation is `plot`. Use a `house` (3 × 3 plots), `shop` (3 × 2) or `tower` (2 × 2). Optional `plan.direction` counts clockwise quarter turns from a south-facing entrance (0–3). Doors default to an open pair. Use [door options](../crates/frustum-architecture/README.md#doors) such as `"doorDesign":2` for French doors or `"doorTiles":false` for a bare opening. The `set_door` tool and live `door` action accept `leaf` (`both`, `left` or `right` as seen from outside) and `outward` (true toward the street, false toward the room). Omit both to set the whole entrance and preserve swing directions. Choose a `plan.palette` of `classic` (default), `coastal` or `orchard`. Use 1–64 lowercase letters, digits, hyphens or underscores for the ID. Reuse an ID with a complete plan to move or replace a building. `inspect_chunk` lists the buildings touching that chunk.
+`place_building` flattens the site to `elevation` in Quad layers. The northwest corner after rotation is `plot`. Use a `house` (3 × 3 plots), `shop` (3 × 2) or `tower` (2 × 2). Optional `plan.direction` counts clockwise quarter turns from a south-facing entrance (0–3). Choose a `plan.palette` of `classic` (default), `coastal` or `orchard`. Use 1–64 lowercase letters, digits, hyphens or underscores for the ID. Reuse an ID with a complete plan to move or replace a building. `inspect_chunk` lists the buildings touching that chunk.
 
-Set `plan.handleColor` to a [door handle colour](../docs/brick-id.md#door-handle-colors) from 0 to 31. Both leaves use it unless you provide independent settings for the right leaf in `plan.rightDoor`. For example, `{"kind":"house","handleColor":1,"rightDoor":{"handleColor":6}}` gives the left leaf a silver handle and the right leaf a copper one.
+Houses default to one four-stud door hinged on the left as seen from outside. Shops and towers default to double doors. Doors start open and swing inward. For houses and shops, set `plan.doorLayout` to `left`, `right` or `double` to choose another layout. Towers require a pair. See [door options](../crates/frustum-architecture/README.md#doors) for the five designs and optional threshold tiles.
+
+The `set_door` tool and live `door` action operate the whole entrance by default. For a double entrance, set `leaf` to `left` or `right` to operate one side. Set `outward` to `true` for a swing toward the street or `false` for a swing into the room. Omit it to preserve the swing direction.
+
+Set `plan.handleColor` to a [door handle colour](../docs/brick-id.md#door-handle-colors) from 0 to 31. Both leaves of a double entrance share this colour unless you override the right leaf in `plan.rightDoor`. For example, `{"kind":"house","doorLayout":"double","handleColor":1,"rightDoor":{"handleColor":6}}` gives the left leaf a silver handle and the right leaf a copper one.
 
 Buildings reserve their plots and require a site free of other buildings and plot edits. `pave_street` lays a straight inclusive strip along X or Z using `road`, `path` or `square`. Paving adds one Quad layer above the given ground elevation. It replaces existing plot edits and stops with an error if any plot is reserved.
 

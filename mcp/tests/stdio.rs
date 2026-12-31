@@ -1937,8 +1937,17 @@ fn world_buildings_across_chunks_validate_as_one_and_routes_leave_player_unchang
     assert_eq!(far["features"]["paving.path"], 2);
 
     let start = s.run("spawn_player", json!({"near":[68,19]}));
-    let route = json!({"near":[68,19],"target":[68,-5],"targetY":40./3.,
-        "inputs":[{"movement":[0,-1],"steps":210}]});
+    // Through the entrance, west to the side stairs, north up the flight,
+    // then east along the landing to the middle window.
+    let route = json!({
+        "near":[68,19],"target":[68,-5],"targetY":40./3.,
+        "inputs":[
+            {"movement":[0,-1],"steps":69},
+            {"movement":[-1,0],"steps":56},
+            {"movement":[0,-1],"steps":110},
+            {"movement":[1,0],"steps":60}
+        ]
+    });
     let blocked = s.run("check_route", route.clone());
     assert_eq!(blocked["reached"], false, "{blocked}");
     assert_eq!(s.run("get_player", json!({})), start);
@@ -1947,6 +1956,14 @@ fn world_buildings_across_chunks_validate_as_one_and_routes_leave_player_unchang
         true
     );
     assert_eq!(s.run("get_player", json!({})), start);
+    // A house has one door by default. Per-leaf edits should fail
+    // without changing the saved door or discarding the active player.
+    for leaf in ["left", "right"] {
+        let response = s.call("set_door", json!({"id":"home","open":true,"leaf":leaf}));
+        assert_eq!(response["isError"], true, "{response}");
+    }
+    assert_eq!(s.run("get_player", json!({})), start);
+    assert_eq!(s.run("check_route", route.clone())["reached"], false);
     s.run("set_door", json!({"id":"home","open":true}));
     assert_eq!(s.call("get_player", json!({}))["isError"], true);
     let climbed = s.run("check_route", route.clone());
@@ -1985,6 +2002,14 @@ fn world_buildings_across_chunks_validate_as_one_and_routes_leave_player_unchang
         s.run("validate_world", json!({"chunk":[i32::MIN/8,i32::MAX/8]}))["valid"],
         true
     );
+    // A requested double entrance still exposes two independent leaves.
+    moved["plan"]["doorLayout"] = json!("double");
+    s.run("place_building", moved.clone());
+    s.run("set_door", json!({"id":"home","open":true,"leaf":"right"}));
+    let after = s.run("inspect_chunk", json!({"chunk":[i32::MIN/8,i32::MAX/8]}));
+    let plan = &after["buildings"][0]["plan"];
+    assert_eq!(plan["open"], false);
+    assert_eq!(plan["rightDoor"]["open"], true);
     moved["plot"] = json!([i32::MAX, 0]);
     assert_eq!(s.call("place_building", moved)["isError"], true);
     assert_eq!(

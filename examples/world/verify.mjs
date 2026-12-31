@@ -80,9 +80,9 @@ function verifyControls() {
 verifyControls();
 
 function verifyStepCamera(before, after) {
-  // The Harbor Row foundation raises the feet by one stud in one tick.
+  // The front step and its smooth threshold raise the feet by four plates.
   assert.ok(before.grounded && after.grounded);
-  assert.ok(Math.abs(after.position[1] - before.position[1] - 1) < 1e-8);
+  assert.ok(Math.abs(after.position[1] - before.position[1] - 4/3) < 1e-8);
   for (const first of [true,false]) {
     wasm.reset_walk_input();
     const follow = (state, time) =>
@@ -111,8 +111,11 @@ function verifyChase(position) {
   const reach = ({frame}) => Math.hypot(...frame.eye.map((v,i) => v-frame.target[i]));
   const open = output(wasm.camera_at(...position,false,0,0,19));
   const near = follow(blocked,0);
-  // The doorway now sits one stud inside the edge of the foundation.
-  assert.ok(near.frame.showAvatar && Math.abs(reach(near)-6.51) < .02);
+  // The diagonal passes beside the narrow porch and under its lantern.
+  // The chase camera stops 0.4 studs short of the front wall at z=15.
+  assert.ok(near.frame.showAvatar);
+  assert.ok(Math.abs(near.frame.eye[0]-8.6) < 1e-6);
+  assert.ok(Math.abs(near.frame.eye[2]-15.4) < 1e-6);
   const extending = follow(0,16);
   assert.ok(extending.settling && reach(near) < reach(extending) && reach(extending) < reach(open));
   let final = extending;
@@ -469,18 +472,18 @@ try {
       BigInt(id) === sand && dx === x % 8 && bottom === y && dz === 6 && exposed),
       `missing ${width}×2 sand Quad at (${x}, ${y}, -42)`);
   }
-  // The rotated house at seed 201 used to export a 3×8 plus a 1×8 at X = −88.
+  // The rotated house at seed 201 has a single 4×4 stair support across X = −88.
   await compare([-2,0], lake);
   const stairCheck = await call('validate_world', {chunk:[-2,0]});
   assert.equal(stairCheck.checkedBuildings, 1);
   assert.ok(stairCheck.valid, JSON.stringify(stairCheck.failures));
   const houseScene = output(wasm.read_scene_chunk(-2,0,false));
-  const oak = encodeBrickId(8, 4, 'full', 0x78432c, {direction:1, roughness:11});
-  const supports = houseScene[28].parts.filter(([,x,y,z]) => x === 5 && y === 16 && z === 0);
+  const oak = encodeBrickId(4, 4, 'full', 0x78432c, {direction:1, roughness:11});
+  const supports = houseScene[20].parts.filter(([,x,y,z]) => x === 7 && y === 16 && z === 2);
   assert.equal(supports.length, 1);
   assert.equal(BigInt(supports[0][0]), oak);
-  assert.equal(BigInt(supports[0][4]), 0x0e0e0e0e0e0e0e0en);
-  assert.ok(!houseScene[29].parts.some(([,x,y,z]) => x === 0 && y === 16 && z === 0));
+  assert.equal(BigInt(supports[0][4]), 0x0e0e0e0en);
+  assert.ok(!houseScene[21].parts.some(([,x,y,z]) => x === 0 && y === 16 && z === 2));
   await verifyShores(reef, {ocean:[0,-1], lake:[6,5], river:[2,-2]});
   await compare([-1,-1], reef);
   const valid = await call('validate_world', {chunk:[-1,-1]});
@@ -510,6 +513,9 @@ try {
   assert.ok(validation.valid, JSON.stringify(validation.failures));
   const near = [-12,28];
   samePlayer(output(wasm.spawn_player(...near)), await call('spawn_player',{near}));
+  const camera = first => output(wasm.camera_frame(first,0,0,19));
+  assert.equal(camera(false).door,true);
+  assert.equal(camera(false).leaves,undefined);
   const openPage = meshedPage(-4,0);
   const closed = output(wasm.toggle_door());
   assert.equal(closed.plan.open,false);
@@ -537,44 +543,84 @@ try {
     const report = await call('validate_world', {chunk});
     assert.ok(report.valid, JSON.stringify(report.failures));
   }
+  // Clear the door sweep, brake in the hall, sidestep to the left-hand
+  // flight and cross the landing to the middle window. Mirror for houses
+  // facing the opposite side of the street.
+  function houseRoute(north, approach, sprint = false) {
+    const sign = north ? 1 : -1;
+    return [
+      {movement:[0,-sign],sprint,steps:approach}, {steps:12},
+      {movement:[-sign,0],steps:56}, {steps:8},
+      {movement:[0,-sign],steps:110}, {steps:8},
+      {movement:[sign,0],steps:56}, {steps:8}
+    ];
+  }
+  async function replayHouse(inputs, compareNative) {
+    let state;
+    for (const input of inputs) {
+      const {movement = [0,0],sprint = false,steps} = input;
+      state = output(wasm.step_player(...movement,false,sprint,steps));
+      if (compareNative) samePlayer(state,await call('step_player',input));
+      assert.ok(state.grounded && state.respawns === 0);
+    }
+    return state;
+  }
   const route = { near:[4,36], target:[4,-5], targetY:37/3, tolerance:.01,
-    inputs:[{movement:[0,-1],sprint:true,steps:210}] };
+    inputs:houseRoute(true,115,true) };
   assert.ok((await call('check_route',route)).reached);
   const street = samePlayer(output(wasm.spawn_player(4,36)),await call('spawn_player',{near:route.near}));
   assert.equal(street.soleLift, 0);
-  const camera = first => output(wasm.camera_frame(first,0,0,19));
   const chase = camera(false);
   assert.equal(chase.door,null);
   assert.ok(chase.frame.showAvatar && chase.frame.eye[2] > 36);
   verifyStepCamera(await run(86), await run(1));
   assert.equal((await run(9)).soleLift, 0); // Smooth threshold
-  const landing = await run(114);
-  assert.equal(landing.soleLift, .22);
-  assert.deepEqual(landing.position,[4,37/3,-5]);
+  await run(route.inputs[0].steps - 96); // Finish the approach after the camera checks.
+  const landing = await replayHouse(route.inputs.slice(1),true);
+  assert.equal(landing.soleLift, 0);
+  assert.ok(Math.abs(landing.position[0] - 4) < 1e-8);
+  assert.deepEqual(landing.position.slice(1),[37/3,-5]);
   const first = camera(true).frame;
   assert.equal(first.showAvatar,false);
-  assert.deepEqual(first.eye,[4,37/3+4.65,-5]);
+  assert.deepEqual(first.eye,[landing.position[0],37/3+4.65,-5]);
   assert.ok(first.target[2] < first.eye[2]);
   verifyChase(output(wasm.spawn_player(4,20)).position);
   assert.equal(camera(false).door,true);
-  assert.equal(output(wasm.toggle_door()).plan.open,false);
+  assert.equal(camera(false).leaves,undefined);
+  const front = output(wasm.toggle_door());
+  assert.equal(front.plan.open,false);
   assert.equal(camera(false).door,false);
-  assert.deepEqual(camera(false).leaves,[false,false]);
-  const half = output(wasm.toggle_door_leaf(2,true));
-  assert.equal(half.plan.rightDoor.outward,true);
-  assert.deepEqual(camera(false).leaves,[false,true]);
-  await call('set_door',{id:'harbor-house',open:false});
-  await call('set_door',{id:'harbor-house',leaf:'right',open:true,outward:true});
-  await compare([0,0],{...harbor,buildings:harbor.buildings.map(b=>b.id===half.id ? half : b)});
-  output(wasm.toggle_door_leaf(2,false));
-  assert.deepEqual(camera(false).leaves,[false,false]);
-  await call('set_door',{id:'harbor-house',open:false,outward:false});
+  assert.equal(camera(false).leaves,undefined);
+  for (const leaf of [1,2]) {
+    assert.throws(() => output(wasm.toggle_door_leaf(leaf,false)),/single door/);
+  }
+  const withEntrance = house => ({...harbor,buildings:harbor.buildings.map(b=>b.id===house.id ? house : b)});
+  await call('set_door',{id:front.id,open:false});
+  await compare([0,0],withEntrance(front));
   assert.equal((await call('check_route',route)).reached,false);
   samePlayer(output(wasm.spawn_player(4,36)),await call('spawn_player',{near:route.near}));
   assert.ok(Math.abs((await run(210)).position[2]-15.64)<1e-6);
   assert.equal(output(wasm.toggle_door()).plan.open,true);
-  assert.deepEqual(output(wasm.step_player(0,-1,false,true,180)).position,landing.position);
+  const reopened = await replayHouse(houseRoute(true,28,true),false);
+  assert.deepEqual(reopened.position,landing.position);
   console.log('Harbor Row validates and the upstairs view, four-chunk house and working door match the native route.');
+
+  // Explicit double doors still expose a button for each independently moving leaf.
+  const pair = withEntrance({...front,plan:{...front.plan,doorLayout:'double'}});
+  assert.deepEqual(init(pair),pair);
+  await call('create_world',{changes:pair});
+  output(wasm.spawn_player(4,20));
+  assert.deepEqual(camera(false).leaves,[false,false]);
+  const half = output(wasm.toggle_door_leaf(2,true));
+  assert.equal(half.plan.rightDoor.outward,true);
+  assert.deepEqual(camera(false).leaves,[false,true]);
+  await call('set_door',{id:front.id,leaf:'right',open:true,outward:true});
+  await compare([0,0],withEntrance(half));
+  output(wasm.toggle_door_leaf(2,false));
+  assert.deepEqual(camera(false).leaves,[false,false]);
+  await call('set_door',{id:front.id,open:false,outward:false});
+  await compare([0,0],pair);
+
   await call('create_world',{changes:harbor});
   // Check all nine frontages from the streets, including rotated shops
   // and tower entrances centered on a plot boundary.
@@ -586,9 +632,9 @@ try {
     const center = 8*x + (tower ? 8 : 12);
     const near = [center-(tower ? 1.75 : 0),8*z+(north ? depth+4 : -4)];
     const target = [center,8*z+(north ? 3 : depth-3)];
-    const inputs = [];
+    const inputs = plan.kind === 'house' ? houseRoute(north,76) : [];
     if (tower) inputs.push({movement:[1,0],steps:12},{steps:8});
-    inputs.push({movement:[0,north ? -1 : 1],steps:210});
+    if (plan.kind !== 'house') inputs.push({movement:[0,north ? -1 : 1],steps:210});
     const result = await call('check_route',{near,target,targetY:37/3,tolerance:.15,inputs});
     assert.deepEqual(result.start.position,[near[0],10/3,near[1]],id+' approach');
     assert.ok(result.reached,id+' upper floor');

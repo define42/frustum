@@ -30,7 +30,7 @@ impl StreetDoor {
             return None;
         }
         let left = id.direction == plan.direction;
-        let leaf = if plan.door_layout != DoorLayout::Double {
+        let leaf = if plan.entrance_layout() != DoorLayout::Double {
             DoorLeaf::Both
         } else if left {
             DoorLeaf::Left
@@ -209,7 +209,7 @@ impl World {
                 || peer.elevation != building.elevation
                 || peer.plan.kind != building.plan.kind
                 || peer.plan.direction != building.plan.direction
-                || peer.plan.door_layout != building.plan.door_layout
+                || peer.plan.entrance_layout() != building.plan.entrance_layout()
             {
                 continue;
             }

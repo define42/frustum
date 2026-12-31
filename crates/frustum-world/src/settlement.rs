@@ -56,7 +56,7 @@ impl Structure {
         outward: Option<bool>,
     ) -> Result<(), String> {
         let p = &mut self.plan;
-        if leaf != DoorLeaf::Both && p.door_layout != DoorLayout::Double {
+        if leaf != DoorLeaf::Both && p.entrance_layout() != DoorLayout::Double {
             return Err("Use the whole entrance for a single door".into());
         }
         let mut right = p.right_door.unwrap_or_else(|| p.primary_door());

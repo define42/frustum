@@ -1,6 +1,7 @@
 //! Low-cost silhouettes for the background. Y is in Quad layers.
 use super::Mesh;
 use crate::{Kind, World, PLOTS, PLOT_STUDS};
+use frustum_architecture::HouseRoof;
 use frustum_brick::id::BrickId;
 use frustum_content::Feature;
 
@@ -106,13 +107,21 @@ pub(super) fn buildings(mesh: &mut Mesh, world: &World, chunk: [i32; 2], heights
             continue;
         }
 
-        // Clip the two slopes independently. The ridge follows the full
-        // footprint even when a house spans two or four different chunks.
-        let turn = b.plan.direction % 2 == 1;
+        // Use the full footprint for the peak, even across a chunk boundary.
+        let center = [x, z].map(|p| p * PLOT_STUDS + 12);
+        let turn = match b.plan.house_roof() {
+            HouseRoof::Hip => {
+                hip(mesh, [x0, z0, x1, z1], center, eave, roof);
+                continue;
+            }
+            HouseRoof::Gable => b.plan.direction % 2 == 1,
+            HouseRoof::Crosswise => b.plan.direction % 2 == 0,
+        };
+        // Clip the two slopes independently.
         let (left, right, front, back, ridge) = if turn {
-            (z0, z1, -x1, -x0, z * PLOT_STUDS + 12)
+            (z0, z1, -x1, -x0, center[1])
         } else {
-            (x0, x1, z0, z1, x * PLOT_STUDS + 12)
+            (x0, x1, z0, z1, center[0])
         };
         let point = |u, h, v: i32| if turn { [-v, h, u] } else { [u, h, v] };
         let height = |u: i32| eave + 24 - 2 * (u - ridge).abs();
@@ -137,6 +146,43 @@ pub(super) fn buildings(mesh: &mut Mesh, world: &World, chunk: [i32; 2], heights
                 if height(v) > eave {
                     mesh.triangle(base, top(v, end), point(v, eave, end), wall);
                 }
+            }
+        }
+    }
+}
+
+// A whole house needs just four triangles. For houses split across chunks,
+// the hip lines run exactly along the diagonals of the four corner plots.
+fn hip(mesh: &mut Mesh, [x0, z0, x1, z1]: [i32; 4], [cx, cz]: [i32; 2], eave: i32, roof: u32) {
+    let span = if x1 - x0 == 24 && z1 - z0 == 24 {
+        24
+    } else {
+        PLOT_STUDS
+    };
+    let top = |x: i32, z: i32| [x, eave + 24 - 2 * (x - cx).abs().max((z - cz).abs()), z];
+    for z in (z0..z1).step_by(span as usize) {
+        for x in (x0..x1).step_by(span as usize) {
+            let corners = [
+                top(x, z),
+                top(x, z + span),
+                top(x + span, z + span),
+                top(x + span, z),
+            ];
+            if (x..x + span).contains(&cx) && (z..z + span).contains(&cz) {
+                for i in 0..4 {
+                    mesh.triangle(corners[i], corners[(i + 1) % 4], top(cx, cz), roof);
+                }
+            } else {
+                let [a, b, c, d] = corners;
+                // Each corner folds along its higher diagonal. Split into
+                // separate triangles so each slope gets its own normal.
+                let [a, b, c, d] = if a[1] + c[1] < b[1] + d[1] {
+                    [b, c, d, a]
+                } else {
+                    corners
+                };
+                mesh.triangle(a, b, c, roof);
+                mesh.triangle(a, c, d, roof);
             }
         }
     }

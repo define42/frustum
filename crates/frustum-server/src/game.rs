@@ -1276,7 +1276,7 @@ mod tests {
 
     #[test]
     fn opening_the_server_repairs_a_blocked_legacy_door_only_once() {
-        use frustum_world::{Plan, Structure};
+        use frustum_world::{DoorLayout, Plan, Structure};
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("doors.sqlite");
         let current = game();
@@ -1287,6 +1287,7 @@ mod tests {
                 plot: [0, z],
                 elevation: 9,
                 plan: Plan {
+                    door_layout: DoorLayout::Double,
                     outward: z == 1,
                     ..Default::default()
                 },
@@ -1304,7 +1305,7 @@ mod tests {
 
     #[test]
     fn reconnect_moves_a_legacy_respawn_out_of_the_door_but_keeps_progress() {
-        use frustum_world::{DoorLayout, DoorLeaf, Plan, Structure};
+        use frustum_world::{DoorLeaf, Plan, Structure};
         let mut game = game();
         game.edit(
             1,
@@ -1319,7 +1320,6 @@ mod tests {
                         plot: [0, 1],
                         elevation: 9,
                         plan: Plan {
-                            door_layout: DoorLayout::Left,
                             open: false,
                             ..Default::default()
                         },

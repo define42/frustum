@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Palette, Plan, Structure};
 use frustum_content::{Pack, Registry};
 use std::{path::Path, sync::OnceLock};
 
@@ -84,10 +85,73 @@ fn trees_and_seeded_houses_have_distinct_silhouettes() {
     let mesh = tile(&world, [-1, 0], 1).unwrap();
     // Oak crown and the pitched roof of home--1x0.
     assert!(mesh.0.iter().any(|v| v.point == [60, 106, 20]));
-    assert!(mesh
+    let house = world.home_in([-1, 0], None).unwrap().structure();
+    let color = house.plan.colors()[2].to_be_bytes();
+    let peaks = mesh
         .0
         .iter()
-        .any(|v| v.point[1] == 115 && v.attributes[4..7] == [0x28, 0x7d, 0xa1]));
+        .filter(|v| v.point[1] == 115 && v.attributes[4..7] == color[1..])
+        .count();
+    assert_eq!(house.plan.palette, Palette::Coastal);
+    assert_eq!(peaks, 4); // One peak vertex per hip face.
+}
+
+#[test]
+fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
+    let mut world = world(42, 1);
+    for palette in [Palette::Classic, Palette::Coastal, Palette::Orchard] {
+        for direction in 0..4 {
+            let plan = Plan {
+                palette,
+                direction,
+                ..Plan::default()
+            };
+            let color = plan.colors()[2].to_be_bytes();
+            world
+                .place_building(Structure {
+                    id: "roof".into(),
+                    plot: [-1, -2],
+                    elevation: 144,
+                    plan,
+                })
+                .unwrap();
+            // The centre is at (4, -4), so each chunk has a different cut.
+            for [cx, cz] in [[-1, -1], [0, -1], [-1, 0], [0, 0]] {
+                let mut mesh = Mesh::default();
+                features::buildings(&mut mesh, &world, [cx, cz], &[[0; SIDE]; SIDE]);
+                let mut area = 0;
+                for tri in mesh.0.as_chunks::<3>().0 {
+                    if tri[0].attributes[4..7] != color[1..] || tri[0].point[1] < 144 + 52 {
+                        continue;
+                    }
+                    let [[x, y], [u, v], [a, b]] = tri.each_ref().map(|p| {
+                        let [x, h, z] = p.point.map(i32::from);
+                        assert!(x <= STUDS && z <= STUDS);
+                        let dx = (cx * STUDS + x - 4).abs();
+                        let dz = (cz * STUDS + z + 4).abs();
+                        let (across, along) = if direction % 2 == 0 {
+                            (dx, dz)
+                        } else {
+                            (dz, dx)
+                        };
+                        let drop = match palette {
+                            Palette::Classic => across,
+                            Palette::Orchard => along,
+                            Palette::Coastal => dx.max(dz),
+                        };
+                        assert_eq!(h, 144 + 76 - 2 * drop);
+                        [x, z]
+                    });
+                    let twice = (v - y) * (a - x) - (b - y) * (u - x);
+                    assert!(twice > 0);
+                    area += twice / 2;
+                }
+                let width = if cx < 0 { 8 } else { 16 };
+                let depth = if cz < 0 { 16 } else { 8 };
+                assert_eq!(area, width * depth);
+            }
+        }
+    }
 }
 
 #[test]

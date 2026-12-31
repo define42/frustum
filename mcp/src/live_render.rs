@@ -962,31 +962,41 @@ mod tests {
     #[test]
     fn live_door_hardware_uses_the_turned_mesh_and_hinge_offset() {
         use frustum_brick::id::HANDLE_COLORS;
-        use frustum_world::{Plan, Structure};
-        let mut world = world();
-        world
-            .place_building(Structure {
-                id: "house".into(),
-                plot: [0, 0],
-                elevation: 12,
-                plan: Plan {
-                    handle_color: 31,
-                    ..Plan::default()
-                },
-            })
-            .unwrap();
-        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
-        scene.plot(&world, [1, 2], [8, 16]).unwrap();
-        let mut seen = [false; 2];
-        for face in scene.faces.iter().filter(|t| t.rgb == HANDLE_COLORS[31]) {
-            for [x, _, z] in face.points {
-                let side = usize::from(x > 12.);
-                // Inward-open handles sit beside the stairs at the hinge X.
-                assert!((x - [8.15, 15.85][side]).abs() < 0.15 && z < 20.);
-                seen[side] = true;
+        use frustum_world::{DoorLayout, Plan, Structure};
+        for (door_layout, hinges) in [
+            (DoorLayout::Auto, &[10.15_f32][..]),
+            (DoorLayout::Right, &[13.85][..]),
+            (DoorLayout::Double, &[8.15, 15.85][..]),
+        ] {
+            let mut world = world();
+            world
+                .place_building(Structure {
+                    id: "house".into(),
+                    plot: [0, 0],
+                    elevation: 12,
+                    plan: Plan {
+                        door_layout,
+                        handle_color: 31,
+                        ..Plan::default()
+                    },
+                })
+                .unwrap();
+            let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+            scene.plot(&world, [1, 2], [8, 16]).unwrap();
+            let mut seen = vec![false; hinges.len()];
+            for face in scene.faces.iter().filter(|t| t.rgb == HANDLE_COLORS[31]) {
+                for [x, _, z] in face.points {
+                    // Inward-open handles align with the hinges inside the entry.
+                    let hinge = hinges
+                        .iter()
+                        .position(|h| (x - h).abs() < 0.15)
+                        .expect("handle outside the expected hinge positions");
+                    assert!(z < 20.);
+                    seen[hinge] = true;
+                }
             }
+            assert!(seen.into_iter().all(|v| v), "{door_layout:?}");
         }
-        assert_eq!(seen, [true; 2]);
     }
 
     #[test]

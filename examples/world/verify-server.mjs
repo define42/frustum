@@ -680,12 +680,18 @@ try {
   a.send({type:'door',revision:first.revision});
   await b.until(s => s.revision > first.revision);
   assert.equal(doorOpen(b),false);
-  // Keep the legacy whole-door command above. Check an independent pull
-  // through the browser protocol and restore the entrance through live MCP.
-  await sleep(350);
+  const single = b.changes.buildings.find(b => b.id === 'harbor-house');
   const closedRevision = b.snapshot.revision;
-  a.send({type:'door',revision:closedRevision,leaf:'right',reverse:true});
-  await b.until(s => s.revision > closedRevision);
+  await edit(closedRevision,[{kind:'door',id:single.id,leaf:'right',open:true}],/422/);
+
+  // Temporarily install an explicit pair for the independent pull test.
+  // Restore the regular single door before saving the player checkpoint.
+  const pair = {...single,plan:{...single.plan,doorLayout:'double'}};
+  const installed = await edit(closedRevision,[{kind:'building',building:pair}]);
+  await b.until(s => s.revision === installed.revision);
+  await sleep(350);
+  a.send({type:'door',revision:installed.revision,leaf:'right',reverse:true});
+  await b.until(s => s.revision > installed.revision);
   const half = b.changes.buildings.find(b => b.id === 'harbor-house').plan;
   assert.equal(half.open,false);
   assert.equal(half.rightDoor.open,true);
@@ -693,9 +699,11 @@ try {
   const halfRevision = b.snapshot.revision;
   await edit(halfRevision,[{kind:'door',id:'harbor-house',leaf:'right',open:false,outward:false}]);
   await b.until(s => s.revision > halfRevision);
+  assert.deepEqual(b.changes.buildings.find(b => b.id === pair.id),pair);
+  const restored = await edit(b.snapshot.revision,[{kind:'building',building:single}]);
+  await b.until(s => s.revision === restored.revision);
   const current = await inspect();
-  assert.equal(doorOpen(current),false);
-  assert.equal(current.changes.buildings.find(b => b.id === 'harbor-house').plan.rightDoor,undefined);
+  assert.deepEqual(current.changes.buildings.find(b => b.id === single.id),single);
   const tree = {kind:'structure',plot:[-6,1],template:'maple'};
   await edit(first.revision,[tree],/409/);
   await edit(current.revision,[tree,{kind:'door',id:'missing',open:true}],/422/);

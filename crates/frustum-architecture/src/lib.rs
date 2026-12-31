@@ -1,6 +1,9 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+mod house;
+pub use house::HouseRoof;
+
 use frustum_brick::{
     id::{BrickId, Parameters, HANDLE_COLORS},
     Height, Shape, DOOR_DESIGNS,
@@ -31,7 +34,9 @@ pub enum Palette {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum DoorLayout {
+    /// Single left-hinged front door for a house, double doors elsewhere.
     #[default]
+    Auto,
     Double,
     Left,
     Right,
@@ -82,12 +87,13 @@ pub struct Plan {
     /// Place one smooth Quad threshold under each leaf.
     #[serde(default = "enabled", skip_serializing_if = "is_true")]
     pub door_tiles: bool,
+    /// Defaults to left for a house, double for a shop or tower.
     /// Towers require a double entrance.
     #[serde(default, skip_serializing_if = "is_default")]
     pub door_layout: DoorLayout,
     #[serde(default, skip_serializing_if = "is_default")]
     pub outward: bool,
-    /// When absent, both leaves share the settings above.
+    /// Optional settings for the right leaf of a double entrance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right_door: Option<DoorOverride>,
 }
@@ -114,7 +120,7 @@ impl Default for Plan {
             door_design: 0,
             handle_color: 0,
             door_tiles: true,
-            door_layout: DoorLayout::Double,
+            door_layout: DoorLayout::default(),
             outward: false,
             right_door: None,
         }
@@ -151,10 +157,21 @@ impl Kind {
     }
 
     fn flights(self) -> (Flight, Option<Flight>) {
-        let [width, depth] = self.dimensions();
+        // A house has a four-stud side stair and a clear entry hall.
+        // The shop and tower still climb directly from the entrance.
+        if self == Kind::House {
+            return (
+                Flight {
+                    min: [2, 4, 5],
+                    max: [6, 28, 16],
+                    direction: 0,
+                },
+                None,
+            );
+        }
+        let [width, _] = self.dimensions();
         let side = if width == 16 { 6 } else { 8 };
-        // Leave the full four-stud inward swing clear of the first tread.
-        let (low, high) = if depth == 24 { (7, 18) } else { (5, 10) };
+        let (low, high) = (5, 10);
         let first = Flight {
             min: [side, 4, low],
             max: [width - side, 28, high],
@@ -239,8 +256,7 @@ impl Builder {
             ..Parameters::new(1, 1, 0xb9e8ff)
         };
         let tower = self.width == 16;
-        // The ground-floor flower boxes and shop counters occupy the
-        // lowest course between the front posts.
+        // Shop counters occupy the lowest course between the front posts.
         let boxes = !tower && !side && edge == self.depth - 2 && y == 4;
         let mut bay = |a: i32, b: i32, layer: i32, design: Parameters| {
             if side {
@@ -306,7 +322,7 @@ impl Builder {
 
     // Keep the installed ID and corner stable when the leaf turns. A half
     // turn puts the right hinge on the opposite edge of the opening.
-    fn leaf(&mut self, x: i32, y: i32, right: bool, door: DoorOverride) {
+    fn leaf(&mut self, x: i32, y: i32, right: bool, door: DoorOverride, paint: Parameters) {
         let at = [x, y, self.depth - 2];
         let side = if right { "right" } else { "left" };
         if door.tile {
@@ -321,12 +337,14 @@ impl Builder {
                 swing: 0,
             });
         }
-        let mut leaf = Parameters::new(4, 1, self.roof);
+        let mut leaf = Parameters {
+            studs_x: 4,
+            ..paint
+        };
         leaf.shape_type = Shape::Door as u8;
         leaf.door_design = door.design;
         leaf.handle_color = door.handle_color;
         leaf.direction = if right { 2 } else { 0 };
-        leaf.roughness = 11;
         self.parts.push(Placement {
             key: format!("door-{side}"),
             brick_id: BrickId::encode(leaf).expect("valid door").raw(),
@@ -354,11 +372,7 @@ impl Builder {
         let c = w / 2;
         self.bays(y, d - 2, false, 1, c - 4);
         self.bays(y, d - 2, false, c + 4, w - 1);
-        let primary = plan.primary_door();
-        if plan.door_layout == DoorLayout::Double {
-            self.leaf(c - 4, y, false, primary);
-            self.leaf(c, y, true, plan.right_door.unwrap_or(primary));
-        } else {
+        if plan.entrance_layout() != DoorLayout::Double {
             // Extend the existing wall on both sides of the centred leaf.
             for x in [c - 4, c + 2] {
                 for j in 0..5 {
@@ -366,7 +380,24 @@ impl Builder {
                     self.block(x, y + 4 * j, d - 2, 2, 1, color);
                 }
             }
-            self.leaf(c - 2, y, plan.door_layout == DoorLayout::Right, primary);
+        }
+        self.entrance(y, plan, standard(self.roof));
+    }
+
+    fn entrance(&mut self, y: i32, plan: &Plan, paint: Parameters) {
+        let c = self.width / 2;
+        let primary = plan.primary_door();
+        if plan.entrance_layout() == DoorLayout::Double {
+            self.leaf(c - 4, y, false, primary, paint);
+            self.leaf(c, y, true, plan.right_door.unwrap_or(primary), paint);
+        } else {
+            self.leaf(
+                c - 2,
+                y,
+                plan.entrance_layout() == DoorLayout::Right,
+                primary,
+                paint,
+            );
         }
     }
 
@@ -386,19 +417,11 @@ impl Builder {
         let [left, y, low] = flight.min;
         let [right, _, high] = flight.max;
         let south = flight.direction == 2;
-        let house = high - low == 11;
+        // Compact shops and towers have one stud per Full rise.
         for i in 0..5 {
-            let h = y + i * 4;
-            if house {
-                let depth = 2 * (5 - i);
-                self.block(left, h, low, right - left, depth, OAK);
-                self.half_step(left, h, low + depth, right - left);
-            } else {
-                // Compact shops and towers have one stud per Full rise.
-                let z = if south { low + i } else { low };
-                let color = if i % 2 == 0 { OAK } else { FLOOR };
-                self.block(left, h, z, right - left, 5 - i, color);
-            }
+            let z = if south { low + i } else { low };
+            let color = if i % 2 == 0 { OAK } else { FLOOR };
+            self.block(left, y + i * 4, z, right - left, 5 - i, color);
         }
         let h = y + 20;
         if south {
@@ -418,7 +441,7 @@ impl Builder {
         }
     }
 
-    // Bright produce on the shop counters, or flowers on the house sills.
+    // Bright produce on the shop counters.
     fn window_boxes(&mut self, colors: [u32; 3]) {
         for x in [2, 17] {
             self.block(x, 12, self.depth - 2, 5, 2, 0x457764);
@@ -431,59 +454,6 @@ impl Builder {
                     0,
                 );
             }
-        }
-    }
-
-    fn house(&mut self) {
-        self.window_boxes([0xea4758, CREAM, 0xea4758]);
-        self.storey(28, None);
-        // Keep the newels on the central plot to support its roof brick.
-        // The last half step now lies one stud beyond them.
-        let landing = Kind::House.flights().0.min[2];
-        self.half_step(8, 24, landing, 8);
-        for x in [8, 15] {
-            for h in (24..48).step_by(4) {
-                self.block(x, h, landing + 1, 1, 1, self.post);
-            }
-        }
-        self.block(0, 48, 0, 24, 24, self.post);
-        // A stepped pitched roof with continuous inclined eaves, a raised
-        // ridge and a terracotta chimney breaking through its west face.
-        for i in 0..5 {
-            let y = 52 + 4 * i;
-            let x = i * 2;
-            let c = if i == 0 { self.trim } else { self.roof };
-            if i == 3 {
-                self.piece([x, y, 0], [2, 4], c, Shape::Slope, 3);
-                self.piece([x, y, 6], [2, 18], c, Shape::Slope, 3);
-            } else {
-                self.piece([x, y, 0], [2, 24], c, Shape::Slope, 3);
-            }
-            self.piece([22 - x, y, 0], [2, 24], c, Shape::Slope, 1);
-            self.block(x + 2, y, 0, 20 - 2 * x, 23, self.wall);
-            // Timber gable with a diamond-shaped sun motif at its centre.
-            let span = match i {
-                0 => 10,
-                1 | 3 => 2,
-                2 => 3,
-                _ => 1,
-            };
-            let edge = 10 - x - span;
-            if edge > 0 {
-                self.block(x + 2, y, 23, edge, 1, self.wall);
-                self.block(12 + span, y, 23, edge, 1, self.wall);
-            }
-            if i == 2 {
-                self.block(9, y, 23, 2, 1, self.post);
-                self.block(11, y, 23, 2, 1, GOLD);
-                self.block(13, y, 23, 2, 1, self.post);
-            } else {
-                self.block(12 - span, y, 23, span * 2, 1, self.post);
-            }
-        }
-        self.piece([10, 72, 0], [4, 24], self.trim, Shape::RidgeTile, 1);
-        for h in (64..80).step_by(4) {
-            self.block(6, h, 4, 2, 2, if h == 76 { self.post } else { 0xb95839 });
         }
     }
 
@@ -539,6 +509,15 @@ impl Builder {
 }
 
 impl Plan {
+    /// Resolve the building default before generating or operating the door.
+    pub fn entrance_layout(&self) -> DoorLayout {
+        match self.door_layout {
+            DoorLayout::Auto if self.kind == Kind::House => DoorLayout::Left,
+            DoorLayout::Auto => DoorLayout::Double,
+            layout => layout,
+        }
+    }
+
     /// Settings for a single leaf, or for both leaves without an override.
     pub fn primary_door(&self) -> DoorOverride {
         DoorOverride {
@@ -570,6 +549,9 @@ impl Plan {
 
     /// Wall, post, roof and trim paints as 24-bit sRGB, including tower stone.
     pub fn colors(&self) -> [u32; 4] {
+        if self.kind == Kind::House {
+            return self.palette.house_colors();
+        }
         let mut colors = match self.palette {
             Palette::Classic => [0xffdfa0, 0x603a30, 0xc64733, 0xea893a],
             Palette::Coastal => [0xfff7dc, 0x25445d, 0x287da1, 0x62c8bc],
@@ -595,6 +577,10 @@ fn unrotated(plan: &Plan) -> Builder {
         trim,
         parts: Vec::new(),
     };
+    if plan.kind == Kind::House {
+        b.house(plan);
+        return b;
+    }
     b.block(0, 0, 0, width, depth, STONE);
     b.storey(4, Some(plan));
     let (first, second) = plan.kind.flights();
@@ -603,10 +589,10 @@ fn unrotated(plan: &Plan) -> Builder {
         b.storey(second.min[1], None);
         b.flight(second);
     }
-    match plan.kind {
-        Kind::House => b.house(),
-        Kind::Shop => b.shop(),
-        Kind::Tower => b.tower(),
+    if plan.kind == Kind::Shop {
+        b.shop();
+    } else {
+        b.tower();
     }
     b
 }
@@ -616,7 +602,7 @@ fn rotated(plan: &Plan) -> Result<Building, String> {
     if plan.direction > 3 {
         return Err("Building direction must be 0–3".into());
     }
-    if plan.door_layout != DoorLayout::Double {
+    if plan.entrance_layout() != DoorLayout::Double {
         if plan.kind == Kind::Tower {
             return Err("A tower needs a double entrance at the central plot boundary".into());
         }
@@ -679,11 +665,15 @@ pub fn generate_at(plan: &Plan, plot: [i32; 2]) -> Result<Building, String> {
     };
     repack_chunk_bricks(&mut building.parts, origin, |part| {
         // A threshold belongs to its own leaf. Separate panes preserve the
-        // surfaces used for tinted glass. Keep the 8×2 entrance beam intact.
+        // surfaces used for tinted glass. Keep the entrance beam and the
+        // seat tying it to the bedroom floor intact.
         let id = BrickId::try_from(part.brick_id)
             .expect("valid building design")
             .decode();
-        part.key.starts_with("threshold-") || id.transmission != 0 || part.at == lintel
+        part.key.starts_with("threshold-")
+            || part.key == "window-seat"
+            || id.transmission != 0
+            || part.at == lintel
     });
     building.parts.sort_by_key(|p| p.at[1]);
     Ok(building)

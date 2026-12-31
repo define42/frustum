@@ -31,11 +31,11 @@ Multiplayer tabs [reload automatically](../crates/frustum-server/README.md#autom
 
 ## Play Harbor Row
 
-Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1:4173/web/world.html#village). You start in the market square facing the red-roofed house.
+Choose **? → Play Harbor Row** or open [the village directly](http://127.0.0.1:4173/web/world.html#village). You start in the market square facing the red brick house with a slate roof.
 
-1. Hold **W** to cross the square. A door button appears within reach. Try **E** to close the doors, then **E** again to open them.
-2. Keep walking forward. The figure climbs the stairs automatically and stops at the upstairs window.
-3. Press **V** once to see across the harbor at the figure's eye height. Drag to look around. Press **V** again to explore from above, and once more to return to the figure.
+1. Hold **W** to cross the square. A door button appears within reach. Try **E** to close the front door, then **E** again to open it.
+2. Walk through the doorway. Continue straight to explore the sitting room and kitchen. To go upstairs, move left with **A** just past the open door and climb the stairs along the wall with **W**.
+3. Move right with **D** across the landing to the middle window. Press **V** once to see across the harbor at the figure's eye height. Drag to look around. Press **V** again to explore from above, and once more to return to the figure.
 4. Press **R** to return to the square. The shop has a roof terrace. The stone tower has a second staircase leading to the battlements.
 
 <img src="../docs/harbor-window.png" alt="The view from the upstairs window across the water to the lookout tower and ferry house" width="640">
@@ -58,7 +58,7 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 | F or **? → Overlays → Full wireframe** | Show all triangle edges through walls, including back faces |
 | O or **? → Overlays → Overdraw heatmap** | Count layers of geometry per pixel |
 | E or door button | Open or close the entire entrance |
-| [ or ] | Operate the left or right leaf as seen from the street |
+| [ or ] | Operate one side of a double door as seen from the street |
 | Shift + E, [ or ] | Pull the door toward you when opening. Otherwise it swings away from you. |
 | WASD or arrows | Walk relative to the camera or pan in explore mode |
 | Shift, Space, R | Sprint, jump and return to spawn while walking |
@@ -85,7 +85,7 @@ In multiplayer, the browser runs the same Rust controller immediately for your o
 
 Choose **? → Visit Riverbank village** to inspect [15 original plot edits](../examples/world/riverbank.json) made through MCP.
 
-Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for seed **26289** on version 1. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk through the open door and continue straight up the stairs.
+Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for seed **26289** on version 1. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk past the open door and look to your left for the stairs.
 
 <img src="../docs/grassland-house.png" alt="The view facing west from the clearing, with a two-storey house and trees beside a minifigure" width="720">
 
@@ -219,7 +219,7 @@ npm run world
 node examples/world/verify.mjs
 ```
 
-The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks. It switches between generator versions for the same seed, checks the distant terrain and restores an edited world. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings, a dive and a return to the surface. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the doors both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks. It switches between generator versions for the same seed, checks the distant terrain and restores an edited world. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings, a dive and a return to the surface. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the front door both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
 
 Run `node examples/world/benchmark-brick-pages.mjs` after the default build to compare ordinary and merged pages for three seeds. The benchmark reports generation time, transfer size and triangle counts. The `inRange` column excludes the local 5 × 5 chunks and the preload margin. It counts every camera direction before view culling. Use the in-game HUD to measure frame rates on a particular device.
 

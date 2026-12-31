@@ -654,7 +654,7 @@ fn camera_for(
         let nearby = world.nearby_door(position);
         let door = nearby.as_ref().map(|b| b.door_open(crate::DoorLeaf::Both));
         let mut reply = serde_json::json!({"frame":frame,"door":door});
-        if let Some(b) = nearby.filter(|b| b.plan.door_layout == crate::DoorLayout::Double) {
+        if let Some(b) = nearby.filter(|b| b.plan.entrance_layout() == crate::DoorLayout::Double) {
             reply["leaves"] = serde_json::json!([
                 b.door_open(crate::DoorLeaf::Left),
                 b.door_open(crate::DoorLeaf::Right)

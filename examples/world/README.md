@@ -4,7 +4,7 @@ See the [browser client](../../client/README.md) for build instructions, control
 
 | Example | What to try |
 | --- | --- |
-| [Harbor Row](harbor.json) | Walk through the doors and climb the stairs to the harbor lookout. |
+| [Harbor Row](harbor.json) | Walk past the open door, take the stairs on the left and turn right on the landing for a view across the harbor. |
 | [Riverside trail](trail.json) | Jump over two granite boulders and cross a chunk boundary. |
 | [Swim the reef](../../client/README.md#swim-the-reef) | Wade into the sea on seed 42 and dive to the coral. |
 | [Riverbank village](riverbank.json) | Inspect 15 plots edited through MCP. |

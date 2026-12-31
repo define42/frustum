@@ -136,15 +136,23 @@ fn interiors_support_spawns_without_operating_a_door_through_the_back_wall() {
         })
         .unwrap();
     }
-    // Both houses touch. The north door is just 4.5 studs from this point.
-    let p = w.spawn_player([12., 27.5]).unwrap();
-    assert_eq!(p.state().position, [12., 7. / 3., 27.5]);
+    // The requested spot is now the kitchen sink. Spawn in the aisle
+    // between the counter and the breakfast table, still inside the house.
+    let kitchen = w.spawn_player([12., 27.5]).unwrap();
+    let [x, y, z] = kitchen.state().position;
+    assert_eq!([x, y], [12., 7. / 3.]);
+    assert!((30.0..=31.0).contains(&z) && kitchen.has_clearance(&w));
+    // Both houses touch. Beside the sink the north door is within 6.5
+    // studs of the player but the rear wall must prevent interaction.
+    let p = Player::spawn(&w, [9., 7. / 3., 27.5]).unwrap();
+    assert_eq!(p.state().position, [9., 7. / 3., 27.5]);
     assert!(w.nearby_door(p.state().position).is_none());
     assert!(w.use_door(&p).is_err());
-    // At 44 the south doors would clip the player's shoulders while closing.
-    let near = Player::spawn(&w, [12., 7. / 3., 44.]).unwrap();
+    // The single door swings through the middle of the hall. Stand
+    // clear of its entire arc to close it from the inside.
+    let near = Player::spawn(&w, [12., 7. / 3., 43.]).unwrap();
     assert!(w.use_door(&near).unwrap_err().contains("swing"));
-    let inside = Player::spawn(&w, [12., 7. / 3., 43.]).unwrap();
+    let inside = Player::spawn(&w, [12., 7. / 3., 41.5]).unwrap();
     assert_eq!(w.use_door(&inside).unwrap().id, "south");
     assert!(w.building_at([0, 0]).unwrap().plan.open);
 

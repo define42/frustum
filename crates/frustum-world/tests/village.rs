@@ -3,8 +3,8 @@
 use frustum_brick::{architecture::Piece, id::BrickId};
 use frustum_content::{Pack, Registry};
 use frustum_world::{
-    camera, chunk_of, origin, Changes, DoorLayout, DoorLeaf, DoorOverride, Input, Kind, Paving,
-    Plan, Player, Structure, World, PLOT_STUDS,
+    camera, chunk_of, origin, Changes, DoorLayout, DoorLeaf, DoorOverride, Input, Kind, Palette,
+    Paving, Plan, Player, Structure, World, PLOT_STUDS,
 };
 use std::path::Path;
 use std::sync::OnceLock;
@@ -37,6 +37,30 @@ fn natural_home(world: &World) -> Structure {
         .expect("a generated home near the grassland start")
 }
 
+// From the hall, sidestep to the left-hand flight, climb to the back wall
+// and follow the landing to the middle window. Brake before each turn.
+fn climb_house(world: &World, player: &mut Player, inward: [f64; 2]) {
+    let left = [inward[1], -inward[0]];
+    let right = [-left[0], -left[1]];
+    for (movement, steps) in [(left, 56), (inward, 110), (right, 56)] {
+        walk_and_stop(world, player, movement, steps);
+    }
+}
+
+fn walk_and_stop(world: &World, player: &mut Player, movement: [f64; 2], steps: usize) {
+    for tick in 0..steps + 8 {
+        player.step(
+            world,
+            Input {
+                movement: if tick < steps { movement } else { [0.; 2] },
+                ..Input::default()
+            },
+        );
+        let state = player.state();
+        assert!(state.grounded && player.has_clearance(world), "{state:?}");
+    }
+}
+
 #[test]
 fn generated_home_has_a_walkable_entrance_stairs_and_persistent_door() {
     check_home_entrance(World::new_with_version(26_289, pack(), 1).unwrap());
@@ -46,6 +70,7 @@ fn generated_home_has_a_walkable_entrance_stairs_and_persistent_door() {
 fn check_home_entrance(mut world: World) {
     let home = natural_home(&world);
     assert_eq!(home.plan.kind, Kind::House);
+    assert_eq!(home.plan.entrance_layout(), DoorLayout::Left);
     assert!(home.plan.open);
     assert_eq!(world.building_size(&home.id), Some([3, 3]));
     assert!(world.changes().buildings.is_empty());
@@ -61,9 +86,12 @@ fn check_home_entrance(mut world: World) {
         movement,
         ..Input::default()
     };
-    for _ in 0..210 {
-        player.step(&world, walk);
-    }
+    walk_and_stop(&world, &mut player, movement, 76);
+    assert_eq!(
+        player.state().position[1],
+        f64::from(home.elevation + 4) / 3.
+    );
+    climb_house(&world, &mut player, movement);
     let upstairs = player.state();
     assert_eq!(upstairs.respawns, 0);
     assert!(upstairs.grounded);
@@ -74,8 +102,8 @@ fn check_home_entrance(mut world: World) {
     let mut restored = World::restore(world.changes().clone(), pack()).unwrap();
     assert!(!restored.building_at(home.plot).unwrap().plan.open);
     // The open house has no saved plan. Both directions still need to
-    // detect a player between the left leaf's endpoints.
-    let [u, v] = entrance_point(home.plan.direction, -2., 8.);
+    // detect a player between the single door's endpoints.
+    let [u, v] = entrance_point(home.plan.direction, 0., 8.);
     let inside = Player::spawn(
         &restored,
         [
@@ -124,10 +152,14 @@ fn generated_designs_match_their_plans_and_survive_regeneration() {
             .into_iter()
             .filter_map(|part| {
                 let p = BrickId::try_from(part.brick_id).unwrap().decode();
-                (p.shape_type == Shape::Door as u8).then_some(p.door_design)
+                (p.shape_type == Shape::Door as u8).then_some((
+                    p.door_design,
+                    p.studs_x,
+                    p.direction,
+                ))
             })
             .collect();
-        assert_eq!(leaves, [index; 2]);
+        assert_eq!(leaves, [(index, 4, home.plan.direction)]);
         seen[usize::from(index)] = true;
         if seen.iter().all(|v| *v) {
             break;
@@ -190,35 +222,36 @@ fn generated_door_clearance_matches_saved_houses_in_every_rotation() {
             };
             let mut saved = world.clone();
             saved.set_door(&home.id, false).unwrap();
-            for side in [-1., 1.] {
-                // A dormant checkpoint may be in the arc if all resting poses fit.
-                let arc = at(side * 2., 13.75);
-                let street = at(side * 3.85, 14.);
-                let room = at(side * 3.85, 8.);
-                let closed = at(side * 2., 10.5);
-                for w in [&world, &saved] {
-                    assert!(!w.door_blocks_respawn(arc));
-                    for pose in [street, room, closed] {
-                        assert!(w.door_blocks_respawn(pose));
-                    }
+            // The four-stud door pivots 1.85 studs left of centre. A
+            // dormant checkpoint can sit between the three resting poses.
+            let arc = at(0., 13.75);
+            let street = at(-1.85, 14.);
+            let room = at(-1.85, 8.);
+            let closed = at(0., 10.5);
+            for w in [&world, &saved] {
+                assert!(!w.door_blocks_respawn(arc));
+                for pose in [street, room, closed] {
+                    assert!(w.door_blocks_respawn(pose));
                 }
-                // A new player should be able to close and pull immediately,
-                // even when the first interaction creates the saved plan.
-                let near = [arc[0], arc[2]];
-                let player = world.spawn_player(near).unwrap();
-                assert_ne!(player.state().position, arc);
-                assert_eq!(player.state(), saved.spawn_player(near).unwrap().state());
-                let mut live = world.clone();
-                assert!(!live.use_door(&player).unwrap().plan.open);
-                assert!(
-                    live.use_door_leaf(&player, DoorLeaf::Both, true)
-                        .unwrap()
-                        .plan
-                        .outward
-                );
-                live.remove_building(&home.id).unwrap();
-                assert!(!live.door_blocks_respawn(street));
+                // There is no second leaf swinging out on the right.
+                assert!(!w.door_blocks_respawn(at(1.85, 14.)));
             }
+            // A new player should be able to close and pull immediately,
+            // even when the first interaction creates the saved plan.
+            let near = [arc[0], arc[2]];
+            let player = world.spawn_player(near).unwrap();
+            assert_ne!(player.state().position, arc);
+            assert_eq!(player.state(), saved.spawn_player(near).unwrap().state());
+            let mut live = world.clone();
+            assert!(!live.use_door(&player).unwrap().plan.open);
+            assert!(
+                live.use_door_leaf(&player, DoorLeaf::Both, true)
+                    .unwrap()
+                    .plan
+                    .outward
+            );
+            live.remove_building(&home.id).unwrap();
+            assert!(!live.door_blocks_respawn(street));
             if seen.iter().all(|v| *v) {
                 break;
             }
@@ -231,8 +264,8 @@ fn closed_house(plan: Plan) -> (World, Player, Player) {
     let mut world = World::new(201, pack()).unwrap();
     let at = |distance| entrance_point(plan.direction, 0., distance);
     let [x, z] = at(16.);
-    // One stud back from the inward sweep, just in front of the stairs.
-    let [u, v] = at(7.);
+    // Clear the inward sweep of either a centred door or a pair.
+    let [u, v] = at(5.5);
     let approach = [x, z].map(|n| (n / f64::from(PLOT_STUDS)).floor() as i32);
     world.edit_terrain(approach, 9).unwrap();
     world
@@ -255,6 +288,7 @@ fn doors_swing_away_from_either_side_unless_reversed_in_every_rotation() {
     for direction in 0..4 {
         let (mut world, outside, inside) = closed_house(Plan {
             direction,
+            door_layout: DoorLayout::Double,
             ..Plan::default()
         });
         for (player, indoors) in [(&outside, false), (&inside, true)] {
@@ -296,6 +330,7 @@ fn separate_leaf_changes_and_opposite_swings_survive_a_save() {
     let (mut world, outside, inside) = closed_house(Plan {
         door_design: 2,
         handle_color: 3,
+        door_layout: DoorLayout::Double,
         right_door: Some(right),
         ..Plan::default()
     });
@@ -340,7 +375,10 @@ fn separate_leaf_changes_and_opposite_swings_survive_a_save() {
 
 #[test]
 fn pulling_a_leaf_into_the_player_does_not_change_the_door() {
-    let (mut world, _, inside) = closed_house(Plan::default());
+    let (mut world, _, inside) = closed_house(Plan {
+        door_layout: DoorLayout::Double,
+        ..Plan::default()
+    });
     // At this point the open left panel would clip the player's shoulder.
     let outside = Player::spawn(&world, [9.05, 3., 25.5]).unwrap();
     let before = world.changes().clone();
@@ -366,6 +404,7 @@ fn moving_leaves_check_the_whole_player_in_both_directions() {
         for (outward, height, distance) in [(true, 3., 13.75), (false, 13. / 3., 8.)] {
             let (mut w, outside, inside) = closed_house(Plan {
                 direction,
+                door_layout: DoorLayout::Double,
                 ..Plan::default()
             });
             let clear = if outward { outside } else { inside };
@@ -404,15 +443,23 @@ fn sweep_includes_the_players_radius_but_respects_height_and_the_curved_tip() {
         .unwrap();
     // Both centres are beyond the 3.85-stud tip. Only the nearer cylinder
     // overlaps the curve. Both are inside the sweep's bounding rectangle.
-    let shoulder = [12., 13. / 3., 20.];
+    let shoulder = [14., 13. / 3., 20.];
     let check = |from: &World, to: &World, p| from.check_door_swings(to, std::iter::once(p));
-    assert!(check(&closed, &inward, shoulder).is_err());
-    assert!(check(&inward, &closed, shoulder).is_err());
-    assert!(check(&closed, &inward, [12., 13. / 3., 19.]).is_ok());
-    assert!(check(&closed, &inward, [12., 11., 20.]).is_ok());
+    // Explicitly choosing the default hinge in the same edit must not
+    // bypass the sweep check. The panel still moves around the same pin.
+    let mut explicit = inward.clone();
+    let mut house = explicit.building_at([0, 0]).unwrap();
+    house.plan.door_layout = DoorLayout::Left;
+    explicit.place_building(house).unwrap();
+    for open in [&inward, &explicit] {
+        assert!(check(&closed, open, shoulder).is_err());
+        assert!(check(open, &closed, shoulder).is_err());
+    }
+    assert!(check(&closed, &inward, [14., 13. / 3., 19.]).is_ok());
+    assert!(check(&closed, &inward, [14., 11., 20.]).is_ok());
     assert!(check(&closed, &outward, shoulder).is_ok());
     // Live edits can reverse a leaf in a single transaction.
-    for p in [shoulder, [10., 3., 25.75]] {
+    for p in [shoulder, [12., 3., 25.75]] {
         assert!(check(&inward, &outward, p).is_err());
         assert!(check(&outward, &inward, p).is_err());
         assert!(check(&outward, &outward, p).is_ok());
@@ -423,6 +470,7 @@ fn sweep_includes_the_players_radius_but_respects_height_and_the_curved_tip() {
 fn outward_swings_clear_smooth_tiles_but_stop_at_exposed_studs() {
     for door_tiles in [true, false] {
         let (mut w, _, _) = closed_house(Plan {
+            door_layout: DoorLayout::Double,
             door_tiles,
             ..Plan::default()
         });
@@ -457,7 +505,7 @@ fn outward_swings_clear_smooth_tiles_but_stop_at_exposed_studs() {
 
 #[test]
 fn single_doors_only_accept_whole_entrance_actions() {
-    for door_layout in [DoorLayout::Left, DoorLayout::Right] {
+    for door_layout in [DoorLayout::default(), DoorLayout::Left, DoorLayout::Right] {
         let (mut world, outside, inside) = closed_house(Plan {
             door_layout,
             ..Plan::default()
@@ -482,6 +530,7 @@ fn outward_swings_respect_other_buildings_in_either_placement_order() {
     // At z=64 the leaf and the wall belong to different chunks.
     let mut w = World::new(201, pack()).unwrap();
     let mut front = house("front", [0, 5]);
+    front.plan.door_layout = DoorLayout::Double;
     front.plan.open = false;
     let back = house("back", [0, 8]);
     w.place_building(front.clone()).unwrap();
@@ -570,6 +619,7 @@ fn old_facing_entrances_are_repaired_in_one_load_in_either_order() {
     a.plan.door_layout = DoorLayout::Left;
     a.plan.outward = true;
     let mut b = house("b", [0, 3]);
+    b.plan.door_layout = DoorLayout::Double;
     b.plan.outward = true;
     b.plan.direction = 2;
     // The pair is initially obstructed by the single entrance's side walls.
@@ -757,7 +807,7 @@ fn reservations_reject_partial_writes_and_release_the_old_site() {
 }
 
 #[test]
-fn from_street_through_the_doors_and_up_to_a_view_of_the_harbor() {
+fn from_street_through_the_door_and_up_to_a_view_of_the_harbor() {
     let mut w = harbor();
     let mut p = w.spawn_player([4., 36.]).unwrap();
     assert_eq!(p.state().position, [4., 10. / 3., 36.]);
@@ -774,20 +824,16 @@ fn from_street_through_the_doors_and_up_to_a_view_of_the_harbor() {
     // Closed leaf at z = 14.5 plus its half-thickness and player radius.
     assert!((z - 15.64).abs() < 1e-6, "{:?}", p.state());
     assert!(w.use_door(&p).unwrap().plan.open);
-    let mut tested = false;
-    for _ in 0..180 {
-        p.step(&w, north);
-        let state = p.state();
-        assert!(state.grounded && p.has_clearance(&w), "{state:?}");
-        if !tested && state.position[2] < 15. {
-            assert!(w.use_door(&p).is_err());
-            assert!(w.building_at([0, 0]).unwrap().plan.open);
-            tested = true;
-        }
-    }
-    assert!(tested);
+    walk_and_stop(&w, &mut p, north.movement, 6);
+    assert!(p.state().position[2] < 15.);
+    assert!(w.use_door(&p).is_err());
+    assert!(w.building_at([0, 0]).unwrap().plan.open);
+    walk_and_stop(&w, &mut p, north.movement, 39);
+    assert_eq!(p.state().position[1], 13. / 3.);
+    climb_house(&w, &mut p, north.movement);
     let state = p.state();
-    assert_eq!(state.position, [4., 37. / 3., -5.]);
+    assert!((state.position[0] - 4.).abs() < 1e-8, "{state:?}");
+    assert_eq!(state.position[1..], [37. / 3., -5.]);
     assert_eq!(state.respawns, 0);
     let view = camera::first_person(state.position, 0., 0.);
     assert!(!view.show_avatar);
@@ -832,6 +878,8 @@ fn stairs_follow_each_rotated_flight_continuously_in_both_directions() {
                 }
                 let (mut x, mut z, mut dz, layer) = if upper {
                     (4., 3., 1., 28)
+                } else if kind == Kind::House {
+                    (4., 18., -1., 4)
                 } else {
                     (width / 2., depth - 4., -1., 4)
                 };
@@ -858,7 +906,12 @@ fn stairs_follow_each_rotated_flight_continuously_in_both_directions() {
                         let state = p.state();
                         let rise = sign * (state.position[1] - y);
                         assert!(state.grounded && p.has_clearance(&w), "{state:?}");
-                        assert_eq!(state.sole_lift, 0.22, "{kind:?} {direction} {state:?}");
+                        // House floors use smooth tiles at both ends of the
+                        // flight. The stair treads themselves remain studded.
+                        let on_slope = state.position[1] > base && state.position[1] < base + 8.;
+                        if kind != Kind::House || on_slope {
+                            assert_eq!(state.sole_lift, 0.22, "{kind:?} {direction} {state:?}");
+                        }
                         assert!(
                             (-1e-8..0.38).contains(&rise),
                             "{kind:?} {direction} {state:?}"
@@ -881,11 +934,76 @@ fn stairs_follow_each_rotated_flight_continuously_in_both_directions() {
 }
 
 #[test]
+fn furnished_house_has_clear_routes_on_both_floors() {
+    let ground = 13. / 3.;
+    let upper = 37. / 3.;
+    for palette in [Palette::Classic, Palette::Coastal, Palette::Orchard] {
+        let mut world = World::new(201, pack()).unwrap();
+        let mut home = house("home", [0, 0]);
+        home.plan.palette = palette;
+        world.place_building(home).unwrap();
+        let mut player = Player::spawn(&world, [12., ground, 19.]).unwrap();
+        // Walk around the end of the coffee table to the sofa and back.
+        walk_and_stop(&world, &mut player, [0., -1.], 13);
+        walk_and_stop(&world, &mut player, [1., 0.], 35);
+        assert!((player.state().position[0] - 17.).abs() < 0.1);
+        assert_eq!(player.state().position[1], ground);
+        walk_and_stop(&world, &mut player, [-1., 0.], 35);
+        // Take the aisle from the sink past the cooker to the fridge.
+        walk_and_stop(&world, &mut player, [0., -1.], 78);
+        assert!((player.state().position[2] - 6.).abs() < 0.2);
+        walk_and_stop(&world, &mut player, [1., 0.], 56);
+        assert!((player.state().position[0] - 20.).abs() < 0.1);
+        assert_eq!(player.state().position[1], ground);
+        walk_and_stop(&world, &mut player, [-1., 0.], 56);
+        walk_and_stop(&world, &mut player, [0., 1.], 78);
+        climb_house(&world, &mut player, [0., -1.]);
+        assert_eq!(player.state().position[1], upper);
+        // From the window, walk between the vanity and the toilet. The
+        // east wall lines up the two-stud player with the shower screen.
+        walk_and_stop(&world, &mut player, [-1., 0.], 7);
+        walk_and_stop(&world, &mut player, [0., 1.], 24);
+        walk_and_stop(&world, &mut player, [1., 0.], 75);
+        assert_eq!(player.state().position[0], 21.);
+        assert!((player.state().position[2] - 6.5).abs() < 0.2);
+        walk_and_stop(&world, &mut player, [0., -1.], 17);
+        assert_eq!(player.state().position[1], 38. / 3.); // One Quad up onto the shower tray.
+        assert!(
+            (player.state().position[2] - 4.).abs() < 0.1,
+            "{:?}",
+            player.state()
+        );
+        walk_and_stop(&world, &mut player, [0., 1.], 17);
+        walk_and_stop(&world, &mut player, [-1., 0.], 71);
+        // Follow the tiled walkway to the bed. The studded band should
+        // change the visual boot offset twice without changing floor height.
+        assert_eq!(player.state().sole_lift, 0.);
+        let mut crossed_studs = false;
+        for _ in 0..56 {
+            player.step(
+                &world,
+                Input {
+                    movement: [0., 1.],
+                    ..Input::default()
+                },
+            );
+            let state = player.state();
+            assert!(state.grounded && (state.position[1] - upper).abs() < 1e-8);
+            crossed_studs |= state.sole_lift == 0.22;
+        }
+        assert!(crossed_studs);
+        assert!((player.state().position[2] - 14.).abs() < 0.2);
+        assert_eq!(player.state().sole_lift, 0.);
+        assert_eq!(player.state().respawns, 0);
+    }
+}
+
+#[test]
 fn current_stair_checkpoint_restores_position_and_dry_spawn() {
     use frustum_physics::Player;
     let mut world = World::new(201, pack()).unwrap();
     world.place_building(house("home", [0, 0])).unwrap();
-    let start = [12., 13. / 3., 21.];
+    let start = [4., 13. / 3., 19.];
     let mut player = Player::spawn(&world, start).unwrap();
     for _ in 0..36 {
         player.step(
@@ -912,46 +1030,46 @@ fn smooth_house_stairs_keep_the_last_half_step_for_the_chase_camera() {
     let mut world = World::new(201, pack()).unwrap();
     world.place_building(house("home", [0, 0])).unwrap();
     // The front of the player's footprint is halfway up the eleven-stud run.
-    let feet = [12., 13. / 3. + 4., 13.5];
+    let feet = [4., 13. / 3. + 4., 11.5];
     let player = Player::spawn(&world, feet).unwrap();
     assert!(player.has_clearance(&world));
-    // Looking downhill, the horizontal chase arm clears the Full tread at Z=8
-    // but stops just before the two Quad plates at Z=7.
+    // Looking downhill, the horizontal chase arm clears the Full tread at Z=6
+    // but stops just before the two Quad plates at Z=5.
     let frame = camera::chase(&world, feet, std::f64::consts::PI, 0., 14.);
     assert!(frame.show_avatar);
-    assert!((8.0..9.0).contains(&frame.eye[2]), "{frame:?}");
+    assert!((6.0..7.0).contains(&frame.eye[2]), "{frame:?}");
 }
 
 #[test]
-fn grassland_house_has_one_four_by_eight_stair_support_across_the_plot_seam() {
+fn grassland_house_has_one_four_by_four_stair_support_across_the_plot_seam() {
     use frustum_physics::{Collider, Scene};
     let world = World::new(201, pack()).unwrap();
-    // Looking north from (-89, 7, 37), the old seam ran along X = -88.
+    // The rotated staircase crosses the plot boundary at X = -88.
     let house = world.building_at([-12, 4]).unwrap();
     assert_eq!(
         (house.plot, house.plan.direction, house.elevation),
         ([-13, 2], 1, 18)
     );
-    let plot = [-12, 3];
+    let plot = [-12, 2];
     let feature = world.visible_plot(plot).unwrap().feature.unwrap();
     let masks = world.stud_coverage_at(plot, &feature);
     let i = feature
         .parts
         .iter()
-        .position(|p| p.at == [5, 16, 0])
+        .position(|p| p.at == [7, 16, 2])
         .unwrap();
     let part = &feature.parts[i];
     let brick = BrickId::try_from(part.brick_id).unwrap().brick().unwrap();
-    assert_eq!(Piece::new(part.at, brick).footprint(), [4, 8]);
+    assert_eq!(Piece::new(part.at, brick).footprint(), [4, 4]);
     // Only the leading row of studs is visible. The far column is covered
     // by a brick reaching across the same boundary.
-    assert_eq!(masks.parts[i], u64::from_le_bytes([0x0e; 8]));
+    assert_eq!(masks.parts[i], 0x0e0e0e0e);
     assert_eq!(world.stud_coverage(&feature).parts, masks.parts);
 
-    let support = Collider::solid([-91., 34. / 3., 24.], [-87., 38. / 3., 32.]);
-    for (x0, x1) in [(-90.5, -90.5), (-88., -88.), (-87.5, -87.5), (-94., -83.)] {
+    let support = Collider::solid([-89., 34. / 3., 18.], [-85., 38. / 3., 22.]);
+    for (x0, x1) in [(-88.5, -88.5), (-88., -88.), (-85.5, -85.5), (-94., -83.)] {
         let mut hits = 0;
-        world.visit([x0, 27.], [x1, 27.], &mut |c| {
+        world.visit([x0, 20.], [x1, 20.], &mut |c| {
             hits += usize::from(c == support);
         });
         assert_eq!(hits, 1, "X = {x0} to {x1}");
@@ -963,8 +1081,8 @@ fn grassland_house_has_one_four_by_eight_stair_support_across_the_plot_seam() {
         .filter(|p| {
             p.key.contains("/building.home--2x0/")
                 && p.at[1] == 34
-                && p.at[2] == 24
-                && (37..41).contains(&p.at[0])
+                && p.at[2] == 18
+                && (39..43).contains(&p.at[0])
         })
         .collect();
     assert_eq!(parts.len(), 1);

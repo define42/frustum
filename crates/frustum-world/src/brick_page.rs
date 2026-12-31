@@ -554,6 +554,7 @@ mod tests {
     #[test]
     fn parallel_open_leaves_keep_their_own_handle_paint() {
         let building = frustum_architecture::generate(&Plan {
+            door_layout: crate::DoorLayout::Double,
             handle_color: 1,
             right_door: Some(crate::DoorOverride {
                 handle_color: 6,

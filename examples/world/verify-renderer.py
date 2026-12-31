@@ -1594,7 +1594,7 @@ def check_touch_controls(page):
 
 
 def check_touch_diagnostics(page):
-    """Keep both panels clear of the controls at the Harbor Row double door."""
+    """Keep both panels clear of the controls at the Harbor Row entrance."""
     original = page.viewport_size
     page.locator("#help").click()
     page.locator("#showTriangles").check()
@@ -1611,9 +1611,13 @@ def check_touch_diagnostics(page):
                     r.top < 0 || r.bottom > innerHeight) throw Error(id+' missing or clipped');
                 return r;
               };
+              const controls = ['stick','leap','door','compass','reset'];
+              for (const id of ['doorLeft','doorRight']) {
+                if (!document.getElementById(id).hidden) controls.push(id);
+              }
               for (const panel of ['renderLegend','triangleStats']) {
                 const a = rect(panel);
-                for (const id of ['stick','leap','doorLeft','door','doorRight','compass','reset']) {
+                for (const id of controls) {
                   const b = rect(id);
                   if (a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top)
                     throw Error(panel+' overlaps '+id+' at '+innerWidth+'×'+innerHeight);
@@ -1718,12 +1722,14 @@ def exercise(page, args, backend):
     finally:
         page.keyboard.up("w")
     if not args.url:
-        # The Harbor Row house starts open. Exercise both door states offline.
-        for label, name in [("Open both", "closed"), ("Close both", "entrance")]:
+        # A single front door offers one action even on small touch screens.
+        assert page.locator("#door span").inner_text() == "Close door"
+        for label, name in [("Open door", "closed"), ("Close door", "entrance")]:
             page.keyboard.press("e")
             page.wait_for_function(
                 "s => document.querySelector('#door span').textContent === s", arg=label
             )
+            assert page.locator("#doorLeft").is_hidden() and page.locator("#doorRight").is_hidden()
             shot(name)
         if backend == "webgl2":
             check_touch_diagnostics(page)
