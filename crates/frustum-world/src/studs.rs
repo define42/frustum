@@ -1,8 +1,8 @@
-//! Contact masks for near-field rendering. A plot is exactly eight rows of
-//! eight studs. No grid or placement data changes when studs are omitted.
+//! Contact masks for near-field rendering. Compute building contacts
+//! before partitioning into plots, then extract one 8×8 mask per brick.
 use crate::{World, PLOT_STUDS};
 use frustum_brick::{architecture::Piece, id::BrickId};
-use frustum_content::Feature;
+use frustum_content::{Feature, Placement};
 use std::{borrow::Cow, collections::BTreeMap};
 
 const _: () = assert!(PLOT_STUDS == 8);
@@ -23,9 +23,38 @@ pub fn stud_rows(hidden: u64) -> [u32; 8] {
 }
 
 impl World {
-    /// Share the post-merge template result across plots and world snapshots.
-    /// Edited structures and generated building fragments have unique layouts.
+    /// Use the plot index when available, including for buildings with
+    /// individual parts and their caps owned by different plots.
+    pub fn stud_coverage_at(&self, plot: [i32; 2], feature: &Feature<'_>) -> Cow<'_, StudCoverage> {
+        if feature.id.starts_with(crate::homestead::NATURAL) {
+            let geometry = self
+                .lots
+                .get(&plot)
+                .map(|lot| &lot.geometry)
+                .or_else(|| self.home_at(plot).map(|home| home.geometry(plot)));
+            if let Some(g) = geometry.filter(|g| g.matches(feature)) {
+                return Cow::Borrowed(&g.coverage);
+            }
+        }
+        self.stud_coverage(feature)
+    }
+
+    /// Share the post-merge result across plots and world snapshots. Use
+    /// stud_coverage_at when the caller already knows the plot coordinate.
     pub fn stud_coverage(&self, feature: &Feature<'_>) -> Cow<'_, StudCoverage> {
+        if feature.id.starts_with(crate::homestead::NATURAL) {
+            let geometry = if feature.id == crate::homestead::NATURAL {
+                crate::homestead::cached_plots().find(|g| g.matches(feature))
+            } else {
+                self.lots
+                    .values()
+                    .map(|lot| &lot.geometry)
+                    .find(|g| g.matches(feature))
+            };
+            if let Some(g) = geometry {
+                return Cow::Borrowed(&g.coverage);
+            }
+        }
         if let Some(cache) = self.templates.get(feature.id) {
             // A feature obtained from another pack, or its unmerged template,
             // can have the same ID with different placement indices.
@@ -48,54 +77,77 @@ impl World {
 }
 
 fn coverage(feature: &Feature<'_>) -> StudCoverage {
-    let mut bottoms = BTreeMap::<i32, u64>::new();
-    let mut tops = vec![(0, 0, 0u64); feature.parts.len()];
-    let [ox, oz] = feature.offset;
-    for (part, top) in feature.parts.iter().zip(&mut tops) {
+    let (caps, parts) = contact_masks(feature.parts, feature.offset, [PLOT_STUDS; 2]);
+    StudCoverage {
+        ground: caps.window(0, 0, 0),
+        parts,
+    }
+}
+
+// An entire building fits in 32 rows of 32 studs. A coverage mask is
+// always relative to the minimum corner of one (at most 8×8) brick.
+#[derive(Default)]
+pub(super) struct Caps(BTreeMap<i32, [u32; 32]>);
+
+impl Caps {
+    pub fn window(&self, x: i32, y: i32, z: i32) -> u64 {
+        let Some(rows) = self.0.get(&y) else {
+            return 0;
+        };
+        let mut bytes = [0; 8];
+        for (byte, row) in bytes.iter_mut().zip(&rows[z as usize..]) {
+            *byte = (row >> x) as u8;
+        }
+        u64::from_le_bytes(bytes)
+    }
+}
+
+pub(super) fn contact_masks(
+    parts: &[Placement],
+    [ox, oz]: [i32; 2],
+    [width, depth]: [i32; 2],
+) -> (Caps, Vec<u64>) {
+    assert!(width <= 32 && depth <= 32);
+    let mut caps = Caps::default();
+    let mut tops = vec![([0; 3], 0u64); parts.len()];
+    for (part, top) in parts.iter().zip(&mut tops) {
         let [x, y, z] = part.at;
-        // World placements are validated, but callers can also supply a
-        // custom feature. Never let a cell wrap into the next row or plot.
         let Ok(id) = BrickId::try_from(part.brick_id) else {
             continue;
         };
         let Ok(mut brick) = id.brick() else { continue };
         let [w, d] = Piece::new(part.at, brick).footprint();
         let (x, z) = (x.saturating_add(ox), z.saturating_add(oz));
-        if x < 0 || z < 0 || x > PLOT_STUDS - w || z > PLOT_STUDS - d {
+        if x < 0 || z < 0 || x > width - w || z > depth - d || w > 8 || d > 8 {
             continue;
         }
         let finish = id.decode();
         let opaque = finish.opacity == 7 && finish.transmission == 0;
         brick.dimensions.include_bottom_pockets = false;
         let mut studs = 0u64;
-        let mut seats = 0u64;
+        let rows = caps.0.entry(y).or_default();
         for v in 0..brick.studs_z {
             for u in 0..brick.studs_x {
                 let (dx, dz) = brick.rotate_cell(i32::from(u), i32::from(v));
-                let cell = 1u64 << (dz * 8 + dx);
                 if brick.has_stud(u, v) {
-                    studs |= cell;
+                    studs |= 1u64 << (dz * 8 + dx);
                 }
                 if opaque && brick.covers_stud(u, v) {
-                    seats |= cell;
+                    rows[(z + dz) as usize] |= 1 << (x + dx);
                 }
             }
         }
-        let shift = z * 8 + x;
-        if seats != 0 {
-            *bottoms.entry(y).or_default() |= seats << shift;
-        }
         if let Some(y) = y.checked_add(brick.height_layers()) {
-            *top = (y, shift, studs);
+            *top = ([x, y, z], studs);
         }
     }
-    let parts = tops
+    let hidden = tops
         .into_iter()
-        .map(|(top, shift, studs)| {
+        .map(|([x, y, z], studs)| {
             if studs == 0 {
                 return 0;
             }
-            let covered = (bottoms.get(&top).copied().unwrap_or(0) >> shift) & studs;
+            let covered = caps.window(x, y, z) & studs;
             if covered == studs {
                 u64::MAX
             } else {
@@ -103,10 +155,7 @@ fn coverage(feature: &Feature<'_>) -> StudCoverage {
             }
         })
         .collect();
-    StudCoverage {
-        ground: bottoms.get(&0).copied().unwrap_or(0),
-        parts,
-    }
+    (caps, hidden)
 }
 
 #[cfg(test)]

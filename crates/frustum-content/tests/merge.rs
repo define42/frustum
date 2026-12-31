@@ -2,7 +2,7 @@ use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
 };
-use frustum_content::{merge_bricks, Placement};
+use frustum_content::{merge_bricks, merge_chunk_bricks, Placement};
 
 fn part(x: i32, z: i32, p: Parameters) -> Placement {
     Placement {
@@ -194,4 +194,113 @@ fn quad_bricks_keep_their_coverage_under_solid_caps_only() {
         assert_eq!(parts.len(), if solid { 3 } else { 2 }, "{shape:?}");
         assert_eq!(parts.last(), Some(&cap));
     }
+}
+
+#[test]
+fn staggered_chunk_join_crosses_two_plot_edges_at_negative_coordinates() {
+    // All four plots contribute. The rotated northwest anchor is last.
+    let anchor = Parameters {
+        direction: 3,
+        height: Height::Quad,
+        ..brick(1, 2)
+    };
+    let flat = |w, d| Parameters {
+        studs_x: w,
+        studs_z: d,
+        direction: 0,
+        ..anchor
+    };
+    let mut source = vec![
+        part(-8, -8, flat(1, 1)),
+        part(-8, -7, flat(3, 1)),
+        part(-9, -8, flat(1, 2)),
+        part(-7, -9, flat(2, 2)),
+        part(-9, -9, anchor),
+    ];
+    source[4].key = "rotated".into();
+    let mut expected = source[4].clone();
+    expected.brick_id = BrickId::encode(Parameters {
+        studs_x: 3,
+        studs_z: 4,
+        ..anchor
+    })
+    .unwrap()
+    .raw();
+    for mut parts in [source.clone(), source.into_iter().rev().collect()] {
+        merge_chunk_bricks(&mut parts, [0, 0], |_| false);
+        assert_eq!(parts, [expected.clone()]);
+    }
+}
+
+#[test]
+fn chunk_joins_obey_shifted_edges_protection_and_whole_parts() {
+    let origin = [-8, 24];
+    let mut parts = vec![
+        part(-10, 87, brick(1, 1)),
+        part(-9, 87, brick(1, 1)),
+        part(-8, 87, brick(1, 1)),
+        part(-9, 88, brick(1, 1)),
+        part(55, 87, brick(1, 1)),
+        part(56, 87, brick(1, 1)),
+        part(55, 88, brick(1, 1)),
+        part(55, 86, brick(1, 1)),
+        // Already spanning a chunk edge. Never split or enlarge it.
+        part(54, 25, brick(4, 1)),
+        part(53, 25, brick(1, 1)),
+        // A 2×3 join would cut through the longer input.
+        part(1, 31, brick(3, 1)),
+        part(1, 32, brick(2, 2)),
+    ];
+    let mut expected = parts[2..].to_vec();
+    expected.insert(0, part(-10, 87, brick(2, 1)));
+    for _ in 0..2 {
+        merge_chunk_bricks(&mut parts, origin, |part| part.at == [55, 0, 86]);
+        assert_eq!(parts, expected);
+    }
+}
+
+#[test]
+fn chunk_joins_keep_finish_and_layer_but_allow_partial_stud_coverage() {
+    let mut cap = part(8, 0, brick(1, 1));
+    cap.at[1] = 4;
+    let other = part(
+        9,
+        0,
+        Parameters {
+            emission: 4,
+            ..brick(1, 1)
+        },
+    );
+    let mut parts = vec![
+        part(7, 0, brick(1, 1)),
+        part(8, 0, brick(1, 1)),
+        other.clone(),
+        cap.clone(),
+    ];
+    merge_chunk_bricks(&mut parts, [0, 0], |_| false);
+    assert_eq!(parts, [part(7, 0, brick(2, 1)), other, cap]);
+}
+
+#[test]
+fn prefer_the_end_of_a_ten_stud_stair_course_and_cap_both_axes_at_eight() {
+    let mut parts = vec![
+        part(54, 56, brick(1, 8)),
+        part(55, 56, brick(1, 8)),
+        part(56, 56, brick(7, 8)),
+        part(63, 56, brick(1, 8)),
+        part(0, 0, brick(8, 1)),
+        part(0, 1, brick(8, 7)),
+        part(0, 8, brick(8, 1)),
+        part(0, 9, brick(8, 1)),
+    ];
+    merge_chunk_bricks(&mut parts, [0, 0], |_| false);
+    assert_eq!(
+        parts,
+        [
+            part(54, 56, brick(2, 8)),
+            part(56, 56, brick(8, 8)),
+            part(0, 0, brick(8, 8)),
+            part(0, 8, brick(8, 2)),
+        ]
+    );
 }

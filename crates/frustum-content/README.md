@@ -4,7 +4,11 @@
 
 [Starter library](../../examples/content) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
 
-For generated worlds, [`merge_bricks`](src/merge.rs) combines whole rectangular bricks or tiles within each 8 × 8 plot. It considers the largest filled rectangles first, preserving the northwest placement's key and orientation. Parts must share a layer, shape, height, color and finish. Fully covered bricks stay separate from exposed bricks so the viewer can still skip hidden studs. The pass runs on world placements and leaves the authored definitions and compiled pack intact.
+For generated worlds, the [rectangle packer](src/merge.rs) considers the largest filled rectangles first, up to 8 × 8 studs. It combines whole bricks or tiles that share a layer, shape, height, color and finish. The northwest placement keeps its key and orientation. The authored definitions and compiled pack stay intact.
+
+- `merge_bricks` works within each 8 × 8 plot. Fully covered bricks stay separate from exposed bricks so the viewer can skip hidden studs.
+- `merge_chunk_bricks` can join pieces across plot edges within a 64 × 64 stud chunk. Pass a chunk corner in the same X/Z coordinates as the placements and a predicate for protected parts. The world computes coverage per stud after merging.
+- `pack_cells` lays out each shoreline layer from a mask of 2 × 2 stud cells. The world keeps the original layout if repacking would add pieces.
 
 ## Try the starter library
 

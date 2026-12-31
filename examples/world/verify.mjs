@@ -1,4 +1,4 @@
-// Run from the repository root after npm run world and a debug MCP build.
+// Run from the repository root after node client/build.mjs and a debug MCP build.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -441,6 +441,18 @@ try {
       BigInt(id) === sand && dx === x % 8 && bottom === y && dz === 6 && exposed),
       `missing ${width}×2 sand Quad at (${x}, ${y}, -42)`);
   }
+  // The rotated house at seed 201 used to export a 3×8 plus a 1×8 at X = −88.
+  await compare([-2,0], lake);
+  const stairCheck = await call('validate_world', {chunk:[-2,0]});
+  assert.equal(stairCheck.checkedBuildings, 1);
+  assert.ok(stairCheck.valid, JSON.stringify(stairCheck.failures));
+  const houseScene = output(wasm.read_scene_chunk(-2,0,false));
+  const oak = encodeBrickId(8, 4, 'full', 0x78432c, {direction:1, roughness:11});
+  const supports = houseScene[28].parts.filter(([,x,y,z]) => x === 5 && y === 16 && z === 0);
+  assert.equal(supports.length, 1);
+  assert.equal(BigInt(supports[0][0]), oak);
+  assert.equal(BigInt(supports[0][4]), 0x0e0e0e0e0e0e0e0en);
+  assert.ok(!houseScene[29].parts.some(([,x,y,z]) => x === 0 && y === 16 && z === 0));
   await verifyShores(reef, {ocean:[0,-1], lake:[6,5], river:[2,-2]});
   await compare([-1,-1], reef);
   const valid = await call('validate_world', {chunk:[-1,-1]});

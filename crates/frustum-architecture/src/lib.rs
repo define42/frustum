@@ -5,7 +5,7 @@ use frustum_brick::{
     id::{BrickId, Parameters, HANDLE_COLORS},
     Height, Shape, DOOR_DESIGNS,
 };
-use frustum_content::{merge_bricks, Placement};
+use frustum_content::{merge_chunk_bricks, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -193,8 +193,8 @@ struct Builder {
 }
 
 impl Builder {
-    // Split horizontal courses at plot boundaries. Slopes run across a
-    // single plot in the direction of their incline, even after turning.
+    // Start with pieces that fit in a plot in every rotation. Once the site
+    // is known, compatible rectangular pieces can span plots in one chunk.
     fn course(&mut self, [x, y, z]: [i32; 3], [w, d]: [i32; 2], mut p: Parameters) {
         let mut u = x;
         while u < x + w {
@@ -391,7 +391,18 @@ impl Builder {
             let h = y + i * 4;
             if house {
                 let depth = 2 * (5 - i);
-                self.block(left, h, low, right - left, depth, OAK);
+                // Give the ten-stud base a joint eight studs from the back.
+                // Otherwise its plot fragments (1 + 8 + 1) cannot join.
+                for offset in (0..depth).step_by(8) {
+                    self.block(
+                        left,
+                        h,
+                        low + offset,
+                        right - left,
+                        (depth - offset).min(8),
+                        OAK,
+                    );
+                }
                 self.half_step(left, h, low + depth, right - left);
             } else {
                 // Compact shops and towers have one stud per Full rise.
@@ -611,9 +622,14 @@ fn unrotated(plan: &Plan) -> Builder {
     b
 }
 
-/// Generate a building on a flat pad. Rotation is about the full footprint.
-/// Keys identify fixed local corners or hinge sides, independent of direction.
+/// Generate a building on a flat pad at the start of a chunk.
 pub fn generate(plan: &Plan) -> Result<Building, String> {
+    generate_at(plan, [0, 0])
+}
+
+/// Generate a building at an absolute northwest plot. Returned corners
+/// stay local. The site determines which joins would cross chunk edges.
+pub fn generate_at(plan: &Plan, plot: [i32; 2]) -> Result<Building, String> {
     if plan.direction > 3 {
         return Err("Building direction must be 0–3".into());
     }
@@ -634,8 +650,6 @@ pub fn generate(plan: &Plan) -> Result<Building, String> {
         }
     }
     let mut b = unrotated(plan);
-    // Each smooth threshold belongs to one leaf, even when both are tiled.
-    merge_bricks(&mut b.parts, [0, 0], |p| p.key.starts_with("threshold-"));
     let mut size = [b.width, b.depth];
     let mut door = [b.width / 2, b.depth - 1];
     for _ in 0..plan.direction {
@@ -656,6 +670,21 @@ pub fn generate(plan: &Plan) -> Result<Building, String> {
         door = [size[1] - door[1], door[0]];
         size.swap(0, 1);
     }
+    // Work in local studs even for sites near the signed plot limits.
+    let origin = plot.map(|p| -p.rem_euclid(8) * 8);
+    let lintel = if plan.direction % 2 == 0 {
+        [door[0] - 4, 24, door[1] - 1]
+    } else {
+        [door[0] - 1, 24, door[1] - 4]
+    };
+    merge_chunk_bricks(&mut b.parts, origin, |part| {
+        // A threshold belongs to its own leaf. Separate panes preserve the
+        // surfaces used for tinted glass. Keep the 8×2 entrance beam intact.
+        let id = BrickId::try_from(part.brick_id)
+            .expect("valid building design")
+            .decode();
+        part.key.starts_with("threshold-") || id.transmission != 0 || part.at == lintel
+    });
     b.parts.sort_by_key(|p| p.at[1]);
     Ok(Building {
         size,

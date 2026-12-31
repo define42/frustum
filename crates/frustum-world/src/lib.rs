@@ -5,6 +5,7 @@
 mod action;
 mod avatar;
 mod brick_page;
+mod building_parts;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod controls;
 mod door;
@@ -133,7 +134,7 @@ pub struct Plot {
     pub beach: bool,
     pub feature: Option<String>,
     /// Owned bricks followed by the feature. X and Z relative to this plot.
-    /// A shore brick belongs to the plot of its minimum corner and can extend
+    /// A shore or building brick belongs to its minimum corner and can extend
     /// into another plot in the same chunk. Use World::chunk for complete coverage.
     pub parts: Vec<Placement>,
 }
@@ -440,8 +441,11 @@ impl World {
             column.feature = water::reef(self.seed(), coord, kind, basin.depth);
         } else if let Some(lot) = self.lots.get(&coord) {
             column.feature = Some(lot.feature());
+            column.building = Some(&lot.geometry);
         } else if let Some(house) = home {
-            column.feature = Some(house.feature(coord));
+            let geometry = house.geometry(coord);
+            column.feature = Some(geometry.feature(homestead::NATURAL));
+            column.building = Some(geometry);
         } else if let Some(feature) = &mut column.feature {
             // Landscape sampling uses ground() directly, so it retains the
             // original tree paints and never pays for a local brick merge.
@@ -531,6 +535,7 @@ impl World {
             sample.feature
         };
         Ok(Column {
+            building: None,
             surface,
             basin: None,
             shore: None,
@@ -652,6 +657,7 @@ struct Blend {
 /// A stack of 8 × 8 bricks starting at Y = -1 on land or at the bed in water.
 /// Detailed shores use layer placements shared across plots in the chunk.
 struct Column<'a> {
+    building: Option<&'a building_parts::BuildingPlot>,
     blend: Option<Blend>,
     surface: Surface,
     basin: Option<Basin>,

@@ -767,6 +767,39 @@ mod tests {
     }
 
     #[test]
+    fn a_spanning_brick_keeps_its_far_corner_when_the_owner_leaves_view() {
+        // A 4×5 stair tread straddles both edges of a 16-stud culling
+        // cell. Only its southeast corner is inside the camera planes.
+        let cube = Bounds::from_vertices(&cube());
+        let tread = Bounds {
+            min: Vec3::ZERO,
+            max: Vec3::new(4., 4. / 3., 5.),
+        };
+        let records = [
+            [1., 14., 4., 13., 1., 1., 1., 1., 1., 1., 0.],
+            [0., 14., 4., 13., 4., 4. / 3., 5., 1., 1., 1., 0.],
+        ];
+        let meshes = [cube, tread];
+        let selectors = [9 | (1 << 8), 9 | (1 << 16)];
+        let mut scene = Prepared::with_selectors(records.as_flattened(), &meshes, true, &selectors)
+            .finish(&meshes, &[]);
+        let mut planes = [Vec4::ZERO; 6];
+        planes[0] = Vec4::new(1., 0., 0., -16.5);
+        planes[1] = Vec4::new(0., 0., 1., -16.5);
+        for owner in [0, 1] {
+            let mut levels = [1 - owner; 64];
+            levels[9] = owner;
+            scene.select(&levels);
+            assert_eq!(scene.batches[0].mesh, usize::from(owner));
+            for draws in [&scene.batches[..], scene.casters()] {
+                assert_eq!(draws.len(), 1);
+                assert_eq!(draws[0].count, 1);
+                assert!(draws[0].bounds.visible(&planes));
+            }
+        }
+    }
+
+    #[test]
     fn inactive_detail_cannot_keep_a_hidden_draw_visible() {
         let meshes = [Bounds::from_vertices(&cube())];
         let glass = crate::packed_material(4 << 14);

@@ -1,9 +1,9 @@
 //! At most one natural house per chunk. Only door changes, removals and
 //! player-built structures need storage in a save or a streamed region.
-use crate::{chunk_of, door::StreetDoor, origin, terrain, Structure, World, PLOT_STUDS};
+use crate::building_parts::{partition, BuildingPlot};
+use crate::{chunk_of, door::StreetDoor, origin, terrain, Structure, World};
 use frustum_architecture::{generate, Palette, Plan};
 use frustum_brick::DOOR_DESIGNS;
-use frustum_content::{Feature, Placement};
 use std::sync::{Mutex, OnceLock};
 
 const PALETTES: [Palette; 3] = [Palette::Classic, Palette::Coastal, Palette::Orchard];
@@ -38,7 +38,17 @@ pub(super) struct Home {
 struct Design {
     door: [i32; 2],
     leaves: Vec<StreetDoor>,
-    lots: [Vec<Placement>; 9],
+    lots: Vec<BuildingPlot>,
+}
+
+const COUNT: usize = PALETTES.len() * 4 * DOOR_DESIGNS.len();
+static DESIGNS: [OnceLock<Design>; COUNT] = [const { OnceLock::new() }; COUNT];
+
+pub(super) fn cached_plots() -> impl Iterator<Item = &'static BuildingPlot> {
+    DESIGNS
+        .iter()
+        .filter_map(OnceLock::get)
+        .flat_map(|d| &d.lots)
 }
 
 impl Home {
@@ -68,25 +78,17 @@ impl Home {
     // Render and collide with the very same architectural bricks. Share the
     // immutable designs across worlds instead of allocating per query.
     fn design(self) -> &'static Design {
-        const COUNT: usize = PALETTES.len() * 4 * DOOR_DESIGNS.len();
-        static DESIGNS: [OnceLock<Design>; COUNT] = [const { OnceLock::new() }; COUNT];
         let variant = usize::from(self.door_design) * PALETTES.len() + self.palette;
         DESIGNS[variant * 4 + usize::from(self.direction)].get_or_init(|| {
             // Share clearance geometry in house coordinates across sites.
             let plan = self.plan();
             let model = generate(&plan).expect("valid house plan");
-            let mut leaves = Vec::with_capacity(2);
-            let mut lots = [const { Vec::new() }; 9];
-            for mut part in model.parts {
-                if let Some(leaf) = StreetDoor::from_part(&plan, &part, [0; 2], 0) {
-                    leaves.push(leaf);
-                }
-                let [x, _, z] = part.at;
-                let index = 3 * (z / PLOT_STUDS) + x / PLOT_STUDS;
-                part.at[0] %= PLOT_STUDS;
-                part.at[2] %= PLOT_STUDS;
-                lots[index as usize].push(part);
-            }
+            let leaves = model
+                .parts
+                .iter()
+                .filter_map(|part| StreetDoor::from_part(&plan, part, [0; 2], 0))
+                .collect();
+            let lots = partition(model.size, model.parts);
             Design {
                 door: model.door,
                 leaves,
@@ -103,13 +105,9 @@ impl Home {
         &self.design().leaves
     }
 
-    pub fn feature(self, [x, z]: [i32; 2]) -> Feature<'static> {
+    pub fn geometry(self, [x, z]: [i32; 2]) -> &'static BuildingPlot {
         let index = (z - self.plot[1]) * 3 + (x - self.plot[0]);
-        Feature {
-            id: NATURAL,
-            offset: [0, 0],
-            parts: &self.design().lots[index as usize],
-        }
+        &self.design().lots[index as usize]
     }
 }
 

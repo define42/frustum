@@ -8,6 +8,7 @@ use frustum_brick::{
     id::{BrickId, Parameters},
     Brick, Height, Shape,
 };
+use frustum_content::Feature;
 use frustum_world::{
     avatar_brick, camera, chunk_of, live::Render, origin, stud_rows, ShoreBrick, State, World,
     PLOTS, PLOT_STUDS,
@@ -170,6 +171,11 @@ impl Snapshot {
                 }
             }
         }
+        // Region views always contain whole chunks. The player view may
+        // have omitted the plot owning part of a building at the edge.
+        if frame.is_some() {
+            scene.building_edges(&self.world)?;
+        }
         scene.shore_layers(&self.world)?;
         let mut avatars = 0;
         for player in self.players {
@@ -222,14 +228,23 @@ impl Snapshot {
     }
 }
 
-// One bit per requested shore plot in this chunk. The owner of a brick
-// can be outside the camera wedge even when part of its top is visible.
-struct ShoreView {
+// One bit per requested plot of a given kind in this chunk. The owner
+// of a brick can be outside the camera wedge while part of it is visible.
+struct ChunkView {
     offset: [i32; 2],
     visible: u64,
 }
 
-impl ShoreView {
+impl ChunkView {
+    fn mark(views: &mut BTreeMap<[i32; 2], Self>, plot: [i32; 2], [x, z]: [i32; 2]) {
+        let [u, v] = plot.map(|p| p.rem_euclid(PLOTS));
+        let view = views.entry(chunk_of(plot)).or_insert(Self {
+            offset: [x - u * PLOT_STUDS, z - v * PLOT_STUDS],
+            visible: 0,
+        });
+        view.visible |= 1 << (v * PLOTS + u);
+    }
+
     fn touches(&self, x: i32, z: i32, w: i32, d: i32) -> bool {
         (z / PLOT_STUDS..=(z + d - 1) / PLOT_STUDS).any(|row| {
             (x / PLOT_STUDS..=(x + w - 1) / PLOT_STUDS)
@@ -245,7 +260,8 @@ struct Scene {
     glass: Vec<Triangle>,
     // The same posed ID can have different exposed studs in each placement.
     meshes: HashMap<(u64, u64), Vec<Triangle>>,
-    shores: BTreeMap<[i32; 2], ShoreView>,
+    shores: BTreeMap<[i32; 2], ChunkView>,
+    buildings: BTreeMap<[i32; 2], ChunkView>,
 }
 
 impl Scene {
@@ -257,6 +273,7 @@ impl Scene {
             glass: Vec::new(),
             meshes: HashMap::new(),
             shores: BTreeMap::new(),
+            buildings: BTreeMap::new(),
         }
     }
 
@@ -294,12 +311,7 @@ impl Scene {
         let mut base = -1;
         if let Some(shore) = tile.shore {
             base = shore.base();
-            let [u, v] = plot.map(|p| p.rem_euclid(PLOTS));
-            let view = self.shores.entry(chunk_of(plot)).or_insert(ShoreView {
-                offset: [x - u * PLOT_STUDS, z - v * PLOT_STUDS],
-                visible: 0,
-            });
-            view.visible |= 1 << (v * PLOTS + u);
+            ChunkView::mark(&mut self.shores, plot, [x, z]);
         } else if let Some(basin) = tile.basin {
             let at = [x as f32, 0., z as f32];
             if !self.submerged {
@@ -344,9 +356,12 @@ impl Scene {
                 self.walls([x as f32, z as f32], [side, side], seal, base, finish)?;
             }
         }
-        let coverage = tile.feature.as_ref().map(|f| world.stud_coverage(f));
-        // A feature always sits on a single 8×8 plate. Keep relief on any
-        // exposed portion. Both renderers shade it only on visible pixels.
+        let coverage = tile
+            .feature
+            .as_ref()
+            .map(|f| world.stud_coverage_at(plot, f));
+        // Keep relief on any exposed portion of this 8×8 plate. Both
+        // renderers shade it only on visible pixels.
         let covered_ground = coverage.as_ref().is_some_and(|c| c.ground == u64::MAX);
         for (raw, dx, dz) in tile.plates {
             let id = BrickId::try_from(raw).map_err(|e| e.to_string())?;
@@ -390,10 +405,70 @@ impl Scene {
         let (Some(feature), Some(coverage)) = (tile.feature, coverage) else {
             return Ok(());
         };
+        if feature.id.starts_with("building.") {
+            ChunkView::mark(&mut self.buildings, plot, [x, z]);
+        }
+        self.feature_parts(feature, &coverage.parts, [x, y, z], None)
+    }
+
+    fn building_edges(&mut self, world: &World) -> Result<(), String> {
+        for (chunk, view) in std::mem::take(&mut self.buildings) {
+            let [cx, cz] = origin(chunk)?;
+            // An 8×8 or smaller brick reaching a visible plot can only
+            // start one plot west, north or northwest, in this same chunk.
+            let west = (view.visible & !u64::from_le_bytes([1; 8])) >> 1;
+            let north = (view.visible | west) >> PLOTS;
+            let mut owners = (west | north) & !view.visible;
+            while owners != 0 {
+                self.check(0)?;
+                let i = owners.trailing_zeros() as i32;
+                owners &= owners - 1;
+                let [u, v] = [i % PLOTS, i / PLOTS];
+                let plot = [cx + u, cz + v];
+                let tile = world.visible_plot(plot)?;
+                let Some(feature) = tile.feature.filter(|f| f.id.starts_with("building.")) else {
+                    continue;
+                };
+                let coverage = world.stud_coverage_at(plot, &feature);
+                let x = view.offset[0] + u * PLOT_STUDS;
+                let z = view.offset[1] + v * PLOT_STUDS;
+                self.feature_parts(
+                    feature,
+                    &coverage.parts,
+                    [x, tile.surface.elevation, z],
+                    Some(&view),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn feature_parts(
+        &mut self,
+        feature: Feature<'_>,
+        masks: &[u64],
+        [x, y, z]: [i32; 3],
+        fringe: Option<&ChunkView>,
+    ) -> Result<(), String> {
         let [ox, oz] = feature.offset;
-        for (p, &hidden) in feature.parts.iter().zip(&coverage.parts) {
-            let (posed, [sx, sz]) = p.posed();
+        for (p, &hidden) in feature.parts.iter().zip(masks) {
             let [dx, dy, dz] = p.at;
+            if let Some(view) = fringe {
+                // Ownership follows the mounted footprint, including for
+                // doors whose posed mesh can swing outside the chunk.
+                let id = BrickId::try_from(p.brick_id).map_err(|e| e.to_string())?;
+                let brick = id.brick().map_err(|e| e.to_string())?;
+                let [w, d] = Piece::new(p.at, brick).footprint();
+                if !view.touches(
+                    x + ox + dx - view.offset[0],
+                    z + oz + dz - view.offset[1],
+                    w,
+                    d,
+                ) {
+                    continue;
+                }
+            }
+            let (posed, [sx, sz]) = p.posed();
             let at = [
                 (x + ox + dx) as f32 + sx as f32,
                 (y + dy) as f32 / 3.,
@@ -473,7 +548,7 @@ impl Scene {
 
     fn shore_bricks(
         &mut self,
-        view: &ShoreView,
+        view: &ChunkView,
         [u, v]: [i32; 2],
         parts: &[ShoreBrick],
     ) -> Result<(), String> {
@@ -1003,6 +1078,43 @@ mod tests {
     }
 
     #[test]
+    fn a_tower_step_draws_once_even_if_only_its_far_corner_is_visible() {
+        use frustum_world::{Kind, Plan, Structure};
+        let mut world = world();
+        world
+            .place_building(Structure {
+                id: "tower".into(),
+                plot: [-2, -2],
+                elevation: 12,
+                plan: Plan {
+                    kind: Kind::Tower,
+                    direction: 1,
+                    ..Plan::default()
+                },
+            })
+            .unwrap();
+        // Use the southeast plot as the scene origin. The lowest rotated
+        // tread spans all four plots and is owned by the northwest one.
+        let plots = [[-2, -2], [-1, -2], [-2, -1], [-1, -1]];
+        for visible in [2, 4, 8, 14, 15] {
+            let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+            for (i, plot) in plots.into_iter().enumerate() {
+                if visible & (1 << i) != 0 {
+                    scene.plot(&world, plot, plot.map(|p| (p + 1) * 8)).unwrap();
+                }
+            }
+            scene.building_edges(&world).unwrap();
+            let y = 16. / 3.;
+            let underside = [[-2., y, -2.], [-2., y, 2.], [3., y, -2.]];
+            assert_eq!(
+                scene.faces.iter().filter(|t| t.points == underside).count(),
+                1,
+                "visible plots {visible:04b}"
+            );
+        }
+    }
+
+    #[test]
     fn spanning_shore_bricks_draw_once_even_with_the_owner_culled() {
         let mut design = frustum_brick::id::Parameters::new(2, 4, 0xacebee);
         design.direction = 1;
@@ -1017,7 +1129,7 @@ mod tests {
         let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), true);
         for visible in [2, 3, 4] {
             scene.faces.clear();
-            let view = ShoreView {
+            let view = ChunkView {
                 offset: [-8, 0],
                 visible,
             };

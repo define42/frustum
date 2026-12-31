@@ -236,7 +236,10 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                     tiers = Some(world.tree_tiers(feature));
                 }
                 let [ox, oz] = feature.offset;
-                let coverage = compact.then(|| world.stud_coverage(&feature));
+                let coverage = compact.then(|| match col.building {
+                    Some(g) => std::borrow::Cow::Borrowed(&g.coverage),
+                    None => world.stud_coverage(&feature),
+                });
                 if let Some(c) = &coverage {
                     ground_mask = (c.ground != 0).then(|| mask(c.ground));
                 }

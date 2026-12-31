@@ -2,6 +2,7 @@
 //! with a taller neighbour, including across plot edges within a chunk.
 use crate::{chunk_of, Shore, World, PLOTS, PLOT_STUDS, STUDS};
 use frustum_brick::{id::BrickId, Height};
+use frustum_content::pack_cells;
 use std::collections::BTreeMap;
 
 /// One physical brick above a detailed shore's shared foundation.
@@ -77,12 +78,8 @@ fn pack(original: Vec<Rect>) -> Vec<Rect> {
     }
     let mut cells = [0u32; SIDE];
     let mut exposed = [0u32; SIDE];
-    let mut first = SIDE;
-    let mut end = 0;
     for r in &original {
         let mask = ((1u32 << r.w) - 1) << r.x;
-        first = first.min(r.z as usize);
-        end = end.max((r.z + r.d) as usize);
         for row in r.z as usize..(r.z + r.d) as usize {
             cells[row] |= mask;
             if r.exposed {
@@ -91,69 +88,35 @@ fn pack(original: Vec<Rect>) -> Vec<Rect> {
         }
     }
     let mut packed = Vec::with_capacity(original.len());
-    // Largest area first. At equal area prefer long runs, then width,
-    // increasing Z and X. Taking long runs before short protrusions
-    // prevents a single step in front of a row from splitting it.
-    const SIZES: [(usize, usize); 16] = [
-        (4, 4),
-        (4, 3),
-        (3, 4),
-        (3, 3),
-        (4, 2),
-        (2, 4),
-        (3, 2),
-        (2, 3),
-        (4, 1),
-        (1, 4),
-        (2, 2),
-        (3, 1),
-        (1, 3),
-        (2, 1),
-        (1, 2),
-        (1, 1),
-    ];
-    for (w, d) in SIZES {
-        for z in first..(end + 1).saturating_sub(d) {
-            let mut starts = cells[z];
-            if starts == 0 {
-                continue;
-            }
-            for row in &cells[z + 1..z + d] {
-                starts &= row;
-            }
-            // A start must contain w consecutive occupied cells in every row.
-            let common = starts;
-            for shift in 1..w {
-                starts &= common >> shift;
-            }
-            while starts != 0 {
-                let x = starts.trailing_zeros() as usize;
-                let mask = ((1u32 << w) - 1) << x;
-                let mut visible = false;
-                let mut buried = 0;
-                for row in z..z + d {
-                    cells[row] &= !mask;
-                    visible |= exposed[row] & mask != 0;
-                    buried |= (((!exposed[row] & mask) >> x) as u16) << (4 * (row - z));
-                }
-                // A large rectangle can strand smaller fragments. Keep
-                // the original partition if this course would cost more.
-                if packed.len() == original.len() {
-                    return original;
-                }
-                packed.push(Rect {
-                    x: x as u8,
-                    z: z as u8,
-                    w: w as u8,
-                    d: d as u8,
-                    exposed: visible,
-                    buried: if visible { buried } else { 0 },
-                });
-                starts &= !mask;
-            }
+    let complete = pack_cells(cells, |x, z, w, d| {
+        // A large rectangle can strand smaller fragments. Keep the
+        // original partition if this course would cost more.
+        if packed.len() == original.len() {
+            return false;
         }
+        let mask = ((1u32 << w) - 1) << x;
+        let mut visible = false;
+        let mut buried = 0;
+        for row in z..z + d {
+            let top = exposed[row as usize] & mask;
+            visible |= top != 0;
+            buried |= (((mask ^ top) >> x) as u16) << (4 * (row - z));
+        }
+        packed.push(Rect {
+            x,
+            z,
+            w,
+            d,
+            exposed: visible,
+            buried: if visible { buried } else { 0 },
+        });
+        true
+    });
+    if complete {
+        packed
+    } else {
+        original
     }
-    packed
 }
 
 /// Each key fixes bottom Y, body height, paint, direction and every finish

@@ -1,7 +1,8 @@
 //! A save holds one plan per building. The spatial index holds only the pieces
 //! in each reserved plot, so rendering and contact queries stay chunk-local.
+use crate::building_parts::{partition, BuildingPlot};
 use crate::{chunk_of, Edit, World, MAX_EDITS, MAX_FEATURE_PARTS, PLOT_STUDS};
-use frustum_architecture::{generate, DoorLayout, Plan};
+use frustum_architecture::{generate_at, DoorLayout, Plan};
 use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
@@ -82,7 +83,7 @@ pub(crate) struct Lot {
     pub elevation: i32,
     size: [i32; 2],
     door: [i32; 2],
-    parts: Vec<Placement>,
+    pub geometry: BuildingPlot,
     pub(super) doors: Vec<crate::door::StreetDoor>,
 }
 
@@ -92,11 +93,7 @@ impl Lot {
     }
 
     pub fn feature(&self) -> Feature<'_> {
-        Feature {
-            id: &self.name,
-            offset: [0, 0],
-            parts: &self.parts,
-        }
+        self.geometry.feature(&self.name)
     }
 }
 
@@ -158,42 +155,11 @@ impl World {
         if index.is_err() && self.changes.buildings.len() >= MAX_BUILDINGS {
             return Err(format!("Limit is {MAX_BUILDINGS} buildings"));
         }
-        let design = generate(&building.plan)?;
+        let design = generate_at(&building.plan, building.plot)?;
         let size = design.size.map(|v| v / PLOT_STUDS);
-        let plot = |x, z| {
-            let [Some(a), Some(b)] = [
-                building.plot[0].checked_add(x),
-                building.plot[1].checked_add(z),
-            ] else {
-                return Err("Building outside the signed plot grid".to_string());
-            };
-            Ok([a, b])
-        };
-        let mut lots = BTreeMap::new();
-        for z in 0..size[1] {
-            for x in 0..size[0] {
-                let coord = plot(x, z)?;
-                if self.edit(coord).is_some()
-                    || self.lots.get(&coord).is_some_and(|lot| lot.id() != id)
-                {
-                    return Err(format!("Plot {coord:?} is already occupied"));
-                }
-                lots.insert(
-                    coord,
-                    Lot {
-                        name: format!("building.{id}"),
-                        elevation: building.elevation,
-                        size,
-                        door: design.door,
-                        parts: Vec::new(),
-                        doors: Vec::new(),
-                    },
-                );
-            }
-        }
-        // Index the actual mount positions once, including entrances split
-        // over two plots. The northwest lot owns the index for this building.
-        lots.get_mut(&building.plot).unwrap().doors = design
+        // Index the mount positions once, including entrances split over
+        // two plots. The northwest lot owns the index for this building.
+        let mut doors = design
             .parts
             .iter()
             .filter_map(|p| {
@@ -205,17 +171,34 @@ impl World {
                 )
             })
             .collect();
-        for mut part in design.parts {
-            let [x, _, z] = part.at;
-            let lot = lots
-                .get_mut(&plot(x / PLOT_STUDS, z / PLOT_STUDS)?)
-                .ok_or("Part outside building footprint")?;
-            if lot.parts.len() >= MAX_FEATURE_PARTS {
+        let mut lots = BTreeMap::new();
+        for (i, geometry) in partition(design.size, design.parts).into_iter().enumerate() {
+            let i = i as i32;
+            let [Some(x), Some(z)] = [
+                building.plot[0].checked_add(i % size[0]),
+                building.plot[1].checked_add(i / size[0]),
+            ] else {
+                return Err("Building outside the signed plot grid".into());
+            };
+            let coord = [x, z];
+            if self.edit(coord).is_some() || self.lots.get(&coord).is_some_and(|lot| lot.id() != id)
+            {
+                return Err(format!("Plot {coord:?} is already occupied"));
+            }
+            if geometry.owned.len() > MAX_FEATURE_PARTS {
                 return Err("Too many building parts per plot".into());
             }
-            part.at[0] %= PLOT_STUDS;
-            part.at[2] %= PLOT_STUDS;
-            lot.parts.push(part);
+            lots.insert(
+                coord,
+                Lot {
+                    name: format!("building.{id}"),
+                    elevation: building.elevation,
+                    size,
+                    door: design.door,
+                    geometry,
+                    doors: std::mem::take(&mut doors),
+                },
+            );
         }
         match index {
             Ok(i) => {

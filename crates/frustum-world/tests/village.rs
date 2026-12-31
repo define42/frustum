@@ -689,7 +689,7 @@ fn one_house_is_whole_across_four_chunks_and_survives_reload() {
     let plan = house("home", [-1, -1]);
     let original = w.chunk([-1, -1]).unwrap();
     w.place_building(plan.clone()).unwrap();
-    let buildings = frustum_architecture::generate(&plan.plan).unwrap();
+    let buildings = frustum_architecture::generate_at(&plan.plan, plan.plot).unwrap();
     let restored = World::restore(w.changes().clone(), pack()).unwrap();
     let mut keys = std::collections::BTreeMap::new();
     for x in -1..=0 {
@@ -919,4 +919,79 @@ fn smooth_house_stairs_keep_the_last_half_step_for_the_chase_camera() {
     let frame = camera::chase(&world, feet, std::f64::consts::PI, 0., 14.);
     assert!(frame.show_avatar);
     assert!((8.0..9.0).contains(&frame.eye[2]), "{frame:?}");
+}
+
+#[test]
+fn grassland_house_has_one_four_by_eight_stair_support_across_the_plot_seam() {
+    use frustum_physics::{Collider, Scene};
+    let world = World::new(201, pack()).unwrap();
+    // Looking north from (-89, 7, 37), the old seam ran along X = -88.
+    let house = world.building_at([-12, 4]).unwrap();
+    assert_eq!(
+        (house.plot, house.plan.direction, house.elevation),
+        ([-13, 2], 1, 18)
+    );
+    let plot = [-12, 3];
+    let feature = world.visible_plot(plot).unwrap().feature.unwrap();
+    let masks = world.stud_coverage_at(plot, &feature);
+    let i = feature
+        .parts
+        .iter()
+        .position(|p| p.at == [5, 16, 0])
+        .unwrap();
+    let part = &feature.parts[i];
+    let brick = BrickId::try_from(part.brick_id).unwrap().brick().unwrap();
+    assert_eq!(Piece::new(part.at, brick).footprint(), [4, 8]);
+    // Only the leading row of studs is visible. The far column is covered
+    // by a brick reaching across the same boundary.
+    assert_eq!(masks.parts[i], u64::from_le_bytes([0x0e; 8]));
+    assert_eq!(world.stud_coverage(&feature).parts, masks.parts);
+
+    let support = Collider::solid([-91., 34. / 3., 24.], [-87., 38. / 3., 32.]);
+    for (x0, x1) in [(-90.5, -90.5), (-88., -88.), (-87.5, -87.5), (-94., -83.)] {
+        let mut hits = 0;
+        world.visit([x0, 27.], [x1, 27.], &mut |c| {
+            hits += usize::from(c == support);
+        });
+        assert_eq!(hits, 1, "X = {x0} to {x1}");
+    }
+    let scene = world.chunk([-2, 0]).unwrap();
+    let parts: Vec<_> = scene
+        .parts
+        .iter()
+        .filter(|p| {
+            p.key.contains("/building.home--2x0/")
+                && p.at[1] == 34
+                && p.at[2] == 24
+                && (37..41).contains(&p.at[0])
+        })
+        .collect();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].brick_id, part.brick_id);
+}
+
+#[test]
+fn a_spanning_tower_step_is_solid_in_all_four_plots_but_counted_once() {
+    use frustum_physics::{Collider, Scene};
+    let mut world = World::new(201, pack()).unwrap();
+    let mut tower = house("test", [-2, -2]);
+    tower.plan.kind = Kind::Tower;
+    world.place_building(tower).unwrap();
+    let step = Collider::solid([-10., 13. / 3., -11.], [-6., 17. / 3., -6.]);
+    for x in [-9.5, -8., -6.5] {
+        for z in [-10.5, -8., -6.5] {
+            let mut hits = Vec::new();
+            world.visit([x, z], [x, z], &mut |c| {
+                if c.min[1] == step.min[1] {
+                    hits.push(c);
+                }
+            });
+            assert_eq!(hits, [step], "{x}, {z}");
+        }
+    }
+    let mut n = 0;
+    world.visit([-12., -12.], [-4., -4.], &mut |c| {
+        n += usize::from(c == step)
+    });
+    assert_eq!(n, 1);
 }

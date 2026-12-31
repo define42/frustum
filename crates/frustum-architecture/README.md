@@ -1,9 +1,9 @@
 # Frustum architecture
 
-Generate a walkable house, shop or tower from a small plan. The same plan produces the same coloured brick IDs and local coordinates.
+Generate a walkable house, shop or tower from a small plan. The same plan and site produce the same coloured brick IDs and local coordinates.
 
 ```rust
-use frustum_architecture::{generate, Kind, Palette, Plan};
+use frustum_architecture::{generate, generate_at, Kind, Palette, Plan};
 
 let plan = Plan {
     kind: Kind::Shop,
@@ -14,6 +14,7 @@ let plan = Plan {
 let shop = generate(&plan).unwrap();
 assert_eq!(shop.size, [16, 24]);
 assert_eq!(shop.door, [1, 12]);
+assert_eq!(shop, generate_at(&plan, [0, 0]).unwrap());
 ```
 
 The equivalent JSON is `{"kind":"shop","direction":1,"palette":"coastal"}`. Only `kind` is required. The entrance faces +Z by default. Directions 1, 2 and 3 face −X, −Z and +X. Choose `classic` (default), `coastal` or `orchard` for the colours of the trim, roof and door.
@@ -43,9 +44,13 @@ Each shape 11 placement keeps its closed mounting corner and ID. Use `Placement:
 
 ## Assembly and stairs
 
-Place the northwest corner at a plot boundary on level terrain. Each placement uses studs for X and Z and Quad layers for Y. The foundation starts at layer zero. Each 8 × 8 plot has its own Full foundation brick and holds every mounting footprint above it, including after rotation. Open leaves can swing outside the plot. All parts are nonmetallic. The opaque bricks use roughness code 11. Clear blue window bricks use transmission code 7 and roughness code 5. The timber posts, sill and deck frame each pane. Flower boxes and shop counters replace the bottom row of glass on the ground-floor front wall.
+Pass the absolute northwest plot to `generate_at(&plan, [plot_x, plot_z])` on level terrain. `generate(&plan)` uses plot `[0, 0]`. Both return local placements in studs for X and Z and Quad layers for Y. Each 8 × 8 plot has its own Full foundation brick starting at layer zero.
 
-Before rotation, the generator joins matching bricks that fill a rectangle within one plot and course. The leaves and their individual tiles stay separate. Each outer hinge meets the adjacent wall. Above a double entrance in a house or shop, the 8 × 2 lintel attaches at both ends to the adjoining floor beams.
+After rotation, matching bricks in one course can join across plots into rectangles up to 8 × 8 studs. A mounting footprint stays inside one 64 × 64 stud chunk. The plot containing the minimum X and Z owns a spanning brick. For example, a house stair support can be a single 4 × 8 brick across a plot boundary. At a chunk boundary that support stays split. The steps and walking surface have the same dimensions at either site.
+
+The leaves and their individual tiles stay separate. Open leaves can swing outside the plot. Each outer hinge meets the adjacent wall. Above a double entrance in a house or shop, the 8 × 2 lintel attaches at both ends to the adjoining floor beams.
+
+All parts are nonmetallic. The opaque bricks use roughness code 11. Clear blue window bricks use transmission code 7 and roughness code 5. Glass panes keep their original surfaces across plot boundaries. The timber posts, sill and deck frame each pane. Flower boxes and shop counters replace the bottom row of glass on the ground-floor front wall.
 
 In houses and shops, each corner post uses one 1 × 2 brick per course where two 1 × 1 bricks meet. Posts between windows use one 2 × 2 brick per course. Each sits entirely on one side of the plot boundary and extends one stud outside the sill, leaving the room clear.
 
@@ -53,4 +58,4 @@ For a direction-zero house, start at local X = 12 and Z = 27. Walk north through
 
 `Plan::flights()` gives the rotated stair footprints in the same coordinates as the building parts. Frustum World uses these bounds to support continuous movement on the stairs. The individual treads remain in the model for rendering and camera collision.
 
-Run `cargo test --locked -p frustum-architecture` to check plot boundaries, seating, clearances and walking routes with the Frustum player.
+Run `cargo test --locked -p frustum-architecture` to check chunk boundaries, seating, clearances and walking routes with the Frustum player.

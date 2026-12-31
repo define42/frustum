@@ -41,6 +41,16 @@ fn plans_are_strict_and_default_to_open() {
 }
 
 fn boxes(building: &Building) -> Vec<Collider> {
+    boxes_at(building, [0, 0])
+}
+
+fn boxes_at(building: &Building, plot: [i32; 2]) -> Vec<Collider> {
+    let chunk = |x: i32, z: i32| {
+        [
+            (i64::from(plot[0]) * 8 + i64::from(x)).div_euclid(64),
+            (i64::from(plot[1]) * 8 + i64::from(z)).div_euclid(64),
+        ]
+    };
     let mut occupied = HashSet::new();
     let mut studs = HashSet::new();
     let mut keys = HashSet::new();
@@ -59,7 +69,11 @@ fn boxes(building: &Building) -> Vec<Collider> {
         assert!(
             x >= 0 && y >= 0 && z >= 0 && x + w <= building.size[0] && z + d <= building.size[1]
         );
-        assert_eq!([x / 8, z / 8], [(x + w - 1) / 8, (z + d - 1) / 8]);
+        assert!(w <= 8 && d <= 8, "oversized {p:?}");
+        assert_eq!(chunk(x, z), chunk(x + w - 1, z + d - 1), "{plot:?} {p:?}");
+        if y == 0 {
+            assert_eq!([x % 8, z % 8, w, d], [0, 0, 8, 8]);
+        }
         if brick.shape == Shape::Door {
             // The hinge must meet a solid side wall for all five courses.
             let [u, v] = [[x - 1, z], [x, z - 1], [x + w, z], [x, z + d]][brick.direction as usize];
@@ -144,7 +158,7 @@ fn boxes(building: &Building) -> Vec<Collider> {
 }
 
 #[test]
-fn plots_fit_and_every_brick_is_seated() {
+fn chunks_fit_and_every_brick_is_seated() {
     for kind in [Kind::House, Kind::Shop, Kind::Tower] {
         for direction in 0..4 {
             for (open, outward) in [(true, false), (true, true), (false, false)] {
@@ -303,7 +317,7 @@ fn cells(parts: &[Placement]) -> HashMap<[i32; 3], Parameters> {
 
 #[test]
 fn merging_preserves_materials_and_both_moving_leaves() {
-    for (kind, saved) in [(Kind::House, 30), (Kind::Shop, 12), (Kind::Tower, 6)] {
+    for (kind, saved) in [(Kind::House, 36), (Kind::Shop, 16), (Kind::Tower, 41)] {
         for palette in [Palette::Classic, Palette::Coastal, Palette::Orchard] {
             for open in [true, false] {
                 let plan = Plan {
@@ -336,7 +350,98 @@ fn merging_preserves_materials_and_both_moving_leaves() {
     }
 }
 
-// Audit the whole plan, including neighbours the per-plot merger cannot see.
+#[test]
+fn chunk_edges_preserve_every_cell_and_attachment_after_rotation() {
+    let unchanged = |b: &Building| {
+        b.parts
+            .iter()
+            .filter(|p| {
+                let id = BrickId::try_from(p.brick_id).unwrap().decode();
+                id.transmission != 0 || id.shape_type != Shape::Brick as u8
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for kind in [Kind::House, Kind::Shop, Kind::Tower] {
+        for direction in 0..4 {
+            let plan = Plan {
+                kind,
+                direction,
+                ..Plan::default()
+            };
+            let whole = generate(&plan).unwrap();
+            assert_eq!(whole, generate_at(&plan, [0, 0]).unwrap());
+            let fixtures = unchanged(&whole);
+            let expected = cells(&whole.parts);
+            // Hit each internal plot joint of a three-plot-wide building,
+            // including both axes at once and sites on either side of zero.
+            for plot in [[-1, -2], [6, 7], [7, 7], [i32::MIN + 7, i32::MAX - 2]] {
+                let building = generate_at(&plan, plot).unwrap();
+                assert_eq!(building.size, whole.size);
+                assert_eq!(building.door, whole.door);
+                boxes_at(&building, plot);
+                assert_eq!(unchanged(&building), fixtures);
+                let actual = cells(&building.parts);
+                assert_eq!(actual.len(), expected.len());
+                for (at, design) in &expected {
+                    assert_eq!(
+                        &actual[at], design,
+                        "{kind:?} {direction} {plot:?} at {at:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn house_stair_supports_join_across_plots_but_stop_at_a_chunk_edge() {
+    // Seed 201, home--2x0. Its oak supports run along X from the west
+    // entrance to the landing, ending one stud into the next plot.
+    let plan = Plan {
+        direction: 1,
+        ..Plan::default()
+    };
+    let supports = |plot| {
+        let b = generate_at(&plan, plot).unwrap();
+        let mut runs = Vec::new();
+        for p in b.parts {
+            let [x, y, z] = p.at;
+            let id = BrickId::try_from(p.brick_id).unwrap();
+            let [w, d] = Piece::new([0; 3], id.brick().unwrap()).footprint();
+            if z == 8
+                && d == 8
+                && (4..24).contains(&y)
+                && (7..17).contains(&x)
+                && id.decode().height == Height::Full
+            {
+                runs.push((y, x, w));
+            }
+        }
+        runs.sort_unstable();
+        runs
+    };
+    let whole = supports([-13, 2]);
+    assert_eq!(
+        whole,
+        [
+            (4, 7, 2),
+            (4, 9, 8),
+            (8, 9, 8),
+            (12, 11, 6),
+            (16, 13, 4),
+            (20, 15, 2)
+        ]
+    );
+    assert_eq!(whole, supports([3, 2]));
+    let split = supports([-2, 2]);
+    for (y, x, w) in whole.into_iter().skip(2) {
+        assert!(split.contains(&(y, x, w - 1)));
+        assert!(split.contains(&(y, 16, 1)));
+    }
+}
+
+// Audit the whole plan, including neighbours across plot boundaries.
 #[test]
 fn no_adjacent_matching_single_studs_in_fixed_brickwork() {
     for kind in [Kind::House, Kind::Shop, Kind::Tower] {

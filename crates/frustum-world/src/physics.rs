@@ -350,7 +350,8 @@ impl World {
                             visible(bounds, Some(uphill));
                         }
                     }
-                    for p in feature.parts {
+                    let incoming = column.building.map_or(&[][..], |g| g.incoming.as_slice());
+                    for p in feature.parts.iter().chain(incoming) {
                         let [dx, dy, dz] = p.at;
                         let brick = BrickId::try_from(p.brick_id)
                             .expect("validated pack ID")
@@ -359,6 +360,20 @@ impl World {
                         let u = x + f64::from(ox + dx);
                         let v = z + f64::from(oz + dz);
                         let c = body(p, brick, u, top + dy, v);
+                        // Query a spanning brick once, from the first plot
+                        // shared by its footprint and the query. A swung leaf
+                        // always uses its original hinge plot.
+                        if column.building.is_some()
+                            && matches!(brick.shape, Shape::Brick | Shape::Tile)
+                        {
+                            let skip = |axis: usize, start: f64, near: f64| {
+                                (c.min[axis] < start && near < start)
+                                    || (c.max[axis] > start + SIDE && near >= start + SIDE)
+                            };
+                            if skip(0, x, min[0]) || skip(2, z, min[1]) {
+                                continue;
+                            }
+                        }
                         if query.check_studs(top + dy + brick.height_layers()) {
                             studs(&brick, u, c.max[1], v, &mut visible);
                         }

@@ -199,6 +199,7 @@ mod tests {
             MAX_FEATURE_PARTS
         ];
         let column = Column {
+            building: None,
             blend: None,
             surface: Surface {
                 biome: "forest",
