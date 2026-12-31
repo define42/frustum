@@ -166,6 +166,7 @@ struct Builder {
     inset: f64,
     direction: u8,
     compact: bool,
+    hidden: [u32; 32],
     mesh: Mesh,
 }
 
@@ -174,6 +175,7 @@ pub(super) fn generate(
     lod: Lod,
     compact: bool,
     parts: Option<&mut Vec<crate::FigurePart>>,
+    hidden: &[u32],
 ) -> Result<Mesh, Error> {
     use Shape::*;
     if !(1..=32).contains(&brick.studs_x) || !(1..=32).contains(&brick.studs_z) {
@@ -280,7 +282,7 @@ pub(super) fn generate(
     let sides = lod.circle_sides();
     let round =
         (brick.shape == RoundBrick && lod == Lod::Full).then(|| round::Profile::new(brick, x, z));
-    let (stud_count, pocket_count, shell) = if let Some(profile) = &round {
+    let (mut stud_count, pocket_count, shell) = if let Some(profile) = &round {
         let n = profile.connector_count();
         let pockets = if d.include_bottom_pockets { n } else { 0 };
         (n, pockets, 4 * profile.rim_len())
@@ -291,6 +293,24 @@ pub(super) fn generate(
     } else {
         (stud_count, pocket_count, 20)
     };
+    // Convert once to local coordinates. Only actual connectors affect the
+    // count, so fully covered slopes and round rims can use their bare cap.
+    let mut local = [0u32; 32];
+    if stud_count > 0 && !hidden.is_empty() {
+        for iz in 0..brick.studs_z {
+            for ix in 0..brick.studs_x {
+                let (dx, dz) = brick.rotate_cell(ix.into(), iz.into());
+                if hidden
+                    .get(dz as usize)
+                    .is_some_and(|row| row & (1 << dx) != 0)
+                    && brick.has_stud(ix, iz)
+                {
+                    local[iz as usize] |= 1 << ix;
+                    stud_count -= 1;
+                }
+            }
+        }
+    }
     let capacity = 3 * (shell + 16 * (stud_count + pocket_count));
     let mesh = Mesh {
         positions: Vec::with_capacity(capacity),
@@ -311,6 +331,7 @@ pub(super) fn generate(
         inset,
         direction: brick.direction,
         compact,
+        hidden: local,
         mesh,
     };
     if brick.shape == Door {

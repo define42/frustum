@@ -77,8 +77,8 @@ function createPreload(module, source) {
     // budget expires. Slot zero is the cube and negative IDs encode stacks.
     const ids = job.ids ??= [0];
     while (ids.length <= meshes.length) {
-      const [id,detail] = meshes[ids.length-1];
-      ids.push(geometry({id},detail));
+      const [id,detail,hidden] = meshes[ids.length-1];
+      ids.push(geometry({id},detail,hidden));
       if (performance.now() >= end) return false;
     }
     if (!job.chunk) {

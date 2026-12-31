@@ -162,7 +162,7 @@ impl Builder {
     }
 
     fn round_deck(&mut self, down: bool, rim: &[Point], rows: &[Row]) {
-        if rows.is_empty() || (down && !self.d.include_bottom_pockets) {
+        if !self.has_connectors(down) {
             let center = point(0.0, rim[0].y, 0.0);
             for i in 0..rim.len() {
                 self.surface(down, rim[i], rim[(i + 1) % rim.len()], center);

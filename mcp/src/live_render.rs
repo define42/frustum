@@ -9,8 +9,8 @@ use frustum_brick::{
     Brick, Height, Shape,
 };
 use frustum_world::{
-    avatar_brick, camera, chunk_of, live::Render, origin, ShoreBrick, State, World, PLOTS,
-    PLOT_STUDS,
+    avatar_brick, camera, chunk_of, live::Render, origin, stud_rows, ShoreBrick, State, World,
+    PLOTS, PLOT_STUDS,
 };
 use serde_json::{json, Value};
 use std::{
@@ -243,7 +243,8 @@ struct Scene {
     submerged: bool,
     faces: Vec<Triangle>,
     glass: Vec<Triangle>,
-    meshes: HashMap<u64, Vec<Triangle>>,
+    // The same posed ID can have different exposed studs in each placement.
+    meshes: HashMap<(u64, u64), Vec<Triangle>>,
     shores: BTreeMap<[i32; 2], ShoreView>,
 }
 
@@ -343,6 +344,10 @@ impl Scene {
                 self.walls([x as f32, z as f32], [side, side], seal, base, finish)?;
             }
         }
+        let coverage = tile.feature.as_ref().map(|f| world.stud_coverage(f));
+        // A feature always sits on a single 8×8 plate. Keep relief on any
+        // exposed portion. Both renderers shade it only on visible pixels.
+        let covered_ground = coverage.as_ref().is_some_and(|c| c.ground == u64::MAX);
         for (raw, dx, dz) in tile.plates {
             let id = BrickId::try_from(raw).map_err(|e| e.to_string())?;
             let brick = id.brick().map_err(|e| e.to_string())?;
@@ -368,7 +373,7 @@ impl Scene {
             }
             self.walls([u, v], [w, d], base, y, finish)?;
             self.check(2)?;
-            let kind = if brick.shape == Shape::Brick {
+            let kind = if brick.shape == Shape::Brick && !covered_ground {
                 PLATE
             } else {
                 BOX
@@ -382,11 +387,11 @@ impl Scene {
                 painted(kind, finish),
             );
         }
-        let Some(feature) = tile.feature else {
+        let (Some(feature), Some(coverage)) = (tile.feature, coverage) else {
             return Ok(());
         };
         let [ox, oz] = feature.offset;
-        for p in feature.parts {
+        for (p, &hidden) in feature.parts.iter().zip(&coverage.parts) {
             let (posed, [sx, sz]) = p.posed();
             let [dx, dy, dz] = p.at;
             let at = [
@@ -394,12 +399,13 @@ impl Scene {
                 (y + dy) as f32 / 3.,
                 (z + oz + dz) as f32 + sz as f32,
             ];
-            self.feature_part(BrickId::try_from(posed).map_err(|e| e.to_string())?, at)?;
+            let id = BrickId::try_from(posed).map_err(|e| e.to_string())?;
+            self.feature_part(id, at, hidden)?;
         }
         Ok(())
     }
 
-    fn feature_part(&mut self, id: BrickId, at: [f32; 3]) -> Result<(), String> {
+    fn feature_part(&mut self, id: BrickId, at: [f32; 3], hidden: u64) -> Result<(), String> {
         let finish = id.decode();
         if finish.opacity == 0 {
             return Ok(());
@@ -412,17 +418,20 @@ impl Scene {
             } else {
                 1. / 3.
             };
-            let kind = if brick.shape == Shape::Brick && finish.transmission != 7 {
-                PLATE
-            } else {
-                BOX
-            };
+            // Rectangles stay at twelve triangles even with partial cover.
+            let kind =
+                if brick.shape == Shape::Brick && finish.transmission != 7 && hidden != u64::MAX {
+                    PLATE
+                } else {
+                    BOX
+                };
             return self.cuboid(at, [w, h, d], finish.color, painted(kind, finish));
         }
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.meshes.entry(id.raw()) {
-            slot.insert(mesh(brick, finish.color)?);
+        let key = (id.raw(), hidden);
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.meshes.entry(key) {
+            slot.insert(mesh(brick, finish.color, hidden)?);
         }
-        let faces = &self.meshes[&id.raw()];
+        let faces = &self.meshes[&key];
         self.check(faces.len())?;
         let part = painted(0, finish);
         let output = if transparent(part) {
@@ -634,7 +643,7 @@ impl Scene {
         let (shirt, arm) = fabric::fabric(player.id);
         let mut brick = avatar_brick(frame)?;
         brick.figure.arm_color = Some(srgb(arm));
-        let faces = mesh(brick, srgb(shirt))?;
+        let faces = mesh(brick, srgb(shirt), 0)?;
         self.check(faces.len())?;
         let (s, c) = (std::f64::consts::PI + player.yaw).sin_cos();
         let (s, c) = (s as f32, c as f32);
@@ -651,9 +660,14 @@ impl Scene {
     }
 }
 
-fn mesh(mut brick: Brick, rgb: u32) -> Result<Vec<Triangle>, String> {
+fn mesh(mut brick: Brick, rgb: u32, hidden: u64) -> Result<Vec<Triangle>, String> {
     brick.dimensions.include_bottom_pockets = false;
-    let mesh = brick.mesh().map_err(|e| e.to_string())?;
+    let mesh = if hidden == 0 {
+        brick.mesh()
+    } else {
+        brick.mesh_with_hidden_studs(&stud_rows(hidden))
+    }
+    .map_err(|e| e.to_string())?;
     Ok(mesh
         .positions
         .as_chunks::<3>()
@@ -701,7 +715,7 @@ mod tests {
         design.shape_type = Shape::Slope as u8;
         design.opacity = 0;
         scene
-            .feature_part(BrickId::encode(design).unwrap(), [0.; 3])
+            .feature_part(BrickId::encode(design).unwrap(), [0.; 3], 0)
             .unwrap();
         assert!(scene.meshes.is_empty() && scene.glass.is_empty() && scene.faces.is_empty());
 
@@ -710,9 +724,9 @@ mod tests {
         design.roughness = 3;
         let id = BrickId::encode(design).unwrap();
         for x in [0., 2.] {
-            scene.feature_part(id, [x, 0., 0.]).unwrap();
+            scene.feature_part(id, [x, 0., 0.], 0).unwrap();
         }
-        assert_eq!(scene.glass.len(), 2 * scene.meshes[&id.raw()].len());
+        assert_eq!(scene.glass.len(), 2 * scene.meshes[&(id.raw(), 0)].len());
         assert!(scene.glass.iter().all(|t| t.part == painted(0, design)));
 
         design.shape_type = Shape::Brick as u8;
@@ -720,11 +734,11 @@ mod tests {
         design.metalness = 1;
         design.emission = 6;
         scene
-            .feature_part(BrickId::encode(design).unwrap(), [4., 0., 0.])
+            .feature_part(BrickId::encode(design).unwrap(), [4., 0., 0.], 0)
             .unwrap();
         design.transmission = 2;
         scene
-            .feature_part(BrickId::encode(design).unwrap(), [6., 0., 0.])
+            .feature_part(BrickId::encode(design).unwrap(), [6., 0., 0.], 0)
             .unwrap();
         let faces = scene.into_faces();
         assert_eq!(faces.partition_point(|t| !transparent(t.part)), 12);
@@ -737,6 +751,98 @@ mod tests {
             );
         }
         assert!(faces[12..].iter().all(|t| transparent(t.part)));
+    }
+
+    #[test]
+    fn live_mesh_cache_keeps_rotated_partial_coverage_separate() {
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        let mut design = Parameters::new(2, 3, 0x346625);
+        design.shape_type = Shape::InvertedSlope as u8;
+        design.direction = 1;
+        let id = BrickId::encode(design).unwrap();
+        // The rotated footprint is 3×2. Cover different single studs,
+        // then reuse the first partial mesh after rendering the bare body.
+        let mut counts = Vec::new();
+        for hidden in [0, 1 << 10, 1, u64::MAX, 1 << 10] {
+            scene.faces.clear();
+            scene.feature_part(id, [0.; 3], hidden).unwrap();
+            let mut exposed = 0u64;
+            for [x, y, z] in scene.faces.iter().flat_map(|t| t.points) {
+                if y > 4. / 3. + 0.01 {
+                    exposed |= 1 << (z as u32 * 8 + x as u32);
+                }
+            }
+            assert_eq!(exposed, 0x0707 & !hidden);
+            counts.push(scene.faces.len());
+        }
+        assert!(counts[0] > counts[1] && counts[1] > counts[3]);
+        assert_eq!(counts[1], counts[4]);
+        assert_eq!(scene.meshes.len(), 4);
+    }
+
+    #[test]
+    fn live_plates_keep_partial_relief_without_extra_triangles() {
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        let mut design = Parameters::new(2, 3, 0xabc123);
+        design.direction = 1;
+        design.emission = 3;
+        let id = BrickId::encode(design).unwrap();
+        for (hidden, kind) in [(0, PLATE), (0x0703, PLATE), (u64::MAX, BOX)] {
+            scene.faces.clear();
+            scene.feature_part(id, [0.; 3], hidden).unwrap();
+            assert_eq!(scene.faces.len(), 12);
+            for t in &scene.faces {
+                let expected = if t.normal[1] > 0. { kind } else { BOX };
+                assert_eq!(t.part, painted(expected, design));
+            }
+        }
+    }
+
+    #[test]
+    fn live_plot_uses_feature_coverage_for_ground_and_tree_parts() {
+        let mut world = world();
+        world.edit_terrain([0, 0], 12).unwrap();
+        world.place_structure([0, 0], "tall-pine").unwrap();
+        world
+            .pave([1, 0], [1, 0], 12, frustum_world::Paving::Path)
+            .unwrap();
+        for (plot, expected) in [([0, 0], PLATE), ([1, 0], BOX)] {
+            let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+            scene.plot(&world, plot, [0, 0]).unwrap();
+            let ground: Vec<_> = scene
+                .faces
+                .iter()
+                .filter(|t| t.normal[1] == 1. && t.points[0][1] == 4.)
+                .map(|t| surface(t.part).0)
+                .collect();
+            assert_eq!(ground, [expected; 2]);
+            if plot == [0, 0] {
+                // Four inverted slopes cap the trunk at layer 24. Its
+                // central four studs must not show through the branches.
+                assert!(!scene
+                    .faces
+                    .iter()
+                    .any(|t| t.points[0][1] == 12. && surface(t.part).0 == PLATE));
+                assert!(scene.meshes.keys().any(|&(_, hidden)| hidden == u64::MAX));
+            }
+        }
+
+        // A fork and a lower tip in each orientation have one of two studs
+        // covered. Check the actual live plot, including its mesh cache.
+        world.place_structure([0, 0], "tall-oak").unwrap();
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        scene.plot(&world, [0, 0], [0, 0]).unwrap();
+        let mut saved = 0;
+        for (&(raw, hidden), faces) in &scene.meshes {
+            if hidden != 0 && hidden != u64::MAX {
+                let brick = BrickId::try_from(raw).unwrap().brick().unwrap();
+                let full = mesh(brick, 0, 0).unwrap();
+                assert_eq!(hidden.count_ones(), 1);
+                assert_eq!(full.len() - faces.len(), 12);
+                saved += full.len() - faces.len();
+            }
+        }
+        assert_eq!(saved, 96);
     }
 
     #[test]
@@ -906,6 +1012,7 @@ mod tests {
             brick_id,
             at: [6, y, 2],
             exposed: y == 4,
+            hidden_studs: 0,
         });
         let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), true);
         for visible in [2, 3, 4] {

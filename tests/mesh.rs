@@ -86,6 +86,23 @@ fn check_modes(brick: &Brick, studs: usize, pockets: usize, compact: usize, prin
     check_closed(&solid);
 }
 
+fn stud_tips(brick: &Brick, mesh: &Mesh) -> HashSet<(i32, i32)> {
+    let d = brick.dimensions;
+    let tip = f64::from(brick.height_layers()) * d.pitch / 3. + d.stud_height;
+    let (width, depth) = if brick.direction.is_multiple_of(2) {
+        (brick.studs_x, brick.studs_z)
+    } else {
+        (brick.studs_z, brick.studs_x)
+    };
+    // Map centred mesh coordinates in millimetres back to grid cells.
+    let cell = |v: f32, n: u8| (f64::from(v) / d.pitch + f64::from(n) / 2.).floor() as i32;
+    mesh.positions
+        .iter()
+        .filter(|p| (f64::from(p[1]) - tip).abs() < 1e-4)
+        .map(|&[x, _, z]| (cell(x, width), cell(z, depth)))
+        .collect()
+}
+
 #[test]
 fn stud_cells_match_rotated_mesh_tips() {
     for code in 0..=Shape::Door as u8 {
@@ -101,18 +118,7 @@ fn stud_cells_match_rotated_mesh_tips() {
                     ..Brick::new(w, d)
                 };
                 let mesh = brick.mesh().unwrap();
-                let dims = brick.dimensions;
-                let tip = f64::from(brick.height_layers()) * dims.pitch / 3. + dims.stud_height;
-                let (width, depth) = if direction % 2 == 0 { (w, d) } else { (d, w) };
-                // Map centred mesh coordinates in millimetres back to grid cells.
-                let cell =
-                    |v: f32, n: u8| (f64::from(v) / dims.pitch + f64::from(n) / 2.).floor() as i32;
-                let tips: HashSet<_> = mesh
-                    .positions
-                    .iter()
-                    .filter(|p| (f64::from(p[1]) - tip).abs() < 1e-4)
-                    .map(|&[x, _, z]| (cell(x, width), cell(z, depth)))
-                    .collect();
+                let tips = stud_tips(&brick, &mesh);
                 assert_eq!(tips.len(), mesh.stud_count);
                 for x in 0..w {
                     for z in 0..d {
@@ -128,6 +134,89 @@ fn stud_cells_match_rotated_mesh_tips() {
             }
         }
     }
+}
+
+#[test]
+fn hidden_studs_close_the_deck_without_changing_pockets_or_silhouette() {
+    for code in 0..=Shape::ArchBrick as u8 {
+        for direction in 0..4 {
+            let brick = Brick {
+                shape: Shape::try_from(code).unwrap(),
+                height: Height::Quad,
+                direction,
+                ..Brick::new(4, 3)
+            };
+            let full = brick.mesh().unwrap();
+            let d = brick.dimensions;
+            let h = (d.pitch / 3.) as f32;
+            let body = |mesh: &Mesh| {
+                mesh.positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .copied()
+                    .filter(|tri| tri.iter().any(|p| p[1] < h))
+                    .collect::<Vec<_>>()
+            };
+            let base = d.base_size;
+            let tip = base - 2. * d.stud_height * d.angle_degrees.to_radians().tan();
+            let stud_volume = d.stud_height * (base * base + base * tip + tip * tip) / 3.;
+            for mask in [&[][..], &[0b1010, 0b0101], &[u32::MAX; 32]] {
+                let mesh = brick.mesh_with_hidden_studs(mask).unwrap();
+                let mut expected = stud_tips(&brick, &full);
+                expected
+                    .retain(|&(x, z)| mask.get(z as usize).is_none_or(|row| row & (1 << x) == 0));
+                assert_eq!(stud_tips(&brick, &mesh), expected);
+                assert_eq!(mesh.stud_count, expected.len());
+                assert_eq!(mesh.pocket_count, full.pocket_count);
+                assert_eq!(mesh.partial_pocket_count, full.partial_pocket_count);
+                assert_eq!(mesh.slope, full.slope);
+                assert_eq!(body(&mesh), body(&full));
+                let removed = full.stud_count - mesh.stud_count;
+                if removed == 0 {
+                    assert_eq!(mesh.positions, full.positions);
+                    assert_eq!(mesh.normals, full.normals);
+                    assert_eq!(mesh.uvs, full.uvs);
+                } else {
+                    assert!(mesh.triangle_count() < full.triangle_count());
+                    // A missing cap, overlap or reversed face changes the signed volume.
+                    let expected_volume = volume(&full) - removed as f64 * stud_volume;
+                    assert!(
+                        (volume(&mesh) / expected_volume - 1.).abs() < 1e-5,
+                        "{brick:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sparse_decks_merge_flat_strips_up_to_the_last_bit_of_the_last_row() {
+    let mut part = Brick::new(32, 32);
+    part.dimensions.include_bottom_pockets = false;
+    let mut mask = [u32::MAX; 32];
+    for direction in 0..4 {
+        part.direction = direction;
+        assert_eq!(
+            part.mesh_with_hidden_studs(&mask).unwrap().triangle_count(),
+            12
+        );
+        mask[31] = !(1 << 31);
+        let sparse = part.mesh_with_hidden_studs(&mask).unwrap();
+        assert_eq!(stud_tips(&part, &sparse), HashSet::from([(31, 31)]));
+        assert_eq!(sparse.stud_count, 1);
+        assert_eq!(sparse.triangle_count(), 28); // Four deck patches, a stud, walls and base.
+        mask[31] = u32::MAX;
+        // One exposed row needs the same number of strips in every orientation.
+        let row = part.mesh_with_hidden_studs(&mask[..31]).unwrap();
+        assert_eq!(row.triangle_count(), 28 + 31 * 12);
+    }
+    part.dimensions.base_size = 10.;
+    assert_eq!(
+        part.mesh_with_hidden_studs(&mask).unwrap_err(),
+        part.mesh().unwrap_err()
+    );
 }
 
 #[test]

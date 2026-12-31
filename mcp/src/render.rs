@@ -2,13 +2,14 @@
 pub(crate) mod live;
 mod transparency;
 use crate::{
-    blueprint::Model,
+    blueprint::{Model, Part},
     editor::{origin_mm, unique_ids},
 };
 use frustum_brick::id::{IOR_VALUES, ROUGHNESS_VALUES};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -142,14 +143,95 @@ fn origin(model: &Model) -> Result<[f64; 3], String> {
     ))
 }
 
+fn solid(part: &Part) -> bool {
+    part.finish.opacity == 7 && part.finish.transmission == 0
+}
+
+fn top(part: &Part) -> i64 {
+    i64::from(part.pos[1]) + i64::from(part.brick.height_layers())
+}
+
+// Each 8×8 block packs into one word. A maximum-size 32×32 brick spans
+// at most 25 blocks even when off grid. Overlapping drafts simply union bits.
+type Seats = HashMap<[i64; 2], u64>;
+type SeatIndex = HashMap<i64, Seats>;
+
+fn cell(part: &Part, dx: i32, dz: i32) -> ([i64; 2], u64) {
+    let x = i64::from(part.pos[0]) + i64::from(dx);
+    let z = i64::from(part.pos[2]) + i64::from(dz);
+    ([x >> 3, z >> 3], 1 << ((z & 7) * 8 + (x & 7)))
+}
+
+fn stud_seats(model: &Model) -> SeatIndex {
+    // Index only layers that can meet an opaque part in this particular view.
+    let mut index = SeatIndex::new();
+    for part in &model.parts {
+        if solid(part) {
+            index.entry(top(part)).or_default();
+        }
+    }
+    for part in &model.parts {
+        let Some(seats) = index
+            .get_mut(&i64::from(part.pos[1]))
+            .filter(|_| solid(part))
+        else {
+            continue;
+        };
+        let b = &part.brick;
+        for z in 0..b.studs_z {
+            for x in 0..b.studs_x {
+                if b.covers_stud(x, z) {
+                    let (dx, dz) = b.rotate_cell(x.into(), z.into());
+                    let (block, bit) = cell(part, dx, dz);
+                    *seats.entry(block).or_default() |= bit;
+                }
+            }
+        }
+    }
+    index
+}
+
+fn hidden_studs(part: &Part, index: &SeatIndex) -> [u32; 32] {
+    let mut hidden = [0; 32];
+    let b = &part.brick;
+    // A translucent lower brick can expose its studs inside the upper pockets.
+    if !solid(part) || b.studs_x > 32 || b.studs_z > 32 {
+        return hidden;
+    }
+    if let Some(seats) = index.get(&top(part)).filter(|s| !s.is_empty()) {
+        for z in 0..b.studs_z {
+            for x in 0..b.studs_x {
+                if b.has_stud(x, z) {
+                    let (dx, dz) = b.rotate_cell(x.into(), z.into());
+                    let (block, bit) = cell(part, dx, dz);
+                    if seats.get(&block).is_some_and(|mask| mask & bit != 0) {
+                        hidden[dz as usize] |= 1 << dx;
+                    }
+                }
+            }
+        }
+    }
+    hidden
+}
+
 fn triangles(model: &Model) -> Result<Vec<Triangle>, String> {
+    model_triangles(model, &stud_seats(model))
+}
+
+fn model_triangles(model: &Model, seats: &SeatIndex) -> Result<Vec<Triangle>, String> {
     let origin = origin(model)?;
     let mut scene = Vec::new();
     for (part_index, part) in model.parts.iter().enumerate() {
         if part.finish.opacity == 0 {
             continue;
         }
-        let mesh = part.brick.mesh().map_err(|e| e.to_string())?;
+        let hidden = hidden_studs(part, seats);
+        let mesh = if hidden == [0; 32] {
+            part.brick.mesh()
+        } else {
+            part.brick.mesh_with_hidden_studs(&hidden)
+        }
+        .map_err(|e| e.to_string())?;
         let rgb = model.palette.get(part.color).ok_or("missing paint")?.1;
         // Remove the world offset before converting to single precision.
         let pos = origin_mm(part);
@@ -585,8 +667,7 @@ pub fn camera(model: &Model, args: Camera) -> Result<Vec<u8>, String> {
 }
 
 fn opaque(model: &Model, t: &Triangle) -> bool {
-    let finish = model.parts[t.part as usize].finish;
-    finish.opacity == 7 && finish.transmission == 0
+    solid(&model.parts[t.part as usize])
 }
 
 /// Rasterize only the requested pixel; nearest depth wins even on a partially covered edge.
@@ -781,7 +862,8 @@ pub fn section(model: &Model, args: Section) -> Result<Vec<u8>, String> {
     if !at.is_finite() {
         return Err("Use a finite cut coordinate".into());
     }
-    let mut scene = triangles(model)?;
+    // A section can expose any part of the stud inside its matching pocket.
+    let mut scene = model_triangles(model, &SeatIndex::new())?;
     // Snap representational noise at shared Quad boundaries.
     for p in scene.iter_mut().flat_map(|t| &mut t.points) {
         if (p[axis] - at).abs() <= 1e-5 + at.abs() * f32::EPSILON {
@@ -1009,6 +1091,97 @@ mod tests {
             serde_json::from_value(json!({"width":96,"height":80,"yaw":0,"pitch":0,"x":48,"y":40}))
                 .unwrap();
         pick(model, args).unwrap()
+    }
+
+    #[test]
+    fn masks_individual_studs_across_rotated_and_negative_grid_blocks() {
+        let mut model = sample();
+        let base = &mut model.parts[0];
+        base.pos = [-8, -5, -1];
+        base.brick = Brick::new(1, 32);
+        base.brick.direction = 1;
+        // Only the rear row of this rotated inverted slope seats a stud.
+        let cap = &mut model.parts[1];
+        cap.pos = [-8, -1, -1];
+        cap.brick = Brick::new(1, 3);
+        cap.brick.direction = 3;
+        cap.brick.shape = frustum_brick::Shape::InvertedSlope;
+        model.parts.push(Part {
+            pos: [23, -1, -1],
+            brick: Brick::new(1, 1),
+            instance_id: Some(783),
+            ..model.parts[1].clone()
+        });
+        model.parts.reverse();
+        let lower = &model.parts[2];
+        let mask = hidden_studs(lower, &stud_seats(&model));
+        assert_eq!(mask[0], (1 << 2) | (1 << 31));
+        let mesh = lower.brick.mesh_with_hidden_studs(&mask).unwrap();
+        assert_eq!((mesh.stud_count, mesh.pocket_count), (30, 32));
+        let scene = triangles(&model).unwrap();
+        assert_eq!(
+            scene.iter().filter(|t| t.part == 2).count(),
+            mesh.triangle_count()
+        );
+        assert!(mesh.triangle_count() < lower.brick.mesh().unwrap().triangle_count());
+    }
+
+    #[test]
+    fn transparent_parts_leave_both_sides_of_a_stud_connection_intact() {
+        let mut model = sample();
+        model.parts[1].pos = [0, 4, 0];
+        let full = model_triangles(&model, &SeatIndex::new()).unwrap().len();
+        for i in [0, 1] {
+            model.parts[i].finish.transmission = 1;
+            assert_eq!(triangles(&model).unwrap().len(), full);
+            model.parts[i].finish = Finish::default();
+            model.parts[i].finish.opacity = 6;
+            assert_eq!(triangles(&model).unwrap().len(), full);
+            model.parts[i].finish = Finish::default();
+        }
+        model.parts[1].finish.opacity = 0;
+        assert_eq!(triangles(&model).unwrap().len(), full / 2);
+    }
+
+    #[test]
+    fn covered_studs_preserve_images_picks_and_reappear_in_layers_and_cuts() {
+        let mut model = sample();
+        model.parts[1].pos = [0, 4, 0];
+        let original = model.clone();
+        let full = model_triangles(&model, &SeatIndex::new()).unwrap();
+        let reduced = triangles(&model).unwrap();
+        assert!(reduced.len() < full.len());
+        for (yaw, pitch) in [(0., 90.), (29., 20.), (0., -90.)] {
+            let frame = Frame::new(96, 80, yaw, pitch).unwrap();
+            assert_eq!(
+                render(&model, 96, 80, yaw, pitch).unwrap(),
+                draw(&full, frame, &model).unwrap()
+            );
+        }
+        let args = serde_json::from_value(json!({"width":96,"height":80,"pitch":90,"x":48,"y":40}))
+            .unwrap();
+        let hit = pick(&model, args).unwrap();
+        assert_eq!(hit["instanceId"], 782);
+        assert_eq!(
+            hit["brickId"],
+            model.parts[1].id(&model.palette).to_string()
+        );
+
+        let args = serde_json::from_value(json!({"width":96,"height":80,"maxLayer":0})).unwrap();
+        let layer = layers(&model, args).unwrap();
+        let mut lower = model.clone();
+        lower.parts.truncate(1);
+        assert_eq!(layer, render(&lower, 96, 80, 29., 20.).unwrap());
+        // Halfway through the stud, the pocket contains a cut face of red plastic.
+        let cut = || {
+            serde_json::from_value(json!({"width":96,"height":80,"axis":"y","at":4.3,"pitch":90}))
+                .unwrap()
+        };
+        assert_eq!(
+            center(section(&model, cut()).unwrap()),
+            center(section(&lower, cut()).unwrap())
+        );
+        assert_eq!(model, original);
     }
 
     #[test]

@@ -55,6 +55,22 @@ toe height of slopes, and apply the same direction. Figures keep their
 joint angles and part colours. The original part is validated at every
 level. Use the full design for connections and `print_mesh()` for printing.
 
+For a full-detail view of stacked parts, `Brick::mesh_with_hidden_studs` can
+omit individual studs covered by the part above. Supply one `u32` per row
+from the rotated minimum corner. Bit X in row Z identifies the cell returned
+by `Brick::rotate_cell`. Missing rows hide nothing. The deck stays closed
+and the original pockets and curved profiles remain intact.
+
+```rust
+use frustum_brick::Brick;
+
+let brick = Brick { direction: 1, ..Brick::new(2, 4) };
+let display = brick.mesh_with_hidden_studs(&[0b1001]).unwrap();
+assert_eq!(display.stud_count, 6); // Both ends of the first four-stud row are covered.
+assert_eq!(display.pocket_count, 8);
+assert_eq!(brick.print_mesh().unwrap().stud_count, 8);
+```
+
 ## Procedural architecture
 
 `frustum_brick::architecture` generates `wall`, `stairs`, `arch`, `tower` and

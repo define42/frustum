@@ -72,7 +72,7 @@ export function verifyTerrain(tiles, scene) {
     assert.equal(scene[i].tone, tile.tone);
     assert.deepEqual(scene[i].shore, tile.shore);
     assert.deepEqual(scene[i].plates, tile.plates);
-    assert.deepEqual(scene[i].layers, tile.layers);
+    assert.deepEqual(scene[i].layers?.map(layer => layer.slice(0,5)), tile.layers);
   }
   for (const [i, tile] of tiles.entries()) {
     if (!tile.shore) continue;
@@ -80,10 +80,11 @@ export function verifyTerrain(tiles, scene) {
     const foundation = decodeBrickId(BigInt(support[0]));
     assert.deepEqual([foundation.studsX, foundation.studsZ, foundation.height], [8, 8, 'quad']);
     assert.deepEqual(support.slice(1), [0, scene[i].base - 1, 0, false]);
-    for (const [id, x, y, z, exposed] of layers) {
+    for (const [index, [id, x, y, z, exposed]] of layers.entries()) {
       const {w, d, height, material} = footprint(id, x, z);
       assert.ok(Number.isInteger(y));
       let visible = false;
+      let hidden = 0n;
       for (let v = z; v < z + d; v += 2) for (let u = x; u < x + w; u += 2) {
         const key = cell(i, u, y, v);
         const layer = expected.get(key);
@@ -91,9 +92,13 @@ export function verifyTerrain(tiles, scene) {
         assert.equal(height, layer.height, key);
         assert.deepEqual(material, layer.material, key);
         visible ||= layer.exposed;
+        if (!layer.exposed && material.opacity === 7 && !material.transmission) {
+          hidden |= 0x303n << BigInt((v-z)*8 + u-x);
+        }
         expected.delete(key);
       }
       assert.equal(exposed, visible);
+      assert.equal(scene[i].layers[index+1][5], visible && hidden ? '0x'+hidden.toString(16) : undefined);
     }
   }
   assert.equal(expected.size, 0, 'missing shore brick at ' + expected.keys().next().value);

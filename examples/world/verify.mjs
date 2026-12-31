@@ -111,6 +111,22 @@ for (const shapeType of [...Array(ARCH_BRICK + 1).keys(), MINIFIGURE]) {
   if ([ROUND_BRICK, ARCH_BRICK, MINIFIGURE].includes(shapeType)) assert.ok(low.length < medium.length);
 }
 
+// Check the full 64-bit Wasm mask at both ends of a rotated plate. The
+// physical design stays intact and hidden bases leave no holes in the deck.
+{
+  const plate = encodeBrickId(8,8,'quad',0x4488ee,{direction:1});
+  const original = mesh(wasm.read_mesh(plate));
+  const masked = mesh(wasm.read_masked_mesh(plate,0x8000000000000001n));
+  const studs = new Set();
+  for (let i=0; i<masked.length; i+=6) {
+    if (masked[i+1] > .34) studs.add(Math.floor(masked[i])+8*Math.floor(masked[i+2]));
+  }
+  assert.equal(studs.size,62);
+  assert.ok(!studs.has(0) && !studs.has(63));
+  assert.ok(masked.length < original.length);
+  assert.deepEqual(mesh(wasm.read_mesh(plate)),original);
+}
+
 // Static figures share their pose and hair mesh across shirt colours.
 // The extra float on each triangle is an sRGB override or -1 for the shirt.
 for (const level of [0,1,2]) {

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {encodeBrickId, DOOR, MINIFIGURE, RECTANGULAR, TILE, SLOPE, INNER_CORNER, CONVEX_CORNER,
-  INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER} from '../src/brick-id.mjs';
+import {encodeBrickId, DOOR, MINIFIGURE, RECTANGULAR, TILE, SLOPE,
+  ROUND_BRICK, ARCH_BRICK, INVERTED_SLOPE} from '../src/brick-id.mjs';
 
 const script = name => readFileSync(new URL('../client/'+name+'.mjs',import.meta.url),'utf8');
 const source = [script('landscape'), script('chunks'), script('viewer').split('function location(')[0]].join('\n');
@@ -16,9 +16,8 @@ const designs = {
 };
 // A 4×2 Full turned to span 2×4, covered by a 2×2 brick and a 2×2 tile.
 const wall = '0x1730200000008023';
-const inverted = [INVERTED_SLOPE, CONVEX_INVERTED_SLOPE, INVERTED_INNER_CORNER];
-const stack = {...grass,feature:'building.house',parts:[
-  ['0x1730000000008021',2,4,1], [wall,2,0,1], ['0x1730000C00008421',2,4,3],
+const stack = {...grass,feature:'building.house',groundMask:'0xc0c0c0c00',parts:[
+  ['0x1730000000008021',2,4,1], [wall,2,0,1,'all'], ['0x1730000C00008421',2,4,3],
 ]};
 
 test('viewer and walking worker share equivalent rectangular meshes only', () => {
@@ -134,8 +133,8 @@ function viewer(plot = () => grass) {
     finishes = Array.from({length:8},()=>Array(16).fill(-1));
     const decode = design;
     design = id => fixtures[id] ?? decode(id);
-    geometry = (info,level=0) => 17 + 3*info.shape + level;
-    ({cache, windowAxis, stream, expandChunk, updateDetail, chunkRecords, studCoverage, anchor:()=>anchor})
+    geometry = (info,level=0,hidden) => hidden ? 999 : 17 + 3*info.shape + level;
+    ({cache, windowAxis, stream, expandChunk, updateDetail, chunkRecords, anchor:()=>anchor})
   `, {document, TextDecoder, performance, gpu, pages, generate, fixtures:designs, online:null});
   function walk(x,z) {
     const cx = state.windowAxis(x,state.anchor()?.cx);
@@ -228,125 +227,63 @@ test('moving the eye within one window changes detail without replacing geometry
   assert.equal(v.moves.length,1);
 });
 
-test('only full coverage at the top face hides studs at close range', () => {
+test('viewer and worker cache distinct partial masks without losing high or low bits', () => {
+  const calls = [];
+  const document = {getElementById:()=>({addEventListener(){}})};
+  const view = runInNewContext(source + `
+    finishes = Array.from({length:8},()=>Array(16).fill(-1));
+    api = {memory:new Uint8Array(72),output_len:()=>72,read_mesh_lod:()=>0,
+      read_masked_mesh:(id,bits)=>{calls.push([id,bits]);return 0}};
+    let next = 0;
+    renderer = {mesh:()=>++next};
+    ({design,geometry})
+  `, {calls,document,TextDecoder,online:null});
+  const worker = runInNewContext(script('chunk-worker')+'\nmeshes = []; ({geometry,meshes})', {self:{},TextDecoder});
+  const id = encodeBrickId(8,8,'full',0x4488ee);
+  const piece = view.design(id);
+  const masks = ['0x8000000000000001','0x8000000000000000','0x1'];
+  for (const geometry of [view.geometry,worker.geometry]) {
+    const ids = new Set([geometry(piece),geometry(piece,1)]);
+    for (const hidden of masks) {
+      const first = geometry(piece,0,hidden);
+      assert.equal(first,geometry(piece,0,hidden));
+      ids.add(first);
+    }
+    assert.equal(ids.size,5);
+  }
+  assert.deepEqual(calls.map(([brick,bits])=>[brick,bits]),masks.map(h=>[id,BigInt(h)]));
+  assert.deepEqual(Array.from(worker.meshes.slice(2),r=>Array.from(r)),masks.map(h=>[id,0,h]));
+  const repaint = view.design(encodeBrickId(8,8,'full',0xffffff));
+  assert.equal(view.geometry(piece,0,masks[0]),view.geometry(repaint,0,masks[0]));
+});
+
+test('near meshes preserve partial decks and fully covered curves at full resolution', () => {
   const v = viewer();
-  function lowerMesh(parts,eye=4) {
-    const chunk = v.expandChunk(0,0,[{...stack,parts}]);
+  const id = type=>encodeBrickId(4,4,'full',0x4488ee,{shapeType:type});
+  function lowerMesh(type,mask,eye=4) {
+    const chunk = v.expandChunk(0,0,[{...grass,parts:[[id(type),0,0,0,mask]]}]);
     v.updateDetail(chunk,0,0,2,3,[eye,10,4]);
-    const rows = v.chunkRecords(chunk);
-    // At ground level only the lower brick starts at Y = 6 studs.
-    return Array.from(rows).filter((_,i)=>i%11 === 0 && rows[i+2] === 6);
+    return v.chunkRecords(chunk).at(-11);
   }
-  const [cap,base] = stack.parts;
-  assert.deepEqual(lowerMesh(stack.parts),[18]); // bare body, original clearances
-  assert.deepEqual(lowerMesh([base,[wall,2,4,1]]),[18]);
-  assert.deepEqual(lowerMesh([['0x1730200000008423',2,0,1],[wall,2,1,1]]),[18]); // Quad
-  assert.deepEqual(lowerMesh([cap,base]),[17]); // the other half is exposed
-  assert.deepEqual(lowerMesh([base,[wall,2,5,1]]),[17]); // one Quad of air
-  assert.deepEqual(lowerMesh([base,['0x1730202800008023',2,4,1]]),[17]); // arch
-  for (const shapeType of inverted) {
-    // The inclined underside cannot hide a full grid on the brick below.
-    const cover = encodeBrickId(4,2,'full',0,{shapeType,direction:1});
-    assert.deepEqual(lowerMesh([base,[cover,2,4,1]]),[17]);
-  }
-  assert.deepEqual(lowerMesh([base,['0x1730200400008023',2,4,1]]),[18]); // Full slope
-  assert.deepEqual(lowerMesh([base,['0x1730200400008423',2,4,1]]),[17]); // thin Quad slope
-  assert.deepEqual(lowerMesh(stack.parts,-100),[0]); // distant cube
-});
-
-test('inverted tree pieces lose studs only when their entire rotated deck is capped', () => {
-  const v = viewer();
-  for (const shapeType of inverted) for (const direction of [0,1,2,3]) {
-    // Put the last stud in cell (7,7), including after a quarter turn.
-    const [w,d] = direction % 2 ? [2,3] : [3,2];
-    const x = 8-w, z = 8-d;
-    for (const height of ['full','quad']) {
-      const top = height === 'full' ? 4 : 1;
-      const lower = [encodeBrickId(3,2,height,0x346625,{shapeType,direction}),x,0,z];
-      const cap = [encodeBrickId(w-1,d,'quad',0),x,top,z];
-      const strip = (options = {}, depth = d) =>
-        [encodeBrickId(depth,1,'quad',0,{shapeType:TILE,direction:3,...options}),7,top,z];
-      function check(parts, hidden, reason) {
-        const rows = v.chunkRecords({tiles:[{...grass,parts}],levels:[7]});
-        // Only the inverted piece starts at the plot's surface (Y = 6).
-        const meshes = Array.from(rows).filter((_,i)=>i%11 === 0 && rows[i+2] === 6);
-        const detailed = 17 + 3*shapeType;
-        assert.deepEqual(meshes,[detailed + Number(hidden)],`${shapeType}/${direction}/${height}: ${reason}`);
-      }
-      check([lower],false,'exposed');
-      check([strip(),lower,cap],true,'split across two opaque pieces');
-      check([lower,cap,strip({},d-1)],false,'one exposed stud');
-      check([lower,cap,strip({opacity:6})],false,'partly transparent');
-      check([lower,cap,strip({transmission:7})],false,'clear glass');
-      check([lower,cap,strip({shapeType:SLOPE})],false,'thin Quad slope');
-      check([lower,[encodeBrickId(w,d,'full',0,{shapeType:SLOPE}),x,top,z]],true,'Full slope');
-      check([lower,[encodeBrickId(w,d,'quad',0),x,top+1,z]],false,'one Quad of air');
-    }
+  for (const shape of [RECTANGULAR,SLOPE,INVERTED_SLOPE,ROUND_BRICK,ARCH_BRICK]) {
+    assert.equal(lowerMesh(shape,undefined),17+3*shape);
+    assert.equal(lowerMesh(shape,'0x2000000'),999);
+    assert.equal(lowerMesh(shape,'all'),shape < ROUND_BRICK ? 18+3*shape : 999);
+    assert.notEqual(lowerMesh(shape,'0x2000000',-100),999);
   }
 });
 
-test('tall pine hides 16 buried studs while keeping its eight exposed branch studs', () => {
+test('the terrain cap and shoreline use partial masks only for near meshes', () => {
   const v = viewer();
-  // Contact pairs from tall-pine, omitting the straight trunk and intermediate fillers.
-  const parts = [[encodeBrickId(2,2,'full',0),3,20,3]];
-  for (let direction=0; direction<4; direction++) {
-    function place(shapeType,w,d,x,y,z) {
-      const id = encodeBrickId(w,d,'full',0,{shapeType,direction});
-      for (let i=0; i<direction; i++) [x,z,w,d] = [8-z-d,x,d,w];
-      parts.push([id,x,y,z]);
-    }
-    place(INVERTED_SLOPE,1,3,3,24,1);
-    place(SLOPE,2,2,2,32,0);
-    for (const y of [32,44]) {
-      place(CONVEX_CORNER,3,2,1,y,2);
-      place(CONVEX_INVERTED_SLOPE,2,2,2,y+4,2);
-    }
-    place(CONVEX_CORNER,2,2,2,52,2);
-    place(CONVEX_CORNER,1,1,3,56,3);
+  const partial = {...grass,groundMask:'0x8000000000000001'};
+  const shore = {...grass,shore:{kind:'lake',water:0x4267a4,heights:Array(16).fill(1)},
+    layers:[['grass',0,-4,0,false],['sand',0,-3,0,true,'0x303']]};
+  for (const tile of [partial,shore]) {
+    const draw = level=>v.chunkRecords({tiles:[tile],levels:[level]});
+    assert.equal(draw(39).at(-11),999);
+    assert.notEqual(draw(38).at(-11),999);
   }
-  const rows = v.chunkRecords({tiles:[{...grass,parts}],levels:[7]});
-  const meshes = Array.from(rows).filter((_,i)=>i%11 === 0 && rows[i+2] >= 6);
-  assert.equal(meshes.filter(id=>id === 18).length,1); // four trunk studs
-  assert.equal(meshes.filter(id=>id === 18+3*CONVEX_CORNER).length,12); // one per corner
-  assert.equal(meshes.filter(id=>id === 17+3*SLOPE).length,4); // two per branch
-});
-
-test('only flat cells on rotated slopes and corners can seat or carry studs', () => {
-  const v = viewer();
-  function hidden(parts) {
-    v.chunkRecords({tiles:[{...grass,parts}],levels:[7]});
-    return Array.from(v.studCoverage.get(parts));
-  }
-  const one = encodeBrickId(1,1,'full',0);
-  for (const [upright,underside,grid] of [
-    [SLOPE,INVERTED_SLOPE,['000','111']],
-    [CONVEX_CORNER,CONVEX_INVERTED_SLOPE,['000','001']],
-    [INNER_CORNER,INVERTED_INNER_CORNER,['001','111']],
-    [SLOPE,INVERTED_SLOPE,['000']],
-    [CONVEX_CORNER,CONVEX_INVERTED_SLOPE,['0','0','0']],
-    [INNER_CORNER,INVERTED_INNER_CORNER,['0','0','1']],
-    [INNER_CORNER,INVERTED_INNER_CORNER,['001']],
-  ]) {
-    let rows = grid;
-    for (let direction=0; direction<4; direction++) {
-      const id = (shapeType,finish={}) =>
-        encodeBrickId(grid[0].length,grid.length,'full',0,{shapeType,direction,...finish});
-      const bases = rows.flatMap((row,z)=>Array.from(row,(_,x)=>[one,x,0,z]));
-      const cells = Array.from(rows.join(''),Number);
-      const seats = finish => hidden([...bases,[id(underside,finish),0,4,0]]).slice(0,-1);
-      const label = `${underside}/${direction}/${grid}`;
-      assert.deepEqual(seats(),cells,label);
-      assert.ok(!seats({transmission:7}).some(Boolean),label);
-      assert.ok(!seats({opacity:6}).some(Boolean),label);
-      const caps = bases.filter((_,i)=>cells[i]).map(([brick,x,,z])=>[brick,x,4,z]);
-      const lower = [id(upright),0,0,0];
-      if (caps.length) assert.equal(hidden([lower,...caps])[0],1,label);
-      if (caps.length > 1) {
-        for (const gap of caps) assert.equal(hidden([lower,...caps.filter(cap=>cap !== gap)])[0],0,label);
-      }
-      rows = Array.from(rows[0],(_,x)=>rows.map(row=>row[x]).reverse().join(''));
-    }
-  }
+  assert.equal(v.chunkRecords({tiles:[{...grass,groundMask:'all'}],levels:[7]}).at(-11),0);
 });
 
 test('only solid rectangular wall meshes declare a body below the studs', () => {
@@ -369,7 +306,7 @@ test('glass keeps sill studs visible and uses one transparent box at every detai
   const v = viewer();
   for (const shapeType of [RECTANGULAR,TILE]) {
     const pane = encodeBrickId(4,2,'full',0xb9e8ff,{shapeType,direction:1,transmission:7,roughness:5});
-    const parts = [stack.parts[1],[pane,2,4,1],[pane,2,8,1],[pane,2,12,1]];
+    const parts = [[wall,2,0,1],[pane,2,4,1],[pane,2,8,1],[pane,2,12,1]];
     const chunk = v.expandChunk(0,0,[{...stack,parts}]);
     for (const eye of [4,200]) {
       v.updateDetail(chunk,0,0,2,3,[eye,10,4]);
@@ -385,19 +322,17 @@ test('glass keeps sill studs visible and uses one transparent box at every detai
         if (selectors) assert.equal(selectors.at(-1),0);
       }
     }
-    assert.deepEqual(Array.from(v.studCoverage.get(parts)),[0,0,0,0]);
+    assert.equal(v.chunkRecords({tiles:[{...grass,parts}],levels:[7]}).at(-22),17);
   }
 });
 
-test('all ID finishes survive chunk packing and transparent parts leave studs visible', () => {
+test('all ID finishes survive chunk packing', () => {
   const v = viewer();
   const rows = (options,shapeType=SLOPE) => {
     const id = encodeBrickId(2,4,'full',0x4488ee,{...options,shapeType});
-    const parts = [stack.parts[1],[id,2,4,1]];
+    const parts = [[wall,2,0,1],[id,2,4,1]];
     const tile = {...grass,parts};
     const records = v.chunkRecords({tiles:[tile],levels:[7]});
-    const opaque = (options.opacity ?? 7) === 7 && !options.transmission;
-    assert.equal(v.studCoverage.get(parts)[0],Number(opaque && [0,1,2,3,4,8].includes(shapeType)));
     if (options.opacity === 0) {
       assert.equal(records.at(-11),17); // Sill only
       return null;
@@ -432,28 +367,21 @@ test('special ground uses the ID on both support and cap and keeps its picking b
   }
 });
 
-test('stud coverage follows shared templates and is recalculated for edited parts', () => {
+test('shared templates retain both masks and a replaced building receives the new coverage', () => {
   const v = viewer();
-  const parts = stack.parts.slice();
   const feature = 'wall-template';
-  const chunk = v.expandChunk(0,0,[{...grass,feature,parts},{...grass,feature}]);
-  v.updateDetail(chunk,0,0,2,3,[180,10,4]);
-  v.chunkRecords(chunk);
-  assert.ok(!v.studCoverage.has(parts)); // No near meshes in a distant static view.
-  v.chunkRecords(chunk,[]); // Walking packs all variants, even at a distance.
-  const cached = v.studCoverage.get(parts);
-  assert.deepEqual(Array.from(cached),[0,1,0]);
-  const next = v.expandChunk(1,0,[{...grass,feature,parts:parts.slice()}]);
-  v.updateDetail(next,1,0,2,2,[4,10,4]);
-  v.chunkRecords(next);
-  assert.equal(v.studCoverage.get(next.tiles[0].parts),cached);
-
-  const edited = parts.slice(0,2);
-  const building = v.expandChunk(0,0,[{...stack,parts},{...stack,parts:edited}]);
+  const original = {...stack,feature};
+  const chunk = v.expandChunk(0,0,[original,{...grass,feature}]);
+  const next = v.expandChunk(1,0,[{...grass,feature}]);
+  for (const tile of [chunk.tiles[1],next.tiles[0]]) {
+    assert.equal(tile.parts,original.parts);
+    assert.equal(tile.groundMask,original.groundMask);
+  }
+  const edited = {...stack,parts:[[wall,2,0,1,'0x303'],stack.parts[0]]};
+  const building = v.expandChunk(0,0,[stack,edited]);
   v.updateDetail(building,0,0,2,3,[4,10,4]);
-  v.chunkRecords(building);
-  assert.equal(v.studCoverage.get(parts),cached);
-  assert.deepEqual(Array.from(v.studCoverage.get(edited)),[0,0]);
+  const records = v.chunkRecords(building);
+  assert.deepEqual(Array.from(records).filter((_,i)=>i%11===0 && records[i+2]===6),[18,999]);
 });
 
 test('distant foliage keeps its authored paint even when a merged branch is larger', () => {
@@ -471,8 +399,8 @@ test('dense and sparse chunks transfer exactly their packed 11-float rows', () =
   const v = viewer();
   const color = brick.color;
   const base = [0,0,-55/3,0,8,73/3,8,...color,1];
-  const parts = Array.from({length:64},(_,i)=>['trunk',2,i*12,3]);
-  const building = {...stack,parts};
+  const parts = Array.from({length:64},(_,i)=>['trunk',2,i*12,3,i===63 ? undefined : 'all']);
+  const building = {...stack,parts,groundMask:'all'};
   const chunk = {tiles:[building], levels:[0]};
   const walking = [...base, -19,0,-55/3,0,8,73/3,8,...color,-1,
     0,0,17/3,0,8,1/3,8,...color,-1];
@@ -501,9 +429,9 @@ test('dense and sparse chunks transfer exactly their packed 11-float rows', () =
 
 test('preloaded walking variants select the same terrain, trees and buildings at every distance', () => {
   const v = viewer();
-  const tree = {...grass, feature:'tall-tree', parts:[['trunk',3,0,3],['foliage',0,12,0],['tile',0,13,0]],
+  const tree = {...grass, feature:'tall-tree', parts:[['trunk',3,0,3],['foliage',0,12,0,'all'],['tile',0,13,0]],
     tiers:[{min:[1,12,1],max:[7,27,7],color:0x7cbc59}]};
-  const paving = {...grass,feature:'paving.road',parts:[['tile',0,0,0]]};
+  const paving = {...grass,feature:'paving.road',groundMask:'all',parts:[['tile',0,0,0]]};
   const shore = {...river, shore:{kind:'river', water:0x4267a4,
     heights:Array.from({length:16},(_,i)=>i%4<2 ? -2 : 2)},
     plates:[['sand',0,0],['sand',4,0]],
@@ -514,7 +442,6 @@ test('preloaded walking variants select the same terrain, trees and buildings at
   look(4);
   const selectors = [], records = v.chunkRecords(chunk,selectors);
   assert.equal(records.length,selectors.length*11);
-  assert.deepEqual(Array.from(v.studCoverage.get(tree.parts)),[0,1,0]);
   for (const x of [4,-45,-85,-115,-150,-183,-230,-125,4]) {
     look(x);
     const selected = [];

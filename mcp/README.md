@@ -180,6 +180,8 @@ Both tools default to **640 × 480**. Each side must be 128–1024 pixels and th
 
 **Matching the game.** Server-side wgpu uses the game's world shader, including bevels on rectangular faces, Fresnel reflections and GGX highlights. The [CPU fallback](../crates/frustum-server/README.md#screenshot-renderers) uses simpler lighting. Both paths shade studs on rectangular bricks. Terrain walls show the joints between Full bricks and up to three thin Quad pieces at the top. Shoreline bricks can span several plots. Both renderers draw each visible brick once, even when only part of it is in view. They omit the browser UI, use a field of view based on the output aspect ratio and never capture pixels from a player's device.
 
+`render_player_view` and `render_live_region` use the game's [stud coverage](../crates/frustum-world/README.md#stud-coverage) for detailed meshes. They skip individual studs beneath opaque pieces and reuse meshes with matching coverage. Rectangular bricks already use flat faces with shaded stud relief. Fully covered feature and ground bricks skip that relief, and partially covered ones keep it on visible surfaces.
+
 One live render can run per server across both transports. A concurrent call returns a busy error immediately. For repeated captures, the server spaces out worker runs by the previous render duration, up to 500 ms. It takes the snapshot before that pause. The three-second deadline covers snapshot acquisition, any pause and rendering. After a timeout, wait for the worker to stop before retrying. See the [server benchmark](../crates/frustum-server/README.md#live-render-benchmark) for costs.
 
 ### Inspect live performance
@@ -470,6 +472,8 @@ The following example works in a fresh session. First call `add_bricks` with `{"
 | `measure` | `{"from":1,"to":2}` |
 
 `pick_brick` reads zero-based pixels from the top left of the original `render_model` PNG. Reuse its width, height, yaw and pitch. Supply the returned `revision` to reject a stale pick. The result gives `instanceId`, `brickId`, the minimum grid corner `at` and the visible surface point `pointMm`. Background returns nulls. Highlighting mutes the rest of the model and leaves the palette unchanged.
+
+`render_model`, highlights and picking omit individual studs seated between opaque parts. Layer previews recalculate coverage using only the parts in view. Sections retain internal studs so a cut can reveal them inside pockets. Model data, connection queries and exports keep every stud.
 
 An available stud's `at` is the cell on the seating layer. Pass it to `find_placements` to seat a pocket there. Copy the chosen result's **origin** `at` to `add_bricks`, along with the same shape, size, direction and height. These coordinates can differ, particularly for inverted slopes. The search checks body occupancy and stud clearance above and below. It ranks candidates by seated stud counts below, then above. It requires support from below and returns up to 20 results by default, or 100 with `limit`. If `searchComplete` is false, narrow the search using a stud, layer or supporting IDs. `truncated` also covers results omitted by the output limit.
 

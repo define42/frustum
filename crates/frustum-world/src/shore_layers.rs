@@ -12,6 +12,8 @@ pub struct ShoreBrick {
     pub at: [i32; 3],
     /// At least one cell has no brick above it.
     pub exposed: bool,
+    /// Covered studs on a partially exposed deck, in rotated 8×8 rows.
+    pub hidden_studs: u64,
 }
 
 /// Independent layout for a chunk. A spanning brick belongs to the plot
@@ -52,6 +54,21 @@ struct Rect {
     w: u8,
     d: u8,
     exposed: bool,
+    // Bits for buried 2×2 cells, four cells per row after packing.
+    buried: u16,
+}
+
+impl Rect {
+    fn hidden_studs(self) -> u64 {
+        let mut cells = self.buried;
+        let mut hidden = 0;
+        while cells != 0 {
+            let i = cells.trailing_zeros();
+            hidden |= 0x303u64 << (16 * (i / 4) + 2 * (i % 4));
+            cells &= cells - 1;
+        }
+        hidden
+    }
 }
 
 fn pack(original: Vec<Rect>) -> Vec<Rect> {
@@ -113,9 +130,11 @@ fn pack(original: Vec<Rect>) -> Vec<Rect> {
                 let x = starts.trailing_zeros() as usize;
                 let mask = ((1u32 << w) - 1) << x;
                 let mut visible = false;
+                let mut buried = 0;
                 for row in z..z + d {
                     cells[row] &= !mask;
                     visible |= exposed[row] & mask != 0;
+                    buried |= (((!exposed[row] & mask) >> x) as u16) << (4 * (row - z));
                 }
                 // A large rectangle can strand smaller fragments. Keep
                 // the original partition if this course would cost more.
@@ -128,6 +147,7 @@ fn pack(original: Vec<Rect>) -> Vec<Rect> {
                     w: w as u8,
                     d: d as u8,
                     exposed: visible,
+                    buried: if visible { buried } else { 0 },
                 });
                 starts &= !mask;
             }
@@ -166,6 +186,7 @@ impl Builder {
                     w: w / 2,
                     d: d / 2,
                     exposed: next == top,
+                    buried: 0,
                 });
                 y = next;
             }
@@ -201,6 +222,13 @@ impl Builder {
                     brick_id,
                     at: [u % PLOT_STUDS, y, v % PLOT_STUDS],
                     exposed: r.exposed,
+                    // Each cell's stack has one finish, including the
+                    // courses above the current piece.
+                    hidden_studs: if design.opacity == 7 && design.transmission == 0 {
+                        r.hidden_studs()
+                    } else {
+                        0
+                    },
                 });
             }
         }
@@ -219,6 +247,7 @@ mod tests {
             w,
             d,
             exposed: true,
+            buried: 0,
         }
     }
 
@@ -235,6 +264,14 @@ mod tests {
             exposed: false,
             ..rect(28, 31, 2, 1)
         };
-        assert_eq!(pack(vec![hidden, rect(30, 31, 2, 1)]), [rect(28, 31, 4, 1)]);
+        let run = pack(vec![hidden, rect(30, 31, 2, 1)]);
+        assert_eq!(
+            run,
+            [Rect {
+                buried: 3,
+                ..rect(28, 31, 4, 1)
+            }]
+        );
+        assert_eq!(run[0].hidden_studs(), 0x0f0f);
     }
 }

@@ -17,6 +17,7 @@ mod plates;
 mod prediction;
 mod settlement;
 mod shore_layers;
+mod studs;
 mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -30,6 +31,7 @@ pub use frustum_physics::{Input, Player, State, DT};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use settlement::{DoorLeaf, Paving, Structure, MAX_BUILDINGS};
 pub use shore_layers::{ShoreBrick, ShoreLayers};
+pub use studs::{stud_rows, StudCoverage};
 pub use terrain::Surface;
 pub use water::{Basin, Shore};
 
@@ -181,6 +183,7 @@ pub struct Chunk {
 struct CachedTemplate {
     merged: OnceLock<Option<Box<[Placement]>>>,
     tree: OnceLock<Box<[brick_page::Tier]>>,
+    coverage: OnceLock<([i32; 2], StudCoverage)>,
 }
 
 /// A read-only base world with a sparse list of plot overrides in coordinate order.

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod architecture;
+mod coverage;
 mod figure;
 mod geometry;
 pub mod id;
@@ -223,12 +224,22 @@ impl Brick {
         self.mesh_lod(Lod::Full)
     }
 
+    /// Build a full-detail display mesh without covered top studs.
+    ///
+    /// Bit `dx` of `hidden[dz]` hides the stud at `(dx, dz)`, measured from
+    /// the rotated footprint's minimum corner as in [Self::rotate_cell].
+    /// Missing rows are zero. Bits outside the footprint or on cells without
+    /// studs have no effect. This preserves the body, pockets and physical ID.
+    pub fn mesh_with_hidden_studs(&self, hidden: &[u32]) -> Result<Mesh, Error> {
+        geometry::generate(self, Lod::Full, true, None, hidden)
+    }
+
     /// Build a display mesh at the requested level of detail.
     ///
     /// Medium and Low omit studs and pockets, preserving the underlying body
     /// profile. Use the original part for connection and clearance queries.
     pub fn mesh_lod(&self, lod: Lod) -> Result<Mesh, Error> {
-        geometry::generate(self, lod, true, None)
+        geometry::generate(self, lod, true, None, &[])
     }
 
     /// Full minifigure mesh and one rigid part identifier per triangle, in mesh order.
@@ -237,13 +248,13 @@ impl Brick {
             return Err(Error::InvalidFigure);
         }
         let mut parts = Vec::new();
-        let mesh = geometry::generate(self, Lod::Full, true, Some(&mut parts))?;
+        let mesh = geometry::generate(self, Lod::Full, true, Some(&mut parts), &[])?;
         Ok((mesh, parts))
     }
 
     /// Build a closed mesh with fully matched edges for printing.
     pub fn print_mesh(&self) -> Result<Mesh, Error> {
-        geometry::generate(self, Lod::Full, false, None)
+        geometry::generate(self, Lod::Full, false, None, &[])
     }
 }
 

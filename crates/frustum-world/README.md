@@ -66,6 +66,14 @@ A brick may cross plot boundaries within one chunk. The plot containing its mini
 
 `World::sample` and the distant landscape keep the original plot-scale elevations and water classification. This preserves existing generation and placement rules. The controller checks each cell individually for ground contact, water depth and river flow.
 
+### Stud coverage
+
+[`World::stud_coverage`](src/studs.rs) checks the merged feature against its ground plate and the parts against one another. Each layer combines the solid contact areas of all opaque parts starting there. The renderer removes a stud only when its top deck meets one of those areas. Glass, the opening below an arch and the overhanging portion of an inverted slope leave studs visible. Repeated templates share the result. Building fragments use their own layouts.
+
+In a part mask, bit `8 * dz + dx` marks a hidden stud relative to the minimum corner of the rotated footprint. The ground mask uses the plot corner. All bits set means no studs are visible. Pass `stud_rows(mask)` to `Brick::mesh_with_hidden_studs` to build the mesh. For a partially covered shore brick, `ShoreBrick.hidden_studs` includes the cells under taller steps across plot boundaries. The `exposed` flag is false for a fully covered shore brick.
+
+The Wasm `read_scene_chunk` response can include `groundMask`, a fifth element on feature placements and a sixth on shore layers. The viewer passes these masks to `read_masked_mesh`. Hex strings preserve all 64 bits in JavaScript, and `"all"` marks full coverage. Physical placements in `read_chunk` remain unchanged.
+
 ## Distant landscape
 
 The walking viewer uses two visual layers outside its detailed 5 × 5 chunk window. Collision, picking and brick exports still use the local data.

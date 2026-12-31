@@ -138,16 +138,19 @@ function radarColor(t) {
 }
 
 const meshesByDetail = [new Map(), new Map(), new Map()];
-function geometry({id, meshId = id}, detail = 0) {
+function geometry({id, meshId = id}, detail = 0, hidden) {
   // Keep shape, direction and the low 11 bits (size, door design and trim,
   // or figure hair and posture). Body colour and finish come from the instance.
   const meshes = meshesByDetail[detail];
-  const key = meshId & ((63n << 34n) | (3n << 45n) | 0x7ffn);
+  const designKey = meshId & ((63n << 34n) | (3n << 45n) | 0x7ffn);
+  // Keep the 64 rotated mask bits separate from the authored design ID.
+  const key = hidden ? designKey + '/' + hidden : designKey;
   if (meshes.has(key)) return meshes.get(key);
   const shape = (meshId >> 34n) & 63n;
   const figure = shape === 42n, door = shape === 11n;
   const readMesh = figure ? api.read_figure_lod : door ? api.read_painted_mesh : api.read_mesh_lod;
-  const ptr = readMesh(meshId, detail);
+  const ptr = hidden ? api.read_masked_mesh(meshId, hidden === 'all' ? -1n : BigInt(hidden))
+    : readMesh(meshId, detail);
   const bytes = new Uint8Array(api.memory.buffer, ptr, api.output_len()).slice();
   if (!bytes.length || bytes.length % (figure || door ? 76 : 72) !== 0) throw new Error('Invalid brick mesh');
   const previous = trace?.phase('uploadsMs');

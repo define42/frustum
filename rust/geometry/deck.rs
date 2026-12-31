@@ -1,6 +1,11 @@
 use super::{corners, Builder, Point, Quad};
+use std::ops::Range;
 
 impl Builder {
+    fn hidden_stud(&self, x: usize, z: usize) -> bool {
+        self.hidden[z] & (1 << x) != 0
+    }
+
     /// Emit the tapered walls and cap. The base is the hole to leave in the deck.
     pub(super) fn feature(&mut self, ix: usize, iz: usize, pocket: bool) -> Quad {
         let (x, z) = (self.x.center(ix), self.z.center(iz));
@@ -12,6 +17,12 @@ impl Builder {
         };
         let square = |r: f64, y| corners(x - r, x + r, z - r, z + r, y);
         let base = square(width / 2.0, y);
+        // The round and L-shaped decks triangulate around each base.
+        // Keep that perimeter and close the opening with a flat patch.
+        if !pocket && self.hidden_stud(ix, iz) {
+            self.patch(false, base);
+            return base;
+        }
         let tip = square(width / 2.0 - self.inset, y + self.d.stud_height);
         for i in 0..4 {
             let j = (i + 1) % 4;
@@ -40,7 +51,7 @@ impl Builder {
         }
     }
 
-    fn has_connectors(&self, down: bool) -> bool {
+    pub(super) fn has_connectors(&self, down: bool) -> bool {
         if down {
             self.mesh.pocket_count > 0
         } else {
@@ -65,10 +76,27 @@ impl Builder {
             return;
         }
 
-        // Even intervals inside these rows cover feature bases, odd ones
-        // cover gaps. Derive both layouts from the exact same base corners.
         let width = end_x - start_x;
         let length = self.z.count - start_z;
+        if self.compact && width * length > 1 {
+            let (mut cols, mut rows) = (0u32, 0u32);
+            for iz in start_z..self.z.count {
+                for ix in start_x..end_x {
+                    if down || !self.hidden_stud(ix, iz) {
+                        cols |= 1 << ix;
+                        rows |= 1 << iz;
+                        self.feature(ix, iz, down);
+                    }
+                }
+            }
+            // Choose the orientation with fewer occupied strips.
+            let along_z = rows.count_ones() >= cols.count_ones();
+            self.strips(down, start_x..end_x, start_z..self.z.count, along_z);
+            return;
+        }
+
+        // Even intervals inside these rows cover feature bases, odd ones
+        // cover gaps. Derive both layouts from the exact same base corners.
         let mut rows = Vec::with_capacity(length * 2);
         for iz in start_z..self.z.count {
             let mut near = Vec::with_capacity(width * 2);
@@ -80,17 +108,6 @@ impl Builder {
             }
             rows.extend([near, far]);
         }
-        if self.compact && width * length > 1 {
-            let mut xs = vec![left];
-            xs.extend(rows[0].iter().map(|p| p.x));
-            xs.push(right);
-            let mut zs = vec![front];
-            zs.extend(rows.iter().map(|r| r[0].z));
-            zs.push(self.z.half);
-            self.strips(down, y, &xs, &zs);
-            return;
-        }
-
         // For printing, connect each gap and fan the four border strips
         // out to the corners without splitting any wall edge.
         for (z, pair) in rows.windows(2).enumerate() {
@@ -111,22 +128,49 @@ impl Builder {
         self.border(down, rim[3], rim[0], &left);
     }
 
-    fn strips(&mut self, down: bool, y: f64, xs: &[f64], zs: &[f64]) {
-        // Span the longer axis in a single strip wherever possible.
-        let along_z = zs.len() >= xs.len();
-        let (across, along) = if along_z { (xs, zs) } else { (zs, xs) };
-        let full = [along[0], along[along.len() - 1]];
-        for (i, u) in across.windows(2).enumerate() {
-            let gaps = if i % 2 == 0 { &full[..] } else { along };
-            for v in gaps.chunks(2) {
-                let rect = if along_z {
-                    corners(u[0], u[1], v[0], v[1], y)
-                } else {
-                    corners(v[0], v[1], u[0], u[1], y)
-                };
-                self.patch(down, rect);
+    // Only surviving bases break a strip, so hidden studs (even whole
+    // rows) join the gaps without adding any triangles.
+    fn strips(&mut self, down: bool, xs: Range<usize>, zs: Range<usize>, along_z: bool) {
+        let (across, along, rows, cells) = if along_z {
+            (self.x, self.z, xs, zs)
+        } else {
+            (self.z, self.x, zs, xs)
+        };
+        let r = if down {
+            self.d.pocket_base_size
+        } else {
+            self.d.base_size
+        } / 2.;
+        let y = if down { 0. } else { self.height };
+        let rect = |u0, u1, v0, v1| {
+            if along_z {
+                corners(u0, u1, v0, v1, y)
+            } else {
+                corners(v0, v1, u0, u1, y)
+            }
+        };
+        let (start, end) = (along.edge(cells.start), along.edge(cells.end));
+        let mut u = across.edge(rows.start);
+        for i in rows.clone() {
+            let (left, right) = (across.center(i) - r, across.center(i) + r);
+            let mut v = start;
+            for j in cells.clone() {
+                let (x, z) = if along_z { (i, j) } else { (j, i) };
+                if !down && self.hidden_stud(x, z) {
+                    continue;
+                }
+                if v == start {
+                    self.patch(down, rect(u, left, start, end));
+                    u = right;
+                }
+                self.patch(down, rect(left, right, v, along.center(j) - r));
+                v = along.center(j) + r;
+            }
+            if v != start {
+                self.patch(down, rect(left, right, v, end));
             }
         }
+        self.patch(down, rect(u, across.edge(rows.end), start, end));
     }
 
     // Both arms of the L share a single stud or pocket at the corner.

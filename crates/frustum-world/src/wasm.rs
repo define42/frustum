@@ -150,15 +150,30 @@ pub extern "C" fn read_meshed_brick_page(cx: i32, cz: i32) -> *const u8 {
     })
 }
 
-// Design ID, local X, absolute Y, local Z, any top studs exposed.
-type Layer = (String, i32, i32, i32, bool);
+// Design ID, local X, absolute Y, local Z, any studs exposed, and an
+// optional coverage mask. Hex strings survive the JS 53-bit integer limit.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Layer {
+    Uniform(String, i32, i32, i32, bool),
+    Partial(String, i32, i32, i32, bool, String),
+}
 
-// Only swung doors need a fractional offset. Keep ordinary coordinates
-// compact and use the exact same tuple shape in both chunk endpoints.
+fn mask(hidden: u64) -> String {
+    if hidden == u64::MAX {
+        "all".into()
+    } else {
+        format!("0x{hidden:x}")
+    }
+}
+
+// Only the scene endpoint includes render masks. Physical placements
+// and the full-detail design APIs always retain the original studs.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ScenePart {
     Grid(String, i32, i32, i32),
+    Masked(String, i32, i32, i32, String),
     Swung(String, f64, i32, f64),
 }
 
@@ -177,6 +192,8 @@ struct Tile<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     layers: Option<Vec<Layer>>,
     feature: Option<String>,
+    #[serde(rename = "groundMask", skip_serializing_if = "Option::is_none")]
+    ground_mask: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tiers: Option<&'a [crate::brick_page::Tier]>,
     count: usize,
@@ -206,6 +223,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
         for (plot, col, tone) in layout.columns {
             let [dx, dz] = plot.map(|p| p.rem_euclid(PLOTS));
             let mut parts = Vec::new();
+            let mut ground_mask = None;
             let mut tiers = None;
             if let Some(feature) = col
                 .feature
@@ -215,26 +233,33 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                     tiers = Some(world.tree_tiers(feature));
                 }
                 let [ox, oz] = feature.offset;
+                let coverage = compact.then(|| world.stud_coverage(&feature));
+                if let Some(c) = &coverage {
+                    ground_mask = (c.ground != 0).then(|| mask(c.ground));
+                }
                 let [u, y, v] = if compact {
                     [0; 3]
                 } else {
                     [dx * PLOT_STUDS, col.floor(), dz * PLOT_STUDS]
                 };
-                for p in feature.parts {
+                for (i, p) in feature.parts.iter().enumerate() {
                     let (id, [dx, dz]) = p.posed();
                     let hex = format!("0x{id:016X}");
                     let [x, h, z] = [u + ox + p.at[0], y + p.at[1], v + oz + p.at[2]];
-                    parts.push(if p.swing == 0 {
-                        ScenePart::Grid(hex, x, h, z)
-                    } else {
+                    let hidden = coverage.as_ref().map_or(0, |c| c.parts[i]);
+                    parts.push(if p.swing != 0 {
                         ScenePart::Swung(hex, f64::from(x) + dx, h, f64::from(z) + dz)
+                    } else if hidden != 0 {
+                        ScenePart::Masked(hex, x, h, z, mask(hidden))
+                    } else {
+                        ScenePart::Grid(hex, x, h, z)
                     });
                 }
             }
             let owned = layout.layers.owned(plot);
             let layers = col.shore.map(|shore| {
                 let mut pieces = Vec::with_capacity(1 + owned.len());
-                pieces.push((
+                pieces.push(Layer::Uniform(
                     format!("0x{:016X}", shore.support()),
                     0,
                     shore.base() - 1,
@@ -243,7 +268,12 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                 ));
                 for brick in owned {
                     let [x, y, z] = brick.at;
-                    pieces.push((format!("0x{:016X}", brick.brick_id), x, y, z, brick.exposed));
+                    let id = format!("0x{:016X}", brick.brick_id);
+                    pieces.push(if compact && brick.hidden_studs != 0 {
+                        Layer::Partial(id, x, y, z, true, mask(brick.hidden_studs))
+                    } else {
+                        Layer::Uniform(id, x, y, z, brick.exposed)
+                    });
                 }
                 pieces
             });
@@ -264,6 +294,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
                     .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
                     .collect(),
                 feature: col.feature_id(plot),
+                ground_mask,
                 tiers,
                 count: col.count(owned),
                 layers,
@@ -284,23 +315,29 @@ pub extern "C" fn read_mesh(id: u64) -> *const u8 {
 /// corner of the rotated footprint. Cache one buffer per design and level.
 #[no_mangle]
 pub extern "C" fn read_mesh_lod(id: u64, level: u32) -> *const u8 {
-    design_mesh(id, level, None)
+    design_mesh(id, level, None, 0)
+}
+
+/// A separate cached near mesh for a rotated, partially occluded stud grid.
+#[no_mangle]
+pub extern "C" fn read_masked_mesh(id: u64, hidden: u64) -> *const u8 {
+    design_mesh(id, 0, None, hidden)
 }
 
 /// Static minifigures append one sRGB override to each triangle. A float
 /// stores all 24 bits exactly. A value of -1 selects the instance's shirt colour.
 #[no_mangle]
 pub extern "C" fn read_figure_lod(id: u64, level: u32) -> *const u8 {
-    design_mesh(id, level, Some(Shape::Minifigure))
+    design_mesh(id, level, Some(Shape::Minifigure), 0)
 }
 
 /// Door hardware uses the same interleaved sRGB overrides as figures.
 #[no_mangle]
 pub extern "C" fn read_painted_mesh(id: u64, level: u32) -> *const u8 {
-    design_mesh(id, level, Some(Shape::Door))
+    design_mesh(id, level, Some(Shape::Door), 0)
 }
 
-fn design_mesh(id: u64, level: u32, painted_shape: Option<Shape>) -> *const u8 {
+fn design_mesh(id: u64, level: u32, painted_shape: Option<Shape>, hidden: u64) -> *const u8 {
     output(|_| {
         let lod = match level {
             0 => Lod::Full,
@@ -323,7 +360,12 @@ fn design_mesh(id: u64, level: u32, painted_shape: Option<Shape>) -> *const u8 {
         let painted = painted_shape.is_some();
         brick.dimensions.include_bottom_pockets = false;
         let [w, d] = Piece::new([0; 3], brick).footprint();
-        let mesh = brick.mesh_lod(lod).map_err(|e| e.to_string())?;
+        let mesh = if hidden == 0 {
+            brick.mesh_lod(lod)
+        } else {
+            brick.mesh_with_hidden_studs(&crate::stud_rows(hidden))
+        }
+        .map_err(|e| e.to_string())?;
         let mut data = Vec::with_capacity(mesh.triangle_count() * if painted { 76 } else { 72 });
         for (i, ([x, y, z], normal)) in mesh.positions.into_iter().zip(mesh.normals).enumerate() {
             for v in [x / 10. + w as f32 / 2., y / 10., z / 10. + d as f32 / 2.]
