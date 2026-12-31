@@ -155,7 +155,7 @@ impl World {
     fn candidate(&self, chunk: [i32; 2]) -> Option<Home> {
         // Leave the starting meadow open. The entire site and its two-plot
         // approach fit inside one chunk, even at the signed grid limits.
-        if chunk == [0, 0] {
+        if chunk == [0, 0] || self.landmark_chunk(chunk) {
             return None;
         }
         let [cx, cz] = chunk;

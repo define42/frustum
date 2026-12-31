@@ -94,6 +94,15 @@ fn initialize(
     })
 }
 
+/// Explorer destination in plot coordinates, or null when the site is absent.
+#[no_mangle]
+pub extern "C" fn minas_tirith_approach() -> *const u8 {
+    output(|s| {
+        let plot = s.world.as_ref().and_then(World::minas_tirith_approach);
+        serde_json::to_vec(&plot).map_err(|e| e.to_string())
+    })
+}
+
 /// Packed horizon vertices. A separate worker session reuses the same
 /// snapshot and chunk cache until init_world supplies a new seed or save.
 #[no_mangle]

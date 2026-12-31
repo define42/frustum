@@ -31,6 +31,7 @@ impl World {
                 .lots
                 .get(&plot)
                 .map(|lot| &lot.geometry)
+                .or_else(|| self.landmark_geometry(plot))
                 .or_else(|| self.home_at(plot).map(|home| home.geometry(plot)));
             if let Some(g) = geometry.filter(|g| g.matches(feature)) {
                 return Cow::Borrowed(&g.coverage);
@@ -45,6 +46,8 @@ impl World {
         if feature.id.starts_with(crate::homestead::NATURAL) {
             let geometry = if feature.id == crate::homestead::NATURAL {
                 crate::homestead::cached_plots().find(|g| g.matches(feature))
+            } else if feature.id == crate::landmark::FEATURE {
+                crate::landmark::cached_geometry().find(|g| g.matches(feature))
             } else {
                 self.lots
                     .values()
@@ -84,19 +87,30 @@ fn coverage(feature: &Feature<'_>) -> StudCoverage {
     }
 }
 
-// An entire building fits in 32 rows of 32 studs. A coverage mask is
-// always relative to the minimum corner of one (at most 8×8) brick.
+// A house or template uses one 32×32 tile per layer. Larger sites only
+// allocate tiles where parts actually make contact.
 #[derive(Default)]
-pub(super) struct Caps(BTreeMap<i32, [u32; 32]>);
+pub(super) struct Caps(BTreeMap<[i32; 3], [u32; 32]>);
+
+// The footprint's origin relative to each tile it overlaps. A negative
+// offset means the left or top edge is in the preceding tile.
+fn tiles(x: i32, y: i32, z: i32, w: i32, d: i32) -> impl Iterator<Item = ([i32; 3], i32, i32)> {
+    (z / 32..=(z + d - 1) / 32).flat_map(move |v| {
+        (x / 32..=(x + w - 1) / 32).map(move |u| ([u, y, v], x - 32 * u, z - 32 * v))
+    })
+}
 
 impl Caps {
     pub fn window(&self, x: i32, y: i32, z: i32) -> u64 {
-        let Some(rows) = self.0.get(&y) else {
-            return 0;
-        };
         let mut bytes = [0; 8];
-        for (byte, row) in bytes.iter_mut().zip(&rows[z as usize..]) {
-            *byte = (row >> x) as u8;
+        for (tile, u, v) in tiles(x, y, z, 8, 8) {
+            let Some(rows) = self.0.get(&tile) else {
+                continue;
+            };
+            let dest = &mut bytes[(-v).max(0) as usize..];
+            for (byte, row) in dest.iter_mut().zip(&rows[v.max(0) as usize..]) {
+                *byte |= if u < 0 { row << -u } else { row >> u } as u8;
+            }
         }
         u64::from_le_bytes(bytes)
     }
@@ -107,7 +121,6 @@ pub(super) fn contact_masks(
     [ox, oz]: [i32; 2],
     [width, depth]: [i32; 2],
 ) -> (Caps, Vec<u64>) {
-    assert!(width <= 32 && depth <= 32);
     let mut caps = Caps::default();
     let mut tops = vec![([0; 3], 0u64); parts.len()];
     for (part, top) in parts.iter().zip(&mut tops) {
@@ -118,22 +131,31 @@ pub(super) fn contact_masks(
         let Ok(mut brick) = id.brick() else { continue };
         let [w, d] = Piece::new(part.at, brick).footprint();
         let (x, z) = (x.saturating_add(ox), z.saturating_add(oz));
-        if x < 0 || z < 0 || x > width - w || z > depth - d || w > 8 || d > 8 {
+        if x < 0 || z < 0 || x > width - w || z > depth - d {
             continue;
         }
         let finish = id.decode();
         let opaque = finish.opacity == 7 && finish.transmission == 0;
         brick.dimensions.include_bottom_pockets = false;
         let mut studs = 0u64;
-        let rows = caps.0.entry(y).or_default();
-        for v in 0..brick.studs_z {
-            for u in 0..brick.studs_x {
-                let (dx, dz) = brick.rotate_cell(i32::from(u), i32::from(v));
-                if brick.has_stud(u, v) {
-                    studs |= 1u64 << (dz * 8 + dx);
-                }
-                if opaque && brick.covers_stud(u, v) {
-                    rows[(z + dz) as usize] |= 1 << (x + dx);
+        // A wide roof still covers studs beneath it. Its own studs stay
+        // visible because the renderer only accepts an 8×8 hidden mask.
+        let maskable = w <= 8 && d <= 8;
+        for (tile, tx, tz) in tiles(x, y, z, w, d) {
+            let rows = caps.0.entry(tile).or_default();
+            for v in 0..brick.studs_z {
+                for u in 0..brick.studs_x {
+                    let (dx, dz) = brick.rotate_cell(i32::from(u), i32::from(v));
+                    let (col, row) = (tx + dx, tz + dz);
+                    if !(0..32).contains(&col) || !(0..32).contains(&row) {
+                        continue;
+                    }
+                    if maskable && brick.has_stud(u, v) {
+                        studs |= 1u64 << (dz * 8 + dx);
+                    }
+                    if opaque && brick.covers_stud(u, v) {
+                        rows[row as usize] |= 1 << col;
+                    }
                 }
             }
         }

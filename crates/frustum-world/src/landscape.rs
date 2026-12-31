@@ -100,7 +100,8 @@ impl Landscape {
 }
 
 struct Vertex {
-    point: [u8; 3],
+    // Landmark roofs can exceed 255 Quad layers. Match the packed grid.
+    point: [i16; 3],
     attributes: [u8; 8],
 }
 
@@ -125,7 +126,7 @@ impl Mesh {
         let indices = [0, 1, 2, 0, 2, 3];
         for &i in &indices[..3 * (points.len() - 2)] {
             self.0.push(Vertex {
-                point: points[i].map(|x| u8::try_from(x).expect("chunk-local vertex")),
+                point: points[i].map(|x| i16::try_from(x).expect("chunk-local vertex")),
                 attributes: [u, v, w, 0, r, g, b, water],
             });
         }
@@ -189,6 +190,22 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
     let [ox, oz] = origin(chunk)?;
     let mut mesh = Mesh::default();
     if size > PLOTS {
+        // Keep the paired cell's ownership and bounds even when just one
+        // of its four chunks needs the fine silhouette of a landmark.
+        let members =
+            [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dz]| [chunk[0] + dx, chunk[1] + dz]);
+        if members.iter().any(|&c| world.landmark_chunk(c)) {
+            for c in members {
+                let mut part = tile(world, c, PLOTS)?;
+                for v in &mut part.0 {
+                    v.point[0] += ((c[0] - chunk[0]) * STUDS) as i16;
+                    v.point[2] += ((c[1] - chunk[1]) * STUDS) as i16;
+                    v.attributes[3] = 2;
+                }
+                mesh.0.append(&mut part.0);
+            }
+            return Ok(mesh);
+        }
         // At two thousand studs and beyond, represent a whole group of
         // four chunks by one terrain sample and its dominant tree crown.
         let (p, surface) = representative(world, [ox, oz], size);
@@ -212,10 +229,22 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
     }
     let mut heights = [[0; SIDE]; SIDE];
     let mut paint = [[(0, 0); SIDE]; SIDE];
+    // Feed the roofline directly into the terrain mesher. It drops interior
+    // walls and joins equal tops, without loading the landmark's brick meshes.
+    let landmark = world.landmark_chunk(chunk);
+    let size = if landmark { 1 } else { size };
     let stride = size as usize;
     for z in (0..SIDE).step_by(stride) {
         for x in (0..SIDE).step_by(stride) {
-            let (p, surface) = representative(world, [ox + x as i32, oz + z as i32], size);
+            let plot = [ox + x as i32, oz + z as i32];
+            if landmark {
+                if let Some((top, rgb)) = world.landmark_roof(plot) {
+                    heights[z][x] = top;
+                    paint[z][x] = (rgb, 255);
+                    continue;
+                }
+            }
+            let (p, surface) = representative(world, plot, size);
             let col = world.ground(p, surface)?;
             let y = surface.elevation;
             let tone = if world.lots.contains_key(&p) || world.home_at(p).is_some() {

@@ -57,7 +57,7 @@ canvas.addEventListener('webglcontextlost', () => stopRendering());
 // Input and output use linear memory owned by Rust. Read before calling back into Wasm.
 function read(ptr) {
   const value = JSON.parse(decoder.decode(new Uint8Array(api.memory.buffer, ptr, api.output_len())));
-  if (value.error) throw new Error(value.error);
+  if (value?.error) throw new Error(value.error);
   return value;
 }
 
@@ -84,7 +84,7 @@ function refreshRegion(next, content, save) {
   // bordering that plot also depends on the new bed height.
   const edits = pageEdits(next, 1, 2);
   if (!current || current.seed !== next.seed || current.generatorVersion !== next.generatorVersion ||
-      current.contentChecksum !== next.contentChecksum) {
+      current.contentChecksum !== next.contentChecksum || current.skipMinasTirith !== next.skipMinasTirith) {
     cache.clear();
     templates.clear();
     anchor = null;
@@ -606,7 +606,18 @@ $('help').onclick = () => {
   $('x').value = Math.floor(view.x/8);
   $('z').value = Math.floor(view.z/8);
   releaseControls();
+  const approach = current && read(api.minas_tirith_approach());
+  $('minas').hidden = !approach;
+  if (approach) $('minas').textContent = 'View Minas Tirith · ' + approach.join(', ');
   $('guide').showModal();
+};
+$('minas').onclick = () => {
+  const approach = read(api.minas_tirith_approach());
+  if (!approach) return;
+  jump(...approach);
+  Object.assign(view, {yaw:0, pitch:36, span:165});
+  $('mapView').setAttribute('aria-pressed','false');
+  $('guide').close();
 };
 $('jump').onsubmit = e => {
   e.preventDefault();

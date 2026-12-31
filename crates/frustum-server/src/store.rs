@@ -340,6 +340,7 @@ mod tests {
             seed: 42,
             generator_version: GENERATOR_VERSION,
             content_checksum: 123,
+            skip_minas_tirith: false,
             edits: vec![],
             buildings: vec![],
         }

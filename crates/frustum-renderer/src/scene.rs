@@ -150,7 +150,7 @@ pub fn planes(matrix: Mat4) -> [Vec4; 6] {
 pub const LANDSCAPE_STRIDE: usize = 16;
 
 /// One contiguous vertex range per chunk in the packed landscape buffer.
-pub struct Landscape(Vec<(IVec2, f32, Range<u32>)>);
+pub struct Landscape(Vec<(IVec2, Vec3, Range<u32>)>);
 
 impl Landscape {
     pub fn build(bytes: &[u8]) -> Self {
@@ -163,8 +163,19 @@ impl Landscape {
             let chunk = IVec2::new(i32::from(group[0][6] as i8), i32::from(group[0][7] as i8));
             // Two-chunk skyline cells share the tag of their northwest chunk.
             let span = if group[0][11] == 2 { 128. } else { 64. };
+            // A landmark can rise well above a mountain. Cache each cell's
+            // true top once so the frustum and occlusion tests see its towers.
+            let top = group
+                .as_flattened()
+                .as_chunks::<LANDSCAPE_STRIDE>()
+                .0
+                .iter()
+                .map(|v| i16::from_le_bytes([v[2], v[3]]))
+                .max()
+                .unwrap();
+            let size = Vec3::new(span, f32::from(top) / 3., span);
             let end = start + group.len() as u32 * 3;
-            chunks.push((chunk, span, start..end));
+            chunks.push((chunk, size, start..end));
             start = end;
         }
         Self(chunks)
@@ -175,7 +186,7 @@ impl Landscape {
         view: &'a page::View,
         offset: IVec2,
     ) -> impl Iterator<Item = Range<u32>> + 'a {
-        let ranges = self.0.iter().filter_map(move |(anchor, span, range)| {
+        let ranges = self.0.iter().filter_map(move |(anchor, size, range)| {
             let chunk = *anchor + offset;
             if view.covered(chunk) {
                 return None;
@@ -183,7 +194,7 @@ impl Landscape {
             let min = Vec3::new(chunk.x as f32, 0., chunk.y as f32) * 64.;
             let bounds = Bounds {
                 min,
-                max: min + Vec3::new(*span, 255. / 3., *span),
+                max: min + *size,
             };
             view.visible(bounds).then(|| (0, range.clone()))
         });
@@ -1431,6 +1442,23 @@ mod tests {
         assert!(landscape.visible(&view, IVec2::ZERO).eq([3..12, 18..21]));
         assert!(landscape.visible(&view, -IVec2::Y).eq([3..15, 18..21]));
         assert!(landscape.visible(&view, IVec2::Y).eq([3..9, 18..21]));
+    }
+
+    #[test]
+    fn skyline_culling_preserves_towers_above_the_terrain() {
+        let eye = Vec3::Y * 160.;
+        let view = page::View::new(perspective(eye, eye - Vec3::Z, 0.25, 1., 0.), eye);
+        let mut face = [0; 3 * LANDSCAPE_STRIDE];
+        face[7] = (-4i8) as u8;
+        assert_eq!(
+            Landscape::build(&face).visible(&view, IVec2::ZERO).count(),
+            0
+        );
+        face[LANDSCAPE_STRIDE + 2..LANDSCAPE_STRIDE + 4].copy_from_slice(&480i16.to_le_bytes());
+        assert_eq!(
+            Landscape::build(&face).visible(&view, IVec2::ZERO).next(),
+            Some(0..3)
+        );
     }
 
     #[test]

@@ -116,6 +116,16 @@ The [generator](src/landscape.rs) starts with 8-stud plots, then groups them int
 
 The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in absolute Quad layers), two signed bytes for the tile's chunk offsets from the center, three signed normalized normal bytes, one flag byte (2 for a tile spanning 2 × 2 chunks), three sRGB bytes and a water code (0 ocean, 1 lake, 2 river, 255 dry).
 
+## Minas Tirith in Alpine
+
+Version 2 looks for one dry 7 × 7 chunk square entirely in Alpine. The seed and pack determine the site. The world levels the footprint at the southern approach, blends the edges into the hills and clears vegetation. The city's 404 × 310 stud model comes from an [editable JSON blueprint](../../examples/minas-tirith/README.md#multiplayer-blueprint). The Rust build packs the IDs and positions and computes a skyline for distant views. The detailed geometry and collision index are shared across world snapshots and initialized on first use.
+
+Use **? → View Minas Tirith** to move the explorer camera to the approach. On seed 201 with the bundled pack this is plot `[-32, 238]`. Walk north through the Great Gate and turn east to climb the outer wall. In multiplayer, the camera shortcut leaves the player in place. For a local test near the gate, start a separate server with `--db :memory: --seed 201 --spawn -250 1908`.
+
+`World::minas_tirith_approach()` returns the destination or `None` if no suitable site is found, the world uses version 1 or an older save has conflicting edits. When a saved plot or structure overlaps the graded area the existing work takes priority. The `skipMinasTirith` flag carries this decision to regions that cannot see the edit. The city consumes no save slots. Its occupied plots and approach are reserved against new edits.
+
+The minimum corner of a landmark part determines its owner. Rectangular decks split at chunk boundaries and into sections no larger than 8 × 8. Shaped parts such as roofs stay intact across seams. Queries for collision include incoming parts from neighboring plots and chunks. To export a complete landmark, include all its owning chunks.
+
 ## Generated houses
 
 A biome can set `houseChance` to a percentage from 0 to 100. The [grassland biome](../../examples/world/content/biomes/grassland.json) considers a house in 48% of chunks where the center of the candidate site is grassland. The generator leaves chunk `[0,0]` open. It checks all nine plots for dry land within six Quads of the entrance height and finds two clear plots outside the door. It aligns the foundation with the approach so a minifigure can walk in and climb the stairs.

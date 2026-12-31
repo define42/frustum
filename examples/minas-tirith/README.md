@@ -22,6 +22,10 @@ Choose a new output directory on each run. The two generated pages work offline 
 
 The viewers simplify distant geometry. The output folder also contains the full instanced mesh in `city.glb`, the editable Frustum blueprint in `city.json`, the stage counts in `stages.json` and the path coordinates in `routes.json`. The HTML files in the source directory are templates. The build embeds the geometry and route data in the output pages.
 
+## Multiplayer blueprint
+
+The same build writes `minas-tirith.json.gz`, a compressed Frustum v1 JSON model with the demonstration minifigure removed. It retains all 85,426 scenery parts and their instance IDs. To update the [Alpine landmark](../../crates/frustum-world/README.md#minas-tirith-in-alpine), run the verified build above and copy `target/whitecity/minas-tirith.json.gz` into `examples/world/landmarks/`. Rebuild both the Rust server and the browser client. A normal world build reads the checked-in blueprint and requires no Python or MCP session.
+
 ## How the paths work
 
 [The terrace plan](plan.py) determines the wall footprints. [The wall generator](rings.py) traces each loop and connects the stair landings. [The housing layout](quarters.py) reserves the walking space before placing [houses](houses.py). The resulting graph has 8,182 distinct positions. X and Z count studs from the minimum corner of the figure's foot grid. Y counts Quad layers.

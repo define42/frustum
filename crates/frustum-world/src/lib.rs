@@ -11,6 +11,7 @@ mod controls;
 mod door;
 mod grid;
 mod homestead;
+mod landmark;
 mod landscape;
 pub mod live;
 mod physics;
@@ -112,6 +113,9 @@ pub struct Changes {
     pub seed: u32,
     pub generator_version: u32,
     pub content_checksum: u32,
+    /// Preserve player work if an older save already occupies the city site.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_minas_tirith: bool,
     #[schemars(length(max = MAX_EDITS))]
     pub edits: Vec<Edit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -128,7 +132,8 @@ pub struct Plot {
     pub feature: Option<String>,
     /// Owned bricks followed by the feature. X and Z relative to this plot.
     /// A shore or building brick belongs to its minimum corner and can extend
-    /// into another plot in the same chunk. Use World::chunk for complete coverage.
+    /// into another plot in the same chunk. A landmark roof or arch can
+    /// also extend from a neighboring chunk. Collision queries include both.
     pub parts: Vec<Placement>,
 }
 
@@ -191,6 +196,7 @@ pub struct World {
     changes: Changes,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
     sites: Arc<homestead::Sites>,
+    landmark: Option<landmark::Site>,
     water_color: u32,
 }
 
@@ -225,6 +231,7 @@ impl World {
             seed,
             generator_version: version,
             content_checksum: pack.checksum(),
+            skip_minas_tirith: false,
             edits: Vec::new(),
             buildings: Vec::new(),
         };
@@ -236,6 +243,7 @@ impl World {
             .collect();
         Ok(Self {
             generator: terrain::Generator::new(seed, version),
+            landmark: landmark::select(seed, version, &pack),
             pack: Arc::new(pack),
             templates: Arc::new(templates),
             changes,
@@ -284,6 +292,7 @@ impl World {
             return Err(format!("Save exceeds {MAX_EDITS} plot edits"));
         }
         let mut world = Self::new_with_version(changes.seed, pack, changes.generator_version)?;
+        let site = world.landmark.take();
         let mut edits = changes.edits;
         edits.sort_unstable_by_key(|e| e.plot);
         for edit in edits {
@@ -307,6 +316,7 @@ impl World {
             }
             world.install_building(building)?;
         }
+        world.restore_landmark(site, changes.skip_minas_tirith);
         Ok(world)
     }
 
@@ -337,6 +347,9 @@ impl World {
 
     fn surface_at(&self, plot: [i32; 2], home: Option<homestead::Home>) -> Surface {
         let mut surface = terrain::sample(self.generator, plot, &self.pack);
+        if let Some(site) = self.landmark {
+            surface.elevation = site.grade(plot, surface.elevation);
+        }
         if let Some(y) = self
             .lots
             .get(&plot)
@@ -353,6 +366,9 @@ impl World {
     }
 
     fn check_edit(&self, edit: &Edit) -> Result<(), String> {
+        if self.landmark_reserved(edit.plot) {
+            return Err("Plot is reserved by Minas Tirith".into());
+        }
         if let Some(lot) = self.lots.get(&edit.plot) {
             return Err(format!("Plot is reserved by {}", lot.feature().id));
         }
@@ -432,6 +448,9 @@ impl World {
             let basin = self.basin(coord, kind);
             column.basin = Some(basin);
             column.feature = water::reef(self.seed(), coord, kind, basin.depth);
+        } else if let Some(geometry) = self.landmark_geometry(coord) {
+            column.feature = Some(geometry.feature(landmark::FEATURE));
+            column.building = Some(geometry);
         } else if let Some(lot) = self.lots.get(&coord) {
             column.feature = Some(lot.feature());
             column.building = Some(&lot.geometry);
@@ -457,6 +476,7 @@ impl World {
         // reefs and existing saves. A waterfall also needs its entire pool.
         if column.feature.is_none()
             && self.edit(coord).is_none()
+            && !self.landmark_reserved(coord)
             && column.basin.is_none_or(|b| b.spring.is_none())
         {
             if let Some((kind, heights)) = terrain::shoreline(self.generator, coord, column.surface)
@@ -522,7 +542,7 @@ impl World {
                 .map(|id| self.pack.feature(id))
                 .transpose()?
                 .or_else(|| edit.paving.map(Paving::feature))
-        } else if surface.water.is_some() || beach {
+        } else if surface.water.is_some() || beach || self.landmark_reserved(coord) {
             None
         } else {
             sample.feature

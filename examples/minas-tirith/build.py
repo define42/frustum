@@ -136,6 +136,14 @@ async def build(session, folder, verify):
         if file != target:
             file.replace(target)
     data = {"visitorId": visitor["instanceId"], "routes": routes}
+    # Multiplayer supplies its own players. Preserve the editable blueprint
+    # format, including the original IDs of every remaining part.
+    city = json.loads((folder / "city.json").read_bytes())
+    city["parts"] = [p for p in city["parts"] if p["instanceId"] != data["visitorId"]]
+    scenery = json.dumps(city, separators=(",", ":"), ensure_ascii=False) + "\n"
+    (folder / "minas-tirith.json.gz").write_bytes(
+        gzip.compress(scenery.encode(), compresslevel=9, mtime=0)
+    )
     write("routes.json", data)
     write("stages.json", history)
     path = traverse(data)

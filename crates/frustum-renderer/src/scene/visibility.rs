@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn page_changes_refresh_landscape_ownership_without_rebuilding_local_visibility() {
         let key = IVec2::new(0, -4);
-        let land = Landscape(vec![(key, 64., 0..6)]);
+        let land = Landscape(vec![(key, Vec3::new(64., 85., 64.), 0..6)]);
         let glass = crate::packed_material(4 << 14);
         let row = [0., 4., 4., 4., 1., 1., 1., 1., 1., 1., glass];
         let (mut page, _) =

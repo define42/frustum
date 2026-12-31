@@ -181,7 +181,9 @@ impl World {
                 return Err("Building outside the signed plot grid".into());
             };
             let coord = [x, z];
-            if self.edit(coord).is_some() || self.lots.get(&coord).is_some_and(|lot| lot.id() != id)
+            if self.landmark_reserved(coord)
+                || self.edit(coord).is_some()
+                || self.lots.get(&coord).is_some_and(|lot| lot.id() != id)
             {
                 return Err(format!("Plot {coord:?} is already occupied"));
             }

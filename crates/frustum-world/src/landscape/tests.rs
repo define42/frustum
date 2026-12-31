@@ -29,14 +29,14 @@ fn check_first_ring(mut world: World) {
             for x in 0..PLOTS {
                 let p = [ox + x, oz + z];
                 let col = world.column(p).unwrap();
-                let top = col.surface.elevation as u8;
+                let top = col.surface.elevation as i16;
                 let paint = col.ground_tone(world.seed(), p).unwrap();
                 let rgb = BrickId::try_from(paint)
                     .unwrap()
                     .decode()
                     .color
                     .to_be_bytes();
-                let [u, v] = [x, z].map(|i| (i * PLOT_STUDS) as u8);
+                let [u, v] = [x, z].map(|i| (i * PLOT_STUDS) as i16);
                 assert!(
                     mesh.0.as_chunks::<3>().0.iter().any(|tri| {
                         let attr = tri[0].attributes;
@@ -152,6 +152,22 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
             }
         }
     }
+}
+
+#[test]
+fn white_tower_keeps_its_height_across_all_skyline_resolutions() {
+    let world = world(201, crate::GENERATOR_VERSION);
+    let center = world.landmark.unwrap().origin.map(|p| p / PLOTS + 3);
+    let peak = |mesh: &Mesh| mesh.0.iter().map(|v| v.point[1]).max().unwrap();
+    let tower = peak(&tile(&world, center, 1).unwrap());
+    assert!(tower > 255);
+    for size in [2, 4, 8] {
+        assert_eq!(peak(&tile(&world, center, size).unwrap()), tower);
+    }
+    let pair = center.map(|n| n.div_euclid(2) * 2);
+    let mesh = tile(&world, pair, 16).unwrap();
+    assert_eq!(peak(&mesh), tower);
+    assert!(mesh.0.iter().all(|v| v.attributes[3] == 2));
 }
 
 #[test]
