@@ -198,6 +198,7 @@ Each sample includes the server's `tick`, world `revision`, player `position` in
 | Frame pacing | `windowMs`, `frames`, `fps` and longest gap between submitted frames (`peakMs`). Look for windows with `active` true, when the local view changed. Idle views can deliberately show zero FPS. |
 | Browser cadence | `callbackHz` and `peakCallbackGapMs` measure browser animation callbacks, even when the game skips a redraw. An idle 5 FPS with 60 callbacks per second is normal in chase mode. |
 | Main thread | `cpuMs` averages game updates and render submission per drawn frame. Compare `peakCpuMs` with the number of scene rebuilds (`sceneBuilds`) and the slowest rebuild (`peakSceneMs`). GPU completion is asynchronous. |
+| GPU | Check [`gpu`](#gpu-diagnostics) for WebGPU queue stalls and sampled GPU durations. Timing support depends on the browser and graphics backend. |
 | Geometry | `chunks`, `bricks` and static `instances` describe the loaded scene. `trianglesPerSecond` and `peakTriangles` measure gameplay draws, including shadows. The window totals `cameraTriangles`, `shadowTriangles` and `diagnosticTriangles` sum to the actual submissions. `cachedTriangles` counts scenery reused from earlier frames and adds no submissions. |
 | Drawing overlays | `diagnosticFrames` counts frames with extra geometry inspection draws. `diagnosticTriangles` includes the overdraw colour pass. Timings and FPS still include overlay costs. For gameplay comparisons, use windows with zero diagnostic frames. |
 | Connection | Expect about 20 `snapshots` per second. Compare `peakSnapshotGapMs` with the usual 50 ms interval. `rttMs` measures a report's round trip including browser and server scheduling. It is null until a reply arrives. |
@@ -210,6 +211,16 @@ When both ends support detailed reporting, inspect `players[].samples[].stats.di
 - `slowFrames` holds up to three individual samples over 16.7 ms, slowest first. Check `frameMs`, `intervalMs`, `cpuMs`, the stage breakdown, `resolution` and `camera`. The draw number `frame` is relative to this report. For an update without a draw, `submitted` is false and `frame` is the number of draws so far. A missing interval is null.
 - Each slow sample has its own `cameraTriangles`, `shadowTriangles`, `diagnosticTriangles` and `cachedTriangles`. An update without a draw reports zero for all four.
 - A true `shifted` flags a local window move. Compare chunks `staged` ahead of travel, `reused` from prepared buffers, `loaded` synchronously or `repacked` from cached tiles. `workerMs` measures earlier background generation for chunks staged in this sample. Keep it separate from CPU time. A long interval with little CPU work requires further investigation because GPU completion is asynchronous.
+
+#### GPU diagnostics
+
+Look in `players[].samples[].stats.gpu` when the server advertises `performanceGpu`. Results are asynchronous and count toward the reporting window in which they arrive. Compare several active windows with the same resolution, camera and overlay settings.
+
+- On WebGPU, `queue.skipped` counts animation callbacks where the viewer deferred a draw because three submissions were outstanding. `queue.blockedMs` sums the time from those callbacks to the next callback, bounded by the reporting window. It estimates the time affected by a full queue.
+- `queue.completions` counts callbacks for completed submissions. `queue.meanMs` and `queue.peakMs` measure the delay from submission to callback delivery, including earlier queued work and browser scheduling. Both are zero when no completion arrived. WebGL 2 omits `queue`.
+- `timer` identifies the GPU clock. WebGPU can use `timestamp-query` and WebGL 2 can use `disjoint-timer-query`. When the clock is `unavailable`, WebGPU queue measurements can still help diagnose stalls.
+- Each available timing contains `samples`, `meanMs` and `peakMs`. The client omits timings with no valid samples. GPU durations can round to zero. `frame` measures the sampled frame. On WebGPU this spans the first render pass through the last, excluding timestamp readback.
+- WebGPU can also report `shadow` when the shadow map refreshes, `opaque` when the renderer captures a separate water background, and `composition` when it composites water over new or cached scenery. Each pass has its own sample count. Pass averages can cover different frames, so use `frame` for the total.
 
 ### Walk in the live world
 

@@ -370,7 +370,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Read browser FPS, frame gaps, CPU time, triangle counts, graphics backend and server tick rate. Gameplay trianglesPerSecond and peakTriangles include camera and shadow draws. Check diagnosticFrames and diagnosticTriangles for overlay overhead. Timings include overlays. cachedTriangles counts reused scenery. stats.diagnostics includes stage averages, slow counts and up to three slow frames with triangle breakdowns. Omit playerId to discover players. Use samples for spikes and check ageMs. Idle views can have very low FPS.",
+        description = "Read browser FPS, frame gaps, CPU time, triangle counts, graphics backend and server tick rate. Gameplay trianglesPerSecond and peakTriangles include camera and shadow draws. Check diagnosticFrames and diagnosticTriangles for overlay overhead. Timings include overlays. cachedTriangles counts reused scenery. stats.diagnostics includes stage averages, slow counts and up to three slow frames with triangle breakdowns. Optional stats.gpu reports WebGPU queue stalls and completion latency separately from sampled GPU frame and pass timings where supported. Omit playerId to discover players. Use samples for spikes and check ageMs. Idle views can have very low FPS.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn inspect_live_performance(

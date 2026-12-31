@@ -19,7 +19,7 @@ function connectMultiplayer() {
   const encoder = new TextEncoder();
   let input, lastSent = -Infinity, retry = 500, connected = false;
   let supportsLook, gaze, sentLook, lastLookAt;
-  let interval, performanceDetails, reports, seq = 0;
+  let interval, performanceDetails, performanceGpu, reports, seq = 0;
   document.addEventListener('visibilitychange', resetReports);
   try { token = sessionStorage.getItem(key); } catch { /* ephemeral guest */ }
   $('walkHelp').textContent = 'Press M to explore freely. Press M again to return to your player. Moving the camera leaves your player in place.';
@@ -36,14 +36,22 @@ function connectMultiplayer() {
   function sendReport(stats) {
     if (!connected || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 8192) return;
     seq = (seq + 1) >>> 0;
+    const report = {type:'performance',seq,stats};
+    let wire = JSON.stringify(report);
+    // Keep the summary and the worst samples within the socket's byte limit.
+    while (encoder.encode(wire).length > 4096) {
+      if (!stats.diagnostics?.slowFrames.pop()) return;
+      wire = JSON.stringify(report);
+    }
     const sent = performance.now();
-    send({type:'performance',seq,stats});
+    socket.send(wire);
     return {seq,sent};
   }
 
   function resetReports() {
+    reports?.stop?.();
     reports = connected && interval && !document.hidden
-      ? createReporter(interval, version, sendReport, performanceDetails) : undefined;
+      ? createReporter(interval, version, sendReport, performanceDetails, performanceGpu) : undefined;
   }
 
   function requestView(chunk,radius) {
@@ -119,12 +127,15 @@ function connectMultiplayer() {
       interval = Number.isInteger(ms) && ms >= 1000 && ms <= 60000 ? ms : 0;
       // Older servers strictly reject fields outside the original schema.
       performanceDetails = data.performanceDetails === true;
+      performanceGpu = performanceDetails && data.performanceGpu === true;
       $('reportSetting').hidden = !interval;
       $('reportDetails').hidden = !interval || !performanceDetails;
+      $('reportGpu').hidden = !interval || !performanceGpu;
       $('frameSharing').hidden = !interval;
       $('frameSharing').textContent = performanceDetails
         ? 'Multiplayer shares stage averages and up to three slow samples per report with server admins.'
         : 'Multiplayer shares performance summaries with server admins.';
+      if (performanceGpu) $('frameSharing').textContent += ' This includes GPU timings and queue delays when available.';
       try { sessionStorage.setItem(key,token); } catch { /* ephemeral guest */ }
       const next = data.clientVersion;
       if (/^\d{13}-[0-9a-f]{16}$/.test(next) && next > version && (!pending || next > pending)) {
@@ -222,7 +233,7 @@ function connectMultiplayer() {
       try { update(JSON.parse(event.data)); }
       catch (e) {
         connected = false;
-        reports = undefined;
+        resetReports();
         releaseControls();
         socket.onclose = null;
         socket.close();
@@ -235,7 +246,7 @@ function connectMultiplayer() {
     };
     socket.onclose = () => {
       connected = false;
-      reports = undefined;
+      resetReports();
       input = null;
       releaseControls();
       crowd.clear();

@@ -128,6 +128,77 @@ def check_wall(page, args, backend):
     check_support_sides(renderer)
     check_distant_occlusion(renderer)
     check_clipped_supports(renderer, wall)
+    check_gpu_reporting(renderer)
+
+
+def check_gpu_reporting(renderer):
+    """Read GPU measurements asynchronously through the same helpers used online."""
+    client = (ROOT / 'client/performance.mjs').read_text()
+    result = renderer.evaluate("""async renderer => {
+      const canvas = document.querySelector('#wall');
+    """ + client + """
+      const webgpu = renderer.backend === 'webgpu';
+      const report = webgpu ? webGpuReport() : webGlReport();
+      const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
+      const drain = async () => {
+        for (let i=0; renderer.framesInFlight && i<300; i++) await sleep(20);
+        if (renderer.framesInFlight) throw Error('Queue did not drain');
+      };
+      await drain();
+      renderer.setSolarTick(3200);
+      renderer.setShadows(true,false);
+      renderer.scene(new Float32Array([
+        0,-16,-10,-16, 32,4,32, .78,.62,.35,1,
+        0,-16,-6,-16,  32,6,32, .026,.274,.628,4,
+        0,-1,-6,-1,    2,8,2, .95,.05,.01,0,
+      ]),3);
+      renderer.walk([0,5,9],[0,0,0],1,1.5,0,[0,-100,0]);
+      // Exercise all five WebGPU passes, then the cached composition alone.
+      renderer.setOverdraw(true);
+      const draw = () => report.render ? report.render(performance.now()) : renderer.render(true);
+      if (!draw() || !renderer.shadowTriangles || renderer.cachedTriangles)
+        throw Error('Expected fresh sun and scenery');
+      const read = async () => {
+        await drain();
+        const stats = report.take(2000);
+        for (let i=0; i<100 && !stats.frame && stats.timer!=='unavailable'; i++) {
+          await sleep(30);
+          report.begin(performance.now());
+          const {queue, ...timings} = report.take(2000);
+          Object.assign(stats,timings);
+        }
+        if (webgpu && stats.queue.completions!==1) throw Error('Lost queue completion');
+        if (stats.timer==='timestamp-query' && !stats.frame) throw Error('No timestamps');
+        for (const key of ['frame','shadow','opaque','composition']) {
+          const value = stats[key];
+          if (value && (value.samples!==1 || !Number.isFinite(value.meanMs) ||
+               value.meanMs<0 || value.meanMs!==value.peakMs)) throw Error('Bad '+key);
+        }
+        return stats;
+      };
+      const first = await read();
+      renderer.setOverdraw(false);
+      await sleep(260);
+      if (!draw() || !renderer.cachedTriangles || renderer.shadowTriangles)
+        throw Error('Timer changed cache behavior');
+      const cached = await read();
+      if (first.timer==='timestamp-query' && (!first.shadow || !first.opaque ||
+            !first.composition || cached.shadow || cached.opaque || !cached.composition))
+        throw Error('Incorrect pass timings: '+JSON.stringify([first,cached]));
+      if (webgpu) {
+        renderer.render(false);
+        await drain();
+        if (renderer.takeGpuMetrics().some(Boolean)) throw Error('Measured an excluded draw');
+        renderer.render(true);
+        report.stop();
+        renderer.setGpuReporting(true);
+        await drain();
+        if (renderer.takeGpuMetrics().some(Boolean)) throw Error('Old session leaked');
+      }
+      report.stop();
+      return [first,cached];
+    }""")
+    print('GPU reports for fresh and cached frames', result, flush=True)
 
 
 def check_distant_occlusion(renderer):
@@ -613,6 +684,53 @@ def check_water_cache(renderer, wall):
     renderer.evaluate("r => r.walk([5,-2,5],[5,-6,4.9],1,1.5,0,[0,-100,0])")
     replay()
     renderer.evaluate("""r => {
+      // Move a remote player behind the camera and back into view. A one-
+      // triangle avatar lets us count the body separately from its label.
+      const pose = x => new Float32Array([
+        x-.5,2,0, 0,0,1, 1,0,0,
+        x+.5,2,0, 0,0,1, 1,0,0,
+        x,3,0,    0,0,1, 1,0,0
+      ]);
+      r.pose(0,pose(0),false);
+      r.pose(1,pose(1),false);
+      r.label(17,24,10,new Uint8Array(24*10*36).fill(255));
+      const player = (x,z,weight=0) =>
+        r.avatar(17,x,-1.5,z,0,new Float32Array([weight]),true,0);
+      const check = (submitted,cached,diagnostic=0) => {
+        if (!r.render() || r.cameraTriangles !== submitted ||
+            r.cachedTriangles !== cached || r.diagnosticTriangles !== diagnostic)
+          throw Error('Avatar culling: '+[r.cameraTriangles,r.cachedTriangles,r.diagnosticTriangles]+
+                      ' expected '+[submitted,cached,diagnostic]);
+      };
+      player(0,40);
+      r.walk([0,5,9],[0,0,0],1,1.5,0,[0,-100,0]);
+      check(28,0);
+      player(1,40,.5);
+      check(3,24);
+      r.setXray(true);
+      player(2,40,1);
+      check(3,24,26);
+      player(-2,0);
+      check(31,0,27); // The label only contributes to camera triangles.
+      player(-2,0);
+      check(5,25,27);
+      player(-2,0,.5);
+      check(31,0,27);
+      r.setXray(false);
+      player(3,40);
+      check(28,0); // Refresh once to erase the last visible pose.
+      player(4,40);
+      check(3,24);
+
+      r.scene(new Float32Array(),3);
+      r.explore([0,5,0],0,0,10,10);
+      player(30,0);
+      r.avatar(17,0,-5,0,0,new Float32Array(),true,0);
+      check(2,0); // A second label on screen with the whole body below it.
+      r.removeLabel(17);
+      r.pose(1,pose(-10),false);
+      player(10,0,1);
+      check(1,0); // A custom pose reaches the view from outside the frame.
       delete window.reef;
       r.setSolarTick(3200);
       r.setShadows(true,false);

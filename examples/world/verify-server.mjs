@@ -174,6 +174,7 @@ async function player(token) {
     if (msg.type === 'welcome') Object.assign(client,{
       id:msg.id, token:msg.token, performanceIntervalMs:msg.performanceIntervalMs,
       supportsLook:msg.supportsLook, performanceDetails:msg.performanceDetails,
+      performanceGpu:msg.performanceGpu,
     });
     if (msg.type === 'performanceAck') client.performanceAck = msg.seq;
     if (msg.type === 'error') client.error = msg.error;
@@ -290,12 +291,17 @@ async function verifyFreshWorld() {
 }
 
 // Run the same sampler as the bundled viewer with a deterministic clock.
-async function samplePerformance(interval, details) {
+async function samplePerformance(interval, details, gpuEnabled) {
   let now = 0;
   const browser = {
     performance:{now:()=>now}, view:{x:12,z:21,yaw:23,span:1,pitch:0},
     player:{position:[12,5,21]}, firstPerson:false, lens:1, armLength:19, canvas:{dataset:{backend:'webgpu'}},
-    renderer:{renderWidth:1536,renderHeight:1152,samples:1},
+    renderer:{
+      renderWidth:1536,renderHeight:1152,samples:1,backend:'webgpu',gpuTimestamps:true,
+      setGpuReporting(){},
+      // Completed samples, sum and peak for queue, frame, shadow, capture and composition.
+      takeGpuMetrics:()=>new Float64Array([120,1800,36, 4,40,16, 1,3,3, 2,12,8, 3,9,5]),
+    },
     anchor:{bricks:42000,instances:24000}, cache:{size:25},
     navigator:{maxTouchPoints:5}, innerWidth:1024, innerHeight:768, devicePixelRatio:2,
   };
@@ -303,7 +309,7 @@ async function samplePerformance(interval, details) {
   const create = runInNewContext(source+'\ncreateReporter', browser);
   const reports = [];
   const sampler = create(interval,'1700000000000-0123456789abcdef',
-    stats => ({seq:reports.push(structuredClone(stats)),sent:now}), details);
+    stats => ({seq:reports.push(structuredClone(stats)),sent:now}), details, gpuEnabled);
   // The recorder reuses a single sample and numbers draws across report windows.
   const costs = {movementMs:0.5,chunksMs:0.5,uploadsMs:0.4,landscapeMs:0.1,shadowsMs:0,renderMs:3,otherMs:0.5};
   const sample = {frame:0,resolution:[1536,1152]};
@@ -339,6 +345,14 @@ async function samplePerformance(interval, details) {
     [false,5,60,null], [true,60,60,null], [false,0,60,2050],
   ]);
   const moving = reports[1];
+  assert.deepEqual(moving.gpu,{
+    timer:'timestamp-query',
+    queue:{skipped:0,blockedMs:0,completions:120,meanMs:15,peakMs:36},
+    frame:{samples:4,meanMs:10,peakMs:16},
+    shadow:{samples:1,meanMs:3,peakMs:3},
+    opaque:{samples:2,meanMs:6,peakMs:8},
+    composition:{samples:3,meanMs:3,peakMs:5},
+  });
   assert.equal(moving.cpuMs,5);
   assert.equal(moving.shadowTriangles,500);
   assert.equal(moving.cameraTriangles,120000);
@@ -373,7 +387,9 @@ async function verifyPerformance(sender,other) {
   const {revision} = sender.snapshot;
   assert.equal(sender.performanceIntervalMs,2000);
   assert.equal(sender.performanceDetails,true);
-  const stats = await samplePerformance(sender.performanceIntervalMs,sender.performanceDetails);
+  assert.equal(sender.performanceGpu,true);
+  const stats = await samplePerformance(sender.performanceIntervalMs,sender.performanceDetails,sender.performanceGpu);
+  assert.ok(Buffer.byteLength(JSON.stringify({type:'performance',seq:7,stats})) <= 4096);
   sender.send({type:'performance',seq:7,stats});
   await sender.until(() => sender.performanceAck === 7);
   const tool = 'inspect_live_performance';
@@ -393,7 +409,7 @@ async function verifyPerformance(sender,other) {
   for (const client of [sender,other]) {
     await client.until(s => s.tick > report.tick);
     assert.equal(client.snapshot.revision,revision);
-    assert.doesNotMatch(JSON.stringify(client.snapshot),/"(?:stats|performance|trianglesPerSecond|diagnostics|slowFrames)":/);
+    assert.doesNotMatch(JSON.stringify(client.snapshot),/"(?:stats|performance|trianglesPerSecond|diagnostics|slowFrames|gpu)":/);
   }
   assert.equal(other.performanceAck,undefined);
   console.log('Both MCP transports read per-browser performance without publishing it to players.');

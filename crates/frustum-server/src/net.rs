@@ -346,7 +346,7 @@ async fn connection(s: Arc<Server>, mut socket: WebSocket) {
     let welcome = json!({
         "type":"welcome", "id":id, "token":token, "clientVersion":s.client_version,
         "performanceIntervalMs":crate::performance::INTERVAL_MS, "performanceDetails":true,
-        "supportsLook":true
+        "performanceGpu":true, "supportsLook":true
     });
     if write(&mut socket, Message::Text(welcome.to_string().into())).await {
         connected(&s, &mut socket, id).await;

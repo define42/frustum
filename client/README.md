@@ -138,6 +138,10 @@ Visible multiplayer tabs automatically share [performance diagnostics](../mcp/RE
 
 Reports include the client version, touch capability, display and renderer settings, camera mode, activity, scene counts and timings. Updated servers also receive the stage averages, both slow counts and up to three individual samples with the longest delays in each report. The server adds the player ID and position at receipt and keeps reports in memory for up to 30 seconds. To investigate a slowdown, give an admin your player number and move around the problem area for about ten seconds while they inspect the reports.
 
+When the server advertises [GPU diagnostics](../mcp/README.md#gpu-diagnostics), WebGPU reports how often a full queue delayed rendering and the time from submission to the completion callback. That delay includes earlier GPU work and browser scheduling. Where the browser exposes a GPU clock, reports also include sampled frame durations and, on WebGPU, separate timings for shadow, water background and composition passes when present. WebGL 2 uses one elapsed-time query at a time and discards results if the GPU clock changed during measurement.
+
+The client samples GPU timings roughly four times per second during active play and reports each result when it becomes available. It keeps drawing while the measurement is pending. A missing duration means there were no valid samples in that window. These measurements leave resolution and quality settings unchanged.
+
 ### Inspect a slow frame
 
 Tap the chart on the performance strip or use **? → Stats → View frame report**. Choose **Show stage timings while playing** to pin the breakdown for the slowest frame in each one-second window. To check a particular route, clear the history, close the report, walk the route and reopen the report. Choose a frame from the list to inspect it. **Save JSON** downloads `frustum-frames.json`.

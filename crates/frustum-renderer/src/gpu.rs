@@ -1,3 +1,6 @@
+mod timing;
+
+use self::timing::{Pass, Reporting};
 use crate::{
     avatar::{self, Player},
     gait::AvatarGait,
@@ -98,6 +101,7 @@ struct Poses {
     atlas: w::Texture,
     group: w::BindGroup,
     rows: u32,
+    radius: f32,
 }
 
 impl Poses {
@@ -363,6 +367,7 @@ pub struct Renderer {
     device: w::Device,
     queue: w::Queue,
     pending: Option<Arc<AtomicU32>>,
+    reporting: Option<Reporting>,
     surface: w::Surface<'static>,
     config: w::SurfaceConfiguration,
     pipelines: Pipelines,
@@ -417,26 +422,45 @@ impl Renderer {
         let surface = instance
             .create_surface(w::SurfaceTarget::Canvas(canvas))
             .map_err(error)?;
-        let adapter = instance
-            .request_adapter(&w::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(|_| error("No compatible WebGPU or WebGL 2 adapter"))?;
-        let backend = if adapter.get_info().backend == w::Backend::BrowserWebGpu {
-            "webgpu"
-        } else {
-            "webgl2"
+        // A feature must be requested when creating a WebGPU device. Some
+        // browsers restrict timestamp access. Retry without it on a fresh
+        // adapter if the optional feature was advertised but refused.
+        let mut try_timestamps = true;
+        let (adapter, device, queue, backend) = loop {
+            let adapter = instance
+                .request_adapter(&w::RequestAdapterOptions {
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|_| error("No compatible WebGPU or WebGL 2 adapter"))?;
+            let webgpu = adapter.get_info().backend == w::Backend::BrowserWebGpu;
+            let timers = if webgpu && try_timestamps {
+                adapter.features() & w::Features::TIMESTAMP_QUERY
+            } else {
+                w::Features::empty()
+            };
+            let requested = adapter
+                .request_device(&w::DeviceDescriptor {
+                    required_features: timers,
+                    required_limits: w::Limits::downlevel_webgl2_defaults()
+                        .using_resolution(adapter.limits()),
+                    ..Default::default()
+                })
+                .await;
+            match requested {
+                Ok((device, queue)) => {
+                    break (
+                        adapter,
+                        device,
+                        queue,
+                        if webgpu { "webgpu" } else { "webgl2" },
+                    )
+                }
+                Err(_) if !timers.is_empty() => try_timestamps = false,
+                Err(e) => return Err(error(e)),
+            }
         };
-        let (device, queue) = adapter
-            .request_device(&w::DeviceDescriptor {
-                required_limits: w::Limits::downlevel_webgl2_defaults()
-                    .using_resolution(adapter.limits()),
-                ..Default::default()
-            })
-            .await
-            .map_err(error)?;
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or_else(|| error("No canvas format"))?;
@@ -469,6 +493,7 @@ impl Renderer {
         let mut renderer = Self {
             backend: backend.into(),
             pending: (backend == "webgpu").then(|| Arc::new(AtomicU32::new(0))),
+            reporting: None,
             triangles: Triangles::default(),
             shadow_cpu_ms: 0.,
             visibility: Visibility::default(),
@@ -582,6 +607,30 @@ impl Renderer {
         self.pending
             .as_ref()
             .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+
+    /// A reporting session is scoped to one visible multiplayer connection.
+    #[wasm_bindgen(js_name = setGpuReporting)]
+    pub fn set_gpu_reporting(&mut self, enabled: bool) {
+        self.reporting = (enabled && self.pending.is_some()).then(|| Reporting::new(&self.device));
+    }
+
+    #[wasm_bindgen(getter, js_name = gpuTimestamps)]
+    pub fn gpu_timestamps(&self) -> bool {
+        self.pending.is_some()
+            && self
+                .device
+                .features()
+                .contains(w::Features::TIMESTAMP_QUERY)
+    }
+
+    /// Count, total and maximum milliseconds for queue completion, GPU frame,
+    /// sun, opaque capture and water composition, in that order.
+    #[wasm_bindgen(js_name = takeGpuMetrics)]
+    pub fn take_gpu_metrics(&self) -> Vec<f64> {
+        self.reporting
+            .as_ref()
+            .map_or_else(|| vec![0.; 15], Reporting::take)
     }
 
     /// All water frequencies are integer harmonics of this 128-second cycle.
@@ -1088,15 +1137,17 @@ impl Renderer {
                 atlas,
                 group,
                 rows,
+                radius: avatar::pose_radius(data, stride),
             });
         } else {
             let poses = self
                 .poses
-                .as_ref()
+                .as_mut()
                 .ok_or_else(|| error("Missing neutral pose"))?;
             if poses.mesh.vertices as usize != count {
                 return Err(error("Mismatched avatar poses"));
             }
+            poses.radius = poses.radius.max(avatar::pose_radius(data, stride));
             let mut dest = poses.atlas.as_image_copy();
             dest.origin.y = (frame - 1) * poses.rows;
             self.queue.write_texture(
@@ -1201,9 +1252,9 @@ impl Renderer {
         self.labels.remove(&id);
     }
 
-    pub fn render(&mut self) -> Result<bool, JsValue> {
+    pub fn render(&mut self, report: Option<bool>) -> Result<bool, JsValue> {
         self.shadow_cpu_ms = 0.;
-        let result = self.draw();
+        let result = self.draw(report.unwrap_or(true));
         self.people.clear();
         self.visible_labels.clear();
         self.nameplates.clear();
@@ -1539,7 +1590,7 @@ impl Renderer {
         count + self.glass_pass(pass, &pipes.glass)
     }
 
-    fn draw(&mut self) -> Result<bool, JsValue> {
+    fn draw(&mut self, report: bool) -> Result<bool, JsValue> {
         let output = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(w::SurfaceError::Outdated | w::SurfaceError::Lost) => {
@@ -1556,6 +1607,12 @@ impl Renderer {
             IVec2::ZERO
         };
         let clip = Mat4::from_cols_array_2d(&self.frame.view_proj);
+        // Use the final camera for both body submission and the water cache key.
+        // Labels are separate screen-space quads and can still be on screen.
+        if let Some(poses) = self.poses.as_ref().filter(|_| !self.people.is_empty()) {
+            let planes = scene::planes(clip);
+            self.people.retain(|p| p.visible(poses.radius, &planes));
+        }
         self.terrain
             .update(&self.device, &self.queue, &self.chunks, center, false);
         if self.visibility.update(
@@ -1635,6 +1692,8 @@ impl Renderer {
         }
         self.names
             .upload(&self.device, &self.queue, cast_slice(&self.nameplates));
+        let reporting = self.reporting.as_ref().filter(|_| report);
+        let mut sample = reporting.map(Reporting::sample).unwrap_or_default();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let pipelines = &self.pipelines;
         let mut triangles = Triangles::default();
@@ -1650,6 +1709,7 @@ impl Renderer {
             );
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("Sun"),
+                timestamp_writes: sample.pass(Pass::Shadow),
                 depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),
                 ..Default::default()
             });
@@ -1680,6 +1740,7 @@ impl Renderer {
                     &view,
                     BACKGROUND,
                     COMPOSE_DEPTH,
+                    sample.pass(Pass::Composition),
                 )
             } else {
                 let mut pass = color_pass(
@@ -1695,6 +1756,7 @@ impl Renderer {
                             w::StoreOp::Discard
                         },
                     },
+                    sample.pass(if capturing { Pass::Opaque } else { Pass::Other }),
                 );
                 triangles.camera +=
                     self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
@@ -1721,6 +1783,7 @@ impl Renderer {
                         &view,
                         BACKGROUND,
                         COMPOSE_DEPTH,
+                        sample.pass(Pass::Composition),
                     )
                 } else {
                     pass
@@ -1776,6 +1839,7 @@ impl Renderer {
                         &target.image,
                         w::Color::BLACK,
                         COMPOSE_DEPTH,
+                        sample.pass(Pass::Other),
                     );
                     triangles.diagnostic += self.overlay_pass(&mut layers, overlay, pipes);
                     drop(layers);
@@ -1785,6 +1849,7 @@ impl Renderer {
                         &view,
                         BACKGROUND,
                         COMPOSE_DEPTH,
+                        sample.pass(Pass::Other),
                     );
                     pass.set_pipeline(resolve);
                     pass.set_bind_group(0, &target.group, &[]);
@@ -1798,6 +1863,9 @@ impl Renderer {
                 pass.set_pipeline(&self.pipelines.label);
                 let mut labels = InstanceBinding::new::<[f32; 5]>(self, 0);
                 for (i, id) in self.visible_labels.iter().enumerate() {
+                    if !avatar::label_visible(self.nameplates[i], clip, self.frame.viewport) {
+                        continue;
+                    }
                     pass.set_bind_group(0, &self.labels[id].group, &[]);
                     let first = i as u32;
                     triangles.camera +=
@@ -1805,7 +1873,10 @@ impl Renderer {
                 }
             }
         }
-        self.queue.submit([encoder.finish()]);
+        sample.resolve(&mut encoder);
+        let command = encoder.finish();
+        let completion = reporting.map(Reporting::submitted);
+        self.queue.submit([command]);
         output.present();
         if let Some(pending) = &self.pending {
             // Bound outstanding callbacks even if the browser stops resolving
@@ -1815,9 +1886,13 @@ impl Renderer {
                 count.fetch_add(1, Ordering::Relaxed);
                 self.queue.on_submitted_work_done(move || {
                     count.fetch_sub(1, Ordering::Relaxed);
+                    if let Some(record) = completion {
+                        record();
+                    }
                 });
             }
         }
+        sample.read();
         self.triangles = triangles;
         self.shadow_cpu_ms = shadow_cpu_ms;
         Ok(true)
@@ -1848,9 +1923,11 @@ fn color_pass<'a>(
     output: &w::TextureView,
     clear: w::Color,
     depth_ops: w::Operations<f32>,
+    timestamp_writes: Option<w::RenderPassTimestampWrites<'_>>,
 ) -> w::RenderPass<'a> {
     encoder.begin_render_pass(&w::RenderPassDescriptor {
         label: Some("World"),
+        timestamp_writes,
         color_attachments: &[Some(w::RenderPassColorAttachment {
             view: output,
             depth_slice: None,

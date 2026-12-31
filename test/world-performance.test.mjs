@@ -8,17 +8,25 @@ const version = '1700000000000-0123456789abcdef';
 const stages = {movementMs:1,chunksMs:1,uploadsMs:1,landscapeMs:1,shadowsMs:1,renderMs:1,otherMs:1};
 const counts = {cameraTriangles:58,shadowTriangles:42,cachedTriangles:0,diagnosticTriangles:0};
 
-function reporter(details) {
+function reporter(details, gpu) {
   const browser = {
     performance:{now:()=>0}, view:{x:1,z:2}, player:{position:[1,3,2]}, firstPerson:false, armLength:19, lens:1,
     canvas:{dataset:{backend:'webgpu'}}, renderer:{renderWidth:1536,renderHeight:1152,samples:4,shadowTriangles:42},
     navigator:{maxTouchPoints:5}, innerWidth:1024, innerHeight:768, devicePixelRatio:2,
     anchor:{bricks:42000,instances:24000}, cache:{size:25},
   };
+  if (gpu) {
+    Object.assign(browser.renderer,gpu);
+    browser.canvas.dataset.backend = gpu.backend;
+    browser.canvas.getContext = name => {
+      assert.equal(name,'webgl2');
+      return gpu.gl;
+    };
+  }
   const create = runInNewContext(source+'\ncreateReporter',browser);
   const reports = [];
   // An undefined return simulates a send skipped by a busy socket.
-  const sampler = create(2000,version,stats => { reports.push(structuredClone(stats)); },details);
+  const sampler = create(2000,version,stats => { reports.push(structuredClone(stats)); },details,!!gpu);
   return {sampler,reports,browser};
 }
 
@@ -40,6 +48,141 @@ test('legacy servers receive only the existing aggregate report', () => {
   assert.equal(reports[0].shadowTriangles,42);
   assert.equal('diagnostics' in reports[0],false);
   assert.equal('diagnosticTriangles' in reports[0],false);
+  assert.equal('gpu' in reports[0],false);
+});
+
+test('WebGPU reports skipped callbacks and queue latency separately from sampled GPU time', () => {
+  const enabled = [];
+  let data = [4,41,20, 2,14.01,10.01, 1,3,3, 0,0,0, 1,2.38,2.38];
+  const {sampler,reports,browser} = reporter(true,{
+    backend:'webgpu', gpuTimestamps:true,
+    setGpuReporting(on) { enabled.push(on); },
+    takeGpuMetrics() {
+      const sample = new Float64Array(data);
+      data.fill(0);
+      return sample;
+    },
+  });
+  sampler.begin(1960);
+  sampler.queueFull();
+  sampler.frame(1960,1961,false);
+  sampler.begin(1983);
+  sampler.queueFull();
+  sampler.frame(1983,1984,false);
+  sampler.begin(2000);
+  assert.equal(reports[0].frames,0);
+  assert.equal(reports[0].diagnostics.slowUpdates,0);
+  assert.deepEqual(reports[0].gpu,{
+    timer:'timestamp-query',
+    queue:{skipped:2,blockedMs:40,completions:4,meanMs:10.25,peakMs:20},
+    frame:{samples:2,meanMs:7.01,peakMs:10.01},
+    shadow:{samples:1,meanMs:3,peakMs:3},
+    composition:{samples:1,meanMs:2.38,peakMs:2.38},
+  });
+  data[9]=data[10]=data[11]=1;
+  sampler.begin(65000); // Discard suspended window and drain its samples.
+  browser.renderer.gpuTimestamps=false;
+  sampler.begin(67000);
+  assert.deepEqual(reports[1].gpu,{
+    timer:'unavailable', queue:{skipped:0,blockedMs:0,completions:0,meanMs:0,peakMs:0},
+  });
+  sampler.stop();
+  assert.deepEqual(enabled,[true,false]);
+});
+
+function timerContext() {
+  const query = {}, ext = {TIME_ELAPSED_EXT:1,GPU_DISJOINT_EXT:2};
+  return {
+    QUERY_RESULT_AVAILABLE:3, QUERY_RESULT:4, CURRENT_QUERY:5,
+    active:null, ready:false, disjoint:false, ns:2_500_000, began:0, reads:0, deleted:0,
+    getExtension(name) { assert.equal(name,'EXT_disjoint_timer_query_webgl2'); return ext; },
+    createQuery() { return query; },
+    getQuery(target,key) { assert.deepEqual([target,key],[1,5]); return this.active; },
+    beginQuery(target,q) {
+      assert.equal(q,query);
+      assert.equal(target,1);
+      assert.equal(this.active,null);
+      this.active=q;
+      this.began++;
+    },
+    endQuery(target) { assert.equal(target,1); assert.equal(this.active,query); this.active=null; },
+    getParameter(key) { assert.equal(key,2); return this.disjoint; },
+    getQueryParameter(q,key) {
+      assert.equal(q,query);
+      if (key===3) return this.ready;
+      assert.equal(key,4);
+      this.reads++;
+      return this.ns;
+    },
+    deleteQuery(q) { assert.equal(q,query); this.deleted++; },
+  };
+}
+
+test('WebGL 2 uses one asynchronous frame timer and discards disjoint or failed draws', () => {
+  const gl=timerContext();
+  let draws=0, success=true;
+  const {sampler,reports} = reporter(true,{
+    backend:'webgl2', gl, render(){draws++; return success;},
+  });
+  const frame = now => {
+    sampler.begin(now);
+    const drawn=sampler.render();
+    assert.equal(drawn,success);
+    sampler.frame(now,now+1,drawn,counts);
+  };
+  frame(0);
+  frame(16);
+  frame(250); // Previous query unavailable.
+  assert.deepEqual([gl.began,gl.reads],[1,0]);
+  gl.ready=true;
+  gl.disjoint=true;
+  frame(500);
+  assert.deepEqual([gl.began,gl.reads],[2,0]);
+  gl.disjoint=false;
+  success=false;
+  frame(750);
+  success=true;
+  frame(1000);
+  gl.ns=5_000_000;
+  gl.active={}; // A browser profiler already owns the target.
+  frame(1250);
+  gl.active=null;
+  sampler.begin(2000);
+  assert.deepEqual([draws,gl.began,gl.reads],[7,4,2]);
+  assert.deepEqual(reports[0].gpu,{
+    timer:'disjoint-timer-query',frame:{samples:2,meanMs:3.75,peakMs:5},
+  });
+  gl.ready=false;
+  frame(3990);
+  sampler.begin(4000); // Pending samples follow the result across windows.
+  assert.deepEqual(reports[1].gpu,{timer:'disjoint-timer-query'});
+  gl.ready=true;
+  sampler.begin(6000);
+  assert.deepEqual(reports[2].gpu.frame,{samples:1,meanMs:5,peakMs:5});
+  frame(6000);
+  sampler.stop();
+  assert.equal(gl.deleted,1);
+});
+
+test('unsupported WebGL timers and query errors never suppress or repeat a render', () => {
+  for (const stage of ['unsupported','getExtension','beginQuery','endQuery','getQueryParameter']) {
+    const gl=timerContext();
+    if (stage==='unsupported') gl.getExtension=()=>null;
+    else gl[stage]=()=>{throw Error('timer unavailable');};
+    let draws=0;
+    const {sampler,reports}=reporter(true,{
+      backend:'webgl2',gl,render(){draws++; return true;},
+    });
+    for (const t of [0,250,500]) {
+      sampler.begin(t);
+      assert.ok(sampler.render());
+    }
+    sampler.begin(2000);
+    assert.equal(draws,3);
+    assert.deepEqual(reports[0].gpu,{timer:'unavailable'});
+    sampler.stop();
+    assert.equal(gl.deleted,stage==='getExtension' || stage==='unsupported' ? 0 : 1);
+  }
 });
 
 test('water replays and overlay draws stay out of gameplay peaks and throughput', () => {
@@ -160,33 +303,50 @@ test('large samples clamp durations and fit the 4096-byte WebSocket envelope', (
 
 test('the welcome message enables automatic sharing and negotiates frame details', () => {
   const multiplayer = readFileSync(new URL('../client/multiplayer.mjs',import.meta.url),'utf8');
-  for (const details of [undefined,true]) {
+  for (const [details,gpu] of [[undefined,true],[true,undefined],[true,true]]) {
     const nodes = {}, events = {};
     const node = id => nodes[id] ??= {querySelector:node,classList:{add(){}}};
     const document = {hidden:false,querySelector:()=>({content:version}),
       addEventListener:(name,fn)=>{ events[name]=fn; }};
-    let socket;
+    let socket,stops=0;
+    const wire=[];
     const client = runInNewContext(multiplayer+'\nconnectMultiplayer()',{
       document, $:node, api:{}, pack:[], history:{}, TextEncoder, performance:{now:()=>0},
       localStorage:{getItem:()=> 'off'}, current:{seed:1}, firstPerson:false, avatar:null,
       URL,window:{location:{href:'https://example.test/'}}, lighting:{resync(){}},
-      WebSocket:class {constructor(){socket=this;} close(){assert.fail('Unexpected disconnect');}},
+      WebSocket:class {static OPEN=1; readyState=1; constructor(){socket=this;}
+        send(text){wire.push(text);} close(){assert.fail('Unexpected disconnect');}},
       createCrowd:()=>({sync(){}}), notify(){}, enterWalk(){}, setInterval(){},
-      createReporter:(interval,version,send,details)=>({interval,details,snapshot(){}}),
+      createReporter:(interval,version,send,details,gpu)=>({interval,details,gpu,send,snapshot(){},stop(){stops++;}}),
     });
     const receive = message => socket.onmessage({data:JSON.stringify(message)});
-    receive({type:'welcome',id:1,performanceIntervalMs:2000,performanceDetails:details});
+    receive({type:'welcome',id:1,performanceIntervalMs:2000,performanceDetails:details,performanceGpu:gpu});
     receive({type:'snapshot',players:[{id:1}],online:1,revision:1});
     const first = client.reports;
     assert.equal(first.interval,2000);
     assert.equal(first.details,!!details);
+    assert.equal(first.gpu,!!(details && gpu));
     assert.equal(node('reportDetails').hidden,!details);
+    assert.equal(node('reportGpu').hidden,!(details && gpu));
+    if (first.gpu) {
+      // Force the envelope past 4 KiB. Preserve summaries and the slowest draws.
+      first.send({gpu:{timer:'timestamp-query'}, diagnostics:{slowFrames:[
+        {frame:1,data:'a'.repeat(1900)},{frame:2,data:'b'.repeat(1900)},{frame:3,data:'c'.repeat(1900)},
+      ]}});
+      assert.equal(wire.length,1);
+      assert.ok(Buffer.byteLength(wire[0]) <= 4096);
+      const sent=JSON.parse(wire[0]);
+      assert.equal(sent.stats.gpu.timer,'timestamp-query');
+      assert.deepEqual(sent.stats.diagnostics.slowFrames.map(f=>f.frame),[1,2]);
+    }
     document.hidden = true;
     events.visibilitychange();
     assert.equal(client.reports,undefined);
+    assert.equal(stops,1);
     document.hidden = false;
     events.visibilitychange();
     assert.notEqual(client.reports,first);
     assert.equal(client.reports.details,!!details);
+    assert.equal(client.reports.gpu,first.gpu);
   }
 });

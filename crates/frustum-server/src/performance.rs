@@ -29,6 +29,88 @@ fn duration(ms: f64) -> bool {
     (0.0..=60_000.0).contains(&ms)
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum GpuTimer {
+    TimestampQuery,
+    DisjointTimerQuery,
+    Unavailable,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Queue {
+    skipped: u32,
+    blocked_ms: f64,
+    completions: u32,
+    mean_ms: f64,
+    peak_ms: f64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GpuTiming {
+    samples: u32,
+    mean_ms: f64,
+    peak_ms: f64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Gpu {
+    timer: GpuTimer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<Queue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame: Option<GpuTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shadow: Option<GpuTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opaque: Option<GpuTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    composition: Option<GpuTiming>,
+}
+
+impl Gpu {
+    fn valid(&self, backend: Backend, window_ms: u32) -> bool {
+        // A callback or timestamp readback can belong to a frame submitted
+        // in a previous window, even when this window has no draws.
+        let passes = [&self.shadow, &self.opaque, &self.composition];
+        let supported = match (backend, &self.queue) {
+            (Backend::WebGPU, Some(q)) => {
+                !matches!(self.timer, GpuTimer::DisjointTimerQuery)
+                    && q.skipped <= 60_000
+                    && (0.0..=f64::from(window_ms)).contains(&q.blocked_ms)
+                    && q.completions <= 60_000
+                    && duration(q.peak_ms)
+                    && (0.0..=q.peak_ms).contains(&q.mean_ms)
+                    && (q.completions > 0 || q.peak_ms == 0.)
+            }
+            (Backend::WebGL2, None) => {
+                !matches!(self.timer, GpuTimer::TimestampQuery)
+                    && passes.iter().all(|p| p.is_none())
+            }
+            _ => false,
+        };
+        let frames = self.frame.as_ref().map_or(0, |f| f.samples);
+        supported
+            && passes
+                .into_iter()
+                .flatten()
+                .all(|pass| pass.samples <= frames)
+            && self
+                .frame
+                .iter()
+                .chain(passes.into_iter().flatten())
+                .all(|t| {
+                    !matches!(self.timer, GpuTimer::Unavailable)
+                        && (1..=60_000).contains(&t.samples)
+                        && duration(t.peak_ms)
+                        && (0.0..=t.peak_ms).contains(&t.mean_ms)
+                })
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StageMeans {
@@ -182,6 +264,8 @@ pub struct Stats {
     rtt_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostics: Option<Diagnostics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu: Option<Gpu>,
 }
 
 impl Stats {
@@ -229,6 +313,10 @@ impl Stats {
             && self.instances <= 22_500_000
             && self.snapshots <= 10_000
             && self.diagnostics.as_ref().is_none_or(Diagnostics::valid)
+            && self
+                .gpu
+                .as_ref()
+                .is_none_or(|gpu| gpu.valid(self.backend, self.window_ms))
     }
 }
 
@@ -399,7 +487,9 @@ mod tests {
 
     #[test]
     fn detailed_reports_fit_the_socket_and_round_trip_through_history() {
-        let report = detailed_report();
+        let mut report = detailed_report();
+        report["stats"]["backend"] = json!("webgpu");
+        report["stats"]["gpu"] = gpu();
         let wire = report.to_string();
         assert!(wire.len() <= 4096);
         let Command::Performance { stats, .. } = serde_json::from_str(&wire).unwrap() else {
@@ -411,6 +501,87 @@ mod tests {
         let recent = json!(history.recent(7, 1, now));
         assert_eq!(recent["samples"][0]["stats"], report["stats"]);
         assert!(history.recent(7, 1, now + RETENTION).samples.is_empty());
+    }
+
+    fn gpu() -> serde_json::Value {
+        json!({
+            "timer":"timestamp-query",
+            "queue":{"skipped":3,"blockedMs":50.0,"completions":4,"meanMs":30.0,"peakMs":48.0},
+            "frame":{"samples":2,"meanMs":15.5,"peakMs":21.0},
+            "shadow":{"samples":1,"meanMs":2.0,"peakMs":2.0},
+            "opaque":{"samples":1,"meanMs":12.0,"peakMs":12.0},
+            "composition":{"samples":2,"meanMs":6.0,"peakMs":7.0}
+        })
+    }
+
+    #[test]
+    fn gpu_reports_allow_delayed_results_and_unsupported_timers() {
+        let mut s = stats();
+        assert_eq!(s.frames, 0);
+        assert!(json!(s).get("gpu").is_none());
+        s.gpu = Some(serde_json::from_value(gpu()).unwrap());
+        assert!(!s.valid()); // WebGL has no WebGPU queue.
+        s.backend = Backend::WebGPU;
+        assert!(s.valid());
+        s.gpu = Some(
+            serde_json::from_value(json!({
+                "timer":"unavailable",
+                "queue":{"skipped":2,"blockedMs":33.3,"completions":0,"meanMs":0,"peakMs":0}
+            }))
+            .unwrap(),
+        );
+        assert!(s.valid());
+        s.gpu.as_mut().unwrap().queue.as_mut().unwrap().peak_ms = 1.;
+        assert!(!s.valid());
+
+        s.backend = Backend::WebGL2;
+        s.gpu = Some(serde_json::from_value(json!({"timer":"unavailable"})).unwrap());
+        assert!(s.valid());
+        s.gpu = Some(
+            serde_json::from_value(json!({
+                "timer":"disjoint-timer-query","frame":{"samples":1,"meanMs":0,"peakMs":0}
+            }))
+            .unwrap(),
+        );
+        assert!(s.valid());
+        let g = s.gpu.as_mut().unwrap();
+        g.shadow = g.frame.clone();
+        assert!(!s.valid());
+        s.backend = Backend::WebGPU;
+        assert!(!s.valid());
+    }
+
+    #[test]
+    fn gpu_reports_reject_invalid_measurements_and_metadata() {
+        let mut s = stats();
+        s.backend = Backend::WebGPU;
+        for (path, value) in [
+            ("/queue", json!(null)),
+            ("/timer", json!("disjoint-timer-query")),
+            ("/timer", json!("unavailable")),
+            ("/queue/skipped", json!(60001)),
+            ("/queue/blockedMs", json!(2000.1)),
+            ("/queue/completions", json!(60001)),
+            ("/queue/meanMs", json!(49)),
+            ("/queue/peakMs", json!(60001)),
+            ("/frame", json!(null)),
+            ("/frame/samples", json!(0)),
+            ("/shadow/samples", json!(3)),
+            ("/shadow/samples", json!(60001)),
+            ("/opaque/peakMs", json!(60001)),
+            ("/frame/meanMs", json!(-1)),
+            ("/composition/meanMs", json!(8)),
+        ] {
+            let mut bad = gpu();
+            *bad.pointer_mut(path).unwrap() = value;
+            s.gpu = Some(serde_json::from_value(bad).unwrap());
+            assert!(!s.valid(), "{path}");
+        }
+        for path in ["", "/queue", "/frame"] {
+            let mut bad = gpu();
+            bad.pointer_mut(path).unwrap()["adapter"] = json!("private");
+            assert!(serde_json::from_value::<Gpu>(bad).is_err(), "{path}");
+        }
     }
 
     #[test]

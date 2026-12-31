@@ -6,6 +6,12 @@ Both backends use one sample per pixel. MSAA is always off. The viewer keeps its
 
 Run `npm run world` at the repository root after installing the `wasm32-unknown-unknown` target. The build uses [frustum-bindgen](../frustum-bindgen) to embed the bindings in the offline HTML. When updating wasm-bindgen, keep the exact version in sync with wasm-bindgen-cli-support.
 
+### GPU measurements
+
+The multiplayer client enables [GPU diagnostics](../../mcp/README.md#gpu-diagnostics) only during a visible reporting session. On WebGPU, the existing queue completion callback measures submission latency, which includes browser scheduling. If the device supports timestamp queries, [timing.rs](src/gpu/timing.rs) samples existing render passes at least 241 ms apart. One asynchronous readback can be pending at a time. WebGL 2 uses a full-frame timer query in [performance.mjs](../../client/performance.mjs) when available.
+
+`takeGpuMetrics()` drains five WebGPU measurements in order. Each triple contains the count, total milliseconds and peak milliseconds for queue completion, GPU frame, shadow, opaque water background and composition. The last two have separate timings only when the renderer uses separate passes. Cached frames skip the background pass. Readbacks belong to the window in which they finish. Stopping a session isolates its outstanding callbacks from the next session.
+
 ## Headless rendering
 
 The `headless` feature enables the server's offscreen Vulkan renderer on native targets. [Live MCP screenshots](../../mcp/README.md#render-the-live-world) share the browser's [world shader](src/world.wgsl), sun and material model. The server sends a bounded triangle list in local studs, with poses already applied. [Geometry conversion](src/headless/geometry.rs) corrects winding and reconstructs rectangular bevel distances without drawing a seam across each face.
@@ -22,6 +28,8 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 6. `render` draws the scene and clears the per-frame player list. A surface timeout or reconfiguration requests a retry. Full device loss pauses input and offers a reload.
 
 ### Camera visibility
+
+The renderer bounds each avatar around its belt using the maximum vertex distance across uploaded poses. The bound accounts for lean, yaw and pose blending. Bodies outside the final camera frustum skip the camera and overlay draws and the comparison for water background reuse. Name labels have independent screen-space bounds, and movement and footstep sounds continue offscreen.
 
 The renderer tests each draw's bounding box against the six clip planes. In the local scene, the box covers only the consecutive instances selected for the current detail level. Switching levels reuses the uploaded buffer. Shadows and picking remain independent of camera visibility.
 
@@ -105,7 +113,7 @@ After culling, the renderer combines adjacent visible ranges in each chunk's exi
 
 Walk mode captures the opaque scene in a texture for nearby and underwater views. Alpha stores the exact height of level beds down to 54 Quads below the surface and logarithmic camera distance elsewhere. The water shader checks up to six points along a reflected ray and refines possible hits. Misses fall back to the sky. Wave slopes displace the background sample in screen space. The shader checks the displaced ray against the water plane to exclude foreground objects. The distortion fades from 48 to 56 studs of travel through water. The unshifted background and depth tint remain visible beyond that range. Explore and canvas formats without a compatible alpha channel use sky reflections and transparent tinting.
 
-When only the waves change, the renderer reuses the captured colour, depth and distant visibility lists. Camera, light, shadow, avatar, scene, page and target changes invalidate the capture. The composition pass explicitly loads and preserves opaque depth for water, glass and labels. This avoids losing foreground occlusion on WebKit versions affected by [bug 315092](https://bugs.webkit.org/show_bug.cgi?id=315092). Moving light patterns on the bed are applied during composition, including when a submerged camera faces away from the surface.
+When only the waves change, the renderer reuses the captured colour, depth and distant visibility lists. Camera, light, shadow, visible avatar, scene, page and target changes invalidate the capture. The composition pass explicitly loads and preserves opaque depth for water, glass and labels. This avoids losing foreground occlusion on WebKit versions affected by [bug 315092](https://bugs.webkit.org/show_bug.cgi?id=315092). Moving light patterns on the bed are applied during composition, including when a submerged camera faces away from the surface.
 
 The fade to distant opaque water uses horizontal distance, so raising the camera preserves nearby depth gradients. When all visible sheets are at sea level and at least 116 studs away, a walking camera at least 0.2 studs above water skips the scene capture and fullscreen copy. Each wave frequency stops once its contribution fades to zero. Beyond the detailed window, the [walking horizon](#walking-horizon) uses plot-scale geometry.
 

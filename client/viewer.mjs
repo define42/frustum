@@ -403,7 +403,10 @@ function draw(cx,cz) {
   const camera = player && followPlayer(cx,cz,aspect);
   // Keep movement and multiplayer camera updates running. Leave dirty set
   // so the next free slot draws the latest state, even if input has stopped.
-  if (gpuQueueFull()) return false;
+  if (gpuQueueFull()) {
+    if (trace) online?.reports?.queueFull?.();
+    return false;
+  }
   trace?.phase('chunksMs');
   stream(cx,cz,radius,lod,camera?.eye ?? [view.x-cx*64,0,view.z-cz*64]);
   trace?.phase('otherMs');
@@ -417,7 +420,8 @@ function draw(cx,cz) {
   drawAvatars();
   renderer.waterTime(reducedMotion.matches ? 0 : lastFrame/1000);
   trace?.phase('renderMs');
-  const drawn = renderer.render();
+  const timedRender = trace && online?.reports?.render;
+  const drawn = timedRender ? timedRender() : renderer.render(!!trace);
   trace?.phase('otherMs');
   if (!drawn) return; // Retry a resized or temporarily unavailable surface.
   if (trace && camera?.settling) online?.reports?.cameraMoving();

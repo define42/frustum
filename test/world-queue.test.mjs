@@ -21,7 +21,7 @@ function game(backend = 'webgpu') {
   node('scene').dataset.backend = backend;
   node('telemetry').hidden = true;
   const document = {getElementById:node,addEventListener(name,fn){events[name]=fn;}};
-  const state = {pending:0, reads:0, staged:0, warnings:0, sent:[], views:[], drawn:[], reports:[]};
+  const state = {pending:0, reads:0, staged:0, warnings:0, skipped:0, sent:[], views:[], drawn:[], reports:[]};
   const memory = new WebAssembly.Memory({initial:1});
   const position = x => ({position:[x,1,0], velocity:[1,0,0], distance:x, grounded:true});
   let x=0, eye, now;
@@ -53,7 +53,7 @@ function game(backend = 'webgpu') {
     online:{
       move(right){state.sent.push(right); x+=right; return position(x);},
       view(){}, look(eye){state.views.push(eye[0]);}, crowd:{draw:()=>false},
-      reports:{begin(){},frame(start,end,submitted){state.reports.push(submitted);}},
+      reports:{begin(){},queueFull(){state.skipped++;},frame(start,end,submitted){state.reports.push(submitted);}},
     },
     drawAvatars(){state.staged++;},
     gpu:state.gpu={
@@ -200,6 +200,7 @@ test('three outstanding WebGPU frames pause drawing but keep the latest input an
   for (const t of [16,32,48,64,80]) v.step(t);
   assert.deepEqual(v.drawn,[1,2,3]);
   assert.equal(v.staged,3);
+  assert.equal(v.skipped,2);
   assert.deepEqual(v.reports,[true,true,true,false,false]);
   v.stop();
   v.step(96);
@@ -211,6 +212,7 @@ test('three outstanding WebGPU frames pause drawing but keep the latest input an
   assert.deepEqual(v.drawn,[1,2,3,5]);
   assert.deepEqual(v.reports.slice(-3),[false,true,false]);
   assert.equal(v.staged,4);
+  assert.equal(v.skipped,3);
 });
 
 test('only an uninterrupted visible two-second stall disables the WebGPU limit', () => {
@@ -238,4 +240,5 @@ test('WebGL 2 draws without querying WebGPU completions', () => {
   for (const t of [16,32,48,64,80]) v.step(t);
   assert.deepEqual(v.drawn,[1,2,3,4,5]);
   assert.equal(v.reads,0);
+  assert.equal(v.skipped,0);
 });

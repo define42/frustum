@@ -11,6 +11,41 @@ pub struct Vertex {
 use crate::fabric::{fabric, Rgb};
 #[cfg(test)]
 use crate::fabric::{rgb, JACKETS};
+use crate::scene::Bounds;
+use glam::{Mat4, Vec3, Vec4};
+
+// Both the lean pivot and the yaw axis pass through this point in figure_vertex.
+const BELT: Vec3 = Vec3::new(0., 2., 0.);
+
+/// Bound the uploaded positions once, including zero-filled atlas rows.
+/// Lean and per-part yaw can rotate a vertex but cannot change its radius.
+pub fn pose_radius(data: &[f32], stride: usize) -> f32 {
+    let mut squared = BELT.length_squared();
+    for vertex in data.chunks_exact(stride) {
+        let d = Vec3::from_slice(vertex).distance_squared(BELT);
+        if !d.is_finite() {
+            return f32::INFINITY;
+        }
+        squared = squared.max(d);
+    }
+    // Leave room for rounding in the GPU blends and rotations.
+    squared.sqrt() * 1.001
+}
+
+/// The label shader extends the quad equally to both sides of the anchor
+/// and upward by the full height. Its visibility is independent of the body.
+pub fn label_visible([x, y, z, width, height]: [f32; 5], clip: Mat4, viewport: [f32; 4]) -> bool {
+    let p = clip * Vec4::new(x, y, z, 1.);
+    if !p.is_finite() || viewport[0] <= 0. || viewport[1] <= 0. {
+        return true;
+    }
+    let pad = 1e-4 * p.w.abs().max(1.);
+    p.z >= -pad
+        && p.z <= p.w + pad
+        && p.x.abs() <= (1. + width / viewport[0]) * p.w + pad
+        && p.y <= p.w + pad
+        && p.y >= -(1. + 2. * height / viewport[1]) * p.w - pad
+}
 
 /// The vertex shader replaces the two fabric dyes. All other colours are
 /// already linear and need no per-player adjustment.
@@ -69,6 +104,22 @@ pub struct Player {
 }
 
 impl Player {
+    pub fn visible(&self, radius: f32, planes: &[Vec4; 6]) -> bool {
+        // The shader adds weighted differences from neutral. Custom blends
+        // may exceed unit total weight, leaving a negative neutral weight.
+        let total = self.weights.iter().sum::<f32>() + self.fifth[1];
+        let extent = Vec3::splat(radius * (total + (1. - total).abs()));
+        let center = Vec3::from_slice(&self.transform) + BELT;
+        if !center.is_finite() || !extent.is_finite() {
+            return true;
+        }
+        Bounds {
+            min: center - extent,
+            max: center + extent,
+        }
+        .visible(planes)
+    }
+
     pub fn new(
         id: u32,
         transform: [f32; 4],
@@ -111,6 +162,52 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::{explorer, perspective, planes};
+
+    #[test]
+    fn body_bounds_cover_custom_poses_and_extrapolated_blends() {
+        let clip = planes(explorer(BELT, 0., 0., 10., 10.).0);
+        let neutral = pose_radius(&[2., 2., 0., 0., 0., 1., 1., 0., 0., 1.], 10);
+        let extended = pose_radius(&[-4., 2., 0., 0., 0., 1., 1., 0., 0.], 9);
+        let player = |x, weights: &[f32]| Player::new(1, [x, 0., 0., 0.], weights, 1, 0., 0.);
+        let edge = player(8.9, &[1.]);
+        assert!(!edge.visible(neutral, &clip));
+        assert!(edge.visible(extended, &clip));
+        assert!(!player(9.1, &[1.]).visible(extended, &clip));
+        // Five poses at x = -2 can move a neutral vertex at x = 2 to x = -3.
+        assert!(!player(7.8, &[0.25; 4]).visible(neutral, &clip));
+        assert!(player(7.8, &[0.25; 5]).visible(neutral, &clip));
+        assert!(edge.visible(f32::INFINITY, &clip));
+    }
+
+    #[test]
+    fn shifted_camera_retains_near_and_partly_visible_players() {
+        let clip = planes(perspective(BELT, BELT - Vec3::Z, 1., 1., 0.5));
+        let visible =
+            |x, y, z| Player::new(1, [x, y, z, 2.], &[0.3, 0.7], 1, -1.2, 0.17).visible(3., &clip);
+        assert!(!visible(0., 0., 20.));
+        assert!(!visible(30., 0., -10.));
+        assert!(visible(0., 0., 1.));
+        assert!(visible(6., 0., -10.));
+        assert!(visible(0., 9., -10.));
+        assert!(!visible(0., -9., -10.));
+    }
+
+    #[test]
+    fn label_can_overlap_the_view_when_its_anchor_is_outside() {
+        let clip = explorer(Vec3::ZERO, 0., 0., 10., 10.).0;
+        let visible = |x, y| label_visible([x, y, 0., 20., 10.], clip, [100., 100., 0., 0.]);
+        assert!(visible(5.9, -5.9));
+        assert!(visible(-5.9, 0.));
+        assert!(!visible(6.1, 0.));
+        assert!(!visible(0., -6.1));
+        assert!(!visible(0., 5.1));
+        assert!(!label_visible(
+            [0., 0., 1., 20., 10.],
+            perspective(Vec3::ZERO, -Vec3::Z, 1., 1., 0.),
+            [100., 100., 0., 0.]
+        ));
+    }
 
     #[test]
     fn players_share_pose_data_but_keep_their_own_transforms_and_uniforms() {
