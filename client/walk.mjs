@@ -295,9 +295,8 @@ function advancePlayer(elapsed, time, right, down) {
 
 function followPlayer(cx,cz,aspect) {
   const yaw = view.yaw*rad, pitch = view.pitch*rad;
-  const {frame,door,leaves,settling} = read(firstPerson
-    ? api.camera_at(...player.position,true,yaw,pitch,armLength)
-    : api.follow_camera(...player.position,yaw,pitch,armLength,lastFrame,reducedMotion.matches));
+  const {frame,door,leaves,settling} = read(api.follow_camera(...player.position,
+    yaw,pitch,armLength,lastFrame,reducedMotion.matches,firstPerson,player.grounded));
   online?.look(frame.eye,frame.target);
   doorControls(door, leaves);
   const local = ([x,y,z]) => [x - cx*64, y, z - cz*64];

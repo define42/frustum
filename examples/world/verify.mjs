@@ -79,11 +79,35 @@ function verifyControls() {
 
 verifyControls();
 
+function verifyStepCamera(before, after) {
+  // The Harbor Row foundation raises the feet by one stud in one tick.
+  assert.ok(before.grounded && after.grounded);
+  assert.ok(Math.abs(after.position[1] - before.position[1] - 1) < 1e-8);
+  for (const first of [true,false]) {
+    wasm.reset_walk_input();
+    const follow = (state, time) =>
+      output(wasm.follow_camera(...state.position,0,0,19,time,false,first,state.grounded));
+    const start = follow(before,0).frame;
+    const goal = output(wasm.camera_at(...after.position,first,0,0,19));
+    let view = follow(after,16);
+    const rise = view.frame.eye[1] - start.eye[1];
+    assert.ok(view.settling && rise >= 0 && rise < .5);
+    assert.equal(view.frame.eye[2],goal.frame.eye[2]);
+    assert.equal(view.frame.eye[1],view.frame.target[1]);
+    assert.equal(view.door,goal.door);
+    assert.deepEqual(view.leaves,goal.leaves);
+    for (let t = 32; t <= 1000 && view.settling; t += 16) view = follow(after,t);
+    assert.equal(view.settling,false);
+    assert.deepEqual(view.frame,goal.frame);
+  }
+  wasm.reset_walk_input();
+}
+
 function verifyChase(position) {
   // Turn away from the Harbor Row wall without moving the player.
   const blocked = 3*Math.PI/4;
   const follow = (yaw, time, reduced = false) =>
-    output(wasm.follow_camera(...position,yaw,0,19,time,reduced));
+    output(wasm.follow_camera(...position,yaw,0,19,time,reduced,false,true));
   const reach = ({frame}) => Math.hypot(...frame.eye.map((v,i) => v-frame.target[i]));
   const open = output(wasm.camera_at(...position,false,0,0,19));
   const near = follow(blocked,0);
@@ -522,7 +546,8 @@ try {
   const chase = camera(false);
   assert.equal(chase.door,null);
   assert.ok(chase.frame.showAvatar && chase.frame.eye[2] > 36);
-  assert.equal((await run(96)).soleLift, 0); // Smooth threshold
+  verifyStepCamera(await run(86), await run(1));
+  assert.equal((await run(9)).soleLift, 0); // Smooth threshold
   const landing = await run(114);
   assert.equal(landing.soleLift, .22);
   assert.deepEqual(landing.position,[4,37/3,-5]);

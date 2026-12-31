@@ -38,7 +38,16 @@ use `chase`. For animation, keep a `Follow::default()` per viewer and call
 `None` for reduced motion. Continue drawing while `settling()` is true even
 if the player stops moving. Reset the camera when switching views.
 
+To smooth walking steps, keep a `StepHeight::default()` per viewer. Call
+`sample` with the physical feet and the animation timestamp while grounded.
+Pass `None` when airborne or using reduced motion. Feed the returned position
+to `first_person` or `Follow::frame` and keep drawing until its height matches
+the feet again. Use the actual feet for the avatar and interactions. Reset
+both camera states when respawning or changing views.
+
 The camera pulls in immediately and eases back along the current clear
 sightline. It waits for 5.25 studs of clearance before leaving eye level
 to avoid flicker near doorways. During that transition it checks the ray
-from the moving pivot once more. Turning still updates the view immediately.
+from the moving pivot once more. When clearance changes under a doorway,
+the camera eases automatic tilt only when the adjusted sightline is safe.
+Turning still updates the view immediately.

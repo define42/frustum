@@ -9,7 +9,7 @@ const source = ['diagnostics','walk','viewer'].map(name =>
 
 // Drive the gameplay callback and walk controller with deterministic input.
 // The fake renderer completes a submission only when a test frees a slot.
-function game(backend = 'webgpu') {
+function game(backend = 'webgpu', reduced = true) {
   const nodes = {}, events = {};
   const node = id => nodes[id] ??= {dataset:{},addEventListener(){}};
   for (const id of ['xray','meshView','wireframe','overdraw','showTriangles']) {
@@ -23,7 +23,7 @@ function game(backend = 'webgpu') {
   const document = {getElementById:node,addEventListener(name,fn){events[name]=fn;}};
   const state = {pending:0, reads:0, staged:0, warnings:0, skipped:0, sent:[], views:[], drawn:[], reports:[]};
   const memory = new WebAssembly.Memory({initial:1});
-  const position = x => ({position:[x,1,0], velocity:[1,0,0], distance:x, grounded:true});
+  const position = x => ({position:[x,1,0], velocity:[1,0,0], distance:x, grounded:true, soleLift:0});
   let x=0, eye, now;
   const {frame,keys} = runInNewContext(source+`
     current={};
@@ -44,16 +44,19 @@ function game(backend = 'webgpu') {
     ({frame,keys})
   `, {
     document, position, TextDecoder, addEventListener(name,fn){events[name]=fn;}, requestAnimationFrame(){},
-    matchMedia:()=>({matches:true}), innerWidth:800, innerHeight:600,
+    matchMedia:()=>({matches:reduced}), innerWidth:800, innerHeight:600,
     performance:{now:()=>now}, console:{warn(){state.warnings++;}},
     controls:{memory,walk_input(elapsed,yaw,right){
       new Float64Array(memory.buffer,8,5).set([right,0,0,0,1]);
       return 8;
-    },camera_at(x,y,z){return {frame:{eye:[x,y,z],target:[x,y,z-1]},door:null};}},
+    },follow_camera(x,y,z,yaw,pitch,distance,time,reduced,first,grounded){
+      state.camera=[time,reduced,first,grounded];
+      return {frame:{eye:[x,y,z],target:[x,y,z-1]},door:null,settling:state.settling};
+    }},
     online:{
       move(right){state.sent.push(right); x+=right; return position(x);},
       view(){}, look(eye){state.views.push(eye[0]);}, crowd:{draw:()=>false},
-      reports:{begin(){},queueFull(){state.skipped++;},frame(start,end,submitted){state.reports.push(submitted);}},
+      reports:{begin(){},cameraMoving(){},queueFull(){state.skipped++;},frame(start,end,submitted){state.reports.push(submitted);}},
     },
     drawAvatars(){state.staged++;},
     gpu:state.gpu={
@@ -74,6 +77,19 @@ function game(backend = 'webgpu') {
     hide(hidden){document.hidden=hidden; events.visibilitychange();},
   });
 }
+
+test('first person redraws after walking stops only until the step has settled', () => {
+  const v=game('webgl2',false);
+  v.stop();
+  v.settling=true;
+  v.step(16);
+  v.step(32);
+  assert.deepEqual(v.camera,[32,false,true,true]);
+  v.settling=false;
+  v.step(48);
+  v.step(64);
+  assert.deepEqual(v.drawn,[0,0,0]);
+});
 
 test('X-ray and mesh redraw an idle view independently and the legend clears both', () => {
   const v=game('webgl2');

@@ -1,10 +1,14 @@
-use super::{chase, first_person, sweep, Frame, Scene, EYE_HEIGHT, MIN_DISTANCE, PIVOT_HEIGHT};
+use super::{
+    backward, chase, first_person, sweep, Frame, Scene, EYE_HEIGHT, MIN_DISTANCE, PIVOT_HEIGHT,
+};
 
 /// Collision-aware chase camera with a short, time-based recovery after a wall.
 /// Keep one per viewer and reset it with `Follow::default()` when switching views.
 #[derive(Default)]
 pub struct Follow {
     last: Option<(f64, f64)>,
+    pitch: f64,
+    rise: f64,
     blocked: bool,
     settling: bool,
 }
@@ -44,25 +48,53 @@ impl Follow {
             };
         }
 
-        // Retain only the length, never an old direction or world position.
         // Shortening always takes effect on the same frame as the obstacle.
         let mut arm = reach;
+        let mut direction = offset.map(|v| v / reach);
+        let mut tilting = false;
         if let (Some((then, previous)), Some(time)) = (self.last, now) {
-            if previous < reach && time >= then {
-                // Don't jump to full extension after an idle redraw.
-                let elapsed = (time - then).min(if self.settling { 100. } else { 24. });
+            let elapsed = (time - then).min(if self.settling { 100. } else { 24. });
+            if previous < reach && elapsed >= 0. {
                 let remaining = (reach - previous) * (-elapsed / 110.).exp();
                 if remaining > 0.02 {
                     arm -= remaining;
                 }
             }
+
+            // At a lintel the clear ray can switch abruptly between a long,
+            // flat view and a short, pitched one. Limit only the automatic
+            // tilt. Use the current yaw and recheck the whole proposed ray.
+            if previous >= MIN_DISTANCE && self.pitch == pitch && elapsed >= 0. {
+                // Allow up to 12 studs/s of tilt recovery. Count arm travel
+                // in the same direction, reserving some tilt even if a low
+                // wall ends up blocking that extension.
+                let tilt = direction[1] - self.rise;
+                let travel = (arm - previous) * self.rise * tilt.signum();
+                let budget = (elapsed * 0.012).min(0.2);
+                let limit = budget - travel.clamp(0., budget * 0.75);
+                if tilt.abs() * arm > limit + 1e-6 {
+                    let rise = self.rise + tilt.signum() * limit / arm;
+                    let eased = backward(yaw, rise.clamp(-1., 1.).asin());
+                    let ray = eased.map(|v| v * arm);
+                    let safe = arm * sweep(scene, clear.target, ray).0;
+                    // Allow for travel towards the wall between frames, but
+                    // never pull in more than one extra stud just to ease tilt.
+                    if safe >= MIN_DISTANCE && safe >= arm.min(previous) - 1. {
+                        direction = eased;
+                        arm = safe;
+                        tilting = true;
+                    }
+                }
+            }
         }
+        self.pitch = pitch;
+        self.rise = direction[1];
         self.last = now.map(|time| (time, arm));
-        self.settling = arm < reach;
+        self.settling = tilting || arm < reach;
         if !self.settling {
             return clear;
         }
-        let ray = offset.map(|v| v * (arm / reach));
+        let ray = direction.map(|v| v * arm);
         if arm >= MIN_DISTANCE {
             return Frame {
                 eye: std::array::from_fn(|i| clear.target[i] + ray[i]),
@@ -78,7 +110,7 @@ impl Follow {
         let eye = std::array::from_fn(|i| pivot[i] + safe * ray[i]);
         Frame {
             eye,
-            target: std::array::from_fn(|i| eye[i] - offset[i] / reach),
+            target: std::array::from_fn(|i| eye[i] - direction[i]),
             show_avatar: false,
         }
     }

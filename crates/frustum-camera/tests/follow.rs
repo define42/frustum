@@ -88,3 +88,55 @@ fn extension_uses_elapsed_time_and_reduced_motion_skips_it() {
     );
     assert_eq!(sample(&mut camera, &[], 40.), restored);
 }
+
+#[test]
+fn stepping_past_a_lintel_eases_automatic_tilt_but_never_delays_look_input() {
+    let beam = Collider::solid([-3., 4., 7.5], [3., 6., 8.5]);
+    let scene = &[beam][..];
+    let pitch = 8_f64.to_radians();
+    let lower = [0.; 3];
+    let upper = [0., 0.4, 0.];
+    let mut follow = Follow::default();
+    let before = follow.frame(scene, lower, 0., pitch, 19., Some(0.));
+    assert!(before.eye[2] > 18.);
+    let goal = chase(scene, upper, 0., pitch, 19.);
+    let mut frame = follow.frame(scene, upper, 0., pitch, 19., Some(16.));
+    assert!(frame.show_avatar && follow.settling());
+    assert!(frame.eye[1] < goal.eye[1] && frame.eye[2] <= 7.1 + 1e-8);
+    for i in 2..12 {
+        let next = follow.frame(scene, upper, 0., pitch, 19., Some(f64::from(i) * 16.));
+        assert!(next.eye[2] <= 7.1 + 1e-8);
+        assert!((next.eye[1] - frame.eye[1]).abs() < 0.2);
+        frame = next;
+    }
+    assert_eq!(frame, goal);
+    assert!(!follow.settling());
+    // On the way down the arm stays short until the tilted ray clears the beam.
+    let dropping = follow.frame(scene, lower, 0., pitch, 19., Some(192.));
+    assert!(dropping.eye[2] <= 7.1 + 1e-8 && follow.settling());
+    let look = follow.frame(scene, lower, FRAC_PI_2, -0.3, 19., Some(208.));
+    assert!((look.eye[2] - look.target[2]).abs() < 1e-8);
+    assert!(((look.eye[1] - look.target[1]) / look.eye[0] - (-0.3_f64).tan()).abs() < 1e-8);
+}
+
+#[test]
+fn tilt_recovers_even_when_a_low_wall_blocks_extension() {
+    let ceiling = Collider::solid([-3., 4.5, 4.], [3., 6., 5.5]);
+    let wall = Collider::solid([-3., 0., 7.4], [3., 4.2, 8.]);
+    let mut follow = Follow::default();
+    let mut view = follow.frame(&[ceiling, wall][..], [0.; 3], 0., 0.32, 19., Some(0.));
+    assert!((view.eye[2] - 7.).abs() < 1e-8);
+    // The full angle clears the wall, but the flatter ray cannot extend yet.
+    for i in 1..=90 {
+        view = follow.frame(
+            &[wall][..],
+            [0.; 3],
+            0.,
+            0.32,
+            19.,
+            Some(f64::from(i) * 16.),
+        );
+    }
+    assert!(!follow.settling());
+    assert_eq!(view, chase(&[wall][..], [0.; 3], 0., 0.32, 19.));
+}

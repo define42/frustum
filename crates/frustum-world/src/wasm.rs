@@ -16,9 +16,17 @@ struct Session {
     predictor: Option<crate::prediction::Predictor>,
     controls: WalkControls,
     chase: crate::camera::Follow,
+    steps: crate::camera::StepHeight,
     control_output: [f64; 5],
     input: Vec<u8>,
     output: Vec<u8>,
+}
+
+impl Session {
+    fn reset_camera(&mut self) {
+        self.chase = Default::default();
+        self.steps = Default::default();
+    }
 }
 
 thread_local! {
@@ -408,6 +416,7 @@ pub extern "C" fn spawn_player(x: f64, z: f64) -> *const u8 {
         let player = world.spawn_player([x, z])?;
         let state = serde_json::to_vec(&player.state()).map_err(|e| e.to_string())?;
         s.player = Some(player);
+        s.reset_camera();
         Ok(state)
     })
 }
@@ -418,7 +427,7 @@ pub extern "C" fn spawn_player(x: f64, z: f64) -> *const u8 {
 pub extern "C" fn reset_walk_input() {
     SESSION.with_borrow_mut(|s| {
         s.controls = WalkControls::default();
-        s.chase = crate::camera::Follow::default();
+        s.reset_camera();
     });
 }
 
@@ -496,7 +505,10 @@ pub extern "C" fn reconcile_player(reset: bool, edited: bool) -> *const u8 {
         let world = s.world.as_ref().ok_or("Missing world")?;
         match &mut s.predictor {
             Some(predictor) if !reset => predictor.reconcile(world, snapshot, edited),
-            _ => s.predictor = Some(crate::prediction::Predictor::new(snapshot)),
+            _ => {
+                s.predictor = Some(crate::prediction::Predictor::new(snapshot));
+                s.reset_camera();
+            }
         }
         Ok(b"true".to_vec())
     })
@@ -572,8 +584,13 @@ pub extern "C" fn camera_at(
     camera_for(Some([x, y, z]), first, yaw, pitch, distance, None)
 }
 
-/// Render chase at the same position as the local avatar. Return whether
-/// the camera needs further redraws after the player stops.
+struct Motion {
+    time_ms: Option<f64>,
+    grounded: bool,
+}
+
+/// Render either walking view. Return whether the camera needs further
+/// redraws after the player stops.
 #[no_mangle]
 pub extern "C" fn follow_camera(
     x: f64,
@@ -584,14 +601,19 @@ pub extern "C" fn follow_camera(
     distance: f64,
     time_ms: f64,
     reduced: bool,
+    first: bool,
+    grounded: bool,
 ) -> *const u8 {
     camera_for(
         Some([x, y, z]),
-        false,
+        first,
         yaw,
         pitch,
         distance,
-        Some((time_ms, reduced)),
+        Some(Motion {
+            time_ms: (!reduced).then_some(time_ms),
+            grounded,
+        }),
     )
 }
 
@@ -601,7 +623,7 @@ fn camera_for(
     yaw: f64,
     pitch: f64,
     distance: f64,
-    follow: Option<(f64, bool)>,
+    follow: Option<Motion>,
 ) -> *const u8 {
     output(|s| {
         if !yaw.is_finite() || !(-1.55..=1.55).contains(&pitch) || !(2.0..=48.).contains(&distance)
@@ -615,17 +637,17 @@ fn camera_for(
         if !position.into_iter().all(f64::is_finite) {
             return Err("Invalid camera position".into());
         }
+        let pivot = if let Some(motion) = &follow {
+            s.steps
+                .sample(world, position, motion.time_ms.filter(|_| motion.grounded))
+        } else {
+            position
+        };
         let frame = if first {
-            crate::camera::first_person(position, yaw, pitch)
-        } else if let Some((time_ms, reduced)) = follow {
-            s.chase.frame(
-                world,
-                position,
-                yaw,
-                pitch,
-                distance,
-                (!reduced).then_some(time_ms),
-            )
+            crate::camera::first_person(pivot, yaw, pitch)
+        } else if let Some(motion) = &follow {
+            s.chase
+                .frame(world, pivot, yaw, pitch, distance, motion.time_ms)
         } else {
             crate::camera::chase(world, position, yaw, pitch, distance)
         };
@@ -639,7 +661,7 @@ fn camera_for(
             ]);
         }
         if follow.is_some() {
-            reply["settling"] = s.chase.settling().into();
+            reply["settling"] = (pivot[1] != position[1] || (!first && s.chase.settling())).into();
         }
         serde_json::to_vec(&reply).map_err(|e| e.to_string())
     })

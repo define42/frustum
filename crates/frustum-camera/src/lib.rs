@@ -2,10 +2,12 @@
 #![forbid(unsafe_code)]
 
 mod follow;
+mod steps;
 
 pub use follow::Follow;
 use frustum_physics::Scene;
 use serde::Serialize;
+pub use steps::StepHeight;
 
 /// Height of the figure's eyes above its soles, in studs.
 pub const EYE_HEIGHT: f64 = 4.65;
