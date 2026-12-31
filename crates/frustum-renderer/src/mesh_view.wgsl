@@ -15,7 +15,8 @@ fn triangle(clip: vec4f, index: u32) -> Triangle {
 }
 
 @vertex fn mesh_brick(v: Brick, @builtin(vertex_index) i: u32) -> Triangle {
-    let p = v.position * v.scale + brick_offset(v);
+    let origin = brick_offset(v);
+    let p = camera_face(v,origin).position * v.scale + origin;
     return triangle(frame.view_proj * vec4f(p,1.0),i);
 }
 

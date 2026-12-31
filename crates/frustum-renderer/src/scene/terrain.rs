@@ -120,7 +120,7 @@ impl Window {
     pub fn rebuild<'a>(
         &mut self,
         center: IVec2,
-        chunks: impl Iterator<Item = (IVec2, &'a Supports, &'a [u8])> + Clone,
+        chunks: impl Iterator<Item = (IVec2, &'a Supports, &'a [u8])>,
     ) {
         self.runs.clear();
         self.instances.clear();
@@ -138,7 +138,14 @@ impl Window {
             Some(row * WIDTH + col)
         };
         let mut spans = [(f32::INFINITY, f32::NEG_INFINITY); WIDTH * WIDTH];
-        for (key, supports, levels) in chunks.clone() {
+        // Walk successive rows in opposite directions so adjoining visible
+        // chunks can share a draw, independent of upload and hash order.
+        // Sort the window's chunk references only when rebuilding the buffer.
+        let mut chunks: Vec<_> = chunks.filter(|(_, s, _)| !s.0.is_empty()).collect();
+        chunks.sort_unstable_by_key(|(key, _, _)| {
+            (key.y, if key.y & 1 == 0 { key.x } else { !key.x })
+        });
+        for &(key, supports, levels) in &chunks {
             for instance in supports.active(levels) {
                 if let Some(i) = slot(key, instance) {
                     let y = instance.offset[1];
@@ -146,8 +153,7 @@ impl Window {
                 }
             }
         }
-        // Bucket by mask, preserving the original chunk order within
-        // each bucket. No sorting or per-frame neighbour lookups.
+        // Preserve the spatial order within each mask bucket.
         for (key, supports, levels) in chunks {
             for instance in supports.active(levels) {
                 let mut mask = 0;
@@ -277,6 +283,28 @@ mod tests {
         assert_eq!(masks, [(0, 0..2), (1, 2..3), (3, 3..4), (8, 4..5)]);
         assert_eq!(w.instances[3].offset, [8., -4., 8.]);
         assert_eq!(w.instances[4].offset, [8., -4., 16.]);
+    }
+
+    #[test]
+    fn visible_neighbours_merge_across_rows_in_either_upload_order() {
+        let mut supports = Supports::default();
+        assert!(supports.insert(9, column(9, 0., 4.)));
+        let keys = [IVec2::ZERO, IVec2::NEG_Y, IVec2::NEG_X, IVec2::NEG_ONE];
+        let mut window = Window::default();
+        for order in [keys, [keys[3], keys[2], keys[1], keys[0]]] {
+            window.rebuild(
+                IVec2::ZERO,
+                order.into_iter().map(|k| (k, &supports, &[][..])),
+            );
+            assert_eq!(
+                window.visible(|key, _| key.x == -1).collect::<Vec<_>>(),
+                [(0, 1..3)]
+            );
+            assert_eq!(
+                window.visible(|key, _| key.x == 0).collect::<Vec<_>>(),
+                [(0, 0..1), (0, 3..4)]
+            );
+        }
     }
 
     #[test]

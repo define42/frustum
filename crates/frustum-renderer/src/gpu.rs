@@ -8,7 +8,7 @@ use crate::{
     page,
     pipeline::{self, Frame, OverlayKind, Pipelines, Targets},
     scene::{
-        self, chunk_offset, terrain,
+        self, chunk_offset, shadow, terrain,
         visibility::{SolidDraws, Visibility},
         Bounds, Instance, Prepared, Scene, Vertex,
     },
@@ -36,13 +36,14 @@ extern "C" {
 struct Mesh {
     buffer: w::Buffer,
     vertices: u32,
+    shadow: Option<Box<shadow::Ranges>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum WorldPass {
     Shadow,
     Solid,
-    Wire,
+    Overlay(OverlayKind),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -516,8 +517,9 @@ impl Renderer {
             frame: Frame::zeroed(),
             meshes: Vec::new(),
             camera_cube: Mesh {
-                buffer: vertex_buffer(&device, "Distant box face pairs", cast_slice(&camera_cube)),
+                buffer: vertex_buffer(&device, "Camera box face pairs", cast_slice(&camera_cube)),
                 vertices: camera_cube.len() as u32,
+                shadow: None,
             },
             support_meshes: vertex_buffer(&device, "Terrain supports", cast_slice(&supports)),
             support_ranges,
@@ -548,7 +550,7 @@ impl Renderer {
             queue,
         };
         renderer.update_lighting();
-        renderer.add_mesh(&scene::cube());
+        renderer.add_mesh(scene::cube());
         renderer.brick_center(0, 0);
         Ok(renderer)
     }
@@ -712,12 +714,12 @@ impl Renderer {
     }
 
     pub fn mesh(&mut self, data: &[f32]) -> u32 {
-        self.add_mesh(&crate::bevel::vertices(data))
+        self.add_mesh(crate::bevel::vertices(data))
     }
 
     #[wasm_bindgen(js_name = staticFigureMesh)]
     pub fn static_figure_mesh(&mut self, data: &[f32]) -> u32 {
-        self.add_mesh(&crate::bevel::painted_vertices(data))
+        self.add_mesh(crate::bevel::painted_vertices(data))
     }
 
     /// Each triangle has three XYZ/normal pairs followed by its accent paint or -1.
@@ -725,7 +727,7 @@ impl Renderer {
         if data.is_empty() || !data.len().is_multiple_of(19) {
             return Err(error("Invalid painted mesh"));
         }
-        Ok(self.add_mesh(&crate::bevel::painted_vertices(data)))
+        Ok(self.add_mesh(crate::bevel::painted_vertices(data)))
     }
 
     /// Replace the visual background independently of local picking and shadows.
@@ -1118,6 +1120,7 @@ impl Renderer {
                     cast_slice(&avatar::neutral(data, stride)),
                 ),
                 vertices: count as u32,
+                shadow: None,
             };
             let rows = (2 * count).div_ceil(avatar::WIDTH) as u32;
             let atlas = pipeline::texture(
@@ -1365,12 +1368,19 @@ impl Renderer {
         Some((eye / 8. + Vec3::splat(0.5)).floor() * 8.)
     }
 
-    fn add_mesh(&mut self, vertices: &[Vertex]) -> u32 {
+    fn add_mesh(&mut self, mut vertices: Vec<Vertex>) -> u32 {
         let index = self.meshes.len() as u32;
-        self.bounds.push(Bounds::from_vertices(vertices));
+        self.bounds.push(Bounds::from_vertices(&vertices));
+        let count = vertices.len() as u32;
+        let shadow = if index == 0 {
+            None
+        } else {
+            shadow::Ranges::pack(&mut vertices)
+        };
         self.meshes.push(Mesh {
-            buffer: vertex_buffer(&self.device, "Design", cast_slice(vertices)),
-            vertices: vertices.len() as u32,
+            buffer: vertex_buffer(&self.device, "Design", cast_slice(&vertices)),
+            vertices: count,
+            shadow,
         });
         index
     }
@@ -1420,10 +1430,16 @@ impl Renderer {
                 range.clone(),
             );
         }
-        // The same buffer contains the light-facing subset for ordinary
-        // boxes. Only switch buffers when moving between mesh IDs.
+        // The camera cube selects one winding for each axis in perspective.
+        // Wireframe deliberately shows both sides. A mirrored chunk can
+        // change the buffer for mesh zero, so track the actual binding.
         let shadow = kind == WorldPass::Shadow;
-        let mut last = (shadow && !draws.terrain.is_empty()).then_some(0);
+        let camera_boxes = self.frame.eye[3] > 0.
+            && !matches!(
+                kind,
+                WorldPass::Shadow | WorldPass::Overlay(OverlayKind::Wireframe)
+            );
+        let mut last = (!draws.terrain.is_empty()).then_some(&self.support_meshes);
         let box_range = faces.vertices(&self.support_ranges, 0);
         let mut special = false;
         for (key, span) in &draws.chunks {
@@ -1446,13 +1462,24 @@ impl Renderer {
                         box_range.clone()
                     };
                     (&self.support_meshes, range)
+                } else if camera_boxes && *id == 0 && !chunk.scene.mirrored_boxes {
+                    (&self.camera_cube.buffer, 0..self.camera_cube.vertices)
                 } else {
                     let mesh = &self.meshes[*id];
-                    (&mesh.buffer, 0..mesh.vertices)
+                    let vertices = match &mesh.shadow {
+                        Some(ranges) if shadow && !chunk.scene.scaled_designs => {
+                            ranges.vertices(self.solar_tick, mesh.vertices)
+                        }
+                        _ => 0..mesh.vertices,
+                    };
+                    if vertices.is_empty() {
+                        continue;
+                    }
+                    (&mesh.buffer, vertices)
                 };
-                if last != Some(*id) {
+                if last != Some(buffer) {
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    last = Some(*id);
+                    last = Some(buffer);
                 }
                 triangles += instances.draw(pass, &chunk.instances.0, 0, vertices, range.clone());
             }
@@ -1589,7 +1616,7 @@ impl Renderer {
         overlay: &Overlay,
         pipes: &pipeline::OverlayPipelines,
     ) -> u64 {
-        let mut count = self.world_pass(pass, &pipes.solid, WorldPass::Wire);
+        let mut count = self.world_pass(pass, &pipes.solid, WorldPass::Overlay(overlay.kind));
         count += self.people_pass(pass, &pipes.people, Some(overlay));
         if self.frame.eye[3] > 0. {
             let kind = if overlay.kind == OverlayKind::Wireframe {

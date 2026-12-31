@@ -117,7 +117,24 @@ fn brick_paint(v: Brick) -> vec3f {
     return select(v.paint, v.edges.xyz, fixed_paint(v));
 }
 
-fn brick_surface(v: Brick, offset: vec3f, finish: vec4f) -> Surface {
+// The compact camera cube marks the first rim gap and stores the opposite
+// corner in yzw. Compare against the box centre so both triangles on a face
+// pick the same winding. Inside the slab both faces point away, and the
+// rasterizer culls the chosen face. Restore the ordinary box rim marker.
+fn camera_face(brick_in: Brick, origin: vec3f) -> Brick {
+    var v = brick_in;
+    if v.edges.x < 0.0 && v.edges.x > -1.0 / 64.0 {
+        if dot(frame.eye.xyz - (origin + 0.5*v.scale),v.normal) < 0.0 {
+            v.position = v.edges.yzw;
+            v.normal = -v.normal;
+        }
+        v.edges = vec4f(-1.0);
+    }
+    return v;
+}
+
+fn brick_surface(brick_in: Brick, offset: vec3f, finish: vec4f) -> Surface {
+    let v = camera_face(brick_in,offset);
     let point = v.position * v.scale + offset;
     let rims = select(64.0 * v.edges, box_rims(v), all(v.edges == vec4f(-1.0)));
     return Surface(frame.view_proj * vec4f(point, 1.0), point,
@@ -571,21 +588,11 @@ fn page_position(position: vec3f) -> vec3f {
     return vec3f(offset.x,position.y,offset.y);
 }
 
-fn page_surface_vertex(v: Brick) -> Distant {
-    let origin = page_position(v.offset);
-    var corner = v.position;
-    var normal = v.normal;
-    // Only page::camera_cube uses the first rim gap. For each axis
-    // choose the nearer face after wrapping the origin. Inside the slab
-    // both faces point away and ordinary back-face culling handles it.
-    if v.edges.x < 0.0 && v.edges.x > -1.0 / 64.0 {
-        if dot(frame.eye.xyz - (origin + 0.5*v.scale),normal) < 0.0 {
-            corner = v.edges.yzw;
-            normal = -normal;
-        }
-    }
-    let point = corner * v.scale + origin;
-    return Distant(frame.view_proj * vec4f(point,1.0),point,normal / v.scale,vec4f(brick_paint(v),v.material));
+fn page_surface_vertex(brick_in: Brick) -> Distant {
+    let origin = page_position(brick_in.offset);
+    let v = camera_face(brick_in,origin);
+    let point = v.position * v.scale + origin;
+    return Distant(frame.view_proj * vec4f(point,1.0),point,v.normal / v.scale,vec4f(brick_paint(v),v.material));
 }
 
 @vertex fn page_brick(v: Brick) -> Distant {

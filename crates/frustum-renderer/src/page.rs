@@ -47,7 +47,7 @@ pub fn origin(chunk: IVec2) -> Vec3 {
     Vec3::new(x, 0., z)
 }
 
-/// One quad per opposite face pair of a distant opaque box. Keep the
+/// One quad per opposite face pair of a perspective-view opaque box. Keep the
 /// positive face and store the opposite corners in the unused rim fields.
 /// The first slot marks a pair in the gap between convex and concave rims.
 /// Painted meshes use the same gap only in the fourth slot.

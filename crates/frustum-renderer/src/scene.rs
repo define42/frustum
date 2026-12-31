@@ -1,4 +1,5 @@
 pub(crate) mod occlusion;
+pub(crate) mod shadow;
 mod shore;
 pub(crate) mod terrain;
 pub(crate) mod visibility;
@@ -229,6 +230,8 @@ pub struct Scene {
     pub special_opaque: bool,
     // Custom scene uploads can reverse face winding with negative scales.
     pub mirrored_boxes: bool,
+    // Compact design shadows use geometric normals in mesh space.
+    pub scaled_designs: bool,
     casters: Option<Vec<Batch>>,
     pub water: Vec<Batch>,
     pub glass: Vec<Batch>,
@@ -457,12 +460,13 @@ impl Prepared {
                     selector = next;
                     bounds = Bounds::EMPTY;
                 }
-                if surface == Surface::Solid && instance.material <= -128. {
-                    scene.special_opaque = true;
-                }
-                if surface == Surface::Solid && mesh == 0 && instance.scale.iter().any(|&s| s < 0.)
-                {
-                    scene.mirrored_boxes = true;
+                if surface == Surface::Solid {
+                    scene.special_opaque |= instance.material <= -128.;
+                    if mesh == 0 {
+                        scene.mirrored_boxes |= instance.scale.iter().any(|&s| s < 0.);
+                    } else {
+                        scene.scaled_designs |= instance.scale != [1.; 3];
+                    }
                 }
                 if surface == Surface::Glass {
                     let tint = Vec3::from(instance.paint).extend(instance.material);

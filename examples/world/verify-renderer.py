@@ -108,6 +108,33 @@ def check_wall(page, args, backend):
     assert contrast((48, 116, 144, 140)) >= 10, f"Missing horizontal joint in {path}"
     assert contrast((16, 16, 176, 112)) < 6, f"Unexpected interior edge in {path}"
     print(path, "brick joints and flat face verified", flush=True)
+    renderer.evaluate("""r => {
+      // Upload a unit cube as a custom design, bypassing the shared box mesh.
+      const vertices = [];
+      for (let axis = 0; axis < 3; axis++) for (const sign of [-1,1]) {
+        const normal = [0,0,0];
+        normal[axis] = sign;
+        for (const corner of [0,1,3,3,2,0]) {
+          const point = [0,0,0];
+          point[axis] = Number(sign > 0);
+          point[(axis+3+sign)%3] = corner & 1;
+          point[(axis+3-sign)%3] = corner >> 1;
+          vertices.push(...point,...normal);
+        }
+      }
+      const cube = r.mesh(new Float32Array(vertices));
+      r.walk([0,2,5],[0,.5,0],1,1.5,0,[0,-100,0]);
+      function expect(tick, width, shadows) {
+        r.setSolarTick(tick);
+        r.scene(new Float32Array([cube,-.5,0,-.5, width,1,1, 1,1,1,0]),3);
+        if (!cube || !r.render() || r.cameraTriangles !== 13 || r.shadowTriangles !== shadows)
+          throw Error('Custom cube at '+[tick,width]+': '+[r.cameraTriangles,r.shadowTriangles]);
+      }
+      expect(1200,1,6);
+      expect(1200,2,12); // Non-unit scale requires the full mesh.
+      expect(1,1,12);    // Keep grazing faces near sunrise.
+      r.setSolarTick(3200);
+    }""")
     check_terrain_joints(renderer, wall)
     check_plastic(renderer, wall)
     check_id_finishes(renderer, wall)
@@ -208,8 +235,8 @@ def check_distant_occlusion(renderer):
       const left = [0,24,0,19, 9,24,1, .2,.7,.3,0];
       const right = (x, material=0) => [0,x,0,11, 9,24,1, .2,.7,.3,material];
       const eye = x => r.walk([x,12,32],[x,12,31],1,1.5,0,[x,6,32]);
-      function expect(label, walls, visible) {
-        const triangles = 12*walls + (visible ? 2 : 0);
+      function expect(label, walls, visible, panes = 0) {
+        const triangles = 6*walls + 12*panes + (visible ? 2 : 0);
         if (!r.render() || r.cameraTriangles !== triangles+1 ||
             r.diagnosticTriangles !== triangles || r.shadowTriangles)
           throw Error(label+' camera/X-ray: '+[r.cameraTriangles,r.diagnosticTriangles]);
@@ -235,7 +262,7 @@ def check_distant_occlusion(renderer):
       r.sceneWindow(0,0,2,3);
       expect('Overlapping walls',2,false);
       r.sceneDetail(0,0,glass);
-      expect('Glass',2,true);
+      expect('Glass',1,true,1);
       r.sceneDetail(0,0,opaque);
       expect('Restored wall',2,false);
       eye(24);
@@ -291,12 +318,12 @@ def check_clipped_supports(renderer, wall):
 
     # Each support has ten triangles after removing the shared faces at Z=8.
     # Neither position of the side wall crosses the centre ray at X=6.
-    control = sample(16.02, 20+12+2, side=10)
+    control = sample(16.02, 20+6+2, side=10)
     assert control[0] > control[1] + 20, ("Missing red quad", control)
-    assert sample(16.02, 20+12+2, side=8) == control, "Side wall hid the quad"
+    assert sample(16.02, 20+6+2, side=8) == control, "Side wall hid the quad"
     blocked = sample(16.4, 10)  # Only the front support remains.
     assert blocked[1] > blocked[0] + 20, ("Missing green support", blocked)
-    assert sample(16.02, 20+12+2) == control, "Quad stayed hidden after moving back"
+    assert sample(16.02, 20+6+2) == control, "Quad stayed hidden after moving back"
     renderer.evaluate("""r => {
       r.brickPage(0,-4,new Float32Array(),new Uint32Array());
       r.scene(new Float32Array(),3);
@@ -338,15 +365,15 @@ def check_support_sides(renderer):
       r.sceneWindow(0,0,2,3);
       expect(20,12); // Both passes also omit the shared faces.
       r.sceneDetail(0,0,near);
-      expect(34,0); // Keep the taller side and add the separate cap.
+      expect(28,0); // Keep the taller side and add the separate cap.
       r.sceneDetail(-1,0,near);
-      expect(44,0);
+      expect(32,0);
       r.setSolarTick(2401);
-      expect(44,12); // Shadow geometry is independent of cap selection.
+      expect(32,12); // Shadow geometry is independent of cap selection.
       r.setSolarTick(3200);
-      expect(44,10); // Only one of the shared faces points toward the sun.
+      expect(32,10); // Only one of the shared faces points toward the sun.
       r.sceneWindow(0,0,0,3);
-      expect(24,6); // Restore the exposed face after eviction.
+      expect(18,6); // Restore the exposed face after eviction.
       r.setXray(false);
       r.scene(new Float32Array(),3);
       if (!r.render() || r.cameraTriangles !== 1) throw Error('Stale terrain after reset');
@@ -368,7 +395,7 @@ def check_staged_chunks(renderer, wall):
       }
       function expect(boxes, shadows) {
         const pick = r.pick(0,0).join();
-        if (!r.render() || r.triangles !== 12*boxes+8*shadows+1 ||
+        if (!r.render() || r.triangles !== 6*boxes+8*shadows+1 ||
             r.shadowTriangles !== 8*shadows || pick !== (boxes > 1 ? '16,3' : ''))
           throw Error('Unexpected staged chunk draw: '+[r.triangles,r.shadowTriangles,pick]);
       }
@@ -434,7 +461,7 @@ def check_staged_chunks(renderer, wall):
           // The 16 cells form three sheets around this partial bank,
           // plus the bank itself and its shallow neighbouring cell.
           const count = draw(1);
-          if (count !== open + 2*2 + 12 + 2) throw Error('Incorrect shoreline split: '+count);
+          if (count !== open + 2*2 + 6 + 2) throw Error('Incorrect shoreline split: '+count);
         }""", prepare)
         return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
 
@@ -463,10 +490,10 @@ def check_walking_shadows(renderer):
       }
       const walk = z => r.walk([32,8,z],[32,2,24],1.2,1.5,0,[0,-100,0]);
       function expect(camera, shadows) {
-        // The camera sees full boxes, the noon shadow pass keeps four faces.
+        // The camera draws three faces per box. Noon shadows keep four.
         const start = performance.now();
         if (!r.render() || r.shadowTriangles !== 8*shadows ||
-            r.triangles !== 12*camera+8*shadows+1)
+            r.triangles !== 6*camera+8*shadows+1)
           throw Error('Unexpected walking draw: '+r.triangles+' / '+r.shadowTriangles);
         // A short pass can round to zero with a coarse browser clock.
         const ms = r.shadowCpuMs;
@@ -642,25 +669,25 @@ def check_water_cache(renderer, wall):
             throw Error('Expected '+expected+' triangles, saw '+r.triangles);
         };
         // Two boxes, sky, background copy and water. A replay only needs the last two.
-        check(28);
+        check(16);
         check(3);
         r.setSolarTick(3201);
-        check(28);
+        check(16);
         check(3);
         r.resize(384,256,1);
-        check(28);
+        check(16);
         check(3);
         // The wrapped uniform is identical, but distant page culling changed.
         r.brickCenter(256,0);
-        check(28);
+        check(16);
         check(3);
         r.brickCenter(0,0);
-        check(28);
+        check(16);
         check(3);
         r.scene(scene,3);
-        check(28);
+        check(16);
         r.walk([0,5,8],[0,0,0],1,1.5,0,[0,-100,0]);
-        check(28);
+        check(16);
         if (r.backend === 'webgpu' ? r.framesInFlight !== 3 : r.framesInFlight !== 0)
           throw Error('Incorrect submission tracking');
     }""")
@@ -708,23 +735,23 @@ def check_water_cache(renderer, wall):
       };
       player(0,40);
       r.walk([0,5,9],[0,0,0],1,1.5,0,[0,-100,0]);
-      check(28,0);
+      check(16,0);
       player(1,40,.5);
-      check(3,24);
+      check(3,12);
       r.setXray(true);
       player(2,40,1);
-      check(3,24,26);
+      check(3,12,14);
       player(-2,0);
-      check(31,0,27); // The label only contributes to camera triangles.
+      check(19,0,15); // The label only contributes to camera triangles.
       player(-2,0);
-      check(5,25,27);
+      check(5,13,15);
       player(-2,0,.5);
-      check(31,0,27);
+      check(19,0,15);
       r.setXray(false);
       player(3,40);
-      check(28,0); // Refresh once to erase the last visible pose.
+      check(16,0); // Refresh once to erase the last visible pose.
       player(4,40);
-      check(3,24);
+      check(3,12);
 
       r.scene(new Float32Array(),3);
       r.explore([0,5,0],0,0,10,10);
@@ -767,21 +794,21 @@ def check_water_visibility(renderer, wall):
     def changed(a, b):
         return ImageChops.difference(a, b).getbbox() is not None
 
-    # One box and sky cost 13 triangles. A distant sheet adds two, with
+    # One box and sky cost 7 triangles. A distant sheet adds two, with
     # no background copy. Crossing the threshold must refresh the capture.
-    dry = frame(False, 13, bed, far=True)
-    distant = frame(False, 15, lake, far=True)
+    dry = frame(False, 7, bed, far=True)
+    distant = frame(False, 9, lake, far=True)
     assert changed(dry, distant), "Distant water disappeared"
-    near = frame(True, 16)
+    near = frame(True, 10)
     assert changed(near, frame(True, 3, time=1.7)), "Near waves stopped"
-    assert not changed(distant, frame(False, 15, far=True, time=1.7)), "Distant water changed"
+    assert not changed(distant, frame(False, 9, far=True, time=1.7)), "Distant water changed"
 
     # A full wall hides the lake. A narrow central opening must expose it.
-    closed = frame(False, 25, barrier + bed)
-    assert not changed(closed, frame(False, 25, barrier + lake)), "Water leaked through wall"
+    closed = frame(False, 13, barrier + bed)
+    assert not changed(closed, frame(False, 13, barrier + lake)), "Water leaked through wall"
     opening = [0,-32,-5,-3, 31,28,1, .29,.12,.02,0,
                0,  1,-5,-3, 31,28,1, .29,.12,.02,0]
-    door = frame(True, 40, opening + lake)
+    door = frame(True, 22, opening + lake)
     door_cached = frame(True, 3, time=1.7)
     assert changed(door, door_cached), "Water hidden through doorway"
 
@@ -790,7 +817,7 @@ def check_water_visibility(renderer, wall):
     # should reveal glass, even when water and glass share a depth buffer.
     glass = -128 - (5 | (3 << 4) | (7 << 11) | (7 << 14))
     pane = [0,-9,0,-10, 18,9,.2, .95,.015,.015,glass]
-    fresh = frame(True, 52, opening + lake + pane)
+    fresh = frame(True, 34, opening + lake + pane)
     cached = frame(True, 15, time=1.7)
     for reference, image in [(door, fresh), (door_cached, cached)]:
         gap = (160,80,224,145)
@@ -803,9 +830,9 @@ def check_water_visibility(renderer, wall):
     bank = [0,-8,-8,-48, 8,12,24, .29,.12,.02,1,
             0, 0,-8,-48, 8,13,24, .29,.12,.02,1]
     river = [0,-8,-6,-80, 16,6,24, .03,.24,.63,6]
-    dry_bank = frame(False, 25, bank)
-    assert not changed(dry_bank, frame(False, 25, bank + river)), "Water leaked through bank"
-    exposed = frame(True, 16, bank[:11] + river)
+    dry_bank = frame(False, 13, bank)
+    assert not changed(dry_bank, frame(False, 13, bank + river)), "Water leaked through bank"
+    exposed = frame(True, 10, bank[:11] + river)
     assert changed(exposed, frame(True, 3, time=1.7)), "Waves stopped beside bank"
     fall = frame(True, None, [0,-14,0,-20, 28,14,.2, .03,.24,.63,7], far=True)
     assert changed(fall, frame(True, None, far=True, time=1.7)), "Distant waterfall froze"
@@ -832,11 +859,11 @@ def check_water_visibility(renderer, wall):
       }
       check(.65,false,body+1);
       check(1.48,true,body+4); // The lower bed is still behind the brick.
-      check(2,true,body+16);
+      check(2,true,body+10);
       check(.65,false,body+1);
       levels[0] = 0;
       r.sceneDetail(0,0,levels);
-      check(.65,true,16);
+      check(.65,true,10);
     }""")
     renderer.evaluate("r => { r.landscape(new Uint8Array()); r.setShadows(true,false); }")
     print("Verified near, distant, occluded and falling water", flush=True)
@@ -902,7 +929,7 @@ def check_diagnostics(renderer, wall):
     }""")
     empty = frame(barrier, xray=True)
     frame(barrier + solid + pane + lake)
-    assert renderer.evaluate("r => !r.waterVisible && r.triangles === 13"), "Expected wall and sky only"
+    assert renderer.evaluate("r => !r.waterVisible && r.triangles === 7"), "Expected wall and sky only"
     same(empty, frame(xray=True), "X-ray resurrected a culled batch")
 
     # Prepare the same wall without walking occluders. The camera still
@@ -1023,10 +1050,10 @@ def check_wireframe_and_overdraw(renderer, wall):
     coral = [0,-6,-9,-166, 12,6,12, .95,.01,.01,0]
     sea = frame('off', 3, 0, water)
     lines = frame('wire', 3, 2)
-    same(sea, frame('off', 15, 0, water + coral), "Coral visible through distant water")
-    coral_edges = ImageChops.difference(lines, frame('wire', 15, 14))
+    same(sea, frame('off', 9, 0, water + coral), "Coral visible through distant water")
+    coral_edges = ImageChops.difference(lines, frame('wire', 9, 14))
     assert coral_edges.crop((184,122,200,136)).getbbox(), "Missing underwater wireframe"
-    image = frame('heat', 15, 15)
+    image = frame('heat', 9, 9)
     heat(image, (192,128), 2)
     heat(image, (222,128), 1)
 
@@ -1040,25 +1067,51 @@ def check_wireframe_and_overdraw(renderer, wall):
     }""")
     lake = [0,0,-6,-16, 8,6,8, .03,.24,.63,5]
     scene = barrier + solid + lake
-    normal = frame('off', 28, 0, scene)
-    wire = frame('wire', 3, 26, cached=24)
-    same(wire, frame(None, 28, 26, scene), "Wireframe changed on a cache hit")
-    image = frame('heat', 3, 27, cached=24)
+    normal = frame('off', 16, 0, scene)
+    wire = frame('wire', 3, 26, cached=12)
+    same(wire, frame(None, 16, 26, scene), "Wireframe changed on a cache hit")
+    image = frame('heat', 3, 15, cached=12)
     heat(image, (150,128), 2)  # hidden box
     heat(image, (240,157), 2)  # hidden water
     heat(image, (64,96), 1)    # wall only
-    same(image, frame(None, 28, 27, scene), "Overdraw changed on a cache hit")
-    same(normal, frame('off', 3, 0, cached=24), "Diagnostics changed the cached scene")
+    same(image, frame(None, 16, 15, scene), "Overdraw changed on a cache hit")
+    same(normal, frame('off', 3, 0, cached=12), "Diagnostics changed the cached scene")
 
     # Walking occlusion now rejects both hidden batches before submission.
-    culled = frame('heat', 13, 13, scene, lod=3)
+    culled = frame('heat', 7, 7, scene, lod=3)
     heat(culled, (150,128), 1)
     heat(culled, (240,157), 1)
-    same(frame('wire', 13, 12), frame(None, 13, 12, barrier, lod=3), "Wireframe drew a culled batch")
-    frame('off', 13, 0)
+    same(frame('wire', 7, 12), frame(None, 7, 12, barrier, lod=3), "Wireframe drew a culled batch")
+    frame('off', 7, 0)
 
-    # Orbit one distant box without uploading it again. The off-screen
-    # blue box puts the visible red one at a nonzero instance offset.
+    # Orbit each box without uploading it again. The camera must pick
+    # the correct face from each pair as the eye moves across the box.
+    def orbit_box(label):
+        for face in reversed(range(6)):  # Finish on -X to test flipped overlay vertices.
+            renderer.evaluate("""(r,face) => {
+              const center = [96,48,-160], eye = center.slice();
+              eye[face >> 1] += (face & 1) ? 44 : -44;
+              if ((face >> 1) === 1) eye[2] += .01;
+              r.walk(eye,center,.6,1.5,0,center);
+            }""", face)
+            normal = frame(None, 7, 0)  # Three faces and the sky.
+            red, green, blue = normal.getpixel((192,128))
+            assert red > max(green, blue) + 20, ("Missing box face", label, face, red, green, blue)
+        frame('mesh+xray', 7, 12)  # Six triangles per overlay.
+        frame('wire', 7, 12)       # One two-sided overlay.
+        heat(frame('heat', 7, 7), (192,128), 1)
+        same(normal, frame('off', 7, 0), f"{label} overlays changed the visible box")
+        return normal
+
+    box = [0,88,40,-168, 16,16,16, 1,0,0,0]
+    renderer.evaluate("(r,box) => r.scene(new Float32Array(box),3)", box)
+    local = orbit_box("Local box")
+    # A mirrored instance outside the view forces the full mesh for this
+    # chunk. The visible -X face must keep its exact shading and rims.
+    mirror = [0,512,512,512, -1,1,1, 0,0,1,0]
+    same(local, frame(None, 13, 0, box + mirror, lod=3), "Compact and full box faces differ")
+
+    # The off-screen blue box puts the visible red one at a nonzero instance offset.
     renderer.evaluate("""r => {
       r.scene(new Float32Array(),3);
       r.brickCenter(0,0);
@@ -1067,20 +1120,7 @@ def check_wireframe_and_overdraw(renderer, wall):
         0,88,40,88, 16,16,16, 1,0,0,0,
       ]),new Uint32Array());
     }""")
-    for face in reversed(range(6)):  # Finish on -X to test flipped overlay vertices.
-        renderer.evaluate("""(r,face) => {
-          const center = [96,48,-160], eye = center.slice();
-          eye[face >> 1] += (face & 1) ? 44 : -44;
-          if ((face >> 1) === 1) eye[2] += .01;
-          r.walk(eye,center,.6,1.5,0,center);
-        }""", face)
-        normal = frame(None, 7, 0)  # Three faces and the sky.
-        red, green, blue = normal.getpixel((192,128))
-        assert red > max(green, blue) + 20, ("Missing distant box face", face, red, green, blue)
-    frame('mesh+xray', 7, 12)  # Six triangles per overlay.
-    frame('wire', 7, 12)       # One two-sided overlay.
-    heat(frame('heat', 7, 7), (192,128), 1)
-    same(normal, frame('off', 7, 0), "Page overlays changed the visible box")
+    normal = orbit_box("Distant box")
     # The GPU origin wraps to the same value after 256 chunks. The old
     # page must leave the draw list and return without another upload.
     renderer.evaluate("r => r.brickCenter(256,0)")
