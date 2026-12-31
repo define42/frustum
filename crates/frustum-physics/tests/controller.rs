@@ -2,11 +2,7 @@ use frustum_physics::{
     Collider, Input, Player, State, DT, HEIGHT, RADIUS, SPRINT_SPEED, STEP_HEIGHT, WALK_SPEED,
 };
 
-const FLOOR: Collider = Collider {
-    min: [-200., -1., -200.],
-    max: [200., 0., 200.],
-    water: false,
-};
+const FLOOR: Collider = Collider::solid([-200., -1., -200.], [200., 0., 200.]);
 
 fn walk(movement: [f64; 2]) -> Input {
     Input {

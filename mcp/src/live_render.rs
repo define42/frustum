@@ -10,7 +10,7 @@ use frustum_brick::{
 };
 use frustum_content::Feature;
 use frustum_world::{
-    avatar_brick, camera, chunk_of, live::Render, origin, stud_rows, ShoreBrick, State, World,
+    avatar_mesh, camera, chunk_of, live::Render, origin, stud_rows, ShoreBrick, State, World,
     PLOTS, PLOT_STUDS,
 };
 use serde_json::{json, Value};
@@ -716,21 +716,21 @@ impl Scene {
             0
         };
         let (shirt, arm) = fabric::fabric(player.id);
-        let mut brick = avatar_brick(frame)?;
-        brick.figure.arm_color = Some(srgb(arm));
-        let faces = mesh(brick, srgb(shirt), 0)?;
-        self.check(faces.len())?;
+        let mesh = avatar_mesh(frame, srgb(arm))?;
+        self.check(mesh.triangle_count())?;
+        let feet = at[1] + state.sole_lift as f32;
         let (s, c) = (std::f64::consts::PI + player.yaw).sin_cos();
         let (s, c) = (s as f32, c as f32);
         let rotate = |[x, y, z]: [f32; 3]| [x * c + z * s, y, z * c - x * s];
-        self.faces.extend(faces.into_iter().map(|t| Triangle {
-            normal: rotate(t.normal),
-            points: t.points.map(|p| {
-                let [x, y, z] = rotate(p);
-                [at[0] + x, at[1] + y + 0.14, at[2] + z]
-            }),
-            ..t
-        }));
+        self.faces
+            .extend(triangles(&mesh, srgb(shirt)).map(|t| Triangle {
+                normal: rotate(t.normal),
+                points: t.points.map(|p| {
+                    let [x, y, z] = rotate(p);
+                    [at[0] + x, feet + y, at[2] + z]
+                }),
+                ..t
+            }));
         Ok(())
     }
 }
@@ -743,19 +743,21 @@ fn mesh(mut brick: Brick, rgb: u32, hidden: u64) -> Result<Vec<Triangle>, String
         brick.mesh_with_hidden_studs(&stud_rows(hidden))
     }
     .map_err(|e| e.to_string())?;
-    Ok(mesh
-        .positions
+    Ok(triangles(&mesh, rgb).collect())
+}
+
+fn triangles(mesh: &frustum_brick::Mesh, rgb: u32) -> impl Iterator<Item = Triangle> + '_ {
+    mesh.positions
         .as_chunks::<3>()
         .0
         .iter()
         .enumerate()
-        .map(|(i, p)| Triangle {
+        .map(move |(i, p)| Triangle {
             part: 0,
             points: p.map(|v| v.map(|c| c / 10.)),
             normal: mesh.normals[i * 3],
             rgb: mesh.colors.get(i).copied().flatten().unwrap_or(rgb),
         })
-        .collect())
 }
 
 fn srgb(linear: [f32; 3]) -> u32 {
@@ -781,6 +783,43 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/world/content");
         let bytes = Registry::load(library).unwrap().compile().unwrap();
         World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap()
+    }
+
+    #[test]
+    fn live_avatar_plants_a_boot_at_the_support_height_throughout_the_stride() {
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        let (shirt, arm) = fabric::fabric(2);
+        for sole_lift in [0., 0.22] {
+            let mut resting = 0;
+            for frame in 0..=8 {
+                let player = Figure {
+                    id: 2,
+                    state: State {
+                        position: [1., 4., 3.],
+                        velocity: if frame == 0 { [0.; 3] } else { [0., 0., -8.] },
+                        grounded: true,
+                        sole_lift,
+                        distance: f64::from(frame - 1).max(0.) * 4.4 / 8.,
+                        respawns: 0,
+                    },
+                    yaw: 0.7,
+                    gaze: (0., 0.),
+                };
+                scene.faces.clear();
+                scene.avatar(player, [1., 4., 3.]).unwrap();
+                let heights = scene.faces.iter().flat_map(|t| t.points.map(|p| p[1]));
+                let bottom = heights.clone().fold(f32::INFINITY, f32::min);
+                assert_eq!(bottom, 4. + sole_lift as f32, "frame {frame}");
+                let planted = heights.filter(|&y| y == bottom).count();
+                if frame == 0 {
+                    resting = planted;
+                }
+                assert!(planted * 2 >= resting, "frame {frame}");
+                for color in [srgb(shirt), srgb(arm)] {
+                    assert!(scene.faces.iter().any(|t| t.rgb == color));
+                }
+            }
+        }
     }
 
     #[test]

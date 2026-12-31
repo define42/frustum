@@ -279,7 +279,8 @@ function advancePlayer(elapsed, time, right, down) {
   const floating = !next.grounded && next.position[1] < 0 &&
     Math.abs(next.position[1]-player.position[1]) < 1e-6;
   const poseInterval = floating && !reducedMotion.matches ? 1000/24 : 200;
-  dirty ||= moved || (next.position[1] !== player.position[1] && !floating) || player.grounded !== next.grounded || (!next.grounded && !floating) ||
+  dirty ||= moved || next.soleLift !== player.soleLift ||
+    (next.position[1] !== player.position[1] && !floating) || player.grounded !== next.grounded || (!next.grounded && !floating) ||
     (!firstPerson && (avatar.settling || time-lastPose >= poseInterval));
   player = next;
   view.x = next.position[0];
@@ -301,7 +302,8 @@ function followPlayer(cx,cz,aspect) {
   doorControls(door, leaves);
   const local = ([x,y,z]) => [x - cx*64, y, z - cz*64];
   const foot = local(player.position);
-  foot[1] += .14;
+  // Only the rendered boots and their contact shadow ride on the studs.
+  foot[1] += player.soleLift;
   [avatar.x,avatar.y,avatar.z] = foot;
   avatar.yaw = Math.PI + view.yaw*rad;
   avatar.visible = frame.showAvatar;

@@ -858,6 +858,7 @@ fn stairs_follow_each_rotated_flight_continuously_in_both_directions() {
                         let state = p.state();
                         let rise = sign * (state.position[1] - y);
                         assert!(state.grounded && p.has_clearance(&w), "{state:?}");
+                        assert_eq!(state.sole_lift, 0.22, "{kind:?} {direction} {state:?}");
                         assert!(
                             (-1e-8..0.38).contains(&rise),
                             "{kind:?} {direction} {state:?}"

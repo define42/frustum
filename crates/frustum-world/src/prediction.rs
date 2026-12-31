@@ -153,11 +153,7 @@ mod tests {
     use super::*;
     use frustum_physics::Collider;
 
-    const FLOOR: [Collider; 1] = [Collider {
-        min: [-100., -1., -8.],
-        max: [100., 0., 8.],
-        water: false,
-    }];
+    const FLOOR: [Collider; 1] = [Collider::solid([-100., -1., -8.], [100., 0., 8.])];
     const WALK: Input = Input {
         movement: [1., 0.],
         jump: false,

@@ -217,6 +217,8 @@ async function verifyPrediction(a,b) {
   sync(true);
   const startZ = a.self().position[2];
   const local = read(wasm.predict_player(1,0,-1,false,false,6));
+  assert.equal(a.self().soleLift, .22); // Studded grassland at the fresh spawn.
+  assert.equal(local.soleLift, a.self().soleLift);
   assert.ok(local.position[2] < startZ && a.self().position[2] === startZ);
   sync();
   assert.deepEqual(read(wasm.predict_player(1,0,-1,false,false,0)),local);
@@ -661,6 +663,7 @@ try {
   await rpc('notifications/initialized',{},true);
   await verifyRemoteEditor();
   const a = await player(), b = await player();
+  assert.equal(a.self().soleLift, 0); // Smooth paving at the harbor spawn.
   await verifyLivePlayers(a,b);
   await compareChunks(b);
   const first = await inspect();

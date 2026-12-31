@@ -25,7 +25,7 @@ mod wasm;
 mod water;
 
 pub use action::{DoorAction, WorldAction};
-pub use avatar::avatar_brick;
+pub use avatar::{avatar_brick, avatar_mesh};
 pub use frustum_architecture::{DoorLayout, DoorOverride, Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};

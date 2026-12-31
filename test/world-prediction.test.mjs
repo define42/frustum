@@ -42,7 +42,7 @@ function client() {
   const state = {id:1,position:[0,0,0],distance:0,respawns:0};
   const snapshot = prediction => receive({type:'snapshot',players:[state],revision:1,online:1,prediction});
   const move = (x,z,ticks=1) => online.move(x,z,false,false,now+=17,ticks);
-  return {sent,steps,sync,move,snapshot,heartbeat,report};
+  return {sent,steps,sync,move,snapshot,heartbeat,report,state};
 }
 
 test('predict exactly what was sent, including a one-frame press, turns and heartbeats', () => {
@@ -76,6 +76,16 @@ test('opening the frame report resets pending prediction before walking resumes'
   move(1,0,9);
   assert.equal(sync.at(-1).reset,true);
   assert.equal(steps.at(-1).at(-1),1);
+});
+
+test('unpredicted movement interpolates visual lift separately from physical height', () => {
+  const {snapshot,move,state} = client();
+  snapshot();
+  state.soleLift = .22;
+  snapshot();
+  const frame = move(0,0);
+  assert.equal(frame.position[1],0);
+  assert.equal(frame.soleLift,.22 * (17/50));
 });
 
 test('wait for walking-region data after Explore and accept legacy snapshots', () => {

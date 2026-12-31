@@ -2,7 +2,7 @@
 
 use frustum_content::{Asset, Pack, Reference, Registry};
 use frustum_physics::{Collider, Scene, RADIUS};
-use frustum_world::{Input, Kind, Plan, Player, Structure, World, PLOT_STUDS};
+use frustum_world::{Input, Kind, Paving, Plan, Player, Structure, World, PLOT_STUDS};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -54,6 +54,54 @@ fn spawn_is_deterministic_clear_and_stable_including_ocean_starts() {
             assert_eq!(state, player.state());
         }
     }
+}
+
+#[test]
+fn soles_follow_studs_across_flush_paving_without_changing_walk_height() {
+    let mut w = world(42);
+    // Both sides are studded. The middle plot has a smooth Quad over studs.
+    w.edit_terrain([-1, 0], 9).unwrap();
+    w.pave([0, 0], [0, 0], 8, Paving::Path).unwrap();
+    w.edit_terrain([1, 0], 9).unwrap();
+    let start = [-4., 3., 4.];
+    let mut p = Player::spawn(&w, start).unwrap();
+    assert_eq!(p.state().sole_lift, 0.22);
+    let east = Input {
+        movement: [1., 0.],
+        ..Input::default()
+    };
+    for _ in 0..115 {
+        p.step(&w, east);
+        let state = p.state();
+        let [x, y, _] = state.position;
+        assert!(state.grounded);
+        assert_eq!(y, 3.);
+        // The circular footprint can overlap either seam. Neither the order
+        // of the contacts nor the covered studs below the path should matter.
+        let on_tile = (RADIUS..=8. - RADIUS).contains(&x);
+        assert_eq!(state.sole_lift, if on_tile { 0. } else { 0.22 }, "x={x}");
+    }
+    assert!(p.state().position[0] > 10.);
+    let restored = Player::resume(&w, start, [4., 3., 4.]).unwrap();
+    assert_eq!(restored.state().sole_lift, 0.);
+    let mut predicted = Player::from_snapshot(restored.state(), restored.controller_state());
+    predicted.respawn();
+    assert_eq!(predicted.state().position, start);
+    assert_eq!(predicted.state().sole_lift, 0.22);
+    predicted.step(
+        &w,
+        Input {
+            jump: true,
+            ..Input::default()
+        },
+    );
+    assert!(!predicted.state().grounded);
+    assert_eq!(predicted.state().sole_lift, 0.);
+    for _ in 0..60 {
+        predicted.step(&w, Input::default());
+    }
+    assert_eq!(predicted.state().position, start);
+    assert_eq!(predicted.state().sole_lift, 0.22);
 }
 
 #[test]

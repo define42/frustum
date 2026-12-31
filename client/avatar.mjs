@@ -40,7 +40,7 @@ function drawAvatars() {
   if (!player && online?.self && avatar) {
     const self = online.self;
     avatar.x = self.position[0] - 64 * Math.floor(view.x / 64);
-    avatar.y = self.position[1] + .14;
+    avatar.y = self.position[1] + self.soleLift;
     avatar.z = self.position[2] - 64 * Math.floor(view.z / 64);
     avatar.yaw = Math.PI + self.yaw;
     avatar.visible = Math.abs(avatar.x - 32) <= 176 && Math.abs(avatar.z - 32) <= 176;
@@ -143,7 +143,7 @@ function createCrowd(api) {
         continue;
       }
       const feet = lerp(from.position[1], to.position[1], t);
-      const y = feet + .14;
+      const y = feet + lerp(from.soleLift, to.soleLift, t);
       const turn = to.yaw - from.yaw;
       const yaw = Math.PI + from.yaw + Math.atan2(Math.sin(turn), Math.cos(turn)) * t;
       if (avatar.visible && avatar.x === x && avatar.y === y && avatar.z === z &&

@@ -29,22 +29,24 @@ pub struct Collider {
     pub min: [f64; 3],
     pub max: [f64; 3],
     pub water: bool,
+    /// Visual height above the supporting surface. Never expands the collision box.
+    pub sole_lift: f64,
 }
 
 impl Collider {
-    pub fn solid(min: [f64; 3], max: [f64; 3]) -> Self {
+    pub const fn solid(min: [f64; 3], max: [f64; 3]) -> Self {
         Self {
             min,
             max,
             water: false,
+            sole_lift: 0.,
         }
     }
 
     pub fn water(min: [f64; 3], max: [f64; 3]) -> Self {
         Self {
-            min,
-            max,
             water: true,
+            ..Self::solid(min, max)
         }
     }
 
@@ -184,6 +186,9 @@ pub struct State {
     pub position: [f64; 3],
     pub velocity: [f64; 3],
     pub grounded: bool,
+    /// Add to position Y only when drawing the figure. Zero while airborne.
+    #[serde(rename = "soleLift")]
+    pub sole_lift: f64,
     /// Accumulated horizontal travel in studs, excluding respawn teleports.
     pub distance: f64,
     pub respawns: u32,
@@ -195,6 +200,7 @@ pub struct State {
 #[serde(rename_all = "camelCase")]
 pub struct ControllerState {
     start: [f64; 3],
+    start_lift: f64,
     jump_held: bool,
     jump_buffer: u8,
     grace: u8,
@@ -204,6 +210,7 @@ pub struct ControllerState {
 pub struct Player {
     state: State,
     start: [f64; 3],
+    start_lift: f64,
     jump_held: bool,
     jump_buffer: u8,
     grace: u8,
@@ -218,6 +225,7 @@ impl Player {
         }
         let [x, y, z] = position;
         let mut supported = false;
+        let mut sole_lift = 0_f64;
         let mut blocked = false;
         scene.visit_player(
             [x - RADIUS, z - RADIUS],
@@ -228,7 +236,10 @@ impl Player {
                     return;
                 }
                 let centered = c.gap(position, 0) <= EPS && c.gap(position, 2) <= EPS;
-                supported |= !c.water && centered && (y - c.max[1]).abs() <= EPS;
+                if !c.water && (y - c.max[1]).abs() <= EPS {
+                    supported |= centered;
+                    sole_lift = sole_lift.max(c.sole_lift);
+                }
                 blocked |= c.intersects_height(y) || (c.water && centered && y <= c.max[1] + EPS);
             },
         );
@@ -240,10 +251,12 @@ impl Player {
                 position,
                 velocity: [0.; 3],
                 grounded: true,
+                sole_lift,
                 distance: 0.,
                 respawns: 0,
             },
             start: position,
+            start_lift: sole_lift,
             jump_held: false,
             jump_buffer: 0,
             grace: GRACE_TICKS,
@@ -258,9 +271,10 @@ impl Player {
         start: [f64; 3],
         position: [f64; 3],
     ) -> Result<Self, String> {
-        Self::spawn(scene, start)?;
+        let spawn = Self::spawn(scene, start)?;
         let mut player = Self::spawn(scene, position)?;
         player.start = start;
+        player.start_lift = spawn.state.sole_lift;
         Ok(player)
     }
 
@@ -271,6 +285,7 @@ impl Player {
     pub fn controller_state(&self) -> ControllerState {
         ControllerState {
             start: self.start,
+            start_lift: self.start_lift,
             jump_held: self.jump_held,
             jump_buffer: self.jump_buffer,
             grace: self.grace,
@@ -283,6 +298,7 @@ impl Player {
         Self {
             state,
             start: controller.start,
+            start_lift: controller.start_lift,
             jump_held: controller.jump_held,
             jump_buffer: controller.jump_buffer,
             grace: controller.grace,
@@ -315,6 +331,7 @@ impl Player {
     /// Return to the original dry start without adding to walking distance.
     pub fn respawn(&mut self) {
         self.state.position = self.start;
+        self.state.sole_lift = self.start_lift;
         self.state.velocity = [0.; 3];
         self.state.grounded = true;
         self.state.respawns = self.state.respawns.saturating_add(1);
@@ -446,6 +463,7 @@ impl Player {
         }
         let target = sole + s.velocity[1] * DT;
         let mut floor = f64::NEG_INFINITY;
+        let mut sole_lift = 0_f64;
         let mut ceiling = f64::INFINITY;
         for contact in &self.nearby {
             let c = contact.at(s.position);
@@ -453,7 +471,14 @@ impl Player {
                 continue;
             }
             if c.max[1] <= sole + EPS {
-                floor = floor.max(c.max[1]);
+                // A higher deck hides the one below. At a flush seam keep
+                // the boots clear of both surfaces until the footprint leaves.
+                if c.max[1] > floor {
+                    floor = c.max[1];
+                    sole_lift = c.sole_lift;
+                } else if c.max[1] == floor {
+                    sole_lift = sole_lift.max(c.sole_lift);
+                }
             } else if c.min[1] >= sole + HEIGHT - EPS {
                 ceiling = ceiling.min(c.min[1] - HEIGHT);
             }
@@ -462,6 +487,7 @@ impl Player {
         // down-steps while walking, but preserve ballistic motion off ledges.
         s.grounded = s.velocity[1] <= 0.
             && (target <= floor + EPS || (s.grounded && sole - floor <= step_height + EPS));
+        s.sole_lift = if s.grounded { sole_lift } else { 0. };
         if s.grounded {
             s.position[1] = floor;
             s.velocity[1] = 0.;

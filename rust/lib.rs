@@ -17,6 +17,8 @@ pub const DOOR_DESIGNS: [&str; 5] = ["Classic", "Panelled", "French", "Porthole"
 pub const DOOR_HEIGHT: i32 = 20;
 /// Pivot offset from the hinge-side edge in studs, on the midplane of the part.
 pub const DOOR_INSET: f64 = 0.15;
+/// Height of a standard stud above its deck, in units of stud pitch.
+pub const DEFAULT_STUD_HEIGHT: f64 = 0.22;
 
 /// Shape codes match version 1 of the Frustum brick ID.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,10 +120,11 @@ pub struct Dimensions {
 
 impl Default for Dimensions {
     fn default() -> Self {
+        let pitch = 10.0;
         Self {
-            pitch: 10.0,
+            pitch,
             clearance: 0.2,
-            stud_height: 2.2,
+            stud_height: pitch * DEFAULT_STUD_HEIGHT,
             base_size: 6.8,
             angle_degrees: 20.0,
             pocket_base_size: 6.75,

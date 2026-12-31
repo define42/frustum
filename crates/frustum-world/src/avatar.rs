@@ -1,5 +1,5 @@
 //! Poses of the explorer's type-42 figure, in studs about the boot midpoint.
-use frustum_brick::{Brick, Figure, Pose, Shape};
+use frustum_brick::{Brick, Figure, FigurePart, Mesh, Pose, Shape};
 
 // Head, left and right shoulders, left and right hips, in degrees. The hip
 // angles also supply a static approximation for brick-only scene exports.
@@ -51,13 +51,7 @@ pub fn avatar_brick(frame: i32) -> Result<Brick, String> {
 // toward rest for a shorter walk or backstep. During stance each frame moves
 // the sole back exactly one quarter step, so linear interpolation between
 // frames cancels forward motion even at low frame rates.
-#[cfg(any(test, target_arch = "wasm32"))]
-fn ground_pose(
-    mesh: &mut frustum_brick::Mesh,
-    parts: &[frustum_brick::FigurePart],
-    phase: usize,
-    denim: u32,
-) {
+fn ground_pose(mesh: &mut Mesh, parts: &[FigurePart], phase: usize, denim: u32) {
     use frustum_brick::FigurePart::*;
     const STEP: f32 = 2.5;
     const HIP: f32 = 1.625;
@@ -109,11 +103,21 @@ fn ground_pose(
     }
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn mesh(frame: i32, rigged: bool) -> Result<Vec<u8>, String> {
-    use frustum_brick::FigurePart::*;
-    const JACKET: u32 = 0xff4734;
+/// Full-detail explorer pose in millimetres with a custom sRGB sleeve colour.
+/// The caller supplies the jacket colour for unpainted triangles.
+pub fn avatar_mesh(frame: i32, arm_color: u32) -> Result<Mesh, String> {
+    posed_mesh(frame, false, Some(arm_color)).map(|(mesh, _)| mesh)
+}
+
+fn posed_mesh(
+    frame: i32,
+    rigged: bool,
+    arm_color: Option<u32>,
+) -> Result<(Mesh, Vec<FigurePart>), String> {
     let mut brick = avatar_brick(frame)?;
+    if arm_color.is_some() {
+        brick.figure.arm_color = arm_color;
+    }
     let step = (1..=8).contains(&frame);
     if step {
         // Start the leg rig from the unrotated boot. Full reach is a sprint,
@@ -138,6 +142,14 @@ pub(crate) fn mesh(frame: i32, rigged: bool) -> Result<Vec<u8>, String> {
             brick.figure.leg_color,
         );
     }
+    Ok((mesh, parts))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn mesh(frame: i32, rigged: bool) -> Result<Vec<u8>, String> {
+    use frustum_brick::FigurePart::*;
+    const JACKET: u32 = 0xff4734;
+    let (mesh, parts) = posed_mesh(frame, rigged, None)?;
     // Renderer vertex colours are linear. Convert the 256 channel values once
     // per frame instead of evaluating a power for every vertex.
     let linear: [f32; 256] = std::array::from_fn(|i| {

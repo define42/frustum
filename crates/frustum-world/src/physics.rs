@@ -1,7 +1,9 @@
 //! World coordinates in studs. Query borrowed plot data directly so walking
 //! never builds a chunk, expands a stack of ground bricks or generates a mesh.
 use crate::{homestead, World, PLOT_STUDS};
-use frustum_brick::{architecture::Piece, id::BrickId, Brick, Incline, Shape, DOOR_HEIGHT};
+use frustum_brick::{
+    architecture::Piece, id::BrickId, Brick, Incline, Shape, DEFAULT_STUD_HEIGHT, DOOR_HEIGHT,
+};
 use frustum_content::Placement;
 use frustum_physics::{Collider, Player, Scene, Uphill};
 
@@ -102,6 +104,13 @@ fn door_obstacle(
     }
 }
 
+// A flat connector grid has a central stud if it has any, including on
+// round parts. Fully transmissive rectangular panes render as smooth boxes.
+fn studded_deck(id: BrickId, brick: &Brick) -> bool {
+    brick.has_stud(brick.studs_x / 2, brick.studs_z / 2)
+        && !(brick.shape == Shape::Brick && id.decode().transmission == 7)
+}
+
 // Split the upper surface into the same inclined faces and level rear
 // rows as the mesh. The controller takes the highest point reached by
 // the circular footprint, so two overlapping ramps form an inner valley.
@@ -124,7 +133,7 @@ fn player_ramp(brick: &Brick, bounds: Collider, emit: &mut impl FnMut(Collider, 
     let directions = [Uphill::South, Uphill::West, Uphill::North, Uphill::East];
     let up_z = directions[turn];
     let up_x = directions[(turn + 3) % 4];
-    let mut face = |x0: f64, z0: f64, x1: f64, z1: f64, uphill| {
+    let mut face = |x0: f64, z0: f64, x1: f64, z1: f64, uphill: Option<Uphill>| {
         // A one-stud run has no flat row beyond its crest.
         if x0 >= x1 || z0 >= z1 {
             return;
@@ -137,7 +146,12 @@ fn player_ramp(brick: &Brick, bounds: Collider, emit: &mut impl FnMut(Collider, 
             bounds.max[1],
             base.max[2] - inset[3],
         ];
-        emit(Collider::solid(min, max), uphill);
+        let mut face = Collider::solid(min, max);
+        // Only the flat rear row or corner of a slope carries studs.
+        if uphill.is_none() {
+            face.sole_lift = DEFAULT_STUD_HEIGHT;
+        }
+        emit(face, uphill);
     };
     let z = slope.z.run / d.pitch;
     if let Some(x) = slope.x.filter(|_| slope.convex) {
@@ -244,7 +258,9 @@ impl World {
         let point =
             |[a, h, b]: [i32; 3]| [u + f64::from(a), f64::from(top + h) / 3., v + f64::from(b)];
         for (slot, f) in flights.iter_mut().zip(plan.flights()) {
-            let bounds = Collider::solid(point(f.min), point(f.max));
+            let mut bounds = Collider::solid(point(f.min), point(f.max));
+            // The continuous flight replaces studded brick and Quad treads.
+            bounds.sole_lift = DEFAULT_STUD_HEIGHT;
             let uphill = [Uphill::North, Uphill::East, Uphill::South, Uphill::West]
                 [usize::from(f.direction)];
             *slot = Some((bounds, uphill));
@@ -308,13 +324,14 @@ impl World {
                     let side = f64::from(cells);
                     let floor = f64::from(top) / 3.;
                     // Seal the sides of each column below the deepest adjacent bed.
-                    visible(
-                        Collider::solid(
-                            [x, f64::from(crate::BEDROCK) / 3., z],
-                            [x + side, floor, z + side],
-                        ),
-                        None,
+                    let mut bed = Collider::solid(
+                        [x, f64::from(crate::BEDROCK) / 3., z],
+                        [x + side, floor, z + side],
                     );
+                    if matches!(query, Query::Player) {
+                        bed.sole_lift = DEFAULT_STUD_HEIGHT;
+                    }
+                    visible(bed, None);
                     if query.check_studs(top) {
                         // Ground and shoreline cells have full stud grids.
                         studs(&Brick::new(cells, cells), x, floor, z, &mut visible);
@@ -353,13 +370,11 @@ impl World {
                     let incoming = column.building.map_or(&[][..], |g| g.incoming.as_slice());
                     for p in feature.parts.iter().chain(incoming) {
                         let [dx, dy, dz] = p.at;
-                        let brick = BrickId::try_from(p.brick_id)
-                            .expect("validated pack ID")
-                            .brick()
-                            .expect("validated pack shape");
+                        let id = BrickId::try_from(p.brick_id).expect("validated pack ID");
+                        let brick = id.brick().expect("validated pack shape");
                         let u = x + f64::from(ox + dx);
                         let v = z + f64::from(oz + dz);
-                        let c = body(p, brick, u, top + dy, v);
+                        let mut c = body(p, brick, u, top + dy, v);
                         // Query a spanning brick once, from the first plot
                         // shared by its footprint and the query. A swung leaf
                         // always uses its original hinge plot.
@@ -392,21 +407,25 @@ impl World {
                         }) {
                             continue;
                         }
-                        if matches!(query, Query::Player)
-                            && matches!(
+                        if matches!(query, Query::Player) {
+                            if !overlaps(c) {
+                                continue;
+                            }
+                            if matches!(
                                 brick.shape,
                                 Shape::Slope
                                     | Shape::RidgeTile
                                     | Shape::InnerCorner
                                     | Shape::ConvexCorner
-                            )
-                        {
-                            if overlaps(c) {
+                            ) {
                                 player_ramp(&brick, c, &mut visible);
+                                continue;
                             }
-                        } else {
-                            visible(c, None);
+                            if studded_deck(id, &brick) {
+                                c.sole_lift = DEFAULT_STUD_HEIGHT;
+                            }
                         }
+                        visible(c, None);
                     }
                 }
             }
@@ -492,6 +511,26 @@ mod tests {
     use frustum_physics::RADIUS;
 
     #[test]
+    fn flat_support_matches_the_rendered_deck() {
+        use frustum_brick::id::Parameters;
+        for (shape, transmission, expected) in [
+            (Shape::Brick, 0, true),
+            (Shape::Brick, 7, false),
+            (Shape::Tile, 0, false),
+            (Shape::InvertedSlope, 0, true),
+            (Shape::RoundBrick, 0, true),
+        ] {
+            let id = BrickId::encode(Parameters {
+                shape_type: shape as u8,
+                transmission,
+                ..Parameters::new(4, 4, 0)
+            })
+            .unwrap();
+            assert_eq!(studded_deck(id, &id.brick().unwrap()), expected);
+        }
+    }
+
+    #[test]
     fn standing_height_follows_the_highest_point_under_the_rotated_footprint() {
         struct Ramp(Brick);
         impl Scene for Ramp {
@@ -549,6 +588,8 @@ mod tests {
                         let ramp = Ramp(brick);
                         let p = Player::spawn(&ramp, [x, y, z]).unwrap();
                         assert!(p.has_clearance(&ramp));
+                        let on_row = t == 6.5 && shape != Shape::RidgeTile;
+                        assert_eq!(p.state().sole_lift, if on_row { 0.22 } else { 0. });
                         assert!(Player::spawn(&ramp, [x, y - 0.01, z]).is_err());
                     }
                 }

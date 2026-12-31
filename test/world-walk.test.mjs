@@ -17,6 +17,10 @@ function walker(multiplayer = false) {
   const keys = new Set();
   const api = {
     memory,
+    follow_camera(...args) {
+      calls.camera = args;
+      return {frame:{eye:[4,8,12], target:[4,5,0], showAvatar:true}};
+    },
     walk_jump() { calls.jumps++; },
     walk_input(...args) {
       calls.input = args;
@@ -37,7 +41,9 @@ function walker(multiplayer = false) {
   }
   const scope = {
     api, view, rad, keys, dirty:true, document:{hidden:false}, $:()=>({open:false}),
-    read:state=>state, online:multiplayer ? {move:step} : null,
+    read:state=>state, online:multiplayer ? {move:step,look(){}} : null,
+    lastFrame:0, reducedMotion:{matches:false}, performance:{now:()=>calls.time},
+    clamp:(n,min,max)=>Math.max(min,Math.min(max,n)),
     wasm_bindgen:{AvatarGait},
     renderer:{animated_avatar(...args) { calls.draw = args; }},
   };
@@ -47,9 +53,9 @@ function walker(multiplayer = false) {
     avatar = createAvatar(api);
     avatar.visible = true;
     lastPose = 0;
-    ({walkKeys, advancePlayer, avatar})
+    ({walkKeys, advancePlayer, followPlayer, avatar, drawAvatars})
   `, scope);
-  return {view, keys, calls, ...controls};
+  return {view, keys, calls, scope, ...controls};
 }
 
 for (const multiplayer of [false,true]) {
@@ -69,6 +75,47 @@ for (const multiplayer of [false,true]) {
     assert.deepEqual(calls.step,[0,0,false,false,...(multiplayer ? [115,1] : [1])]);
   });
 }
+
+test('only the rendered avatar and contact shadow follow a change in sole lift', () => {
+  const {calls,scope,advancePlayer,followPlayer,avatar} = walker();
+  calls.result = [0,0,0,0,1];
+  for (const soleLift of [.22,0]) {
+    calls.next = {position:[4,3,0],velocity:[0,0,0],grounded:true,distance:0,respawns:0,soleLift};
+    scope.dirty = avatar.settling = false;
+    advancePlayer(.017,17,0,0);
+    assert.equal(scope.dirty,true);
+    const {foot} = followPlayer(0,0,1);
+    avatar.draw(false);
+    assert.equal(foot[1],3 + soleLift);
+    assert.equal(calls.draw[2],foot[1]);
+    assert.equal(calls.camera[1],3);
+    assert.equal(calls.gait[8],3);
+  }
+});
+
+test('explorer and remote avatars use snapshot lift while gait keeps physical height', () => {
+  const {calls,scope,drawAvatars} = walker(true);
+  const crowd = runInNewContext('player = null; avatarLabel = () => {}; createCrowd(api)',scope);
+  const state = {position:[4,3,0],velocity:[0,0,0],yaw:0,grounded:true,distance:0,respawns:0};
+  scope.view.x = scope.view.z = 0;
+  scope.online.self = {...state,id:1,soleLift:.22};
+  scope.online.crowd = crowd;
+  drawAvatars();
+  assert.equal(calls.draw[2],3.22);
+  assert.equal(calls.gait[8],3);
+  calls.time = 0;
+  crowd.sync([{...state,id:2,soleLift:0}],1);
+  calls.time = 50;
+  crowd.sync([{...state,id:2,soleLift:.22}],1);
+  // Remote players are displayed with a 75 ms delay.
+  for (const [time,height] of [[75,3],[100,3.11],[125,3.22]]) {
+    assert.equal(crowd.draw(0,0,time),true);
+    crowd.render();
+    assert.equal(calls.draw[0],2);
+    assert.equal(calls.draw[2],height);
+    assert.equal(calls.gait[8],3);
+  }
+});
 
 test('space queues a single jump and forwards held state until keyup', () => {
   const {keys, calls, walkKeys, advancePlayer} = walker();

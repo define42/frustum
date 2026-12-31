@@ -112,6 +112,7 @@ function connectMultiplayer() {
     const t = clamp((now-received)/50,0,1);
     const mix = (a,b) => a+(b-a)*t;
     return { ...latest, position:latest.position.map((v,i)=>mix(previous.position[i],v)),
+      soleLift:mix(previous.soleLift,latest.soleLift),
       distance:mix(previous.distance,latest.distance) };
   }
 
@@ -149,6 +150,11 @@ function connectMultiplayer() {
     }
     const self = data.players.find(p => p.id === id);
     if (!self) throw new Error('Missing local player');
+    // A rollback server may only supply the physical feet.
+    if (self.soleLift == null) {
+      for (const state of data.players) state.soleLift = 0;
+      if (data.prediction?.controller) data.prediction.controller.startLift = 0;
+    }
     // A full snapshot supplies a new pack or explicitly selects the embedded
     // one. Ordinary region updates keep using the last selection.
     const refresh = data.contentPack !== undefined;
@@ -186,6 +192,7 @@ function connectMultiplayer() {
     prediction = Boolean(data.prediction);
     previous = connected && !refresh ? latest : null;
     latest = self;
+    if (previous && !player && previous.soleLift !== latest.soleLift) dirty = true;
     received = performance.now();
     revision = data.revision;
     crowd.sync(data.players,id);

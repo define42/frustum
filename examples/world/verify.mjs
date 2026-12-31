@@ -381,7 +381,7 @@ try {
   }
   function samePlayer(state, native) {
     assert.equal(native.dt, wasm.tick_duration());
-    for (const key of ['grounded', 'respawns']) assert.equal(state[key], native[key]);
+    for (const key of ['grounded', 'respawns', 'soleLift']) assert.equal(state[key], native[key]);
     for (const key of ['position', 'velocity', 'distance']) {
       const expected = [native[key]].flat();
       for (const [i, v] of [state[key]].flat().entries()) {
@@ -400,12 +400,14 @@ try {
   // Climb one brick at a time, stop at each boulder, then jump on top.
   const start = await spawnPlayer();
   assert.deepEqual(start.position,[4,8/3,4]);
+  assert.equal(start.soleLift, .22);
   for (const [steps,z] of [[120,-18],[100,-42]]) {
     const blocked = await run(steps);
     assert.equal(blocked.position[2],z);
     assert.ok(blocked.grounded);
     const leap = await run(20,true);
     assert.ok(!leap.grounded && leap.position[1] > blocked.position[1]);
+    assert.equal(leap.soleLift, 0);
     const landed = await run(20,true);
     assert.ok(landed.grounded && landed.position[2] < z);
   }
@@ -512,12 +514,15 @@ try {
   const route = { near:[4,36], target:[4,-5], targetY:37/3, tolerance:.01,
     inputs:[{movement:[0,-1],sprint:true,steps:210}] };
   assert.ok((await call('check_route',route)).reached);
-  samePlayer(output(wasm.spawn_player(4,36)),await call('spawn_player',{near:route.near}));
+  const street = samePlayer(output(wasm.spawn_player(4,36)),await call('spawn_player',{near:route.near}));
+  assert.equal(street.soleLift, 0);
   const camera = first => output(wasm.camera_frame(first,0,0,19));
   const chase = camera(false);
   assert.equal(chase.door,null);
   assert.ok(chase.frame.showAvatar && chase.frame.eye[2] > 36);
-  const landing = await run(210);
+  assert.equal((await run(96)).soleLift, 0); // Smooth threshold
+  const landing = await run(114);
+  assert.equal(landing.soleLift, .22);
   assert.deepEqual(landing.position,[4,37/3,-5]);
   const first = camera(true).frame;
   assert.equal(first.showAvatar,false);
