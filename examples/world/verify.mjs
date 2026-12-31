@@ -465,7 +465,7 @@ try {
   const volcano = tour('volcano');
   assert.deepEqual(init(volcano),volcano);
   const draft = await call('create_world',{changes:volcano});
-  assert.deepEqual(draft.surfaceIds,['lava']);
+  assert.deepEqual(draft.surfaceIds,['ice','lava']);
   for (const formation of ['crater','channel','basin']) {
     const found = await call('find_location',{surface:'lava',formation,radius:32});
     assert.equal(found.surface.surfaceId,'lava');
@@ -488,6 +488,29 @@ try {
   assert.deepEqual(dry.position,bank.position);
   assert.ok(dry.respawns === 1 && dry.health === 100 && dry.damagePerSecond === 0);
   console.log('Volcanic decks, lava contact and dry respawn match across MCP and Wasm.');
+  const glacier = tours.find(t => t.id === 'glacier');
+  assert.deepEqual(init(glacier.save),glacier.save);
+  await call('create_world',{changes:glacier.save});
+  const channel = await call('find_location',{surface:'ice',formation:'channel',radius:36});
+  assert.equal(channel.surface.biome,'glacier');
+  const iceMap = await call('preview_world',{origin:channel.plot,size:[1,1]});
+  assert.equal(iceMap.surfaceLegend.ice,'#2D9ACC');
+  assert.equal(iceMap.formations.channel,1);
+  assert.equal(iceMap.surfaces.ice,1);
+  const basin = (await compare([1,1],glacier.save))[1*8+4];
+  assert.equal(basin.surfaceId,'ice');
+  assert.equal(basin.formation,'basin');
+  assert.equal((await compare([1,0],glacier.save))[5*8+4].feature,'glacier-refuge');
+  const arrival = samePlayer(output(wasm.spawn_player(...glacier.position)),
+    await call('spawn_player',{near:glacier.position}));
+  assert.deepEqual(arrival.position,[100,47/3,76]);
+  const onIce = await run(72);
+  assert.equal(onIce.position[1],arrival.position[1]);
+  assert.ok(onIce.grounded && onIce.health === 100 && onIce.damagePerSecond === 0);
+  const inside = await run(72);
+  assert.ok(inside.grounded && inside.health === 100 && inside.respawns === 0);
+  assert.ok(inside.position[1] === 18 && inside.position[2] > 42 && inside.position[2] < 46);
+  console.log('Glacier maps and the walk from the frozen lake into the refuge match across MCP and Wasm.');
   const lake = {...original, seed:201};
   await verifyShores(lake, {ocean:[-3,-4], lake:[0,-1], river:[0,6]});
   // The bottom sand Quad at world (70, 0, -42) crosses the x=72 plot boundary.

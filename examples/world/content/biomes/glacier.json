@@ -1,0 +1,39 @@
+{
+  "kind": "biome",
+  "id": "glacier",
+  "version": 1,
+  "ground": "0x173000038F3ED4E7",
+  "temperature": [-50, -2],
+  "moisture": [48, 100],
+  "density": 20,
+  "vegetation": [
+    {"template": "glacier-serac", "weight": 9},
+    {"template": "glacier-pinnacle", "weight": 8},
+    {"template": "glacier-shards", "weight": 15},
+    {"template": "glacier-drift", "weight": 14},
+    {"template": "granite", "weight": 8},
+    {"template": "tall-snow-fir", "weight": 5}
+  ],
+  "buildings": [
+    {"template": "glacier-refuge", "weight": 1}
+  ],
+  "world": {
+    "priority": 1,
+    "mapColor": [151, 212, 240],
+    "transitionWidth": 14,
+    "elevationOffset": 26,
+    "roughness": 38,
+    "preservePeaks": true,
+    "formations": [
+      {"type": "basin", "spacing": 40, "radius": 5, "surface": "ice"},
+      {"type": "channel", "source": "basin", "length": 14, "width": 3, "surface": "ice"}
+    ],
+    "surfaces": {
+      "ice": {
+        "templates": ["glacier-ice", "glacier-floe", "glacier-fissure"],
+        "mapColor": [45, 154, 204],
+        "allowSpawn": true
+      }
+    }
+  }
+}

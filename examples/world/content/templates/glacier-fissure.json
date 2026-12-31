@@ -1,0 +1,13 @@
+{
+  "kind": "template",
+  "id": "glacier-fissure",
+  "version": 1,
+  "parts": [
+    {"key": "north", "at": [0, 0, 0], "brickId": "0x1710000DECF94427"},
+    {"key": "west", "at": [0, 0, 2], "brickId": "0x1710000DABF64422"},
+    {"key": "split", "at": [3, 0, 2], "brickId": "0x1710000D19F14404"},
+    {"key": "edge", "at": [3, 0, 3], "brickId": "0x1710000E6E3B4402"},
+    {"key": "east", "at": [6, 0, 3], "brickId": "0x1710000DCC784481"},
+    {"key": "bank", "at": [0, 0, 4], "brickId": "0x1710000DFD7A4465"}
+  ]
+}

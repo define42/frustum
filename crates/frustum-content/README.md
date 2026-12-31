@@ -81,7 +81,7 @@ The native loader accepts 10,000 definitions, 16 MiB per file and 64 MiB total. 
 
 ## World biome settings
 
-Frustum World discovers biome IDs in the pack. A playable world needs at least one land biome and exactly one biome with `world.water`. The library also accepts standalone assets for editing and flat previews. The [bundled library](../../examples/world/content/biomes) has five land biomes and one water biome.
+Frustum World discovers biome IDs in the pack. A playable world needs at least one land biome and exactly one biome with `world.water`. The library also accepts standalone assets for editing and flat previews. The [bundled library](../../examples/world/content/biomes) has six land biomes and one water biome.
 
 To add another biome, save the following as `biomes/jungle.json` in a copy of the bundled library, or send the object as `asset` to MCP `create_content`. The new biome wins the warm, wet part of the existing forest range. The ground ID stays a string so JavaScript preserves all 64 bits.
 
@@ -165,6 +165,8 @@ Only craters accept `depth`. Use a positive integer that leaves at least one lay
 Each surface needs an RGB `mapColor` and 1–16 template choices. Each template must cover one 8 × 8 plot exactly once at Y = 0 with opaque, non-transmissive Quad tiles. The Brick IDs supply color and emission. The generator chooses a template by seed and plot. Use separate templates for ordinary scenery. A deck template belongs to one surface ID across the pack, so a manually placed deck has the same behavior. Biomes sharing an ID must supply identical definitions.
 
 `damagePerSecond` is an integer from 0 to 6000, default 0. `allowSpawn` defaults to false and may only be enabled when damage is zero. Each of up to four optional particle entries has a `type` of `steam` or `smoke`, a `density` from 0 to 1 (probability per plot, rounded to four decimal places) and an optional RGB tint. Surfaces are solid. Use water settings for swimming and currents.
+
+The [Glacier biome](../../examples/world/content/biomes/glacier.json) starts with an independent `basin` and sets `source` to `"basin"` on its channel. Both shapes use the `ice` surface. Its three tile patterns allow spawning and use the default of zero damage. Translucent ice appears in separate scenery templates such as the [ice pinnacle](../../examples/world/content/templates/glacier-pinnacle.json).
 
 ### Water and shorelines
 

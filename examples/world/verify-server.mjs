@@ -536,17 +536,19 @@ async function verifyLivePlayers(observer,other) {
   console.log('WebSocket player saw HTTP and stdio MCP guests join, walk and leave independently.');
 }
 
-async function compareChunks(client,forestGround,expected = ['alpine','desert','forest','grassland','ocean','volcanic']) {
+async function compareChunks(client,forestGround,expected = ['alpine','desert','forest','glacier','grassland','ocean','volcanic']) {
   const pack = client.pack ? Buffer.from(client.pack,'base64') : await readFile('target/world/world.frcp');
   const wasm = (await WebAssembly.instantiate(await readFile(
     'target/wasm32-unknown-unknown/release/frustum_world.wasm'))).instance.exports;
   const read = ptr => JSON.parse(Buffer.from(wasm.memory.buffer,ptr,wasm.output_len()).toString());
   const biomes = new Set();
   const chunks = [[-1,0],[268435455,-268435456],[-268435456,268435455],[0,0]];
-  // Include a volcanic chunk on both generators. Seed 17427 also has
-  // a volcanic/alpine transition and a desert outside the starting forest.
+  // Sample Glacier on both generators. Seed 17427 also needs a
+  // volcanic/alpine transition and a desert outside the starting forest.
+  if (client.changes.generatorVersion === 2) chunks.push([-34,18],[-60,-45],[7,3]);
+  else chunks.push([4,4]);
+  // Finish on the volcanic chunk that keeps Harbor Row in view for door tests.
   chunks.push([1,-2]);
-  if (client.changes.generatorVersion === 2) chunks.push([-60,-45],[7,3]);
   for (const chunk of chunks) {
     client.send({type:'view',chunk,radius:2});
     await client.until(s => String(s.center) === String(chunk));

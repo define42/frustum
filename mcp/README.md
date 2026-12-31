@@ -308,6 +308,8 @@ The terrain PNG shows relief, biomes and water. Reserved building footprints, ro
 
 Try seed `17427` with `{"surface":"lava","formation":"crater","radius":32}`. The resulting plot reports `surfaceId` and `formation`. The map reports counts by `surfaces` and `formations` and the configured RGB colors in `surfaceLegend`. Ground contact applies the configured `damagePerSecond`. Players respawn at zero health.
 
+On seed `80`, call `find_location` with `{"surface":"ice","formation":"channel","radius":36}` to find the frozen channel at plot `[7,-8]` in Glacier. Use `"formation":"basin"` to find the frozen lake. Both are safe to walk on and count as dry terrain.
+
 Water is at layer 0. Use `inspect_chunk` with `details: true` to read `basin.depth` in Quad layers and `basin.spring` on wet plots. Land ranges from 1 to 144 Quad layers. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
 
 `validate_world` checks surface bricks and features for grid collisions and stud connections. It skips buried fill on flat plots. It checks all shoreline layers in the chunk together, treating their 8×8 supports as a shared foundation even at different heights. It checks each building touching the chunk once, treating its ground bricks as one foundation and including parts across chunk boundaries. Other plots are independent. The result lists up to four failures with stable placement keys. `checkedPlots` can exceed 64 when a building extends beyond the chunk. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.

@@ -708,6 +708,7 @@ mod tests {
                 "alpine",
                 "desert",
                 "forest",
+                "glacier",
                 "grassland",
                 "river",
                 "lake",

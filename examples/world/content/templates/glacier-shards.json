@@ -1,0 +1,12 @@
+{
+  "kind": "template",
+  "id": "glacier-shards",
+  "version": 1,
+  "parts": [
+    {"key": "slab", "at": [0, 0, 0], "brickId": "0x17100000F9F14043"},
+    {"key": "face", "at": [0, 4, 0], "brickId": "0x16100305DCB94022", "direction": 3},
+    {"key": "tip", "at": [2, 4, 0], "brickId": "0x171000127DFB4022", "direction": 1},
+    {"key": "edge", "at": [4, 0, 1], "brickId": "0x16100311DCB94021", "direction": 1},
+    {"key": "snow", "at": [0, 0, 3], "brickId": "0x173000074EFFD003", "direction": 2}
+  ]
+}

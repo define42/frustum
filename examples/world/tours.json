@@ -28,5 +28,15 @@
     "position": [100, -46],
     "yaw": 16,
     "pitch": 27
+  },
+  {
+    "id": "glacier",
+    "label": "Cross the glacier",
+    "biome": "glacier",
+    "seed": 2622,
+    "generatorVersion": 2,
+    "position": [100, 76],
+    "yaw": 0,
+    "pitch": 18
   }
 ]

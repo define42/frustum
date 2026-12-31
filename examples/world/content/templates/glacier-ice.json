@@ -1,0 +1,8 @@
+{
+  "kind": "template",
+  "id": "glacier-ice",
+  "version": 1,
+  "parts": [
+    {"key": "sheet", "at": [0, 0, 0], "brickId": "0x1710000DDCF944E7"}
+  ]
+}

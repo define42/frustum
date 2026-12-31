@@ -56,6 +56,8 @@ Each seeded or explicitly placed template, including a tree, merges within its o
 
 The volcanic example has a crest at plot `[10,-18]` at layer 56. The crater floor supports lava tiles at layer 7, so the top of the lava is at layer 8. The 48-layer drop is 16 studs. Change `world.formations` in [volcanic.json](../../examples/world/content/biomes/volcanic.json) to set `depth` independently of `rimHeight`.
 
+On seed 80, [Glacier](../../examples/world/content/biomes/glacier.json) has a frozen basin at plot `[12,1]` connected to a channel at `[12,-3]`. The player can spawn on the basin and walk north across the chunk boundary into the channel. Both shapes report `surfaceId` of `ice` and have no water volume.
+
 A named surface adds a solid tile layer one Quad above the supporting terrain elevation. The player stands on this layer. The surface definition controls spawn eligibility, contact damage, particles and map color. Generated houses skip these plots. Replacing the layer with ordinary terrain clears its effects. Regenerating the chunk restores them. Placing a registered surface template by hand activates its rules even outside its source biome.
 
 ## Water

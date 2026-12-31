@@ -1,0 +1,26 @@
+{
+  "kind": "template",
+  "id": "glacier-pinnacle",
+  "version": 1,
+  "parts": [
+    {"key": "spine-0", "at": [0, 0, 2], "brickId": "0x17100000B7274042"},
+    {"key": "spine-1", "at": [0, 4, 2], "brickId": "0x17100000F9F14042"},
+    {"key": "spine-2", "at": [0, 8, 2], "brickId": "0x17100001DCB94042"},
+    {"key": "spine-3", "at": [0, 12, 2], "brickId": "0x17100001DCB94042"},
+    {"key": "spine-4", "at": [0, 16, 2], "brickId": "0x161003027DFB4042"},
+    {"key": "spine-5", "at": [0, 20, 2], "brickId": "0x171000034EFF4042"},
+    {"key": "spine-cap", "at": [0, 24, 2], "brickId": "0x17300013DFBFD042", "direction": 3},
+    {"key": "needle-0", "at": [3, 0, 1], "brickId": "0x17100000F9F14021"},
+    {"key": "needle-1", "at": [3, 4, 1], "brickId": "0x17100001DCB94021"},
+    {"key": "needle-2", "at": [3, 8, 1], "brickId": "0x161003027DFB4021"},
+    {"key": "needle-3", "at": [3, 12, 1], "brickId": "0x171000027DFB4021"},
+    {"key": "needle-cap", "at": [3, 16, 1], "brickId": "0x171000134EFF4021"},
+    {"key": "spur-0", "at": [3, 0, 3], "brickId": "0x17100000F9F14021"},
+    {"key": "spur-1", "at": [3, 4, 3], "brickId": "0x16100301DCB94021"},
+    {"key": "spur-cap", "at": [3, 8, 3], "brickId": "0x171000127DFB4021", "direction": 2},
+    {"key": "lip-0", "at": [2, 0, 5], "brickId": "0x17100001DCB94021"},
+    {"key": "lip-cap", "at": [2, 4, 5], "brickId": "0x171000134EFF4021", "direction": 2},
+    {"key": "flank", "at": [0, 0, 5], "brickId": "0x173000074EFFD021", "direction": 2},
+    {"key": "ice-foot", "at": [1, 0, 0], "brickId": "0x171000067DFB4021"}
+  ]
+}

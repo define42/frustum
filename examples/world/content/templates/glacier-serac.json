@@ -1,0 +1,32 @@
+{
+  "kind": "template",
+  "id": "glacier-serac",
+  "version": 1,
+  "parts": [
+    {"key": "west-0", "at": [0, 0, 1], "brickId": "0x17100000F9F14041"},
+    {"key": "west-1", "at": [0, 4, 1], "brickId": "0x17100000F9F14041"},
+    {"key": "west-2", "at": [0, 8, 1], "brickId": "0x16100301DCB94041"},
+    {"key": "west-3", "at": [0, 12, 1], "brickId": "0x171000027DFB4041"},
+    {"key": "west-cap", "at": [0, 16, 1], "brickId": "0x171000134EFF4022", "direction": 3},
+    {"key": "crest-0", "at": [2, 0, 0], "brickId": "0x17100000B7274062"},
+    {"key": "crest-1", "at": [2, 4, 0], "brickId": "0x17100000F9F14062"},
+    {"key": "crest-2", "at": [2, 8, 0], "brickId": "0x17100000F9F14062"},
+    {"key": "crest-3", "at": [2, 12, 0], "brickId": "0x17100001DCB94062"},
+    {"key": "crest-4", "at": [2, 16, 0], "brickId": "0x16100301DCB94062"},
+    {"key": "crest-5", "at": [2, 20, 0], "brickId": "0x171000027DFB4062"},
+    {"key": "crest-6", "at": [2, 24, 0], "brickId": "0x171000034EFF4062"},
+    {"key": "crest-cap", "at": [2, 28, 0], "brickId": "0x17300013DFBFD043", "direction": 1},
+    {"key": "toe-0", "at": [2, 0, 4], "brickId": "0x17100000F9F14022"},
+    {"key": "toe-1", "at": [2, 4, 4], "brickId": "0x16100301DCB94022"},
+    {"key": "toe-2", "at": [2, 8, 4], "brickId": "0x171000027DFB4022"},
+    {"key": "toe-cap", "at": [2, 12, 4], "brickId": "0x17300013DFBFD022", "direction": 2},
+    {"key": "east-0", "at": [5, 0, 2], "brickId": "0x17100000F9F14041"},
+    {"key": "east-1", "at": [5, 4, 2], "brickId": "0x17100001DCB94041"},
+    {"key": "east-2", "at": [5, 8, 2], "brickId": "0x17100001DCB94041"},
+    {"key": "east-3", "at": [5, 12, 2], "brickId": "0x161003027DFB4041"},
+    {"key": "east-4", "at": [5, 16, 2], "brickId": "0x171000034EFF4041"},
+    {"key": "east-cap", "at": [5, 20, 2], "brickId": "0x17300013DFBFD041", "direction": 2},
+    {"key": "apron", "at": [0, 0, 4], "brickId": "0x17100005DCB94021", "direction": 2},
+    {"key": "spur", "at": [5, 0, 5], "brickId": "0x171000067DFB4001", "direction": 2}
+  ]
+}

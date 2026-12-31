@@ -105,7 +105,7 @@ SQLite pins installed custom packs. A database pinned to an older pack format ne
 
 ## Biomes and streaming
 
-The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. It discovers land biomes and one water biome from the [content pack](../frustum-content/README.md#world-biome-settings). The bundled examples are forest, grassland, desert, alpine and ocean. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.
+The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. It discovers land biomes and one water biome from the [content pack](../frustum-content/README.md#world-biome-settings). The bundled examples are forest, grassland, desert, alpine, glacier, volcanic and ocean. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.
 
 The server sends the seed, generator version, pack checksum and only the plot edits and complete building plans intersecting the current region. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
 

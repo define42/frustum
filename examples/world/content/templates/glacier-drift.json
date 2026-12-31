@@ -1,0 +1,12 @@
+{
+  "kind": "template",
+  "id": "glacier-drift",
+  "version": 1,
+  "parts": [
+    {"key": "bank", "at": [0, 0, 0], "brickId": "0x173000034EFFD043"},
+    {"key": "lip", "at": [0, 4, 0], "brickId": "0x17300013DFBFD041"},
+    {"key": "crest", "at": [2, 4, 0], "brickId": "0x17300013DFBFD022", "direction": 1},
+    {"key": "tail", "at": [4, 0, 0], "brickId": "0x17300007DFBFD042", "direction": 1},
+    {"key": "toe", "at": [0, 0, 3], "brickId": "0x17300007DFBFD023", "direction": 2}
+  ]
+}

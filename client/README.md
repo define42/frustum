@@ -21,7 +21,7 @@ The opening view, seed field and shuffle button use **generator version 2**. A s
 
 The default seed is **201**. In Explore, use **? → Jump to a plot** to visit the lake shore at `[0,-6]`, the ocean at `[-24,-30]`, the desert at `[-66,72]` or a snowy summit at `[264,-107]`.
 
-The bundled tours use version 1 to keep familiar routes and landmarks in place. **Swim the reef** and **Walk the grassland** also work with a custom content pack. Plants and buildings depend on your pack. Harbor Row, the riverside trail and Riverbank village require the pack used to author their edits.
+**Swim the reef** and **Walk the grassland** use generator version 1. **Visit volcano** and **Cross the glacier** use version 2. Each tour appears when its biome is in the active pack. Plants and buildings depend on your pack. Harbor Row, the riverside trail and Riverbank village require the pack used to author their edits.
 
 ## Multiplayer
 
@@ -92,6 +92,12 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 ## Offline tours and surface effects
 
 [Tour definitions](../examples/world/tours.json) supply the offline help buttons and URL fragments. Each entry selects a seed, generator version, biome, position in studs and camera angles. The build skips tours whose biome is absent from the pack. The radar and particle renderer read the active pack’s [surface settings](../crates/frustum-content/README.md#formations-and-surfaces). The health panel shows the current damage rate in HP per second.
+
+### Cross the glacier
+
+Choose **? → Cross the glacier** or open [the frozen lake on seed 2622](http://127.0.0.1:4173/web/world.html#glacier). Start on the ice at plot `[12,9]` and hold **W** to walk north into the red timber refuge at `[12,5]`. The darker blue on the radar marks solid ice. You can spawn and walk on it with normal traction.
+
+On the default seed **201**, use **? → Jump to a plot** in Explore to visit `[-788,-245]`. Follow the ice west to the frozen channel at `[-792,-245]`.
 
 ### Visit the volcano
 
@@ -216,7 +222,7 @@ JavaScript handles browser events, the HUD, WebSocket messages and the handoff b
 
 Edit [harbor.json](../examples/world/harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
 
-The [library](../examples/world/content) contains 38 templates and six biomes that use 118 distinct hexadecimal Brick IDs. The five tall woodland trees each use 50–69 bricks and stand 20–23 studs tall. Each trunk layer is a single 2 × 2 Full brick. Oak and pine trunks have six layers. Maple, fir and snow fir have five. Edit the [forest weights](../examples/world/content/biomes/forest.json) or [grassland house chance](../examples/world/content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tall tree templates from the [woodland generator](../examples/world/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The [biome settings](../crates/frustum-content/README.md#world-biome-settings) control the terrain, vegetation, houses and radar colors. Multiplayer servers can [load new biomes over MCP](../mcp/README.md#change-biomes-in-the-live-world) without rebuilding the client.
+The [library](../examples/world/content) contains 46 templates and seven biomes that use 196 distinct hexadecimal Brick IDs. The five tall woodland trees each use 50–69 bricks and stand 20–23 studs tall. Each trunk layer is a single 2 × 2 Full brick. Oak and pine trunks have six layers. Maple, fir and snow fir have five. Edit the [forest weights](../examples/world/content/biomes/forest.json) or [grassland house chance](../examples/world/content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tall tree templates from the [woodland generator](../examples/world/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The [biome settings](../crates/frustum-content/README.md#world-biome-settings) control the terrain, vegetation, houses and radar colors. Multiplayer servers can [load new biomes over MCP](../mcp/README.md#change-biomes-in-the-live-world) without rebuilding the client.
 
 To use MCP edits in the browser, launch the server with `--content-dir` pointing to the same library used to build the page. Call `create_world`, `edit_terrain` or `place_structure`, then `inspect_chunk` with `includeChanges` set to true. Save its `changes` object as JSON. In the explorer, choose **? → Open saved world** and select that file. The viewer also accepts the full structured result of `inspect_chunk`. This is a snapshot. Later edits require another import.
 

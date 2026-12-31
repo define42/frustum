@@ -6,7 +6,7 @@ use frustum_content::{
     FormationKind::{Basin, Channel, Crater},
     Pack, Registry,
 };
-use frustum_physics::Player;
+use frustum_physics::{Input, Player};
 use frustum_world::{chunk_of, World};
 use std::path::Path;
 
@@ -18,6 +18,39 @@ fn registry() -> Registry {
 fn world() -> World {
     let bytes = registry().compile().unwrap();
     World::new(17427, Pack::from_bytes(&bytes).unwrap()).unwrap()
+}
+
+#[test]
+fn glacier_ice_is_walkable_from_basin_to_channel_across_chunks() {
+    let bytes = registry().compile().unwrap();
+    let w = World::new(80, Pack::from_bytes(&bytes).unwrap()).unwrap();
+    let mut player = w.spawn_player([100., 12.]).unwrap();
+    let height = 47. / 3.;
+    assert_eq!(player.state().position, [100., height, 12.]);
+    let north = Input {
+        movement: [0., -1.],
+        sprint: true,
+        ..Default::default()
+    };
+    for z in (-5..=1).rev() {
+        let surface = w.sample([12, z]);
+        assert_eq!(surface.biome, "glacier");
+        assert_eq!(
+            surface.formation,
+            Some(if z >= -2 { Basin } else { Channel })
+        );
+        assert_eq!(surface.surface_id, Some("ice"));
+        assert!(surface.water.is_none());
+    }
+    for _ in 0..210 {
+        player.step(&w, north);
+        let state = player.state();
+        assert!(state.grounded);
+        assert_eq!(state.position[1], height);
+        assert_eq!(state.health, 100);
+        assert_eq!(state.respawns, 0);
+    }
+    assert!(player.state().position[2] < -32.);
 }
 
 #[test]

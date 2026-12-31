@@ -1,0 +1,12 @@
+{
+  "kind": "template",
+  "id": "glacier-floe",
+  "version": 1,
+  "parts": [
+    {"key": "west", "at": [0, 0, 0], "brickId": "0x1710000DECF944E2"},
+    {"key": "east", "at": [3, 0, 0], "brickId": "0x1710000DCC784484"},
+    {"key": "frost", "at": [3, 0, 5], "brickId": "0x1710000EBEBD4401"},
+    {"key": "floes", "at": [5, 0, 5], "brickId": "0x1710000E4DFA4402"},
+    {"key": "south", "at": [3, 0, 6], "brickId": "0x1710000DECF94424"}
+  ]
+}
