@@ -385,6 +385,7 @@ impl World {
                         }
                     }
                     let incoming = column.building.map_or(&[][..], |g| g.incoming.as_slice());
+                    let scenery = column.building.is_some() && self.is_large_template(feature.id);
                     for p in feature.parts.iter().chain(incoming) {
                         let [dx, dy, dz] = p.at;
                         let id = BrickId::try_from(p.brick_id).expect("validated pack ID");
@@ -396,7 +397,7 @@ impl World {
                         // shared by its footprint and the query. A swung leaf
                         // always uses its original hinge plot.
                         if column.building.is_some()
-                            && matches!(brick.shape, Shape::Brick | Shape::Tile)
+                            && (scenery || matches!(brick.shape, Shape::Brick | Shape::Tile))
                         {
                             let skip = |axis: usize, start: f64, near: f64| {
                                 (c.min[axis] < start && near < start)

@@ -370,7 +370,8 @@ impl World {
                     continue;
                 }
                 let Some(f) = col.feature else { continue };
-                if f.id.starts_with("tall-") && self.edit(plot).is_none() {
+                if f.id.starts_with("tall-") && col.building.is_none() && self.edit(plot).is_none()
+                {
                     for t in self.tree_tiers(f) {
                         let extent = std::array::from_fn(|i| t.max[i] - t.min[i]);
                         let [x, h, z] = t.min;

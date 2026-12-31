@@ -74,13 +74,14 @@ function walkingPages(cx, cz, width, reach) {
   return pages.sort((a,b) => a.distance - b.distance);
 }
 
-// A building spans at most three plots on either axis. The close scene
-// also needs the adjacent banks when deciding whether to show a spring.
+// Buildings span three plots, scenery four. Any edit can also suppress a
+// generated site extending three plots in the opposite direction.
 function pageEdits(changes, width, border = 0) {
+  border = Math.max(border, 3);
   const edits = new Map();
   const floor = p => Math.floor(p/(8*width))*width;
   for (const item of [...changes.edits, ...(changes.buildings ?? [])]) {
-    const [x,z] = item.plot, extent = item.plan ? 2 : 0;
+    const [x,z] = item.plot, extent = item.plan ? 2 : item.template ? 3 : 0;
     for (let v=floor(z-border); v<=floor(z+extent+border); v+=width) {
       for (let u=floor(x-border); u<=floor(x+extent+border); u+=width) {
         const key = u+','+v;

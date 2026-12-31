@@ -107,7 +107,7 @@ SQLite pins installed custom packs. A database pinned to an older pack format ne
 
 The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. It discovers land biomes and one water biome from the [content pack](../frustum-content/README.md#world-biome-settings). The bundled examples are forest, grassland, desert, alpine, glacier, volcanic and ocean. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.
 
-The server sends the seed, generator version, pack checksum and only the plot edits and complete building plans intersecting the current region. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
+The server sends the seed, generator version, pack checksum and the plot edits and complete building plans affecting the current region. This includes nearby edits that place or suppress a large template across the region boundary. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
 
 Walking keeps nearby players in a 5 × 5 chunk window. Sparse edits and building plans extend 8 chunks in each direction to cover the 384-stud brick scene, the chase camera and movement across a chunk boundary. The browser generates the more distant skyline from the seed. In explorer mode, players and edits share the requested window of up to 15 × 15 chunks.
 

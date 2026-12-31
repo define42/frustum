@@ -123,6 +123,7 @@ impl World {
         self.landmark = site;
         let conflict = self.landmark.is_some()
             && (self.lots.keys().any(|&p| self.landmark_reserved(p))
+                || self.placed.keys().any(|&p| self.landmark_reserved(p))
                 || self
                     .changes
                     .edits

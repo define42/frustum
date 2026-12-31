@@ -205,6 +205,46 @@ fn identity_and_layout_checks_precede_writes() {
 }
 
 #[test]
+fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
+    let registry = Registry::load(sample()).unwrap();
+    let mut desert = serde_json::to_value(registry.get("desert").unwrap()).unwrap();
+    desert["density"] = json!(100);
+    desert["vegetation"] = json!([{"template":"monument","weight":1}]);
+    desert["buildings"] = json!([]);
+    let monument = Asset::Template {
+        id: "monument".into(),
+        version: 1,
+        parts: vec![
+            Reference::template("west", "gate", [-8, 0, 0], 1),
+            Reference::template("east", "gate", [16, 0, 0], 1),
+        ],
+    };
+    let assets = Registry::new([
+        registry.get("pier").unwrap().clone(),
+        registry.get("gate").unwrap().clone(),
+        monument,
+        serde_json::from_value(desert).unwrap(),
+    ])
+    .unwrap();
+    let pack = Pack::from_bytes(&assets.compile().unwrap()).unwrap();
+    let footprint = pack.footprint("monument").unwrap();
+    assert_eq!(footprint.size, [4, 1]);
+    let args = (Some("desert"), 41, [-5, -5], [5, 5]);
+    let preview = assets.preview(args.0, args.1, args.2, args.3).unwrap();
+    assert_eq!(
+        preview,
+        pack.preview(args.0, args.1, args.2, args.3).unwrap()
+    );
+    assert_eq!(preview.len(), 25 + pack.resolve("monument").unwrap().len());
+    let cells = (-5..0)
+        .flat_map(|x| (-5..0).map(move |z| [x, z]))
+        .filter_map(|p| pack.scenery_at("desert", 41, p))
+        .collect::<Vec<_>>();
+    assert_eq!(cells.len(), 4);
+    assert!(cells.iter().all(|s| s.plot == cells[0].plot));
+}
+
+#[test]
 fn invalidating_a_dependent_biome_aborts_the_whole_update() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
@@ -214,11 +254,11 @@ fn invalidating_a_dependent_biome_aborts_the_whole_update() {
     }
     let file = dir.path().join("templates/pier.json");
     let before = fs::read(&file).unwrap();
-    // A wider pier is valid by itself, but the nested gate now exceeds its plot.
+    // A wider pier is valid by itself, but the nested gate now exceeds 32 studs.
     let invalid = Asset::Template {
         id: "pier".into(),
         version: 2,
-        parts: vec![Reference::brick("wide", "0x17300003678CB001", [0; 3], 0)],
+        parts: vec![Reference::brick("wide", "0x17300003678CB01F", [0; 3], 0)],
     };
     assert!(store.validate(&invalid).unwrap_err().contains("desert"));
     assert!(store.update(invalid, 1).is_err());

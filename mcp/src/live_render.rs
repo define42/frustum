@@ -233,6 +233,7 @@ impl Snapshot {
 struct ChunkView {
     offset: [i32; 2],
     visible: u64,
+    scenery: u64,
 }
 
 impl ChunkView {
@@ -241,6 +242,7 @@ impl ChunkView {
         let view = views.entry(chunk_of(plot)).or_insert(Self {
             offset: [x - u * PLOT_STUDS, z - v * PLOT_STUDS],
             visible: 0,
+            scenery: 0,
         });
         view.visible |= 1 << (v * PLOTS + u);
     }
@@ -407,6 +409,16 @@ impl Scene {
         };
         if feature.id.starts_with("building.") {
             ChunkView::mark(&mut self.buildings, plot, [x, z]);
+        } else if world.is_large_template(feature.id) {
+            ChunkView::mark(&mut self.buildings, plot, [x, z]);
+            let chunk = chunk_of(plot);
+            let view = self.buildings.get_mut(&chunk).unwrap();
+            if let Some(site) = world.scenery_at(plot) {
+                for owner in site.plots().filter(|&p| chunk_of(p) == chunk) {
+                    let [u, v] = owner.map(|n| n.rem_euclid(PLOTS));
+                    view.scenery |= 1 << (v * PLOTS + u);
+                }
+            }
         }
         self.feature_parts(feature, &coverage.parts, [x, y, z], None)
     }
@@ -418,7 +430,8 @@ impl Scene {
             // start one plot west, north or northwest, in this same chunk.
             let west = (view.visible & !u64::from_le_bytes([1; 8])) >> 1;
             let north = (view.visible | west) >> PLOTS;
-            let mut owners = (west | north) & !view.visible;
+            // A scenery beam can reach a visible plot from anywhere in its site.
+            let mut owners = (west | north | view.scenery) & !view.visible;
             while owners != 0 {
                 self.check(0)?;
                 let i = owners.trailing_zeros() as i32;
@@ -426,7 +439,10 @@ impl Scene {
                 let [u, v] = [i % PLOTS, i / PLOTS];
                 let plot = [cx + u, cz + v];
                 let tile = world.visible_plot(plot)?;
-                let Some(feature) = tile.feature.filter(|f| f.id.starts_with("building.")) else {
+                let Some(feature) = tile
+                    .feature
+                    .filter(|f| f.id.starts_with("building.") || world.is_large_template(f.id))
+                else {
                     continue;
                 };
                 let coverage = world.stud_coverage_at(plot, &feature);
@@ -1183,6 +1199,7 @@ mod tests {
             let view = ChunkView {
                 offset: [-8, 0],
                 visible,
+                scenery: 0,
             };
             scene.shore_bricks(&view, [0, 0], &pieces).unwrap();
             if visible == 4 {

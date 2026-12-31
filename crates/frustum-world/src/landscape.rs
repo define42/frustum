@@ -159,17 +159,30 @@ impl Mesh {
 
 // Four taps keep snowy summits from vanishing and let narrow channels
 // continue through coarser terrain. Select a real plot, including its biome.
-fn representative(world: &World, [x, z]: [i32; 2], size: i32) -> ([i32; 2], Surface<&str>) {
+fn representative<'a>(
+    world: &'a World,
+    mesh: &mut Mesh,
+    [x, z]: [i32; 2],
+    size: i32,
+) -> ([i32; 2], Surface<&'a str>, bool) {
+    // At strides one and two every plot is sampled exactly once. Draw a
+    // clipped silhouette there and suppress any tree replaced by the site.
+    let mut sample = |p: [i32; 2]| {
+        let (surface, site) = world.surface_at(p, world.home_at(p));
+        if size <= 2 {
+            if let Some(s) = site {
+                features::scenery(mesh, world.scenery_geometry(s, p), p, surface.elevation);
+            }
+        }
+        (p, surface, site.is_some())
+    };
     if size == 1 {
-        return ([x, z], world.sample([x, z]));
+        return sample([x, z]);
     }
     let a = size / 4;
     let b = size - 1 - a;
-    let mut samples = [[a, a], [b, a], [a, b], [b, b]].map(|[dx, dz]| {
-        let p = [x + dx, z + dz];
-        (p, world.sample(p))
-    });
-    samples.sort_unstable_by_key(|(_, s)| s.elevation);
+    let mut samples = [[a, a], [b, a], [a, b], [b, b]].map(|[dx, dz]| sample([x + dx, z + dz]));
+    samples.sort_unstable_by_key(|(_, s, _)| s.elevation);
     if world
         .pack()
         .biome(samples[3].1.biome)
@@ -230,7 +243,7 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
         }
         // At two thousand studs and beyond, represent a whole group of
         // four chunks by one terrain sample and its dominant tree crown.
-        let (p, surface) = representative(world, [ox, oz], size);
+        let (p, surface, scenery) = representative(world, &mut mesh, [ox, oz], size);
         let col = world.ground(p, surface)?;
         let y = surface.elevation + i32::from(surface.surface_id.is_some());
         let edge = PLOT_STUDS * size;
@@ -238,7 +251,7 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
         let corners = [[0, y, 0], [0, y, edge], [edge, y, edge], [edge, y, 0]];
         mesh.face(&corners, rgb, material);
         mesh.walls(corners, [0; 4], rgb);
-        if let Some(tree) = col.feature {
+        if let Some(tree) = col.feature.filter(|_| !scenery) {
             features::tree(&mut mesh, tree, [edge / 2, y, edge / 2], size);
         }
         for vertex in &mut mesh.0 {
@@ -263,13 +276,13 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
                     continue;
                 }
             }
-            let (p, surface) = representative(world, plot, size);
+            let (p, surface, scenery) = representative(world, &mut mesh, plot, size);
             let col = world.ground(p, surface)?;
             let y = surface.elevation + i32::from(surface.surface_id.is_some());
             let tone = if world.lots.contains_key(&p) || world.home_at(p).is_some() {
                 col.ground
             } else {
-                if let Some(tree) = col.feature {
+                if let Some(tree) = col.feature.filter(|_| !scenery) {
                     let center = |i| (i as i32 * 2 + size) * PLOT_STUDS / 2;
                     features::tree(&mut mesh, tree, [center(x), y, center(z)], size);
                 }

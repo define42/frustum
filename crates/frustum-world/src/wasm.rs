@@ -220,6 +220,8 @@ struct Tile<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     layers: Option<Vec<Layer>>,
     feature: Option<String>,
+    #[serde(rename = "multiPlot", skip_serializing_if = "Option::is_none")]
+    multi_plot: Option<bool>,
     #[serde(rename = "groundMask", skip_serializing_if = "Option::is_none")]
     ground_mask: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,11 +256,13 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
             let mut parts = Vec::new();
             let mut ground_mask = None;
             let mut tiers = None;
+            let multi_plot = col.building.is_some()
+                && col.feature.is_some_and(|f| !f.id.starts_with("building."));
             if let Some(feature) = col
                 .feature
-                .filter(|f| !compact || f.id.starts_with("building.") || seen.insert(f.id))
+                .filter(|f| !compact || col.building.is_some() || seen.insert(f.id))
             {
-                if compact && feature.id.starts_with("tall-") {
+                if compact && !multi_plot && feature.id.starts_with("tall-") {
                     tiers = Some(world.tree_tiers(feature));
                 }
                 let [ox, oz] = feature.offset;
@@ -327,6 +331,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                     .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
                     .collect(),
                 feature: col.feature_id(plot),
+                multi_plot: (compact && multi_plot).then_some(true),
                 ground_mask,
                 tiers,
                 count: col.count(owned),

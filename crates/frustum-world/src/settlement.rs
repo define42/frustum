@@ -182,6 +182,7 @@ impl World {
             };
             let coord = [x, z];
             if self.landmark_reserved(coord)
+                || self.placed.contains_key(&coord)
                 || self.edit(coord).is_some()
                 || self.lots.get(&coord).is_some_and(|lot| lot.id() != id)
             {

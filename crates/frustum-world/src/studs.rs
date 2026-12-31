@@ -26,6 +26,14 @@ impl World {
     /// Use the plot index when available, including for buildings with
     /// individual parts and their caps owned by different plots.
     pub fn stud_coverage_at(&self, plot: [i32; 2], feature: &Feature<'_>) -> Cow<'_, StudCoverage> {
+        if self.is_large_template(feature.id) {
+            if let Some(site) = self.scenery_at(plot) {
+                let g = self.scenery_geometry(site, plot);
+                if g.matches(feature) {
+                    return Cow::Borrowed(&g.coverage);
+                }
+            }
+        }
         if feature.id.starts_with(crate::homestead::NATURAL) {
             let geometry = self
                 .lots
@@ -59,6 +67,11 @@ impl World {
             }
         }
         if let Some(cache) = self.templates.get(feature.id) {
+            if let Some(Ok(Some(design))) = cache.design.get() {
+                if let Some(g) = design.cached_plots().find(|g| g.matches(feature)) {
+                    return Cow::Borrowed(&g.coverage);
+                }
+            }
             // A feature obtained from another pack, or its unmerged template,
             // can have the same ID with different placement indices.
             if let Some(merged) = cache.merged.get() {

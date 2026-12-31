@@ -5,6 +5,44 @@ use frustum_architecture::HouseRoof;
 use frustum_brick::id::BrickId;
 use frustum_content::Feature;
 
+// Use the envelope of the visible bricks touching this plot. Retain the
+// bottom of overhead beams so a large arch keeps its opening at a distance.
+pub(super) fn scenery(
+    mesh: &mut Mesh,
+    geometry: &crate::building_parts::BuildingPlot,
+    plot: [i32; 2],
+    y: i32,
+) {
+    let [u, v] = plot.map(|n| n.rem_euclid(PLOTS) * PLOT_STUDS);
+    let mut min = [PLOT_STUDS, i32::MAX, PLOT_STUDS];
+    let mut max = [0; 3];
+    let mut paint = (0, 0);
+    for p in geometry.owned.iter().chain(&geometry.incoming) {
+        let id = BrickId::try_from(p.brick_id).unwrap();
+        let finish = id.decode();
+        if finish.opacity == 0 {
+            continue;
+        }
+        let brick = id.brick().unwrap();
+        let [w, d] = frustum_brick::architecture::Piece::new(p.at, brick).footprint();
+        for (i, n) in [w, brick.height_layers(), d].into_iter().enumerate() {
+            min[i] = min[i].min(p.at[i]);
+            max[i] = max[i].max(p.at[i] + n);
+        }
+        if w * d > paint.0 {
+            paint = (w * d, finish.color);
+        }
+    }
+    let top = (y + max[1]).min(i32::from(i16::MAX));
+    if paint.0 > 0 && y + min[1] < top {
+        mesh.block(
+            [u + min[0].max(0), y + min[1], v + min[2].max(0)],
+            [u + max[0].min(PLOT_STUDS), top, v + max[2].min(PLOT_STUDS)],
+            paint.1,
+        );
+    }
+}
+
 pub(super) fn tree(mesh: &mut Mesh, feature: Feature<'_>, [x, y, z]: [i32; 3], step: i32) {
     if !feature.id.starts_with("tall-") {
         return;

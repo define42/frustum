@@ -243,15 +243,40 @@ impl Region {
     // generator and pack, so a pristine chunk costs no network bandwidth.
     fn changes(self, world: &World) -> Changes {
         let mut changes = world.changes().clone();
-        changes.edits.retain(|e| self.contains(chunk_of(e.plot)));
-        changes.buildings.retain(|b| {
-            let size = world.building_size(&b.id).expect("validated lot");
-            let first = chunk_of(b.plot);
-            let last = chunk_of(std::array::from_fn(|i| b.plot[i] + (size[i] - 1)));
+        let intersects = |plot: [i32; 2], size: [i32; 2]| {
+            let first = chunk_of(plot);
+            let last = chunk_of(std::array::from_fn(|i| plot[i].saturating_add(size[i] - 1)));
             (0..2).all(|i| {
                 first[i] <= self.center[i] + self.radius && last[i] >= self.center[i] - self.radius
             })
-        });
+        };
+        let relevant = |plot: [i32; 2], size: [i32; 2]| {
+            if intersects(plot, size) {
+                return true;
+            }
+            let margin = frustum_content::MAX_SCENERY_PLOTS - 1;
+            if !intersects(
+                plot.map(|p| p.saturating_sub(margin)),
+                size.map(|n| n + 2 * margin),
+            ) {
+                return false;
+            }
+            // A neighbouring edit can displace the part of a natural site
+            // that would otherwise be regenerated inside this region.
+            (0..size[1]).any(|z| {
+                (0..size[0]).any(|x| {
+                    world
+                        .scenery_proposal([plot[0] + x, plot[1] + z])
+                        .is_some_and(|s| intersects(s.plot, s.footprint.size))
+                })
+            })
+        };
+        changes
+            .edits
+            .retain(|e| relevant(e.plot, world.placed_size(e.plot)));
+        changes
+            .buildings
+            .retain(|b| relevant(b.plot, world.building_size(&b.id).expect("validated lot")));
         changes
     }
 }
@@ -1377,6 +1402,29 @@ mod tests {
         assert_eq!(game.guests[&first].owner.checkpoint().unwrap().token, a);
         assert_eq!(game.guests[&last].owner.checkpoint().unwrap().token, b);
         assert_eq!(game.controlled_guest(controller).unwrap().0, guest);
+    }
+
+    #[test]
+    fn a_remote_anchor_or_edit_can_change_the_visible_end_of_an_arch() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let bytes = Registry::load(path).unwrap().compile().unwrap();
+        let pack = || Pack::from_bytes(&bytes).unwrap();
+        let mut world = World::new(80, pack()).unwrap();
+        let view = Region {
+            center: [-1, 3],
+            radius: 0,
+        };
+        let anchor = [-10, 23];
+        let tip = [-8, 24];
+        assert!(world.scenery_at(tip).is_some());
+        world.edit_terrain(anchor, 60).unwrap();
+        let hidden = World::restore(view.changes(&world), pack()).unwrap();
+        assert!(hidden.scenery_at(tip).is_none());
+        world.place_structure(anchor, "glacier-arch").unwrap();
+        let shown = World::restore(view.changes(&world), pack()).unwrap();
+        assert_eq!(shown.scenery_at(tip).unwrap().plot, anchor);
+        assert_eq!(shown.plot(tip).unwrap(), world.plot(tip).unwrap());
+        assert_eq!(shown.sample(tip).elevation, 60);
     }
 
     #[test]

@@ -7,6 +7,31 @@ use std::collections::{btree_map::Entry, BTreeMap};
 use std::sync::OnceLock;
 
 pub(crate) const TILE: i32 = 8;
+pub const MAX_SCENERY_PLOTS: i32 = 4;
+
+/// Smallest plot rectangle enclosing the rotated, resolved template.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Footprint {
+    pub size: [i32; 2],
+    /// Translation in studs from the authored origin to the level site.
+    pub offset: [i32; 2],
+}
+
+/// A proposed site, before the world checks terrain and reservations.
+#[derive(Clone, Copy, Debug)]
+pub struct Scenery<'a> {
+    pub template: &'a str,
+    pub plot: [i32; 2],
+    pub footprint: Footprint,
+}
+
+impl Scenery<'_> {
+    pub fn plots(self) -> impl Iterator<Item = [i32; 2]> {
+        let [x, z] = self.plot;
+        let [w, d] = self.footprint.size;
+        (0..d).flat_map(move |v| (0..w).map(move |u| [x + u, z + v]))
+    }
+}
 
 fn brick(p: &Placement) -> Result<frustum_brick::Brick, String> {
     BrickId::try_from(p.brick_id)
@@ -18,6 +43,14 @@ fn brick(p: &Placement) -> Result<frustum_brick::Brick, String> {
 // Use the rotated footprints, not the template origin. An odd spare stud
 // stays on the positive side of the tile.
 pub(crate) fn center(parts: &[Placement]) -> Result<[i32; 2], String> {
+    let bounds = footprint(parts)?;
+    if bounds.size != [1, 1] {
+        return Err("template must fit an 8×8 tile".into());
+    }
+    Ok(bounds.offset)
+}
+
+pub(crate) fn footprint(parts: &[Placement]) -> Result<Footprint, String> {
     if parts.iter().map(|p| p.at[1]).min() != Some(0) {
         return Err("template minimum Y must be 0".into());
     }
@@ -34,12 +67,12 @@ pub(crate) fn center(parts: &[Placement]) -> Result<[i32; 2], String> {
             hi[i] = hi[i].max(start + size[i]);
         }
     }
-    if (0..2).any(|i| hi[i] - lo[i] > TILE) {
-        return Err("template must fit an 8×8 tile".into());
+    let size = std::array::from_fn(|i| (hi[i] - lo[i] + TILE - 1) / TILE);
+    if size.iter().any(|&n| n > MAX_SCENERY_PLOTS) {
+        return Err("scenery must fit within 32×32 studs (4×4 plots)".into());
     }
-    Ok(std::array::from_fn(|i| {
-        (TILE - (hi[i] - lo[i])) / 2 - lo[i]
-    }))
+    let offset = std::array::from_fn(|i| (size[i] * TILE - (hi[i] - lo[i])) / 2 - lo[i]);
+    Ok(Footprint { size, offset })
 }
 
 // A surface deck is one continuous contact surface. Check the actual rotated
@@ -102,12 +135,13 @@ struct Zone {
     density: u8,
     house_chance: u8,
     choices: Vec<Choice>,
+    scenery: Vec<Choice>,
 }
 
 #[derive(Debug)]
 struct Choice {
     template: String,
-    offset: [i32; 2],
+    footprint: Footprint,
     end: u64,
 }
 
@@ -219,23 +253,28 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                 let parts = resolved
                     .get(name)
                     .ok_or_else(|| format!("{id}: unresolved template {name}"))?;
-                slot.insert(center(parts).map_err(|e| format!("{id}/{name}: {e}"))?);
+                slot.insert(footprint(parts).map_err(|e| format!("{id}/{name}: {e}"))?);
             }
             *weights.entry(name).or_default() += u64::from(w.weight);
         }
         // Combine repeated names and store cumulative bounds in template ID order.
-        let mut total = 0;
-        let choices = weights
-            .into_iter()
-            .map(|(name, weight)| {
-                total += weight;
-                Choice {
-                    template: name.to_owned(),
-                    offset: offsets[name],
-                    end: total,
+        let (mut choices, mut scenery) = (Vec::<Choice>::new(), Vec::<Choice>::new());
+        for (name, weight) in weights {
+            let footprint = offsets[name];
+            let pool = if footprint.size == [1, 1] {
+                &mut choices
+            } else {
+                if world.water.is_some() {
+                    return Err(format!("{id}/{name}: large scenery requires a land biome"));
                 }
-            })
-            .collect();
+                &mut scenery
+            };
+            pool.push(Choice {
+                template: name.to_owned(),
+                footprint,
+                end: pool.last().map_or(0, |c| c.end) + weight,
+            });
+        }
         zones.push(Zone {
             id: id.clone(),
             ground: code.raw(),
@@ -249,12 +288,14 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             density: *density,
             house_chance: *house_chance,
             choices,
+            scenery,
         });
     }
     for zone in &zones {
         if let Some(c) = zone
             .choices
             .iter()
+            .chain(&zone.scenery)
             .find(|c| decks.contains_key(&c.template))
         {
             return Err(format!(
@@ -326,6 +367,39 @@ impl Zone {
         let draw = sample(seed, x, z, 4) % total;
         let index = self.choices.partition_point(|c| c.end <= draw);
         Some(&self.choices[index])
+    }
+
+    // One candidate per disjoint cell. Five is coprime to the chunk width,
+    // so sites can span either seam without needing a neighbour's state.
+    // Keep the small-template draws independent of additions to this pool.
+    fn scenery_at(&self, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
+        const CELL: i64 = MAX_SCENERY_PLOTS as i64 + 1;
+        let large = self.scenery.last()?.end;
+        let total = large + self.choices.last().map_or(0, |c| c.end);
+        let [x, z] = p.map(|v| i64::from(v).div_euclid(CELL));
+        // A cell gets one weighted opportunity per plot, stopping at the
+        // first large draw. No exponentiation or floating point in generation.
+        let draw = (0..(CELL * CELL) as u64).find_map(|i| {
+            let roll = sample(seed, x, z, 10 + i) % (100 * total);
+            (roll < u64::from(self.density) * large).then_some(roll % large)
+        })?;
+        let c = &self.scenery[self.scenery.partition_point(|c| c.end <= draw)];
+        let mut plot = [0; 2];
+        for (i, cell) in [x, z].into_iter().enumerate() {
+            let n = i64::from(c.footprint.size[i]);
+            let range = (CELL + 1 - n) as u64;
+            let start = cell * CELL + (sample(seed, x, z, 40 + i as u64) % range) as i64;
+            if !(start..start + n).contains(&i64::from(p[i])) || start + n - 1 > i64::from(i32::MAX)
+            {
+                return None;
+            }
+            plot[i] = start.try_into().ok()?;
+        }
+        Some(Scenery {
+            template: &c.template,
+            plot,
+            footprint: c.footprint,
+        })
     }
 }
 
@@ -432,8 +506,13 @@ impl Biomes {
         Ok(zone
             .choices
             .iter()
+            .chain(&zone.scenery)
             .map(|c| c.template.as_str())
             .chain(decks.map(String::as_str)))
+    }
+
+    pub(crate) fn scenery_at(&self, id: &str, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
+        self.named(id).ok()?.scenery_at(seed, p)
     }
 
     pub(crate) fn sample_plot<'a>(
@@ -448,7 +527,7 @@ impl Biomes {
         let feature = zone.choose(seed, x, z).map(|c| Feature {
             id: &c.template,
             parts: &resolved[&c.template],
-            offset: c.offset,
+            offset: c.footprint.offset,
         });
         Ok(Sample {
             ground: zone.ground,
@@ -475,16 +554,19 @@ pub(crate) fn generate(
         None if zones.len() == 1 => zones.first(),
         None => None,
     };
+    let zone_at = |x, z| {
+        fixed.unwrap_or_else(|| {
+            let t = field(seed, x, z, 1) - 50;
+            let m = field(seed, x, z, 2);
+            zones.iter().min_by_key(|zone| zone.score(t, m)).unwrap()
+        })
+    };
     let mut out = Vec::with_capacity(usize::from(size[0]) * usize::from(size[1]));
     for dz in 0..i32::from(size[1]) {
         for dx in 0..i32::from(size[0]) {
             let x = i64::from(origin[0]) + i64::from(dx);
             let z = i64::from(origin[1]) + i64::from(dz);
-            let zone = fixed.unwrap_or_else(|| {
-                let t = field(seed, x, z, 1) - 50;
-                let m = field(seed, x, z, 2);
-                zones.iter().min_by_key(|zone| zone.score(t, m)).unwrap()
-            });
+            let zone = zone_at(x, z);
             let tile = format!("tile/{x}/{z}");
             let [u, v] = [dx * TILE, dz * TILE];
             if out.len() == MAX_PARTS {
@@ -496,13 +578,32 @@ pub(crate) fn generate(
                 brick_id: zone.ground,
                 at: [u, 0, v],
             });
-            if let Some(choice) = zone.choose(seed, x, z) {
-                let name = &choice.template;
+            // A flat preview has no neighbouring chunks to supply missing
+            // supports. Only include a site when the entire pad is in view.
+            let site = i32::try_from(x)
+                .ok()
+                .zip(i32::try_from(z).ok())
+                .and_then(|(x, z)| zone.scenery_at(seed, [x, z]))
+                .filter(|s| {
+                    s.plots().all(|p| {
+                        (0..2).all(|i| {
+                            p[i] >= origin[i] && p[i].abs_diff(origin[i]) < u32::from(size[i])
+                        }) && zone_at(i64::from(p[0]), i64::from(p[1])).id == zone.id
+                    })
+                });
+            let choice = match site {
+                Some(s) if s.plot.map(i64::from) == [x, z] => Some((s.template, s.footprint)),
+                Some(_) => None,
+                None => zone
+                    .choose(seed, x, z)
+                    .map(|c| (c.template.as_str(), c.footprint)),
+            };
+            if let Some((name, bounds)) = choice {
                 let parts = &resolved[name];
                 if parts.len() > MAX_PARTS - out.len() {
                     return Err(format!("region exceeds {MAX_PARTS} parts"));
                 }
-                let [sx, sz] = choice.offset;
+                let [sx, sz] = bounds.offset;
                 out.extend(parts.iter().map(|p| Placement {
                     swing: 0,
                     key: format!("{tile}/{name}/{}", p.key),
@@ -645,7 +746,7 @@ mod tests {
             defs.push(serde_json::from_value(warm).unwrap());
             assert!(Registry::new(defs).is_err(), "{field}");
         }
-        for at in [[0, 1, 0], [8, 0, 0], [0, -1, 0]] {
+        for at in [[0, 1, 0], [32, 0, 0], [0, -1, 0]] {
             let mut defs = assets();
             if let Asset::Template { parts, .. } = &mut defs[1] {
                 parts[0].at = at

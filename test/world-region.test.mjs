@@ -71,6 +71,17 @@ test('a moved edit invalidates both footprints and the river across the signed b
   assert.equal(v.templates.size,1);
 });
 
+test('multi-plot scenery keeps distinct parts and masks and invalidates every touched chunk', () => {
+  const expand = runInNewContext(script('chunks') + '\nexpandChunk');
+  const tiles = [1,2].map(n=>({feature:'arch',multiPlot:true,parts:[[n]],groundMask:String(n)}));
+  expand(0,0,tiles);
+  assert.deepEqual(tiles.map(t=>[t.parts[0][0],t.groundMask]),[[1,'1'],[2,'2']]);
+  const v=viewer();
+  v.populate();
+  v.load({...initial,edits:[{plot:[-3,-3],template:'arch'}]});
+  for(const key of ['-1,-1','0,-1','-1,0','0,0']) assert.ok(!v.cache.has(key));
+});
+
 test('editing or restoring a spring source invalidates the bank two plots away', () => {
   const v = viewer();
   for (const edits of [[{plot:[113,-119],elevation:10}],[]]) {

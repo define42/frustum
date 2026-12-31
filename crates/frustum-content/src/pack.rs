@@ -251,7 +251,16 @@ impl Pack {
         self.biomes.templates(id)
     }
 
-    /// Center an explicit template using the same bounds as a biome feature.
+    /// A large template's candidate site. Small features remain independent.
+    pub fn scenery_at(&self, biome: &str, seed: u32, plot: [i32; 2]) -> Option<crate::Scenery<'_>> {
+        self.biomes.scenery_at(biome, seed, plot)
+    }
+
+    pub fn footprint(&self, id: &str) -> Result<crate::Footprint, String> {
+        biome::footprint(self.resolve(id)?)
+    }
+
+    /// Center an explicit single-plot template. Use footprint for larger sites.
     pub fn feature<'a>(&'a self, id: &str) -> Result<crate::Feature<'a>, String> {
         let (id, _) = self
             .index

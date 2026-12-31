@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
-pub use biome::{Feature, Sample};
+pub use biome::{Feature, Footprint, Sample, Scenery, MAX_SCENERY_PLOTS};
 pub use formation::{Formation, FormationKind, Particle, ParticleKind, SurfaceSettings};
 pub use merge::{
     join_cells, merge_bricks, merge_chunk_bricks, pack_cells, repack_chunk_bricks, sweep_cells,

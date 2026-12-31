@@ -77,7 +77,7 @@ struct Find {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Place {
-    /// World plot [x,z]. One plot covers 8 × 8 studs.
+    /// Northwest plot [x,z]. Each occupied plot covers 8 × 8 studs.
     plot: [i32; 2],
     /// A template ID from the world's frozen content pack.
     template: String,
@@ -312,6 +312,22 @@ fn inspect(world: &World, args: Inspect) -> Result<Value, String> {
         .map(|b| (b.id.clone(), b))
         .collect();
     result["buildings"] = json!(buildings.values().collect::<Vec<_>>());
+    let mut scenery = BTreeMap::new();
+    for p in &chunk.plots {
+        if p.feature
+            .as_deref()
+            .is_some_and(|id| world.is_large_template(id))
+        {
+            if let Some(s) = world.scenery_at(p.coord) {
+                scenery.entry(s.plot).or_insert_with(|| {
+                    json!({
+                        "plot":s.plot, "template":s.template, "size":s.footprint.size
+                    })
+                });
+            }
+        }
+    }
+    result["scenery"] = json!(scenery.values().collect::<Vec<_>>());
     if args.details {
         result["plots"] = json!(chunk.plots);
     }
@@ -504,19 +520,20 @@ fn ground(column: &[Placement]) -> Result<usize, String> {
         .ok_or_else(|| "Missing plot ground".into())
 }
 
-// Bring together all plots of a building, including those outside the requested
-// chunk. Use building-relative studs to avoid overflowing at signed grid edges.
-fn building_parts(world: &World, building: &Structure) -> Result<(Vec<Placement>, usize), String> {
-    let [width, depth] = world
-        .building_size(&building.id)
-        .ok_or("Unknown building")?;
+// Validate a whole site, including supports outside the requested chunk.
+// Site-relative studs avoid overflow at signed grid edges.
+fn site_parts(
+    world: &World,
+    anchor: [i32; 2],
+    [width, depth]: [i32; 2],
+) -> Result<(Vec<Placement>, usize), String> {
     let mut parts = Vec::new();
     for z in 0..depth {
         for x in 0..width {
             let at = |i: usize, offset| {
-                building.plot[i]
+                anchor[i]
                     .checked_add(offset)
-                    .ok_or("Building outside world grid")
+                    .ok_or("Site outside world grid")
             };
             let plot = world.plot([at(0, x)?, at(1, z)?])?;
             let top = ground(&plot.parts)?;
@@ -536,6 +553,7 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
     let data = world.chunk(chunk)?;
     let mut parts = data.parts.as_slice();
     let mut buildings = std::collections::BTreeSet::new();
+    let mut scenery = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
     let mut invalid_plots = 0;
     let mut invalid_buildings = 0;
@@ -560,7 +578,18 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
             if !buildings.insert(b.id.clone()) {
                 continue;
             }
-            full = building_parts(world, b)?;
+            full = site_parts(
+                world,
+                b.plot,
+                world.building_size(&b.id).ok_or("Unknown building")?,
+            )?;
+            plots += full.1;
+            full.0.as_slice()
+        } else if let Some(s) = world.scenery_at(plot.coord) {
+            if !scenery.insert(s.plot) {
+                continue;
+            }
+            full = site_parts(world, s.plot, s.footprint.size)?;
             plots += full.1;
             full.0.as_slice()
         } else {
@@ -602,7 +631,7 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
     Ok(
         json!({"chunk":chunk,"valid":invalid_plots+invalid_buildings==0,
         "brickCount":data.parts.len(),"checkedBricks":checked,"checkedPlots":plots,
-        "checkedBuildings":buildings.len(),"invalidPlots":invalid_plots,
+        "checkedBuildings":buildings.len(),"checkedScenery":scenery.len(),"invalidPlots":invalid_plots,
         "invalidBuildings":invalid_buildings,"failures":failures}),
     )
 }
@@ -670,7 +699,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Centre a template on one dry 8 × 8 stud world plot, replacing any previous feature. The active model is unchanged.",
+        description = "Place a template on dry land at its northwest plot. The footprint is inferred up to 4 × 4 plots (32 × 32 studs) and leveled to the anchor. The active model is unchanged.",
         annotations(open_world_hint = false)
     )]
     async fn place_structure(&self, Parameters(args): Parameters<Place>) -> CallToolResult {
@@ -678,6 +707,7 @@ impl Frustum {
             let w = active(e)?.edit(|w| w.place_structure(args.plot, &args.template))?;
             Ok(
                 json!({"plot":args.plot,"chunk":chunk_of(args.plot),"feature":args.template,
+                "size":w.placed_size(args.plot),
                 "editCount":w.changes().edits.len()}),
             )
         })
@@ -712,7 +742,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Check grid collisions and stud connections for surface bricks, features and the connected shoreline layers in a chunk. Checks whole buildings across chunk boundaries and reports up to four failures.",
+        description = "Check grid collisions and stud connections for surface bricks, features and the connected shoreline layers in a chunk. Checks whole buildings and scenery across chunk boundaries and reports up to four failures.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_world(&self, Parameters(args): Parameters<Chunk>) -> CallToolResult {

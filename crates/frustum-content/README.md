@@ -73,11 +73,19 @@ The snow pine combines the pine template with one extra brick.
 
 - `at` is `[x,y,z]` in studs on X and Z and Quad layers on Y. A Full brick adds four layers. A brick uses the minimum corner of its rotated footprint. A nested template uses its local origin. `direction` adds 0–3 clockwise quarter turns about Y.
 - Keys are unique within each template. The placement `tree/stump` keeps its identity when the part list is reordered. Missing references, cycles and invalid brick designs fail validation.
-- A biome uses a studded 8 × 8 Quad ground brick. Each plot can hold one centered template with minimum Y of zero and an 8 × 8 or smaller footprint. `density` is a percentage. The positive integer weights of `vegetation` and `buildings` form one pool. Both lists may be empty.
-- Optional `houseChance` (0–100, default 0) lets [Frustum World](../frustum-world/README.md#generated-houses) try one full-size house per chunk. The flat content preview and `sample_plot` use only the single-plot choices.
+- A biome uses a studded 8 × 8 Quad ground brick. Give each scenery template a minimum Y of zero. `density` is a percentage. Both `vegetation` and `buildings` accept positive integer weights and can be empty.
+- Optional `houseChance` (0–100, default 0) lets [Frustum World](../frustum-world/README.md#generated-houses) try one full-size house per chunk.
 - Automatic selection uses temperature in °C from −50 to 50 and moisture in percent from 0 to 100. The closest climate range wins. Ties use higher `world.priority`, then distance to the range center, then asset ID. A fixed seed and world plot coordinates produce the same features across adjacent or overlapping requests.
 
 The native loader accepts 10,000 definitions, 16 MiB per file and 64 MiB total. Expansion allows 32 template levels, 100,000 parts per template or region and 500,000 cached placements across the registry. A region covers 1–16 plots on each axis. These limits apply to the content library independently of the model editor.
+
+### Large scenery templates
+
+Add a normal template to either list, for example `{"template":"glacier-arch","weight":4}` in [Glacier](../../examples/world/content/biomes/glacier.json). The engine resolves all nested parts and rotations, rounds the bounds up to whole plots and centers the result. The [ice arch](../../examples/world/content/templates/glacier-arch.json) fills 24 × 16 studs, or 3 × 2 plots. The limit is 32 × 32 studs (4 × 4 plots). Underwater decorations and surface decks still occupy one plot.
+
+Each 5 × 5 plot cell gets up to 25 seeded draws for one large site. Each draw has a chance equal to the biome density times the share of weight assigned to large templates. The first successful draw selects a template and the seed sets its position inside the cell. Single-plot features keep their own weighted draws outside accepted sites.
+
+`sample_plot` returns the single-plot choices. Use `Pack::scenery_at` for a proposed site. A flat preview includes whole sites contained in the preview and biome. Try `preview_biome` with `{"id":"glacier","seed":80,"origin":[-10,20],"size":[5,5]}`. The [world generator](../frustum-world/README.md#large-scenery) also checks terrain, reservations and chunk boundaries.
 
 ## World biome settings
 

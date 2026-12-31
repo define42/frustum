@@ -135,6 +135,17 @@ impl World {
         self.home_in(chunk_of(plot), Some(plot))
     }
 
+    // Preserve both the foundation and the two clear plots outside the
+    // front door, even if a temporary edit currently hides this house.
+    pub(super) fn house_reserves(&self, p: [i32; 2]) -> bool {
+        let Some(home) = self.candidate(chunk_of(p)) else {
+            return false;
+        };
+        let [dx, dz] = OUTWARD[usize::from(home.direction)];
+        home.contains(p)
+            || (2..=3).any(|n| p == [home.plot[0] + 1 + n * dx, home.plot[1] + 1 + n * dz])
+    }
+
     pub(super) fn home_in(&self, chunk: [i32; 2], only: Option<[i32; 2]>) -> Option<Home> {
         let home = self.candidate(chunk)?;
         if only.is_some_and(|p| !home.contains(p)) {

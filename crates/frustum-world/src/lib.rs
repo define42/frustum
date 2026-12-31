@@ -18,6 +18,7 @@ mod physics;
 mod plates;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod prediction;
+mod scenery;
 mod settlement;
 mod shore_layers;
 mod studs;
@@ -187,6 +188,7 @@ pub struct Chunk {
 // colours depend on the original brick sizes and are cached separately.
 #[derive(Debug, Default)]
 struct CachedTemplate {
+    design: OnceLock<Result<Option<Box<scenery::Design>>, String>>,
     // Explicit edits keep the configured contact rules even outside a biome.
     surface_id: Option<String>,
     // Beds use plot-local offsets and land uses centered, merged geometry.
@@ -207,7 +209,10 @@ pub struct World {
     templates: Arc<BTreeMap<String, CachedTemplate>>,
     changes: Changes,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
+    // Plot to northwest anchor for explicitly placed large scenery.
+    placed: BTreeMap<[i32; 2], [i32; 2]>,
     sites: Arc<homestead::Sites>,
+    surveys: Arc<scenery::Surveys>,
     landmark: Option<landmark::Site>,
     water_color: u32,
 }
@@ -225,11 +230,6 @@ impl World {
         let (water_id, water) = pack
             .water_biome()
             .ok_or("World requires one biome with world.water and a land biome")?;
-        for (name, _) in pack.biomes() {
-            for template in pack.biome_templates(name)? {
-                check_feature(pack.feature(template)?)?;
-            }
-        }
         for rule in &water.underwater {
             check_feature(pack.feature(&rule.template)?)?;
         }
@@ -260,16 +260,24 @@ impl World {
                     .surface_id = Some(id.to_owned());
             }
         }
-        Ok(Self {
+        let world = Self {
             generator: terrain::Generator::new(seed, version, water.terrain),
             landmark: landmark::select(seed, version, &pack),
             pack: Arc::new(pack),
             templates: Arc::new(templates),
             changes,
             lots: BTreeMap::new(),
+            placed: BTreeMap::new(),
             sites: Arc::default(),
+            surveys: Arc::default(),
             water_color,
-        })
+        };
+        for (name, _) in world.pack.biomes() {
+            for template in world.pack.biome_templates(name)? {
+                world.design(template)?;
+            }
+        }
+        Ok(world)
     }
 
     /// Select the saved generator before checking any site, edit or building.
@@ -317,6 +325,7 @@ impl World {
                 return Err("Duplicate plot in save".into());
             }
             world.check_edit(&edit)?;
+            world.index_scenery(&edit);
             world.changes.edits.push(edit);
         }
         if changes.buildings.len() > MAX_BUILDINGS {
@@ -368,15 +377,23 @@ impl World {
 
     /// Sample only the terrain. No bricks are allocated.
     pub fn sample(&self, plot: [i32; 2]) -> Surface<&str> {
-        self.surface_at(plot, self.home_at(plot))
+        self.surface_at(plot, self.home_at(plot)).0
     }
 
     fn water_rules(&self) -> &frustum_content::WaterSettings {
         self.pack.water_biome().expect("validated world water").1
     }
 
-    fn surface_at(&self, plot: [i32; 2], home: Option<homestead::Home>) -> Surface<&str> {
+    fn surface_at(
+        &self,
+        plot: [i32; 2],
+        home: Option<homestead::Home>,
+    ) -> (Surface<&str>, Option<frustum_content::Scenery<'_>>) {
         let mut surface = terrain::sample(self.generator, plot, &self.pack);
+        let scenery = self.scenery_on(plot, surface.biome).map(|(site, y)| {
+            surface.elevation = y;
+            site
+        });
         if let Some(site) = self.landmark {
             surface.elevation = site.grade(plot, surface.elevation);
         }
@@ -405,7 +422,7 @@ impl World {
             surface.surface_id = None;
             surface.formation = None;
         }
-        surface
+        (surface, scenery)
     }
 
     fn check_edit(&self, edit: &Edit) -> Result<(), String> {
@@ -430,21 +447,22 @@ impl World {
         {
             return Err("Raise the terrain before placing a structure on water".into());
         }
-        if let Some(id) = &edit.template {
-            check_feature(self.pack.feature(id)?)?;
-        }
-        Ok(())
+        self.check_scenery(edit)
     }
 
     fn replace(&mut self, edit: Edit) -> Result<(), String> {
         self.check_edit(&edit)?;
-        let edits = &mut self.changes.edits;
-        match edits.binary_search_by_key(&edit.plot, |e| e.plot) {
-            Ok(i) => edits[i] = edit,
-            Err(_) if edits.len() >= MAX_EDITS => {
-                return Err(format!("Limit is {MAX_EDITS} plot edits"))
-            }
-            Err(i) => edits.insert(i, edit),
+        let index = self
+            .changes
+            .edits
+            .binary_search_by_key(&edit.plot, |e| e.plot);
+        if index.is_err() && self.changes.edits.len() >= MAX_EDITS {
+            return Err(format!("Limit is {MAX_EDITS} plot edits"));
+        }
+        self.index_scenery(&edit);
+        match index {
+            Ok(i) => self.changes.edits[i] = edit,
+            Err(i) => self.changes.edits.insert(i, edit),
         }
         Ok(())
     }
@@ -461,7 +479,7 @@ impl World {
         })
     }
 
-    /// Center an 8 × 8 or smaller template on dry land, replacing any feature.
+    /// Center a template on its dry footprint, starting at its northwest plot.
     pub fn place_structure(&mut self, plot: [i32; 2], template: &str) -> Result<(), String> {
         let elevation = self.edit(plot).and_then(|e| e.elevation);
         self.change_site(false, |world| {
@@ -479,14 +497,24 @@ impl World {
         origin(chunk)?;
         self.change_site(false, |world| {
             world.clear_sites(chunk);
-            world.changes.edits.retain(|e| chunk_of(e.plot) != chunk);
+            let anchors: std::collections::BTreeSet<_> = world
+                .placed
+                .iter()
+                .filter_map(|(&p, &owner)| (chunk_of(p) == chunk).then_some(owner))
+                .collect();
+            world.placed.retain(|_, owner| !anchors.contains(owner));
+            world
+                .changes
+                .edits
+                .retain(|e| chunk_of(e.plot) != chunk && !anchors.contains(&e.plot));
             Ok(())
         })
     }
 
     fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
         let home = self.home_at(coord);
-        let mut column = self.ground(coord, self.surface_at(coord, home))?;
+        let (surface, scenery) = self.surface_at(coord, home);
+        let mut column = self.ground(coord, surface)?;
         if let Some(kind) = column.surface.water {
             let basin = self.basin(coord, kind);
             column.basin = Some(basin);
@@ -500,6 +528,10 @@ impl World {
         } else if let Some(house) = home {
             let geometry = house.geometry(coord);
             column.feature = Some(geometry.feature(homestead::NATURAL));
+            column.building = Some(geometry);
+        } else if let Some(site) = scenery {
+            let geometry = self.scenery_geometry(site, coord);
+            column.feature = Some(geometry.feature(site.template));
             column.building = Some(geometry);
         } else if let Some(feature) = &mut column.feature {
             // Landscape sampling uses ground() directly, so it retains the
@@ -599,7 +631,9 @@ impl World {
         } else {
             sample.ground
         };
-        let feature = if let Some(edit) = edit {
+        let feature = if self.placed.contains_key(&coord) {
+            None
+        } else if let Some(edit) = edit {
             edit.template
                 .as_deref()
                 .map(|id| self.pack.feature(id))

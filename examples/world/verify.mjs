@@ -237,7 +237,7 @@ async function compare(chunk, changes) {
   for (const [i, tile] of scene.entries()) {
     const {feature, parts, elevation, water} = tile;
     const building = feature?.startsWith('building.');
-    if (feature && !building && !templates.has(feature)) templates.set(feature, parts);
+    if (feature && !tile.multiPlot && !building && !templates.has(feature)) templates.set(feature, parts);
     const local = templates.get(feature) ?? parts;
     assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(water ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
       tiles[i].parts);
@@ -511,6 +511,29 @@ try {
   assert.ok(inside.grounded && inside.health === 100 && inside.respawns === 0);
   assert.ok(inside.position[1] === 18 && inside.position[2] > 42 && inside.position[2] < 46);
   console.log('Glacier maps and the walk from the frozen lake into the refuge match across MCP and Wasm.');
+  const archWorld = {...glacier.save, seed:80};
+  assert.deepEqual(init(archWorld),archWorld);
+  await call('create_world',{changes:archWorld});
+  const archPlot = [-10,23];
+  for (const chunk of [[-2,2],[-1,2],[-2,3],[-1,3]]) {
+    const tiles = await compare(chunk,archWorld);
+    assert.ok(tiles.some(t => t.feature === 'glacier-arch'));
+    const report = await call('validate_world',{chunk});
+    assert.ok(report.valid && report.checkedScenery >= 1, JSON.stringify(report.failures));
+  }
+  const approach = [-68,204];
+  samePlayer(output(wasm.spawn_player(...approach)),await call('spawn_player',{near:approach}));
+  const through = await run(108);
+  assert.ok(through.position[2] < 184 && through.respawns === 0);
+  const placed = await call('place_structure',{plot:archPlot,template:'glacier-arch'});
+  assert.deepEqual(placed.size,[3,2]);
+  const placedWorld = {...archWorld, edits:[{plot:archPlot,template:'glacier-arch'}]};
+  assert.deepEqual(init(placedWorld),placedWorld);
+  await compare([-1,3],placedWorld);
+  await call('regenerate_chunk',{chunk:[-1,3]});
+  init(archWorld);
+  await compare([-2,2],archWorld);
+  console.log('The six-plot ice arch spans four chunks in MCP and Wasm, with a walkable opening.');
   const lake = {...original, seed:201};
   await verifyShores(lake, {ocean:[-3,-4], lake:[0,-1], river:[0,6]});
   // The bottom sand Quad at world (70, 0, -42) crosses the x=72 plot boundary.

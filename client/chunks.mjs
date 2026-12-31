@@ -52,7 +52,7 @@ function topColor(tile) {
 function expandChunk(x, z, tiles) {
   for (const tile of tiles) {
     const id = tile.feature;
-    if (!id || id.startsWith('building.')) continue;
+    if (!id || tile.multiPlot || id.startsWith('building.')) continue;
     if (!templates.has(id)) {
       const {parts} = tile;
       // The world selects tier colours from the original tree, before

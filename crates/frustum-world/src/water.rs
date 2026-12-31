@@ -36,6 +36,7 @@ impl World {
             || self.edit(source).is_some()
             || self.lots.contains_key(&source)
             || self.home_at(source).is_some()
+            || self.scenery_at(source).is_some()
         {
             return None;
         }
