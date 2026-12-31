@@ -1235,6 +1235,44 @@ fn figure_hair_and_posture_round_trip_in_the_id_alone() {
 }
 
 #[test]
+fn generated_courses_respect_glass_trim_requested_sizes_and_group_ids() {
+    let mut s = Server::start(false);
+    initialize(&mut s);
+    let built = s.run(
+        "generate_assembly",
+        json!({"requireConnected":true,"components":[
+            {"kind":"wall","at":[60,0,-4],"width":8,"depth":8,"height":8,"brickLength":4},
+            {"kind":"tower","center":[64,8,0],"height":8,"radius":4,
+             "material":{"emission":2},"accentMaterial":{"transmission":3}}
+        ]}),
+    );
+    // Two staggered wall courses, six opaque tower bricks and twelve
+    // original glass strips. All returned IDs belong to the final pieces.
+    assert_eq!(built["components"][0]["brickCount"], 5);
+    assert_eq!(built["components"][1]["brickCount"], 18);
+    assert_eq!(built["components"][1]["firstInstanceId"], 6);
+    assert_eq!(built["instanceIds"], json!((1..=23).collect::<Vec<_>>()));
+    let tower = s.run("get_model", json!({"group":"tower","details":true}));
+    assert_eq!(
+        tower["groups"]["tower"],
+        json!((6..=23).collect::<Vec<_>>())
+    );
+    let parts = tower["details"].as_array().unwrap();
+    assert_eq!(parts.len(), 18);
+    assert!(parts
+        .iter()
+        .any(|p| p["at"] == json!([60, 8, -2]) && p["size"] == json!([2, 4])));
+    for p in parts {
+        assert_eq!(p["material"]["emission"], 2);
+        assert_eq!(
+            p["material"]["transmission"],
+            if p["at"][1] == 8 { 0 } else { 3 }
+        );
+    }
+    assert_eq!(s.run("undo", json!({}))["brickCount"], 0);
+}
+
+#[test]
 fn build_pavilion_and_check_the_visitors_route_without_moving_them() {
     let mut s = Server::start(false);
     initialize(&mut s);
@@ -1247,6 +1285,7 @@ fn build_pavilion_and_check_the_visitors_route_without_moving_them() {
     assert_eq!(built["groupCount"], groups);
     assert_eq!(built["connectedComponents"], 1);
     assert_eq!(built["addedCount"], built["brickCount"]);
+    assert_eq!(built["addedCount"], 1690);
     assert_eq!(built["components"].as_array().unwrap().len(), groups);
     assert_eq!(s.run("validate_model", json!({}))["valid"], true);
     assert_eq!(s.run("analyze_support", json!({}))["unsupportedCount"], 0);

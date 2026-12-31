@@ -4,11 +4,12 @@
 
 [Starter library](../../examples/content) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
 
-For generated worlds, the [rectangle packer](src/merge.rs) considers the largest filled rectangles first, up to 8 × 8 studs. It combines whole bricks or tiles that share a layer, shape, height, color and finish. The northwest placement keeps its key and orientation. The authored definitions and compiled pack stay intact.
+For generated worlds, the [rectangle packer](src/merge.rs) considers the largest filled rectangles first, up to 8 × 8 studs. It combines bricks or tiles that share a layer, shape, height, color and finish. When joining whole pieces, the northwest placement keeps its key and orientation. The authored definitions and compiled pack stay intact.
 
-- `merge_bricks` works within each 8 × 8 plot. Fully covered bricks stay separate from exposed bricks so the viewer can skip hidden studs.
+- `merge_bricks` works within each 8 × 8 plot. Fully covered bricks stay separate from exposed bricks so the viewer can skip hidden studs. The coverage test uses the same rotated contact cells as the renderer, including the solid rear of an inverted slope.
 - `merge_chunk_bricks` can join pieces across plot edges within a 64 × 64 stud chunk. Pass a chunk corner in the same X/Z coordinates as the placements and a predicate for protected parts. The world computes coverage per stud after merging.
-- `pack_cells` lays out each shoreline layer from a mask of 2 × 2 stud cells. The world keeps the original layout if repacking would add pieces.
+- `repack_chunk_bricks` first joins whole opaque pieces and then tries moving the joints in matching courses. For example, a 4 + 8 + 4 stud run can become 8 + 8. The [second pass](src/merge/repack.rs) tries bands along both axes and changes the layout only when it needs fewer pieces. It requires a supporting stud on a flat brick for each replacement above the base. Use it for generated buildings before assigning instance IDs. A key can move with a new joint.
+- `pack_cells` lays out each shoreline layer from a mask of 2 × 2 stud cells. If that increases the piece count, `join_cells` finds joins that preserve whole input rectangles.
 
 ## Try the starter library
 

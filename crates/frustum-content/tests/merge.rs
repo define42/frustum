@@ -2,7 +2,9 @@ use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
 };
-use frustum_content::{merge_bricks, merge_chunk_bricks, Placement};
+use frustum_content::{
+    join_cells, merge_bricks, merge_chunk_bricks, repack_chunk_bricks, Placement,
+};
 
 fn part(x: i32, z: i32, p: Parameters) -> Placement {
     Placement {
@@ -197,6 +199,50 @@ fn quad_bricks_keep_their_coverage_under_solid_caps_only() {
 }
 
 #[test]
+fn rotated_caps_only_hide_their_solid_contact_cells() {
+    // The first brick has a flat cap. Only a landing facing that cap
+    // covers the middle brick too, allowing the first two to join.
+    for (shape, height) in [
+        (Shape::InvertedSlope, Height::Full),
+        (Shape::Slope, Height::Quad),
+    ] {
+        for direction in 0..4 {
+            let at = |i, p| {
+                if direction % 2 == 0 {
+                    part(7, i, p)
+                } else {
+                    part(i, 7, p)
+                }
+            };
+            let single = brick(1, 1);
+            let slope = Parameters {
+                shape_type: shape as u8,
+                height,
+                direction,
+                ..brick(1, 2)
+            };
+            let mut cap = at(5, single);
+            let mut roof = at(6, slope);
+            cap.at[1] = 4;
+            roof.at[1] = 4;
+            let mut parts = vec![at(5, single), at(6, single), at(7, single), cap, roof];
+            let mut expected = parts.clone();
+            if matches!(direction, 1 | 2) {
+                let pair = if direction == 1 {
+                    brick(2, 1)
+                } else {
+                    brick(1, 2)
+                };
+                expected[0] = at(5, pair);
+                expected.remove(1);
+            }
+            merge_bricks(&mut parts, [0, 0], |_| false);
+            assert_eq!(parts, expected, "{shape:?} facing {direction}");
+        }
+    }
+}
+
+#[test]
 fn staggered_chunk_join_crosses_two_plot_edges_at_negative_coordinates() {
     // All four plots contribute. The rotated northwest anchor is last.
     let anchor = Parameters {
@@ -303,4 +349,110 @@ fn prefer_the_end_of_a_ten_stud_stair_course_and_cap_both_axes_at_eight() {
             part(0, 8, brick(8, 2)),
         ]
     );
+}
+
+#[test]
+fn recut_a_rotated_run_but_keep_ties_and_protected_or_translucent_parts() {
+    // At a signed chunk edge two 8×4 tiles can replace 4+8+4.
+    let strip = |x, w| {
+        part(
+            x,
+            -4,
+            Parameters {
+                direction: 1,
+                height: Height::Quad,
+                shape_type: Shape::Tile as u8,
+                ..brick(4, w)
+            },
+        )
+    };
+    let original = vec![strip(-16, 4), strip(-12, 8), strip(-4, 4)];
+    let pack = |p: &mut Vec<Placement>| repack_chunk_bricks(p, [0; 2], |_| false);
+    let mut parts = original.clone();
+    pack(&mut parts);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0], strip(-16, 8));
+    assert_eq!(parts[1].at, [-8, 0, -4]);
+    assert_eq!(parts[1].brick_id, parts[0].brick_id);
+    let mut reversed = original.clone();
+    reversed.reverse();
+    pack(&mut reversed);
+    reversed.reverse();
+    assert_eq!(reversed, parts);
+    pack(&mut parts);
+    assert_eq!(parts, reversed);
+
+    let mut fixed = original.clone();
+    repack_chunk_bricks(&mut fixed, [0; 2], |p| p.at[0] == -12);
+    assert_eq!(fixed, original);
+    repack_chunk_bricks(&mut fixed, [-8, 0], |_| false);
+    assert_eq!(fixed, original);
+    for p in &mut fixed {
+        let mut id = BrickId::try_from(p.brick_id).unwrap().decode();
+        id.opacity = 5;
+        p.brick_id = BrickId::encode(id).unwrap().raw();
+    }
+    let glass = fixed.clone();
+    pack(&mut fixed);
+    assert_eq!(fixed, glass);
+
+    let mut tie = vec![strip(-12, 6), strip(-6, 6)];
+    let existing = tie.clone();
+    pack(&mut tie);
+    assert_eq!(tie, existing);
+}
+
+#[test]
+fn changing_the_cut_must_leave_each_new_piece_seated() {
+    // The two staggered rows each sit on the middle four studs. Either
+    // 8+4 or 4+8 would leave the short end floating.
+    let mut rows = vec![
+        part(0, 0, brick(5, 1)),
+        part(5, 0, brick(7, 1)),
+        part(0, 1, brick(7, 1)),
+        part(7, 1, brick(5, 1)),
+    ];
+    let mut base = part(4, 0, brick(4, 2));
+    base.at[1] = -4;
+    rows.push(base);
+    let mut packed = rows.clone();
+    repack_chunk_bricks(&mut packed, [0; 2], |_| false);
+    assert_eq!(packed, rows);
+    rows.pop();
+    repack_chunk_bricks(&mut rows, [0; 2], |_| false);
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn whole_cell_fallback_keeps_the_ends_of_a_strip_and_joins_elsewhere() {
+    let source = [[2, 0, 1, 4], [0, 1, 2, 2], [30, 28, 1, 4], [31, 28, 1, 4]];
+    let mut out = Vec::new();
+    assert!(join_cells(source, |x, z, w, d| {
+        out.push([x, z, w, d]);
+        true
+    }));
+    assert_eq!(out, [[30, 28, 2, 4], [2, 0, 1, 4], [0, 1, 2, 2]]);
+    for invalid in [[0, 1, 1, 1], [1, 1, 5, 1], [31, 31, 2, 1]] {
+        assert!(!join_cells([source[1], invalid], |_, _, _, _| panic!()));
+    }
+}
+
+#[test]
+fn moving_seams_in_two_runs_keeps_a_neighboring_strip_whole() {
+    // Cutting the two ten-stud runs in bands can also cut across the
+    // separate 3×8 strip. Its two fragments must rejoin in the same pass.
+    let mut parts = Vec::new();
+    for x in [0, 11] {
+        parts.push(part(x, 0, brick(1, 2)));
+        parts.push(part(x + 1, 0, brick(8, 2)));
+        parts.push(part(x + 9, 0, brick(1, 2)));
+    }
+    let strip = part(22, 1, brick(3, 8));
+    parts.push(strip.clone());
+    repack_chunk_bricks(&mut parts, [0; 2], |_| false);
+    assert_eq!(parts.len(), 5);
+    assert!(parts.contains(&strip));
+    let once = parts.clone();
+    repack_chunk_bricks(&mut parts, [0; 2], |_| false);
+    assert_eq!(parts, once);
 }

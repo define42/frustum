@@ -1,7 +1,13 @@
 //! Convert a recipe to ordinary parts and named selections. Only the complete
 //! draft is checked and committed, even for a multi-component building.
-use super::{groups::check_name, in_grid, Editor, Part, MAX_PARTS};
-use frustum_brick::{architecture as build, architecture::Piece, Height};
+use super::{groups::check_name, in_grid, Editor, Finish, Part, MAX_PARTS};
+use frustum_brick::{
+    architecture as build,
+    architecture::Piece,
+    id::{BrickId, Parameters},
+    Height, Shape,
+};
+use frustum_content::{merge_chunk_bricks, Placement};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -193,7 +199,55 @@ impl From<Component> for Assembly {
 struct Generated {
     kind: &'static str,
     style: Style,
+    finishes: [Finish; 2],
     pieces: Vec<Piece>,
+}
+
+// Pack the main body and trim independently, even when they share paint.
+// Each pass has one finish. Leave translucent joints and shaped parts intact.
+fn merge_courses(pieces: &mut Vec<Piece>, accent: bool, finish: Finish) {
+    if finish.opacity != 7 || finish.transmission != 0 {
+        return;
+    }
+    let eligible =
+        |p: &Piece| p.accent == accent && matches!(p.brick.shape, Shape::Brick | Shape::Tile);
+    let mut parts = Vec::new();
+    for p in pieces.iter().filter(|p| eligible(p)) {
+        let b = p.brick;
+        let id = BrickId::encode(Parameters {
+            studs_x: b.studs_x,
+            studs_z: b.studs_z,
+            height: b.height,
+            direction: b.direction,
+            shape_type: b.shape as u8,
+            ..finish.parameters()
+        })
+        .expect("generated brick with validated finish");
+        parts.push(Placement {
+            key: String::new(),
+            at: p.at,
+            brick_id: id.raw(),
+            swing: 0,
+        });
+    }
+    // Both generators are centered on zero with radius at most 16. Place
+    // the whole component inside one 64×64 chunk before turning or copying.
+    merge_chunk_bricks(&mut parts, [-32; 2], |_| false);
+    // Surviving corners are unique and stay in their original order.
+    let mut kept = parts.into_iter().peekable();
+    pieces.retain_mut(|p| {
+        if !eligible(p) {
+            return true;
+        }
+        let Some(part) = kept.next_if(|q| q.at == p.at) else {
+            return false;
+        };
+        let id = BrickId::try_from(part.brick_id).unwrap().decode();
+        p.brick.studs_x = id.studs_x;
+        p.brick.studs_z = id.studs_z;
+        true
+    });
+    debug_assert!(kept.next().is_none());
 }
 
 impl Component {
@@ -261,6 +315,15 @@ impl Component {
         if direction > 3 || !in_grid(at) {
             return Err("Use direction 0–3 and a placement within the blueprint grid".into());
         }
+        let finish = style
+            .material
+            .unwrap_or_default()
+            .apply(Default::default())?;
+        let accent_finish = style.accent_material.unwrap_or_default().apply(finish)?;
+        if centered {
+            merge_courses(&mut pieces, false, finish);
+            merge_courses(&mut pieces, true, accent_finish);
+        }
         // Keep the centre of round components fixed. Rectangular structures
         // use the same post-turn minimum corner convention as add_bricks.
         let mut offset = at;
@@ -301,6 +364,7 @@ impl Component {
         Ok(Generated {
             kind,
             style,
+            finishes: [finish, accent_finish],
             pieces,
         })
     }
@@ -324,6 +388,7 @@ impl Editor {
             let Generated {
                 kind,
                 style,
+                finishes: [finish, accent_finish],
                 pieces,
             } = entry
                 .generate()
@@ -352,11 +417,6 @@ impl Editor {
                 Some(c) => palette.color(&c)?,
                 None => main,
             };
-            let finish = style
-                .material
-                .unwrap_or_default()
-                .apply(Default::default())?;
-            let accent_finish = style.accent_material.unwrap_or_default().apply(finish)?;
             let first = ids.len();
             let mut min = [i32::MAX; 3];
             let mut end = [i32::MIN; 3];
@@ -473,4 +533,45 @@ pub fn suggest(args: Suggest) -> Result<Value, String> {
         .map(|(_, v)| v)
         .collect();
     Ok(json!({"suggestions":choices}))
+}
+
+#[test]
+fn joined_courses_preserve_every_piece_and_its_trim_role() {
+    use std::collections::BTreeMap;
+
+    let tower = build::tower(4, 8, true).unwrap();
+    let dome = build::dome(10, 38, build::Profile::Onion, build::Smoothness::High, true).unwrap();
+    for original in [tower, dome] {
+        let mut packed = original.clone();
+        for accent in [false, true] {
+            merge_courses(&mut packed, accent, Finish::default());
+        }
+        assert!(packed.len() < original.len());
+        let cells = |p: &Piece| {
+            let [x, y, z] = p.at;
+            let [w, d] = p.footprint();
+            (x..x + w).flat_map(move |u| (z..z + d).map(move |v| [u, y, v]))
+        };
+        let mut owners = BTreeMap::new();
+        for p in &packed {
+            for cell in cells(p) {
+                assert!(owners.insert(cell, p).is_none());
+            }
+        }
+        for p in original {
+            let owner = owners[&p.at];
+            // Each source piece must fit wholly in one output brick.
+            if *owner != p {
+                assert_eq!(p.brick.shape, Shape::Brick);
+                assert_eq!(owner.brick.shape, Shape::Brick);
+                assert!(owner.footprint().into_iter().all(|n| n <= 8));
+                assert_eq!(owner.brick.height, p.brick.height);
+                assert_eq!(owner.accent, p.accent);
+            }
+            for cell in cells(&p) {
+                assert_eq!(owners.remove(&cell), Some(owner));
+            }
+        }
+        assert!(owners.is_empty());
+    }
 }

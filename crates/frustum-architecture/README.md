@@ -46,7 +46,9 @@ Each shape 11 placement keeps its closed mounting corner and ID. Use `Placement:
 
 Pass the absolute northwest plot to `generate_at(&plan, [plot_x, plot_z])` on level terrain. `generate(&plan)` uses plot `[0, 0]`. Both return local placements in studs for X and Z and Quad layers for Y. Each 8 × 8 plot has its own Full foundation brick starting at layer zero.
 
-After rotation, matching bricks in one course can join across plots into rectangles up to 8 × 8 studs. A mounting footprint stays inside one 64 × 64 stud chunk. The plot containing the minimum X and Z owns a spanning brick. For example, a house stair support can be a single 4 × 8 brick across a plot boundary. At a chunk boundary that support stays split. The steps and walking surface have the same dimensions at either site.
+After rotation, matching bricks in one course can join across plots into rectangles up to 8 × 8 studs. A mounting footprint stays inside one 64 × 64 stud chunk. The plot containing the minimum X and Z owns a spanning brick. A house stair support can be a single 4 × 8 brick across a plot boundary. At a chunk boundary that support stays split. The steps and walking surface have the same dimensions at either site.
+
+The generator first joins complete bricks. It then moves joints in matching opaque courses when that reduces the piece count without changing the covered cells. For example, the house roof fill follows the edges of the timber gable. Beside a single door, the corner can join the side wall so a single eight-stud brick reaches the door. Changing a door’s swing keeps the mounting positions and placement keys stable.
 
 The leaves and their individual tiles stay separate. Open leaves can swing outside the plot. Each outer hinge meets the adjacent wall. Above a double entrance in a house or shop, the 8 × 2 lintel attaches at both ends to the adjoining floor beams.
 

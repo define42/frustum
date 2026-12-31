@@ -3,6 +3,8 @@ use crate::{biome::TILE, Placement};
 use frustum_brick::{id::BrickId, Height, Shape};
 use std::{cmp::Reverse, collections::BTreeMap};
 
+mod repack;
+
 const PLOT: usize = TILE as usize;
 const CHUNK: usize = 64;
 
@@ -32,6 +34,16 @@ struct Seams<const N: usize> {
 }
 
 impl<const N: usize> Seams<N> {
+    fn mark(&mut self, r: Rect) {
+        let mask = r.mask();
+        for z in r.rows() {
+            self.x[z] |= mask & !(1 << r.x);
+            if z != r.z {
+                self.z[z] |= mask;
+            }
+        }
+    }
+
     fn cuts(&self, r: Rect) -> bool {
         let mask = r.mask();
         let sides = mask ^ (mask << 1);
@@ -67,6 +79,7 @@ struct Candidates {
 fn pack<const N: usize>(
     cells: &mut [u64; N],
     candidates: impl IntoIterator<Item = Candidates>,
+    seams: Option<&Seams<N>>,
     mut emit: impl FnMut(Rect) -> bool,
 ) -> bool {
     for Candidates { allowed, z, w, d } in candidates {
@@ -86,6 +99,10 @@ fn pack<const N: usize>(
         while starts != 0 {
             let x = starts.trailing_zeros() as usize;
             let r = Rect { x, z, w, d };
+            if seams.is_some_and(|s| s.cuts(r)) {
+                starts &= starts - 1;
+                continue;
+            }
             if !emit(r) {
                 return false;
             }
@@ -101,7 +118,46 @@ fn pack<const N: usize>(
 /// Pack one layer of a 64×64 stud chunk, with one bit per 2×2 cell.
 /// The callback receives X, Z, width and depth in cells. Returning false
 /// stops the pass and returns false, e.g. to keep a cheaper original layout.
-pub fn pack_cells(cells: [u32; CHUNK / 2], mut emit: impl FnMut(u8, u8, u8, u8) -> bool) -> bool {
+pub fn pack_cells(cells: [u32; CHUNK / 2], emit: impl FnMut(u8, u8, u8, u8) -> bool) -> bool {
+    pack_rows(cells, None, emit)
+}
+
+/// Join whole rectangles of 2×2 cells when freely packing a layer would
+/// increase the piece count. Each input is [x, z, width, depth] in cells.
+/// Invalid or overlapping input returns false without emitting any pieces.
+pub fn join_cells(
+    original: impl IntoIterator<Item = [u8; 4]>,
+    emit: impl FnMut(u8, u8, u8, u8) -> bool,
+) -> bool {
+    const SIDE: usize = CHUNK / 2;
+    let mut cells = [0; SIDE];
+    let mut seams = Seams {
+        x: [0; SIDE],
+        z: [0; SIDE],
+    };
+    for piece in original {
+        let [x, z, w, d] = piece.map(usize::from);
+        if !(1..=4).contains(&w) || !(1..=4).contains(&d) || x + w > SIDE || z + d > SIDE {
+            return false;
+        }
+        let r = Rect { x, z, w, d };
+        let mask = r.mask() as u32;
+        for row in r.rows() {
+            if cells[row] & mask != 0 {
+                return false;
+            }
+            cells[row] |= mask;
+        }
+        seams.mark(r);
+    }
+    pack_rows(cells, Some(&seams), emit)
+}
+
+fn pack_rows(
+    cells: [u32; CHUNK / 2],
+    seams: Option<&Seams<{ CHUNK / 2 }>>,
+    mut emit: impl FnMut(u8, u8, u8, u8) -> bool,
+) -> bool {
     // At equal area prefer long runs, then width, increasing Z and X.
     const SIZES: [(usize, usize); 16] = [
         (4, 4),
@@ -133,7 +189,7 @@ pub fn pack_cells(cells: [u32; CHUNK / 2], mut emit: impl FnMut(u8, u8, u8, u8) 
             d,
         })
     });
-    pack(&mut cells.map(u64::from), candidates, |r| {
+    pack(&mut cells.map(u64::from), candidates, seams, |r| {
         emit(r.x as u8, r.z as u8, r.w as u8, r.d as u8)
     })
 }
@@ -155,7 +211,7 @@ pub fn merge_bricks(
     origin: [i32; 2],
     protected: impl Fn(&Placement) -> bool,
 ) {
-    merge::<PLOT>(parts, origin, protected);
+    merge::<PLOT>(parts, origin, protected, false);
 }
 
 /// Merge whole compatible bricks and tiles up to 8×8 across plot seams.
@@ -167,16 +223,35 @@ pub fn merge_chunk_bricks(
     origin: [i32; 2],
     protected: impl Fn(&Placement) -> bool,
 ) {
-    merge::<CHUNK>(parts, origin, protected);
+    merge::<CHUNK>(parts, origin, protected, false);
+}
+
+/// Join compatible generated pieces as in [merge_chunk_bricks], then try
+/// moving seams within each opaque course. Only accept fewer pieces, each
+/// seated on studs or on the base layer. Reserve any special parts with
+/// `protected`. Use this before assigning per-piece IDs or computing masks.
+pub fn repack_chunk_bricks(
+    parts: &mut Vec<Placement>,
+    origin: [i32; 2],
+    protected: impl Fn(&Placement) -> bool,
+) {
+    merge::<CHUNK>(parts, origin, protected, true);
 }
 
 fn merge<const N: usize>(
     parts: &mut Vec<Placement>,
     origin: [i32; 2],
     protected: impl Fn(&Placement) -> bool,
+    rearrange: bool,
 ) {
     let mut groups = BTreeMap::new();
     let mut bottoms = BTreeMap::new();
+    let mut decks = BTreeMap::new();
+    let base = if rearrange {
+        parts.iter().map(|p| p.at[1]).min()
+    } else {
+        None
+    };
     for (index, part) in parts.iter().enumerate() {
         let Ok(id) = BrickId::try_from(part.brick_id) else {
             continue;
@@ -186,33 +261,61 @@ fn merge<const N: usize>(
             continue;
         };
         let plain = matches!(shape, Shape::Brick | Shape::Tile);
-        let roof = N == PLOT
-            && p.height == Height::Full
-            && matches!(
-                shape,
-                Shape::Slope | Shape::InnerCorner | Shape::ConvexCorner | Shape::RidgeTile
-            );
-        if !plain && !roof {
+        let opaque_cap = N == PLOT && p.transmission == 0 && p.opacity == 7;
+        if !plain && !opaque_cap {
             continue;
         }
         let [x, y, z] = part.at;
-        let (px, x) = axis::<N>(x, origin[0]);
-        let (pz, z) = axis::<N>(z, origin[1]);
         let (mut w, mut d) = (p.studs_x as usize, p.studs_z as usize);
         if p.direction % 2 == 1 {
             std::mem::swap(&mut w, &mut d);
         }
+        // Every possible new anchor must fit in the coordinate type.
+        if rearrange
+            && (x.checked_add(w as i32 - 1).is_none() || z.checked_add(d as i32 - 1).is_none())
+        {
+            continue;
+        }
+        let (px, x) = axis::<N>(x, origin[0]);
+        let (pz, z) = axis::<N>(z, origin[1]);
         if w > PLOT || d > PLOT || x + w > N || z + d > N {
             continue;
         }
         let r = Rect { x, z, w, d };
-        if N == PLOT && p.transmission == 0 && p.opacity == 7 {
-            let rows = bottoms.entry((px, y, pz)).or_insert([0u64; PLOT]);
-            for row in r.rows() {
-                rows[row] |= r.mask();
+        if rearrange {
+            // Only rely on flat studded decks for new cuts. Protected beams
+            // also support the course above, even when they cannot move.
+            if shape == Shape::Brick {
+                let height = if p.height == Height::Full { 4 } else { 1 };
+                if let Some(top) = y.checked_add(height) {
+                    let rows = decks.entry((px, top, pz)).or_insert([0u64; CHUNK]);
+                    for row in r.rows() {
+                        rows[row] |= r.mask();
+                    }
+                }
             }
         }
-        if !plain || protected(part) {
+        if opaque_cap {
+            let rows = bottoms.entry((px, y, pz)).or_insert([0u64; PLOT]);
+            if plain {
+                for row in r.rows() {
+                    rows[row] |= r.mask();
+                }
+            } else if let Ok(mut cap) = id.brick() {
+                // Match world contact masks. A rotated slope or arch can
+                // cover only part of its rectangular footprint.
+                cap.dimensions.include_bottom_pockets = false;
+                for v in 0..cap.studs_z {
+                    for u in 0..cap.studs_x {
+                        if cap.covers_stud(u, v) {
+                            let (dx, dz) = cap.rotate_cell(i32::from(u), i32::from(v));
+                            rows[z + dz as usize] |= 1 << (x + dx as usize);
+                        }
+                    }
+                }
+            }
+        }
+        if !plain || protected(part) || (rearrange && (p.transmission != 0 || p.opacity != 7)) {
             continue;
         }
 
@@ -244,6 +347,16 @@ fn merge<const N: usize>(
             }
         }
         merge_group::<N>(&group, cover, parts, &mut removed);
+        if rearrange && group.len() >= 3 {
+            let deck = if Some(y) == base {
+                None
+            } else if let Some(rows) = decks.get(&(px, y, pz)) {
+                Some(rows)
+            } else {
+                continue;
+            };
+            repack::improve(&group, parts, &mut removed, deck);
+        }
     }
     let mut flags = removed.into_iter();
     parts.retain(|_| !flags.next().unwrap());
@@ -271,11 +384,8 @@ fn merge_group<const N: usize>(
                 return;
             }
             cells[hidden as usize][z] |= mask;
-            seams.x[z] |= mask & !(1 << r.x);
-            if z != r.z {
-                seams.z[z] |= mask;
-            }
         }
+        seams.mark(r);
     }
     let mut anchors = [[[0u8; 2]; N]; N];
     let mut choices = Vec::new();
@@ -321,7 +431,7 @@ fn merge_group<const N: usize>(
             w: w as usize,
             d: d as usize,
         });
-        pack(sheet, candidates, |r| {
+        pack(sheet, candidates, None, |r| {
             anchors[r.z][r.x] = [r.w as u8, r.d as u8];
             true
         });

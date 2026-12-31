@@ -1,6 +1,8 @@
 # Garden pavilion
 
-[The recipe](pavilion.json) builds a garden pavilion in one `generate_assembly` call. Its 28 named groups contain 2,045 editable bricks. The entrance stairs climb eight Quad layers to a terrace. Four identical arches meet under an onion dome. A second dome recipe creates the four corner cupolas.
+[The recipe](pavilion.json) builds a garden pavilion in one `generate_assembly` call. Its 28 named groups contain 1,690 editable bricks before the visitor is added. The entrance stairs climb eight Quad layers to a terrace. Four identical arches meet under an onion dome. A second dome recipe creates the four corner cupolas.
+
+The tower and dome generators join adjacent opaque bricks within each course before copying the four corner towers. This saves 355 pieces across the pavilion. The coloured trim stays separate from the body, and all four cupolas have the same brick layout.
 
 ## Run the demo
 

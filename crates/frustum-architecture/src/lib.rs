@@ -5,7 +5,7 @@ use frustum_brick::{
     id::{BrickId, Parameters, HANDLE_COLORS},
     Height, Shape, DOOR_DESIGNS,
 };
-use frustum_content::{merge_chunk_bricks, Placement};
+use frustum_content::{repack_chunk_bricks, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -391,18 +391,7 @@ impl Builder {
             let h = y + i * 4;
             if house {
                 let depth = 2 * (5 - i);
-                // Give the ten-stud base a joint eight studs from the back.
-                // Otherwise its plot fragments (1 + 8 + 1) cannot join.
-                for offset in (0..depth).step_by(8) {
-                    self.block(
-                        left,
-                        h,
-                        low + offset,
-                        right - left,
-                        (depth - offset).min(8),
-                        OAK,
-                    );
-                }
+                self.block(left, h, low, right - left, depth, OAK);
                 self.half_step(left, h, low + depth, right - left);
             } else {
                 // Compact shops and towers have one stud per Full rise.
@@ -622,14 +611,8 @@ fn unrotated(plan: &Plan) -> Builder {
     b
 }
 
-/// Generate a building on a flat pad at the start of a chunk.
-pub fn generate(plan: &Plan) -> Result<Building, String> {
-    generate_at(plan, [0, 0])
-}
-
-/// Generate a building at an absolute northwest plot. Returned corners
-/// stay local. The site determines which joins would cross chunk edges.
-pub fn generate_at(plan: &Plan, plot: [i32; 2]) -> Result<Building, String> {
+// Rotate the full design before choosing joints on the world's chunk grid.
+fn rotated(plan: &Plan) -> Result<Building, String> {
     if plan.direction > 3 {
         return Err("Building direction must be 0–3".into());
     }
@@ -670,6 +653,23 @@ pub fn generate_at(plan: &Plan, plot: [i32; 2]) -> Result<Building, String> {
         door = [size[1] - door[1], door[0]];
         size.swap(0, 1);
     }
+    Ok(Building {
+        size,
+        door,
+        parts: b.parts,
+    })
+}
+
+/// Generate a building on a flat pad at the start of a chunk.
+pub fn generate(plan: &Plan) -> Result<Building, String> {
+    generate_at(plan, [0, 0])
+}
+
+/// Generate a building at an absolute northwest plot. Returned corners
+/// stay local. The site determines which joins would cross chunk edges.
+pub fn generate_at(plan: &Plan, plot: [i32; 2]) -> Result<Building, String> {
+    let mut building = rotated(plan)?;
+    let door = building.door;
     // Work in local studs even for sites near the signed plot limits.
     let origin = plot.map(|p| -p.rem_euclid(8) * 8);
     let lintel = if plan.direction % 2 == 0 {
@@ -677,7 +677,7 @@ pub fn generate_at(plan: &Plan, plot: [i32; 2]) -> Result<Building, String> {
     } else {
         [door[0] - 1, 24, door[1] - 4]
     };
-    merge_chunk_bricks(&mut b.parts, origin, |part| {
+    repack_chunk_bricks(&mut building.parts, origin, |part| {
         // A threshold belongs to its own leaf. Separate panes preserve the
         // surfaces used for tinted glass. Keep the 8×2 entrance beam intact.
         let id = BrickId::try_from(part.brick_id)
@@ -685,12 +685,8 @@ pub fn generate_at(plan: &Plan, plot: [i32; 2]) -> Result<Building, String> {
             .decode();
         part.key.starts_with("threshold-") || id.transmission != 0 || part.at == lintel
     });
-    b.parts.sort_by_key(|p| p.at[1]);
-    Ok(Building {
-        size,
-        door,
-        parts: b.parts,
-    })
+    building.parts.sort_by_key(|p| p.at[1]);
+    Ok(building)
 }
 
 #[cfg(test)]

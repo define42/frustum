@@ -2,7 +2,7 @@
 //! with a taller neighbour, including across plot edges within a chunk.
 use crate::{chunk_of, Shore, World, PLOTS, PLOT_STUDS, STUDS};
 use frustum_brick::{id::BrickId, Height};
-use frustum_content::pack_cells;
+use frustum_content::{join_cells, pack_cells};
 use std::collections::BTreeMap;
 
 /// One physical brick above a detailed shore's shared foundation.
@@ -88,9 +88,7 @@ fn pack(original: Vec<Rect>) -> Vec<Rect> {
         }
     }
     let mut packed = Vec::with_capacity(original.len());
-    let complete = pack_cells(cells, |x, z, w, d| {
-        // A large rectangle can strand smaller fragments. Keep the
-        // original partition if this course would cost more.
+    let emit = |packed: &mut Vec<Rect>, x: u8, z: u8, w: u8, d: u8| {
         if packed.len() == original.len() {
             return false;
         }
@@ -111,8 +109,18 @@ fn pack(original: Vec<Rect>) -> Vec<Rect> {
             buried: if visible { buried } else { 0 },
         });
         true
-    });
-    if complete {
+    };
+    if pack_cells(cells, |x, z, w, d| emit(&mut packed, x, z, w, d)) {
+        return packed;
+    }
+
+    // Greedy packing can strand fragments in one part of a layer. Retain
+    // safe joins elsewhere by trying again without cutting any input piece.
+    packed.clear();
+    let pieces = original.iter().map(|r| [r.x, r.z, r.w, r.d]);
+    if join_cells(pieces, |x, z, w, d| emit(&mut packed, x, z, w, d))
+        && packed.len() < original.len()
+    {
         packed
     } else {
         original

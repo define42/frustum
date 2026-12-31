@@ -141,6 +141,16 @@ fn seeded_trees_keep_their_exposed_branch_studs() {
         assert_eq!(stud_rows(covered.ground), [0, 0, 0, 0x18, 0x18, 0, 0, 0]);
         let mask =
             |key: &str| covered.parts[feature.parts.iter().position(|p| p.key == key).unwrap()];
+        if tree == "tall-maple" {
+            // The inverted fork of limb 2 and the upright stem of limb 1
+            // both cover the twigs at Y=20. They can share one 1×2 brick.
+            let stem = feature.parts.iter().find(|p| p.key == "stem-2-0").unwrap();
+            let brick = BrickId::try_from(stem.brick_id).unwrap().brick().unwrap();
+            assert_eq!(stem.at, [-1, 20, -1]);
+            assert_eq!(Piece::new(stem.at, brick).footprint(), [1, 2]);
+            assert_eq!(mask("stem-2-0"), u64::MAX);
+            assert!(!feature.parts.iter().any(|p| p.key == "stem-1-0"));
+        }
         if tree == "tall-pine" {
             // Four trunk studs plus twelve single-stud hoods are buried.
             // The four sweeps retain two exposed studs apiece.

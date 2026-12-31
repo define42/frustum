@@ -691,6 +691,28 @@ fn check_shore_chunk(world: &World, coord: [i32; 2]) -> Chunk {
 }
 
 #[test]
+fn fallback_keeps_whole_shore_joins_in_other_parts_of_the_layer() {
+    let world = World::new_with_version(42, pack(), 1).unwrap();
+    // In each of these layers, free packing costs one extra brick. The
+    // last pair consists of two exposed 2×8 Quads on either side of X=-104.
+    for (x, z, w, d, exposed) in [
+        (376i32, -140i32, 4, 6, false),
+        (398, 12, 4, 4, false),
+        (-106, 336, 4, 8, true),
+    ] {
+        let owner = [x, z].map(|n| n.div_euclid(PLOT_STUDS));
+        let chunk = chunk_of(owner);
+        check_shore_chunk(&world, chunk);
+        let layers = world.shore_layers(chunk).unwrap();
+        let at = [x.rem_euclid(PLOT_STUDS), -4, z.rem_euclid(PLOT_STUDS)];
+        let part = layers.owned(owner).iter().find(|p| p.at == at).unwrap();
+        let id = BrickId::try_from(part.brick_id).unwrap().decode();
+        assert_eq!((id.studs_x, id.studs_z, id.height), (w, d, Height::Quad));
+        assert_eq!(part.exposed, exposed);
+    }
+}
+
+#[test]
 fn sand_courses_span_plots_and_split_when_the_neighbor_is_edited() {
     let mut world = World::new(201, pack()).unwrap();
     let coord = [1, -1];

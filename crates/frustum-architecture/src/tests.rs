@@ -283,7 +283,50 @@ fn single_leaf_is_centred_on_the_stairs_for_either_hinge() {
                     [[10, 4, d - 2], [1, 4, 10], [10, 4, 1], [d - 2, 4, 10]][direction as usize]
                 );
                 assert!(!b.parts.iter().any(|p| p.key.starts_with("threshold-")));
+                // Both the wall and the sill used to end in 7 + 2. Turning
+                // the corner onto the side wall leaves one 8-stud run.
+                for y in [4, 8] {
+                    for u in [2, 14] {
+                        let at = match direction {
+                            0 => [u, y, d - 2],
+                            1 => [1, y, u],
+                            2 => [u, y, 1],
+                            _ => [d - 2, y, u],
+                        };
+                        let p = b.parts.iter().find(|p| p.at == at).unwrap_or_else(|| {
+                            panic!(
+                                "missing front course at {at:?} in {kind:?} direction {direction}"
+                            )
+                        });
+                        let id = BrickId::try_from(p.brick_id).unwrap().decode();
+                        assert_eq!((id.studs_x, id.studs_z, id.direction), (8, 1, direction));
+                    }
+                }
             }
+        }
+    }
+}
+
+#[test]
+fn house_roof_fill_wraps_the_gable_without_extra_strips() {
+    for direction in 0..4 {
+        let plan = Plan {
+            direction,
+            ..Plan::default()
+        };
+        let wall = BrickId::encode(standard(plan.colors()[0]))
+            .unwrap()
+            .decode()
+            .color;
+        let b = generate(&plan).unwrap();
+        for layer in [56, 60] {
+            // Each run used to need eleven pieces because the final row
+            // straddled the timber motif and three different plots.
+            let fill = b.parts.iter().filter(|p| {
+                let id = BrickId::try_from(p.brick_id).unwrap().decode();
+                p.at[1] == layer && id.color == wall && id.shape_type == Shape::Brick as u8
+            });
+            assert_eq!(fill.count(), 7, "layer {layer}, direction {direction}");
         }
     }
 }
@@ -294,19 +337,19 @@ fn cells(parts: &[Placement]) -> HashMap<[i32; 3], Parameters> {
     let mut cells = HashMap::new();
     for p in parts {
         let id = BrickId::try_from(p.brick_id).unwrap();
-        let [w, d] = Piece::new([0; 3], id.brick().unwrap()).footprint();
+        let brick = id.brick().unwrap();
+        let [w, d] = Piece::new([0; 3], brick).footprint();
         let [x, mut y, z] = p.at;
         let mut design = id.decode();
-        y += i32::from(design.shape_type == Shape::Door as u8);
+        let top = y + brick.height_layers();
+        y += i32::from(brick.shape == Shape::Door);
         if design.shape_type == Shape::Brick as u8 {
             design.studs_x = 1;
             design.studs_z = 1;
         }
         for i in x..x + w {
             for j in z..z + d {
-                let layers = id.brick().unwrap().height_layers()
-                    - i32::from(design.shape_type == Shape::Door as u8);
-                for layer in y..y + layers {
+                for layer in y..top {
                     assert!(cells.insert([i, layer, j], design).is_none());
                 }
             }
@@ -316,8 +359,8 @@ fn cells(parts: &[Placement]) -> HashMap<[i32; 3], Parameters> {
 }
 
 #[test]
-fn merging_preserves_materials_and_both_moving_leaves() {
-    for (kind, saved) in [(Kind::House, 36), (Kind::Shop, 16), (Kind::Tower, 41)] {
+fn repacking_preserves_materials_and_both_moving_leaves() {
+    for (kind, saved) in [(Kind::House, 43), (Kind::Shop, 16), (Kind::Tower, 41)] {
         for palette in [Palette::Classic, Palette::Coastal, Palette::Orchard] {
             for open in [true, false] {
                 let plan = Plan {
@@ -352,42 +395,78 @@ fn merging_preserves_materials_and_both_moving_leaves() {
 
 #[test]
 fn chunk_edges_preserve_every_cell_and_attachment_after_rotation() {
-    let unchanged = |b: &Building| {
-        b.parts
+    fn fixtures(b: &Building) -> Vec<&Placement> {
+        let mut parts = b
+            .parts
             .iter()
             .filter(|p| {
                 let id = BrickId::try_from(p.brick_id).unwrap().decode();
                 id.transmission != 0 || id.shape_type != Shape::Brick as u8
             })
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    for kind in [Kind::House, Kind::Shop, Kind::Tower] {
+            .collect::<Vec<_>>();
+        parts.sort_by_key(|p| &p.key);
+        parts
+    }
+
+    for (kind, door_layout) in [
+        (Kind::House, DoorLayout::Double),
+        (Kind::House, DoorLayout::Left),
+        (Kind::House, DoorLayout::Right),
+        (Kind::Shop, DoorLayout::Double),
+        (Kind::Shop, DoorLayout::Left),
+        (Kind::Shop, DoorLayout::Right),
+        (Kind::Tower, DoorLayout::Double),
+    ] {
         for direction in 0..4 {
             let plan = Plan {
                 kind,
+                door_layout,
                 direction,
                 ..Plan::default()
             };
             let whole = generate(&plan).unwrap();
             assert_eq!(whole, generate_at(&plan, [0, 0]).unwrap());
-            let fixtures = unchanged(&whole);
-            let expected = cells(&whole.parts);
-            // Hit each internal plot joint of a three-plot-wide building,
-            // including both axes at once and sites on either side of zero.
-            for plot in [[-1, -2], [6, 7], [7, 7], [i32::MIN + 7, i32::MAX - 2]] {
+            // Stable placements and keys when only the door pose changes.
+            let mut closed = whole.clone();
+            for p in &mut closed.parts {
+                p.swing = 0;
+            }
+            assert_eq!(
+                closed,
+                generate_at(
+                    &Plan {
+                        open: false,
+                        ..plan.clone()
+                    },
+                    [8, -8]
+                )
+                .unwrap()
+            );
+            let before = rotated(&plan).unwrap();
+            let expected = cells(&before.parts);
+            let fixed = fixtures(&before);
+            // Either internal plot joint can be a chunk edge, independently
+            // on each axis. Include the signed limits and negative plots.
+            for plot in [
+                [0, 0],
+                [0, 6],
+                [0, 7],
+                [6, 0],
+                [6, 6],
+                [6, 7],
+                [i32::MIN + 7, i32::MAX - 2],
+                [-1, -2],
+                [7, 7],
+            ] {
                 let building = generate_at(&plan, plot).unwrap();
-                assert_eq!(building.size, whole.size);
-                assert_eq!(building.door, whole.door);
+                assert_eq!(building.size, before.size);
+                assert_eq!(building.door, before.door);
                 boxes_at(&building, plot);
-                assert_eq!(unchanged(&building), fixtures);
+                assert_eq!(fixtures(&building), fixed);
                 let actual = cells(&building.parts);
                 assert_eq!(actual.len(), expected.len());
                 for (at, design) in &expected {
-                    assert_eq!(
-                        &actual[at], design,
-                        "{kind:?} {direction} {plot:?} at {at:?}"
-                    );
+                    assert_eq!(&actual[at], design, "{plan:?} {plot:?} at {at:?}");
                 }
             }
         }
