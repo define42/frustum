@@ -260,7 +260,8 @@ impl Prepared {
     }
 
     /// Selectors pack plot, required flags, excluded flags and the optional
-    /// rectangular body height in Quads. An empty slice describes a static scene.
+    /// brick body height or terrain draw depth in Quads. An empty slice
+    /// describes a static scene.
     pub fn with_selectors(
         records: &[f32],
         meshes: &[Bounds],
@@ -272,7 +273,7 @@ impl Prepared {
         let mut walls = visibility::Walls::default();
         for (i, row) in records.as_chunks::<11>().0.iter().enumerate() {
             let selector = selectors.get(i).copied().unwrap_or_default();
-            let [_, required, excluded, _] = selector.to_le_bytes();
+            let [_, required, excluded, depth] = selector.to_le_bytes();
             let layers = (-row[0]).max(0.);
             let mesh = row[0].max(0.) as usize;
             let mut instance = *bytemuck::from_bytes::<Instance>(bytemuck::cast_slice(&row[1..]));
@@ -312,8 +313,21 @@ impl Prepared {
                 if sample {
                     continue;
                 }
-                // Picking and optical depth need the original surface. Only
-                // shorten the draw instance by the height of the real cap.
+                // Only shorten ordinary dry supports, after saving the physical
+                // column. Draw bounds and occluders must use the same box.
+                if walking
+                    && mesh == 0
+                    && surface == Surface::Solid
+                    && (layers > 0. || instance.material == 1.)
+                    && (6..=12).contains(&depth)
+                {
+                    let keep = f32::from(depth) / 3.;
+                    if keep < instance.scale[1] {
+                        instance.offset[1] += instance.scale[1] - keep;
+                        instance.scale[1] = keep;
+                    }
+                }
+                // The detailed variant draws the real cap separately.
                 if layers > 0. || instance.material == 2. {
                     let cap = if layers > 0. && layers % 4. == 0. {
                         4.
@@ -698,6 +712,35 @@ mod tests {
             levels[5] = level;
             scene.select(&levels);
             assert_eq!(scene.batches.len(), usize::from(level & 0xc3 == 0x81));
+        }
+    }
+
+    #[test]
+    fn clipped_terrain_keeps_the_physical_column_and_cap_height() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        for (layers, cap) in [(12., 4.), (13., 1.)] {
+            let rows = [
+                [0., 8., -6., 0., 8., 12., 8., 1., 1., 1., 1.],
+                [-layers, 8., -6., 0., 8., 12., 8., 1., 1., 1., -1.25],
+            ];
+            let selectors = [[1, 0, 1, 6], [1, 1, 0, 6]].map(u32::from_le_bytes);
+            let mut scene =
+                Prepared::with_selectors(rows.as_flattened(), &meshes, true, &selectors)
+                    .finish(&meshes, &[]);
+            assert_eq!(scene.columns.len(), 1);
+            assert_eq!(scene.columns[0].min.y, -6.);
+            assert_eq!(scene.columns[0].max.y, 6.);
+            for level in [0, 1] {
+                scene.select(&[0, level]);
+                let wall = scene.instances[scene.batches[0].start as usize / size_of::<Instance>()];
+                assert_eq!(wall.offset[1], 4.);
+                if level == 0 {
+                    assert_eq!(wall.scale[1], 2.);
+                } else {
+                    assert_eq!(wall.scale[1], 2. - cap / 3.);
+                    assert_eq!(wall.material, crate::stack_material(layers - cap, -1.25));
+                }
+            }
         }
     }
 

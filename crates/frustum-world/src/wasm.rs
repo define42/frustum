@@ -183,6 +183,8 @@ struct Tile<'a> {
     surface: crate::Surface,
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall: Option<u8>,
     basin: Option<crate::Basin>,
     shore: Option<crate::Shore>,
     beach: bool,
@@ -218,9 +220,10 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
     output(|s| {
         let world = s.world.as_ref().ok_or("Missing world")?;
         let layout = world.chunk_columns([cx, cz])?;
+        let walls = compact.then(|| layout.wall_depths(world));
         let mut tiles = Vec::with_capacity(layout.columns.len());
         let mut seen = std::collections::BTreeSet::new();
-        for (plot, col, tone) in layout.columns {
+        for (i, (plot, col, tone)) in layout.columns.into_iter().enumerate() {
             let [dx, dz] = plot.map(|p| p.rem_euclid(PLOTS));
             let mut parts = Vec::new();
             let mut ground_mask = None;
@@ -279,6 +282,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
             });
             tiles.push(Tile {
                 surface: col.surface,
+                wall: walls.as_ref().and_then(|depths| depths[i]),
                 base: compact.then(|| {
                     col.shore
                         .map_or_else(|| col.basin.map_or(-1, |b| -b.depth - 1), |s| s.base())

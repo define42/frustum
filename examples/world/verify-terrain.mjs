@@ -68,6 +68,17 @@ export function verifyTerrain(tiles, scene) {
   const expected = new Map();
   for (const [i, tile] of tiles.entries()) {
     assert.equal(scene[i].base, verifyPlot(tile, i, expected));
+    assert.equal(tile.wall, undefined);
+    if (tile.shore || tile.water) assert.equal(scene[i].wall, undefined);
+    if (i >= 8 && i < 56 && i%8 !== 0 && i%8 !== 7) {
+      const neighbours = [tile, tiles[i-1], tiles[i+1], tiles[i-8], tiles[i+8]];
+      const dry = neighbours.every(t => {
+        const id = decodeBrickId(BigInt(t.ground));
+        return !t.shore && !t.water && id.opacity === 7 && !id.transmission && !id.emission && !id.metalness;
+      });
+      const drop = tile.elevation - Math.min(...neighbours.map(t => t.elevation));
+      assert.equal(scene[i].wall, dry && drop <= 6 ? drop + 6 : undefined);
+    }
     assert.equal(scene[i].count, tile.count);
     assert.equal(scene[i].tone, tile.tone);
     assert.deepEqual(scene[i].shore, tile.shore);

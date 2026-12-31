@@ -395,6 +395,19 @@ test('distant foliage keeps its authored paint even when a merged branch is larg
   assert.deepEqual(Array.from(records.slice(11,22)),[0,0,10,0,8,Math.fround(4/3),8,1,1,1,0]);
 });
 
+test('walking packs the same wall depth for both terrain supports and leaves the cap alone', () => {
+  const v = viewer();
+  for (const wall of [6, 12, undefined]) {
+    const selectors = [];
+    const chunk = {tiles:[{...grass,wall}],levels:[0]};
+    const records = v.chunkRecords(chunk,selectors);
+    assert.deepEqual(selectors.map(s=>s>>>24),[wall ?? 0,wall ?? 0,1,0]);
+    assert.equal(records[5],Math.fround(73/3));
+    assert.equal(records[16],records[5]);
+    assert.deepEqual(v.chunkRecords(chunk),v.chunkRecords({tiles:[grass],levels:[0]}));
+  }
+});
+
 test('dense and sparse chunks transfer exactly their packed 11-float rows', () => {
   const v = viewer();
   const color = brick.color;

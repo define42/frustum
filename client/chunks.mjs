@@ -129,10 +129,14 @@ function chunkRecords({tiles, levels}, selectors) {
   // views do not have to build every detailed mesh.
   function instance(required, excluded, mesh, color, x, y, z, w, h, d, material = 0, detail = 0, hidden) {
     if (selectors) {
-      // Only rectangular bricks and tiles have a solid body up to the deck.
-      // Record its height in Quads separately from any studs above it.
-      const body = typeof mesh !== 'number' && (mesh.shape === 0 || mesh.shape === 3)
-        && !mesh.transparent ? mesh.size[1]*3 : 0;
+      // The high byte holds a height in Quads. Terrain supports share one
+      // draw depth across both variants. Detailed bricks exclude their studs.
+      let body = 0;
+      if (typeof mesh === 'number') {
+        if (mesh < 0 || (mesh === 0 && material === 1)) body = tiles[plot].wall ?? 0;
+      } else if ((mesh.shape === 0 || mesh.shape === 3) && !mesh.transparent) {
+        body = mesh.size[1]*3;
+      }
       selectors.push(required || excluded ? plot | required<<8 | excluded<<16 | body<<24 : 0);
     } else if ((level & required) !== required || (level & excluded)) return;
     // A fully capped flat or sloped body can share its existing bare mesh.
