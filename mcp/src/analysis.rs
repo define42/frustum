@@ -4,8 +4,9 @@ use crate::{
     blueprint::{Model, Part},
     connect::contacts,
     editor::{footprint, resize, unique_ids},
+    validate::DoorColumns,
 };
-use frustum_brick::{Dimensions, Shape};
+use frustum_brick::{Dimensions, Height, Shape};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -75,6 +76,7 @@ pub fn optimize(
     let mut rectangles = Vec::new();
     let mut selected = 0;
     let mut skipped = 0;
+    let mut has_span = false;
     for p in &model.parts {
         let id = p.instance_id.ok_or("Missing instanceId")?;
         if selection.as_ref().is_some_and(|ids| !ids.contains(&id)) {
@@ -86,6 +88,9 @@ pub fn optimize(
         } else if matches!(p.brick.shape, Shape::Brick | Shape::Tile)
             && p.brick.dimensions == Dimensions::default()
         {
+            has_span |= p.brick.shape == Shape::Brick
+                && p.brick.height == Height::Full
+                && matches!(footprint(p.brick), [8, 2] | [2, 8]);
             rectangles.push(Rectangle {
                 part: p.clone(),
                 removed: Vec::new(),
@@ -106,6 +111,16 @@ pub fn optimize(
         }
     }
 
+    // Widening a paired-door lintel removes its side connections. Check the
+    // whole model, since a selection may omit doors or either end support.
+    let mut lintels = HashMap::new();
+    if has_span && rectangles.iter().any(|r| !r.removed.is_empty()) {
+        let id = |i: usize| model.parts[i].instance_id.unwrap();
+        for lintel in DoorColumns::collect(model)?.lintels(model, &mut |_, _| {}) {
+            lintels.insert(id(lintel.beam), lintel.ends.map(|end| end.map(id)));
+        }
+    }
+
     let before = model.parts.len();
     let mut replacements = Vec::new();
     let mut removed = HashSet::new();
@@ -114,12 +129,25 @@ pub fn optimize(
     for mut r in rectangles.into_iter().filter(|r| !r.removed.is_empty()) {
         let p = r.part;
         r.removed.sort_unstable();
+        // A single replacement that contains the beam and every support
+        // keeps the entire joint rigid, whichever instance ID survives.
+        let kept = p.instance_id.unwrap();
+        if !lintels.is_empty() {
+            let contains = |id: &u64| *id == kept || r.removed.binary_search(id).is_ok();
+            if std::iter::once(&kept)
+                .chain(&r.removed)
+                .filter_map(|id| lintels.get(id))
+                .any(|ends| !ends.iter().flatten().all(contains))
+            {
+                continue;
+            }
+        }
         replacements.push(json!({
             "instanceId": p.instance_id, "removedInstanceIds": r.removed,
             "at": p.pos, "size": footprint(p.brick), "brickId": p.id(&model.palette).to_string()
         }));
         removed.extend(r.removed);
-        updates.insert(p.instance_id.unwrap(), p);
+        updates.insert(kept, p);
     }
     let applied = args.apply.unwrap_or(false) && !removed.is_empty();
     if applied {
@@ -200,7 +228,7 @@ pub fn support(model: &Model) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frustum_brick::{Brick, Height};
+    use frustum_brick::Brick;
     use serde_json::from_value;
 
     fn part(id: u64, pos: [i32; 3], width: u8) -> Part {
@@ -288,6 +316,87 @@ mod tests {
             }
         }
         assert_eq!(occupied.len(), 2 * 33 * 33);
+    }
+
+    #[test]
+    fn optimization_preserves_paired_door_lintels_even_for_partial_selections() {
+        use crate::{gravity, validate};
+        use frustum_brick::architecture::Piece;
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let mut frame = vec![
+            part(1, [-1, 0, 0], 10),
+            part(2, [0, 4, 0], 4),
+            part(3, [4, 4, 0], 4),
+            part(4, [-1, 28, 0], 1),
+            part(5, [0, 28, 0], 8),
+            part(6, [8, 28, 0], 1),
+            // Same dimensions above the lintel, with no side links to lose.
+            part(7, [-1, 32, 0], 1),
+            part(8, [0, 32, 0], 8),
+        ];
+        frame[1].brick = door;
+        frame[2].brick = Brick {
+            direction: 2,
+            ..door
+        };
+        for p in &mut frame[3..] {
+            p.brick.studs_z = 2;
+        }
+        // The right end hangs from the lintel, one course above its post.
+        for (x, height) in [(-1, 28), (8, 24)] {
+            for y in (4..height).step_by(4) {
+                frame.push(part(frame.len() as u64 + 1, [x, y, 0], 1));
+            }
+        }
+        let stable = |m: &Model| {
+            let ids: Vec<_> = m.parts.iter().map(|p| p.instance_id.unwrap()).collect();
+            let report = validate::validate(m, &ids).unwrap();
+            assert_eq!(report["valid"], true, "{report}");
+            let fall = gravity::simulate(m, gravity::Gravity { ground_layer: None }).unwrap();
+            assert_eq!(fall["moveCount"], 0, "{fall}");
+        };
+        for turns in 0..4 {
+            let mut original = model(frame.clone());
+            for p in &mut original.parts {
+                let piece = Piece::new(p.pos, p.brick).turned(turns);
+                p.pos = piece.at;
+                p.brick = piece.brick;
+            }
+            stable(&original);
+            for (color, selection, grouped, saved) in [
+                (1, None, HashSet::new(), 1),
+                (0, Some(vec![4, 5]), HashSet::new(), 0),
+                (0, Some(vec![5, 6]), HashSet::new(), 0),
+                (0, Some(vec![4, 5, 7, 8]), HashSet::new(), 1),
+                (0, None, HashSet::from([6]), 1),
+                // Joining all three pieces keeps both ends attached.
+                (0, Some(vec![4, 5, 6]), HashSet::new(), 2),
+                (0, None, HashSet::new(), 3),
+            ] {
+                let mut m = original.clone();
+                m.parts[5].color = color;
+                let before = m.clone();
+                let args = |apply| Optimize {
+                    apply: Some(apply),
+                    instance_ids: selection.clone(),
+                };
+                let preview = optimize(&mut m, args(false), &grouped).unwrap();
+                assert_eq!(m, before);
+                assert_eq!(preview["savedCount"], saved, "turn {turns}: {preview}");
+                assert_eq!(preview["skippedGroupedCount"], grouped.len());
+                if saved == 1 {
+                    assert_eq!(preview["replacements"][0]["removedInstanceIds"], json!([8]));
+                }
+                let applied = optimize(&mut m, args(true), &grouped).unwrap();
+                assert_eq!(applied["replacements"], preview["replacements"]);
+                assert_eq!(applied["applied"], saved != 0);
+                assert_eq!(m.parts.len(), before.parts.len() - saved as usize);
+                stable(&m);
+            }
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use frustum_brick::{
     Shape,
 };
 use frustum_content::{Asset, Pack, Reference, Registry};
-use frustum_world::{DoorLayout, DoorLeaf, Plan, Structure, World};
+use frustum_world::{DoorLayout, DoorLeaf, Input, Plan, Player, Structure, World};
 use std::path::Path;
 
 const APPROACH: [i32; 2] = [1, 3];
@@ -19,6 +19,8 @@ fn house(door_layout: DoorLayout, elevation: i32, template: &str) -> World {
         ("smooth-step", Shape::Tile, 8, 8, 0),
         ("west-studs", Shape::Slope, 8, 8, 1),
         ("east-studs", Shape::Slope, 8, 8, 3),
+        ("short-ramp", Shape::Slope, 8, 6, 0),
+        ("corner-ramp", Shape::ConvexCorner, 8, 6, 0),
         ("ramp-away", Shape::Slope, 8, 7, 0),
         ("ramp-toward", Shape::Slope, 8, 7, 2),
     ] {
@@ -153,4 +155,36 @@ fn turning_or_raising_a_ramp_can_obstruct_an_open_door() {
         .set_door_leaf("home", DoorLeaf::Both, true, Some(true))
         .unwrap_err()
         .contains("blocked"));
+}
+
+#[test]
+fn players_can_walk_both_ways_under_a_lintel_beside_a_ramp() {
+    fn walk(w: &World, p: &mut Player, dz: f64, ticks: usize) -> f64 {
+        for _ in 0..ticks {
+            p.step(
+                w,
+                Input {
+                    movement: [0., dz],
+                    ..Input::default()
+                },
+            );
+            assert!(p.state().grounded && p.has_clearance(w), "{:?}", p.state());
+        }
+        p.state().position[2]
+    }
+
+    // At layer 12, standing on the rear deck puts the player's head above
+    // the lintel. The actual low end of the ramp leaves room to walk through.
+    for layout in [DoorLayout::Left, DoorLayout::Right, DoorLayout::Double] {
+        for ramp in ["short-ramp", "corner-ramp"] {
+            let mut w = house(layout, 12, ramp);
+            w.edit_terrain([1, 4], 12).unwrap();
+            let mut p = w.spawn_player([12., 33.75]).unwrap();
+            walk(&w, &mut p, -1., 43);
+            let building = w.use_door_leaf(&p, DoorLeaf::Both, true).unwrap();
+            assert!(building.plan.open && building.plan.outward);
+            assert!(walk(&w, &mut p, -1., 48) < 22., "enter {layout:?} {ramp}");
+            assert!(walk(&w, &mut p, 1., 96) > 31., "exit {layout:?} {ramp}");
+        }
+    }
 }

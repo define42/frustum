@@ -2,9 +2,9 @@
 use crate::{
     blueprint::{FigureSpec, Model},
     editor::in_grid,
-    validate::{cells, ordered_cells, Cell},
+    validate::{cells, ordered_cells, Cell, DoorColumns},
 };
-use frustum_brick::{Brick, Shape};
+use frustum_brick::{Brick, Shape, DOOR_HEIGHT};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -55,6 +55,9 @@ struct Index {
     columns: HashMap<[i32; 2], Vec<Span>>,
     group: Vec<usize>,
     components: usize,
+    gaps: HashMap<(usize, usize), usize>,
+    links: Vec<[usize; 5]>,
+    clear: Joins,
 }
 
 fn root(parent: &mut [usize], mut i: usize) -> usize {
@@ -65,20 +68,67 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+// Compact union-find for the fixed components joined by lintels with a gap.
+// Only a figure reaching into such a gap can change these connections.
+struct Joins {
+    parent: Vec<usize>,
+    count: usize,
+}
+
+impl Joins {
+    fn new(n: usize) -> Self {
+        Self {
+            parent: (0..n).collect(),
+            count: 0,
+        }
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let a = root(&mut self.parent, a);
+        let b = root(&mut self.parent, b);
+        if a != b {
+            self.parent[a] = b;
+            self.count += 1;
+        }
+    }
+
+    fn flatten(&mut self) {
+        for i in 0..self.parent.len() {
+            self.parent[i] = root(&mut self.parent, i);
+        }
+    }
+
+    fn lintels(n: usize, links: &[[usize; 5]], blocked: &[usize]) -> Self {
+        let mut joins = Self::new(n);
+        for (i, &[beam, a, b, c, d]) in links.iter().enumerate() {
+            if !blocked.contains(&i) {
+                for end in [a, b, c, d] {
+                    joins.join(beam, end);
+                }
+            }
+        }
+        joins.flatten();
+        joins
+    }
+}
+
 impl Index {
     // The static assembly can have multiple components: a figure with a foot
     // on each of two baseplates connects them only at some stops.
     fn build(model: &Model, moving: usize) -> Result<Self, String> {
         let mut columns = HashMap::<_, Vec<Span>>::new();
-        let mut groups: Vec<_> = (0..model.parts.len()).collect();
-        let mut components = groups.len() - 1;
-        for (i, c) in ordered_cells(model)? {
+        let mut fixed = Joins::new(model.parts.len());
+        let ordered = ordered_cells(model)?;
+        let mut doors = DoorColumns::new(model);
+        for (i, c) in ordered {
             if i == moving {
                 continue;
             }
             let [x, y, z] = model.parts[i].pos;
-            let col = columns.entry([x + c.dx, z + c.dz]).or_default();
+            let key = [x + c.dx, z + c.dz];
+            let col = columns.entry(key).or_default();
             let bottom = y + c.bottom;
+            doors.record(key.map(i64::from), i, bottom.into(), (y + c.top).into());
             // Cells arrive bottom first. In a collision-free column only the
             // last part can overlap or have a stud at this next underside.
             if let Some(prev) = col.last() {
@@ -87,12 +137,7 @@ impl Index {
                     return Err("Fixed parts intersect. Check validate_model first.".into());
                 }
                 if meets_stud && c.pocket {
-                    let a = root(&mut groups, prev.owner);
-                    let b = root(&mut groups, i);
-                    if a != b {
-                        groups[a] = b;
-                        components -= 1;
-                    }
+                    fixed.join(prev.owner, i);
                 }
             }
             col.push(Span {
@@ -102,11 +147,47 @@ impl Index {
                 owner: i,
             });
         }
-        let group = (0..groups.len()).map(|i| root(&mut groups, i)).collect();
+        let mut gaps = HashMap::new();
+        let mut links = Vec::new();
+        for lintel in doors.lintels(model, &mut |a, b| fixed.join(a, b)) {
+            let beam = lintel.beam;
+            let mut gap = false;
+            for leaf in lintel.leaves {
+                if model.parts[leaf].pos[1] + DOOR_HEIGHT < model.parts[beam].pos[1] {
+                    gaps.insert((leaf, beam), links.len());
+                    gap = true;
+                }
+            }
+            if gap {
+                let [[a, b], [c, d]] = lintel.ends;
+                links.push([beam, a, b, c, d]);
+            } else {
+                lintel.links(|a, b| fixed.join(a, b));
+            }
+        }
+        fixed.flatten();
+        let components = model.parts.len() - 1 - fixed.count;
+        let mut group = fixed.parent;
+        // Give the components that can split a dense prefix of group IDs.
+        // A blocked stop then needs work proportional only to these links.
+        let mut ids = HashMap::new();
+        if !links.is_empty() {
+            for part in links.iter_mut().flatten() {
+                let next = ids.len();
+                *part = *ids.entry(group[*part]).or_insert(next);
+            }
+            for g in &mut group {
+                *g = ids.get(g).copied().unwrap_or(*g + ids.len());
+            }
+        }
+        let clear = Joins::lintels(ids.len(), &links, &[]);
         Ok(Self {
             columns,
             group,
             components,
+            gaps,
+            links,
+            clear,
         })
     }
 
@@ -116,10 +197,11 @@ impl Index {
         model: &Model,
         [x, y, z]: At,
         layout: &[Cell],
+        lifted: bool,
     ) -> (usize, usize, Option<Value>) {
         let mut seated = 0;
-        let mut components = self.components + 1;
-        let mut joined = None;
+        let mut feet = [0; 2];
+        let mut blocked = Vec::new();
         let mut collision = None;
         for c in layout {
             let (u, v) = (x + c.dx, z + c.dz);
@@ -137,18 +219,36 @@ impl Index {
             if j > 0 && col[j - 1].top == bottom && col[j - 1].stud {
                 let below = &col[j - 1];
                 if c.pocket {
+                    feet[seated] = self.group[below.owner];
                     seated += 1;
-                    let group = self.group[below.owner];
-                    if joined != Some(group) {
-                        components -= 1;
-                        joined = Some(group);
-                    }
                 } else if c.blocks_stud {
                     collision.get_or_insert_with(|| hit(below, "studInterference"));
                 }
             }
             if let Some(s) = col.get(j).filter(|s| s.bottom < y + c.top) {
                 collision.get_or_insert_with(|| hit(s, "bodyOverlap"));
+            }
+            // In a clear column only the immediate neighbors can be the
+            // door and its first overhead beam. Use the posed cell's bottom.
+            if !lifted && !self.gaps.is_empty() && j > 0 && j < col.len() {
+                if let Some(&link) = self.gaps.get(&(col[j - 1].owner, col[j].owner)) {
+                    blocked.push(link);
+                }
+            }
+        }
+        let changed;
+        let joins = if blocked.is_empty() {
+            &self.clear
+        } else {
+            changed = Joins::lintels(self.clear.parent.len(), &self.links, &blocked);
+            &changed
+        };
+        let group = |i| joins.parent.get(i).copied().unwrap_or(i);
+        let mut components = self.components + 1 - joins.count;
+        if seated > 0 {
+            components -= 1;
+            if seated == 2 && group(feet[0]) != group(feet[1]) {
+                components -= 1;
             }
         }
         (seated, components, collision)
@@ -233,7 +333,7 @@ pub fn validate(model: &Model, args: Route) -> Result<Value, String> {
         .chain(raised.iter().map(|&(i, at)| (i, at, true)));
     for (i, at, lifted) in checks {
         let direction = stops[i].1;
-        let (studs, components, hit) = index.check(model, at, &layouts[&direction]);
+        let (studs, components, hit) = index.check(model, at, &layouts[&direction], lifted);
         if lifted {
             blocked += usize::from(hit.is_some());
         } else {
@@ -310,6 +410,90 @@ mod tests {
     }
 
     #[test]
+    fn a_hinged_door_is_part_of_the_assembly_at_a_stop() {
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let mut parts = vec![([-6, 0, 0], Brick::new(10, 1)), ([0, 4, 0], door)];
+        for y in (4..24).step_by(4) {
+            parts.push(([-1, y, 0], Brick::new(1, 1)));
+        }
+        let mut m = model(parts);
+        m.parts[0].pos = [-5, 4, 0];
+        let args = json!({"instanceId":1, "stops":[{"at":m.parts[0].pos}]});
+        assert_eq!(run(&m, args.clone())["valid"], true);
+        m.parts.pop(); // A missing upper clip leaves only a side contact.
+        let r = run(&m, args);
+        assert_eq!(r["failures"][0]["connectedComponents"], 2);
+    }
+
+    #[test]
+    fn a_moving_arm_can_interrupt_a_lintel_only_at_some_stops() {
+        let door = Brick {
+            shape: Shape::Door,
+            ..Brick::new(4, 1)
+        };
+        let mut parts = vec![
+            ([-1, 0, -2], Brick::new(10, 4)),
+            ([0, 4, 0], door),
+            (
+                [4, 4, 0],
+                Brick {
+                    direction: 2,
+                    ..door
+                },
+            ),
+            ([0, 48, 0], Brick::new(8, 2)),
+        ];
+        for x in [-1, 8] {
+            for y in (4..48).step_by(4) {
+                parts.push(([x, y, 1], Brick::new(1, 1)));
+                if y < 24 {
+                    parts.push(([x, y, 0], Brick::new(1, 1)));
+                }
+            }
+            parts.push(([x, 48, 0], Brick::new(1, 2)));
+        }
+        for y in (4..20).step_by(4) {
+            parts.push(([2, y, -2], Brick::new(2, 2)));
+        }
+        let mut m = model(parts);
+        m.parts[0].brick.figure.pose = Pose::named("waving").unwrap();
+        m.parts[0].pos = [2, 20, -1]; // The original pose must not mask the beam.
+        let stops = [[2, 20, -2], [2, 20, -1], [2, 20, -2]];
+        let r = run(
+            &m,
+            json!({"instanceId":1,"stops":stops.map(|at| json!({"at":at})),"liftLayers":1}),
+        );
+        assert_eq!(r["twoStudStops"], 3);
+        assert_eq!(r["collisionFreeStops"], 3);
+        assert_eq!(r["connectedStops"], 2);
+        assert_eq!(r["clearanceFailures"], 0);
+        assert_eq!(r["failureCount"], 1);
+        assert_eq!(r["failures"][0]["index"], 1);
+        assert_eq!(r["failures"][0]["connectedComponents"], 2);
+        let ids = (1..=m.parts.len() as u64).collect::<Vec<_>>();
+        for (i, at) in stops.into_iter().enumerate() {
+            m.parts[0].pos = at;
+            let report = grid::validate(&m, &ids).unwrap();
+            assert_eq!(report["valid"], i != 1, "{report}");
+            assert_eq!(report["connectedComponents"], if i == 1 { 2 } else { 1 });
+        }
+
+        // A second pair in the rear row still holds the same beam when
+        // the raised arm interrupts only the front row.
+        for i in [2, 3] {
+            let mut rear = m.parts[i].clone();
+            rear.pos[2] = 1;
+            rear.instance_id = Some(m.parts.len() as u64 + 1);
+            m.parts.push(rear);
+        }
+        let r = run(&m, json!({"instanceId":1, "stops":[{"at":stops[1]}]}));
+        assert_eq!(r["valid"], true, "{r}");
+    }
+
+    #[test]
     fn checks_intermediate_headroom_without_editing_the_figure() {
         let mut parts = vec![
             ([-2, 0, -1], Brick::new(6, 7)),
@@ -358,7 +542,7 @@ mod tests {
                 let layout = cells(m.parts[0].brick).unwrap();
                 for at in [[0, 4, 0], [3, 4, 1], [0, 2, 2], [0, 5, 0]] {
                     m.parts[0].pos = at;
-                    let (studs, components, hit) = index.check(&m, at, &layout);
+                    let (studs, components, hit) = index.check(&m, at, &layout, false);
                     let report = grid::validate(&m, &[1, 2, 3]).unwrap();
                     let links =
                         connect::neighbors(&m, from_value(json!({"instanceId":1})).unwrap())

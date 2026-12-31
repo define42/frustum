@@ -68,13 +68,19 @@ impl Collider {
     }
 }
 
-/// Direction from the bottom of a flight of stairs to its landing.
+/// Direction from the low edge of a ramp to its highest point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Uphill {
     North,
     East,
     South,
     West,
+    /// Two planes rising to one high corner. At each point the surface
+    /// follows the lower of the X and Z rises. East is +X and south is +Z.
+    Corner {
+        east: bool,
+        south: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,18 +96,43 @@ impl Contact {
     fn at(self, p: [f64; 3]) -> Collider {
         let mut c = self.bounds;
         if let Some(uphill) = self.uphill {
-            let axis = match uphill {
-                Uphill::East | Uphill::West => 0,
-                Uphill::North | Uphill::South => 2,
+            let run = |axis: usize, positive: bool| {
+                if positive {
+                    p[axis] - c.min[axis]
+                } else {
+                    c.max[axis] - p[axis]
+                }
             };
-            let gap = c.gap(p, 2 - axis);
-            let reach = (RADIUS * RADIUS - gap * gap).max(0.).sqrt();
-            let run = match uphill {
-                Uphill::East | Uphill::South => p[axis] - c.min[axis],
-                Uphill::West | Uphill::North => c.max[axis] - p[axis],
+            let length = |axis: usize| c.max[axis] - c.min[axis];
+            let rise = |axis, distance| {
+                let gap = c.gap(p, 2 - axis);
+                let reach = (RADIUS * RADIUS - gap * gap).max(0.).sqrt();
+                (distance + reach) / length(axis)
             };
-            let fraction = ((run + reach) / (c.max[axis] - c.min[axis])).clamp(0., 1.);
-            c.max[1] = c.min[1] + fraction * (c.max[1] - c.min[1]);
+            let fraction = match uphill {
+                Uphill::East | Uphill::West => rise(0, run(0, uphill == Uphill::East)),
+                Uphill::South | Uphill::North => rise(2, run(2, uphill == Uphill::South)),
+                Uphill::Corner { east, south } => {
+                    let (x, z) = (run(0, east), run(2, south));
+                    let (w, d) = (length(0), length(2));
+                    // A rim point furthest along one axis is optimal if it
+                    // still lies on that face. Otherwise the highest point
+                    // lies where the circle meets the shared diagonal.
+                    let fx = rise(0, x);
+                    let fz = rise(2, z);
+                    if fx * d <= z {
+                        fx
+                    } else if fz * w <= x {
+                        fz
+                    } else {
+                        // Solve |t * (w, d) - (x, z)|² = radius² for the larger t.
+                        let len2 = w * w + d * d;
+                        let disc = RADIUS * RADIUS * len2 - (x * d - z * w).powi(2);
+                        (x * w + z * d + disc.max(0.).sqrt()) / len2
+                    }
+                }
+            };
+            c.max[1] = c.min[1] + fraction.clamp(0., 1.) * (c.max[1] - c.min[1]);
         }
         c
     }

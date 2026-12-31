@@ -102,6 +102,66 @@ fn door_obstacle(
     }
 }
 
+// Split the upper surface into the same inclined faces and level rear
+// rows as the mesh. The controller takes the highest point reached by
+// the circular footprint, so two overlapping ramps form an inner valley.
+fn player_ramp(brick: &Brick, bounds: Collider, emit: &mut impl FnMut(Collider, Option<Uphill>)) {
+    let slope = brick.slope_profile().expect("inclined surface");
+    let d = brick.dimensions;
+    let gap = d.clearance / (2. * d.pitch);
+    let extent = |n: u8| (f64::from(n) * d.pitch - d.clearance) / d.pitch;
+    let (w, depth) = (extent(brick.studs_x), extent(brick.studs_z));
+    let toe = bounds.min[1] + slope.toe / d.pitch;
+    let mut base = bounds;
+    for axis in [0, 2] {
+        base.min[axis] += gap;
+        base.max[axis] -= gap;
+    }
+    base.max[1] = toe;
+    emit(base, None);
+
+    let turn = usize::from(brick.direction);
+    let directions = [Uphill::South, Uphill::West, Uphill::North, Uphill::East];
+    let up_z = directions[turn];
+    let up_x = directions[(turn + 3) % 4];
+    let mut face = |x0: f64, z0: f64, x1: f64, z1: f64, uphill| {
+        // A one-stud run has no flat row beyond its crest.
+        if x0 >= x1 || z0 >= z1 {
+            return;
+        }
+        let mut inset = [x0, z0, w - x1, depth - z1];
+        inset.rotate_right(turn);
+        let min = [base.min[0] + inset[0], toe, base.min[2] + inset[1]];
+        let max = [
+            base.max[0] - inset[2],
+            bounds.max[1],
+            base.max[2] - inset[3],
+        ];
+        emit(Collider::solid(min, max), uphill);
+    };
+    let z = slope.z.run / d.pitch;
+    if let Some(x) = slope.x.filter(|_| slope.convex) {
+        let x = x.run / d.pitch;
+        let corner = Uphill::Corner {
+            east: turn == 0 || turn == 3,
+            south: turn < 2,
+        };
+        face(0., 0., x, z, Some(corner));
+        face(x, 0., w, z, Some(up_z));
+        face(0., z, x, depth, Some(up_x));
+        face(x, z, w, depth, None);
+    } else {
+        face(0., 0., w, z, Some(up_z));
+        let back = (brick.shape == Shape::RidgeTile).then_some(directions[(turn + 2) % 4]);
+        face(0., z, w, depth, back);
+        if let Some(x) = slope.x {
+            let x = x.run / d.pitch;
+            face(0., 0., x, z, Some(up_x));
+            face(x, 0., w, z, None);
+        }
+    }
+}
+
 pub(super) fn door_body(part: &Placement, x: f64, layer: i32, z: f64) -> Collider {
     let (lo, hi) = part.door_bounds().expect("valid door");
     let translate = |[u, h, v]: [f64; 3]| [x + u, f64::from(layer) / 3. + h, z + v];
@@ -213,9 +273,11 @@ impl World {
             emit(wall(min[0], min[1], max[0], max[1]), None);
             return;
         }
+        let overlaps = |c: Collider| {
+            c.max[0] >= min[0] && c.min[0] <= max[0] && c.max[2] >= min[1] && c.min[2] <= max[1]
+        };
         let mut visible = |c: Collider, uphill: Option<Uphill>| {
-            if c.max[0] >= min[0] && c.min[0] <= max[0] && c.max[2] >= min[1] && c.min[2] <= max[1]
-            {
+            if overlaps(c) {
                 emit(c, uphill);
             }
         };
@@ -315,7 +377,21 @@ impl World {
                         }) {
                             continue;
                         }
-                        visible(c, None);
+                        if matches!(query, Query::Player)
+                            && matches!(
+                                brick.shape,
+                                Shape::Slope
+                                    | Shape::RidgeTile
+                                    | Shape::InnerCorner
+                                    | Shape::ConvexCorner
+                            )
+                        {
+                            if overlaps(c) {
+                                player_ramp(&brick, c, &mut visible);
+                            }
+                        } else {
+                            visible(c, None);
+                        }
                     }
                 }
             }
@@ -397,7 +473,73 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frustum_brick::Lod;
+    use frustum_brick::{Height, Lod};
+    use frustum_physics::RADIUS;
+
+    #[test]
+    fn standing_height_follows_the_highest_point_under_the_rotated_footprint() {
+        struct Ramp(Brick);
+        impl Scene for Ramp {
+            fn visit(&self, _: [f64; 2], _: [f64; 2], emit: &mut dyn FnMut(Collider)) {
+                let top = f64::from(self.0.height_layers()) / 3.;
+                emit(Collider::solid([0.; 3], [8., top, 8.]));
+            }
+
+            fn visit_player(
+                &self,
+                min: [f64; 2],
+                max: [f64; 2],
+                mut emit: &mut dyn FnMut(Collider, Option<Uphill>),
+            ) {
+                self.visit(min, max, &mut |c| player_ramp(&self.0, c, &mut emit));
+            }
+        }
+
+        for height in [Height::Full, Height::Quad] {
+            for shape in [
+                Shape::Slope,
+                Shape::ConvexCorner,
+                Shape::InnerCorner,
+                Shape::RidgeTile,
+            ] {
+                for direction in 0..4 {
+                    let brick = Brick {
+                        height,
+                        shape,
+                        direction,
+                        ..Brick::new(8, 8)
+                    };
+                    let slope = brick.slope_profile().unwrap();
+                    let pitch = brick.dimensions.pitch;
+                    let gap = brick.dimensions.clearance / (2. * pitch);
+                    // On the convex diagonal, the highest reachable point
+                    // advances equally far on X and Z within the same radius.
+                    let reach = if slope.convex {
+                        RADIUS / 2_f64.sqrt()
+                    } else {
+                        RADIUS
+                    };
+                    for t in [1.5_f64, 6.5] {
+                        let run = if shape == Shape::RidgeTile {
+                            t.min(8. - t)
+                        } else {
+                            t
+                        };
+                        let top = f64::from(brick.height_layers()) / 3.;
+                        let y = (slope.toe / pitch + (run + reach - gap) * slope.z.grade).min(top);
+                        let (mut x, mut z) = (t, t);
+                        for _ in 0..direction {
+                            (x, z) = (8. - z, x);
+                        }
+                        let ramp = Ramp(brick);
+                        let p = Player::spawn(&ramp, [x, y, z]).unwrap();
+                        assert!(p.has_clearance(&ramp));
+                        assert!(Player::spawn(&ramp, [x, y - 0.01, z]).is_err());
+                    }
+                }
+            }
+        }
+    }
 
     fn check_profile(brick: Brick) {
         // The medium mesh has the same inclined faces without studs or pockets.

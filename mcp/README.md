@@ -412,7 +412,7 @@ For a hinged leaf in the model editor, use `{"at":[0,0,0],"shape":"door","doorDe
 
 Leave 4 × 1 studs and 20 Quad layers clear, with wall support at the hinge side. A separate 4 × 1 Quad Tile can share the mounting origin. It occupies the bottom layer and can support an adjacent hinge regardless of placement order. The editor validates the closed mounting position. Building plans control movement in the world.
 
-An 8 × 2 Full brick can serve as a lintel above a pair of hinged leaves. It must be the first piece above all eight cells of the doorway. A minifigure reaching into that space from the next row interrupts the span. Place Full bricks at the lintel’s height across both studs at each end. Both `validate_model` and `simulate_gravity` use these side connections. The lintel stays attached to its end beams even if one or both leaves and their hinge posts settle lower. The hinge posts alone cannot hold the lintel.
+An 8 × 2 Full brick can serve as a lintel above a pair of hinged leaves. It must be the first piece above all eight cells of the doorway. A minifigure reaching into that space from the next row interrupts the span. Place Full bricks at the lintel’s height across both studs at each end. `validate_model`, `simulate_gravity` and `validate_route` use these side connections. The lintel stays attached to its end beams even if one or both leaves and their hinge posts settle lower. The hinge posts alone cannot hold the lintel.
 
 For a semicircular opening, place a Full 4 × 1 `archBrick` on a 4 × 1 brick. The outer two studs seat in the feet. The middle two clear the opening without connecting. The Quad arch is lower and would hit those middle studs. Use separate supports under its feet. Arches spanning one or two cells have no pockets. Every size has a fully studded top.
 
@@ -450,7 +450,7 @@ Use `hairStyle` with `short`, `none`, `swept`, `bob` or `bun`. The server snaps 
 }
 ```
 
-The check leaves the visitor, pose and revision unchanged. It tests both feet for stud connections, checks collisions and requires one connected assembly at every stop. Each stop can override `direction`. The optional `figure` overrides the pose or appearance for the check.
+The check leaves the visitor, pose and revision unchanged. It tests both feet for stud connections, checks collisions and requires one connected assembly at every stop. The check counts supported door hinges and tests whether the visitor interrupts a lintel at that stop. Each stop can override `direction`. The optional `figure` overrides the pose or appearance for the check.
 
 By default only the stops are checked. Set `liftLayers` to 1–32 to sample vertical movement and intermediate cells above the higher of two adjacent stops. Lifted routes require axis-aligned segments and a constant facing. The server allows up to 8,192 extra collision samples and reports the first 32 failures with zero-based stop indices. The samples use conservative grid bounds. They cannot establish continuous motion or balance.
 
@@ -521,7 +521,7 @@ Sessions sharing the same `--output-dir` can reuse prefabs by name. `save_prefab
 - `get_inventory` counts exact design IDs, including colour and orientation.
 - `analyze_support` treats the lowest occupied layer as the base and follows seated studs downward. It flags unsupported pieces and overhangs beyond the outer rows and columns carrying each part. Internal gaps and loads are outside this check.
 - `simulate_gravity` suggests downward grid moves for a collision-free assembly. Seated connections, supported door hinges and fixed lintels over paired doors stay rigid. The floor defaults to the lowest occupied layer. Inspect the returned `changes` with `preview_edits` or pass them to `update_bricks`. This calculation ignores rotation, friction and tipping.
-- `optimize_bricks` proposes full-edge merges of standard bricks or tiles at the same layer with matching colour, material codes, height and shape. It preserves studs and pockets, skips named groups and keeps the lowest ID per merge. Merging transparent bricks removes internal faces and can change their apparent tint. Use `instanceIds` to limit the search or group panes that should stay separate. Review `replacements` before using `apply:true` to commit one undoable edit. The greedy search can leave further possible savings.
+- `optimize_bricks` proposes full-edge merges of standard bricks or tiles at the same layer with matching colour, material codes, height and shape. It preserves studs and pockets, skips named groups and keeps the lowest ID per merge. A merge that resizes a paired door’s lintel must include all of its end supports, even when the selection covers only part of the doorway. Merging transparent bricks removes internal faces and can change their apparent tint. Use `instanceIds` to limit the search or group panes that should stay separate. Review `replacements` before using `apply:true` to commit one undoable edit. The greedy search can leave further possible savings.
 
 ### Check the result and save
 

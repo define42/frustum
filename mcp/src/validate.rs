@@ -217,6 +217,23 @@ struct DoorProbe {
     hinge: Key,
 }
 
+pub(crate) struct Lintel {
+    pub beam: usize,
+    pub ends: [[usize; 2]; 2],
+    pub leaves: [usize; 2],
+}
+
+impl Lintel {
+    pub fn links(&self, mut link: impl FnMut(usize, usize)) {
+        for [a, b] in self.ends {
+            link(self.beam, a);
+            if a != b {
+                link(self.beam, b);
+            }
+        }
+    }
+}
+
 // Only retain cells at a door, its hinge and the possible lintel ends.
 // Use the collision pass's actual occupied intervals, in bottom-up order.
 // Mounting boxes miss extended arms and include the empty threshold layer.
@@ -259,7 +276,34 @@ impl DoorColumns {
         }
     }
 
-    pub fn links(self, model: &Model, mut link: impl FnMut(usize, usize)) {
+    // For callers without a collision pass, keep and sort only relevant spans.
+    pub fn collect(model: &Model) -> Result<Self, String> {
+        let mut doors = Self::new(model);
+        if !doors.probes.is_empty() {
+            for (i, p) in model.parts.iter().enumerate() {
+                let [x, y, z] = p.pos.map(i64::from);
+                for c in cells(p.brick)? {
+                    doors.record(
+                        [x + i64::from(c.dx), z + i64::from(c.dz)],
+                        i,
+                        y + i64::from(c.bottom),
+                        y + i64::from(c.top),
+                    );
+                }
+            }
+            for column in doors.columns.values_mut() {
+                column.sort_by_key(|s| s.bottom);
+            }
+        }
+        Ok(doors)
+    }
+
+    // Hinge contacts are independent of any obstruction above a leaf.
+    pub fn lintels(
+        self,
+        model: &Model,
+        hinge_link: &mut dyn FnMut(usize, usize),
+    ) -> impl Iterator<Item = Lintel> {
         let Self { columns, probes } = self;
         let parts = &model.parts;
         let base = |i: usize| i64::from(parts[i].pos[1]);
@@ -282,8 +326,8 @@ impl DoorColumns {
             else {
                 continue;
             };
-            link(part, lower);
-            link(part, upper);
+            hinge_link(part, lower);
+            hinge_link(part, upper);
 
             // A hinged leaf and its posts can settle independently of the floor
             // above. Only the first piece over every cell of both leaves can be
@@ -317,18 +361,26 @@ impl DoorColumns {
                     .then_some(k)
             };
             if let [Some(a), Some(b)] = [0, 1].map(support) {
-                lintels.entry((j, row[0][1 - axis])).or_insert([None; 2])[end] = Some([a, b]);
+                lintels.entry((j, row[0][1 - axis])).or_insert([None; 2])[end] =
+                    Some((part, [a, b]));
             }
         }
-        for ((beam, _), ends) in lintels {
-            if let [Some(left), Some(right)] = ends {
-                for [a, b] in [left, right] {
-                    link(beam, a);
-                    if a != b {
-                        link(beam, b);
-                    }
-                }
-            }
+        lintels
+            .into_iter()
+            .filter_map(|((beam, _), [left, right])| {
+                let (a, l) = left?;
+                let (b, r) = right?;
+                Some(Lintel {
+                    beam,
+                    ends: [l, r],
+                    leaves: [a, b],
+                })
+            })
+    }
+
+    pub fn links(self, model: &Model, mut link: impl FnMut(usize, usize)) {
+        for lintel in self.lintels(model, &mut link) {
+            lintel.links(&mut link);
         }
     }
 
