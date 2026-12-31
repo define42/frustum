@@ -9,6 +9,7 @@ mod building_parts;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod controls;
 mod door;
+mod grid;
 mod homestead;
 mod landscape;
 pub mod live;
@@ -29,6 +30,7 @@ pub use avatar::{avatar_brick, avatar_mesh};
 pub use frustum_architecture::{DoorLayout, DoorOverride, Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
+pub use grid::{LOCAL_REACH, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use settlement::{DoorLeaf, Paving, Structure, MAX_BUILDINGS};
 pub use shore_layers::{ShoreBrick, ShoreLayers};
@@ -56,15 +58,6 @@ pub const fn supports_generator(version: u32) -> bool {
 pub const MAX_WATER_DEPTH: i32 = 54;
 /// Bottom of the deepest bed plate. Extend solid walls to this level.
 pub const BEDROCK: i32 = -MAX_WATER_DEPTH - 1;
-/// Width and depth of one chunk in plots.
-pub const PLOTS: i32 = 8;
-/// Studs along an edge of a plot and a chunk respectively.
-pub const PLOT_STUDS: i32 = 8;
-pub const STUDS: i32 = PLOTS * PLOT_STUDS;
-/// Radius in studs of the walking brick scene. Matches the renderer's page::REACH.
-pub const LOCAL_REACH: i32 = 6 * STUDS;
-/// Width in chunks of one independently streamed brick page.
-pub const PAGE_CHUNKS: i32 = 4;
 pub const MAX_PARTS: usize = frustum_content::MAX_PARTS;
 pub const MAX_EDITS: usize = 4096;
 // Keep the existing feature budget, including room for the tallest ground stacks.

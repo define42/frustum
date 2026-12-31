@@ -8,12 +8,14 @@ use bytemuck::{bytes_of, cast_slice, pod_read_unaligned, Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec4};
 use std::{collections::BTreeMap, ops::Range};
 
-const STUDS: f32 = 64.;
-/// Keep in sync with frustum_world::LOCAL_REACH for streaming and edits.
-pub const REACH: f32 = 6. * STUDS;
-const SIDE: usize = 4;
-// At an eye position of zero, chunk -7 ends exactly at -384 and is in range.
-const RADIUS: i32 = (REACH / STUDS) as i32 + 1;
+#[path = "../../frustum-world/src/grid.rs"]
+mod grid;
+
+const STUDS: f32 = grid::STUDS as f32;
+pub const REACH: f32 = grid::LOCAL_REACH as f32;
+const SIDE: usize = grid::PAGE_CHUNKS as usize;
+// Include the chunk ending exactly at the negative edge of the radius.
+const RADIUS: i32 = grid::LOCAL_REACH / grid::STUDS + 1;
 const WIDTH: usize = (2 * RADIUS + 1) as usize;
 const OWNER_STRIDE: f32 = (1 << 18) as f32;
 
