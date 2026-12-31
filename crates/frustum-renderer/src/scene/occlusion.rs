@@ -4,7 +4,8 @@ mod grid;
 use super::{planes, Bounds};
 use glam::{Mat4, Vec3, Vec4};
 
-pub(super) const REACH: f32 = 48.;
+const FACE_REACH: f32 = 48.;
+pub(super) const REACH: f32 = 96.;
 const MAX_FACES: usize = 8;
 const MARGIN: f32 = 0.03;
 
@@ -88,6 +89,10 @@ impl Occlusion {
         self.near = Some(extent + MARGIN);
     }
 
+    pub(super) fn overlaps(&self, bounds: Bounds) -> bool {
+        bounds.visible(&self.planes)
+    }
+
     pub(crate) fn add(&mut self, bounds: Bounds) {
         let Some(near) = self.near else { return };
         let b = bounds.translated(-self.eye);
@@ -97,7 +102,10 @@ impl Occlusion {
         {
             return;
         }
-        self.grid.add(bounds);
+        self.grid.add(self.eye, bounds);
+        if distance_sq > FACE_REACH * FACE_REACH {
+            return;
+        }
         for axis in 0..3 {
             let distance = gap[axis];
             if distance <= near[axis] {
@@ -138,6 +146,10 @@ impl Occlusion {
         }
     }
 
+    pub(super) fn finish(&mut self) {
+        self.grid.reduce();
+    }
+
     pub(crate) fn hides(&self, bounds: Bounds) -> bool {
         if self.faces.is_empty() || !bounds.min.cmple(bounds.max).all() {
             return false;
@@ -146,7 +158,7 @@ impl Occlusion {
         self.faces.iter().any(|f| f.hides(b))
     }
 
-    pub(super) fn hides_solid(&self, bounds: Bounds) -> bool {
+    pub(crate) fn hides_solid(&self, bounds: Bounds) -> bool {
         self.hides(bounds) || self.grid.hides(bounds)
     }
 

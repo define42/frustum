@@ -272,6 +272,19 @@ def check_distant_occlusion(renderer):
       // A sub-tile opening between slopes 1/12 and 2/21 must survive.
       r.scene(new Float32Array([...left,...right(34)]),3);
       expect('Narrow opening',2,true);
+
+      // These walls start 68 and 84 studs away, beyond the nearby face tests.
+      const farLeft = [0,16,0,-37, 18,24,1, .2,.7,.3,0];
+      const farRight = x => [0,x,0,-53, 18,24,1, .2,.7,.3,0];
+      for (const wall of [farLeft,farRight(30)]) {
+        r.scene(new Float32Array(wall),3);
+        expect('Single distant wall',1,true);
+      }
+      r.scene(new Float32Array([...farLeft,...farRight(30)]),3);
+      expect('Overlapping distant walls',2,false);
+      // Moving just the right wall opens a slit between slopes 2/68 and 3/85.
+      r.scene(new Float32Array([...farLeft,...farRight(35)]),3);
+      expect('Distant slit',2,true);
       r.brickPage(0,-4,none,designs);
       r.scene(none,3);
       expect('Cleared scene',0,false);

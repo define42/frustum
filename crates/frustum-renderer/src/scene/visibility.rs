@@ -197,7 +197,9 @@ impl Walls {
     ) {
         let Some(extent) = self.extent else { return };
         let local = eye - offset;
-        if local.distance_squared(local.clamp(extent.min, extent.max)) > REACH * REACH {
+        if local.distance_squared(local.clamp(extent.min, extent.max)) > REACH * REACH
+            || !walls.overlaps(extent.translated(offset))
+        {
             return;
         }
         for &(selector, b) in &self.boxes {
@@ -422,6 +424,7 @@ impl Visibility {
                     self.ground.collect(&scene.walls, offset, levels);
                 }
             }
+            self.walls.finish();
         }
 
         // Matching box panes can stay in batches. Distance haze and

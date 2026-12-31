@@ -105,7 +105,7 @@ impl View<'_> {
     }
 
     pub fn visible(&self, bounds: Bounds) -> bool {
-        bounds.visible(&self.planes) && self.coverage(bounds) != Coverage::Full
+        bounds.visible(&self.planes) && !self.walls.is_some_and(|walls| walls.hides_solid(bounds))
     }
 
     fn classify(&self, bounds: Bounds) -> Visibility {
