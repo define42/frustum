@@ -2,7 +2,7 @@
 //! instances and bounds for the existing draw ranges survive the initial upload.
 use crate::scene::{
     occlusion::{Coverage, Occlusion},
-    planes, Bounds, GlassOrder, Instance,
+    planes, Bounds, GlassOrder, Instance, Vertex,
 };
 use bytemuck::{bytes_of, cast_slice, pod_read_unaligned, Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec4};
@@ -45,6 +45,25 @@ fn mounting_cell(material: &mut f32) -> Result<Option<usize>, &'static str> {
 pub fn origin(chunk: IVec2) -> Vec3 {
     let [x, z] = chunk.to_array().map(|n| n.rem_euclid(256) as f32 * STUDS);
     Vec3::new(x, 0., z)
+}
+
+/// One quad per opposite face pair of a distant opaque box. Keep the
+/// positive face and store the opposite corners in the unused rim fields.
+/// The first slot marks a pair in the gap between convex and concave rims.
+/// Painted meshes use the same gap only in the fourth slot.
+pub fn camera_cube() -> Vec<Vertex> {
+    let mut vertices = Vec::with_capacity(18);
+    for pair in crate::scene::cube().as_chunks::<12>().0 {
+        let (positive, negative) = pair.split_at(6);
+        for (&front, back) in positive.iter().zip(negative) {
+            let [x, y, z] = back.position.map(|p| p as i16 * i16::MAX);
+            vertices.push(Vertex {
+                edges: [-256, x, y, z],
+                ..front
+            });
+        }
+    }
+    vertices
 }
 
 /// One frame's ownership of the coarse landscape. Index relative to the
@@ -178,7 +197,7 @@ pub struct Page {
     face_bounds: [Bounds; SIDE * SIDE],
     face_ranges: [Range<u32>; SIDE * SIDE],
     pub face_offset: u64,
-    visible_faces: [bool; SIDE * SIDE],
+    face_draws: Vec<Range<u32>>,
     draws: Vec<(usize, Range<u32>)>,
     glass_draws: usize,
 }
@@ -305,7 +324,7 @@ impl Page {
                 face_bounds,
                 face_ranges,
                 face_offset: face_offset as u64,
-                visible_faces: [false; SIDE * SIDE],
+                face_draws: Vec::new(),
                 draws: Vec::new(),
                 glass_draws: 0,
             },
@@ -319,7 +338,7 @@ impl Page {
         let shift = Vec3::new(offset.x as f32, 0., offset.y as f32) * STUDS;
         let mut visible = [false; SIDE * SIDE];
         let mut refine = [false; SIDE * SIDE];
-        self.visible_faces.fill(false);
+        self.face_draws.clear();
         self.draws.clear();
         self.glass_draws = 0;
         for (i, bounds) in self.bounds.iter().enumerate() {
@@ -340,9 +359,19 @@ impl Page {
             visible[i] = true;
             refine[i] = self.multiple_ranges[i]
                 && (coverage == Coverage::Partial || view.crosses_plane(parent));
-            if !self.face_ranges[i].is_empty() {
-                self.visible_faces[i] =
-                    !refine[i] || view.visible(self.face_bounds[i].translated(shift));
+            let faces = &self.face_ranges[i];
+            if !faces.is_empty()
+                && (!refine[i] || view.visible(self.face_bounds[i].translated(shift)))
+            {
+                if let Some(last) = self
+                    .face_draws
+                    .last_mut()
+                    .filter(|last| last.end == faces.start)
+                {
+                    last.end = faces.end;
+                } else {
+                    self.face_draws.push(faces.clone());
+                }
             }
         }
         if !visible.contains(&true) {
@@ -361,8 +390,8 @@ impl Page {
         self.draws.extend(merged(glass.iter().filter_map(select)));
     }
 
-    pub fn has_glass(&self) -> bool {
-        self.glass_start < self.batches.len()
+    pub fn has_visible_glass(&self) -> bool {
+        self.glass_draws < self.draws.len()
     }
 
     pub fn bricks(&self, glass: bool) -> impl Iterator<Item = (usize, Range<u32>)> + '_ {
@@ -375,13 +404,7 @@ impl Page {
     }
 
     pub fn faces(&self) -> impl Iterator<Item = Range<u32>> + '_ {
-        let ranges = self
-            .face_ranges
-            .iter()
-            .enumerate()
-            .filter(|(cell, _)| self.visible_faces[*cell])
-            .map(|(_, range)| (0, range.clone()));
-        merged(ranges).map(|(_, range)| range)
+        self.face_draws.iter().cloned()
     }
 }
 
@@ -392,6 +415,29 @@ mod tests {
 
     fn view(eye: Vec3) -> View<'static> {
         View::new(perspective(eye, eye - Vec3::Z, 1., 1.5, 0.), eye)
+    }
+
+    #[test]
+    fn camera_cube_preserves_both_windings_and_normals_on_all_axes() {
+        let full = cube();
+        let compact = camera_cube();
+        assert_eq!(compact.len(), 18);
+        for (face, pair) in compact
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .zip(full.as_chunks::<12>().0)
+        {
+            for (i, v) in face.iter().enumerate() {
+                assert_eq!(v.position, pair[i].position);
+                assert_eq!(v.normal, pair[i].normal);
+                let [tag, x, y, z] = v.edges;
+                let snorm = |n| f32::from(n) / f32::from(i16::MAX);
+                assert!(snorm(tag) < 0. && snorm(tag) > -1. / 64.);
+                assert_eq!([x, y, z].map(snorm), pair[i + 6].position);
+                assert_eq!(v.normal.map(|n| -n), pair[i + 6].normal);
+            }
+        }
     }
 
     #[test]
@@ -418,11 +464,12 @@ mod tests {
             Page::build(IVec2::new(0, -4), rows.as_flattened(), &[], &[bounds], &[]).unwrap();
         let last: Instance = pod_read_unaligned(&data[size_of::<Instance>()..]);
         assert_eq!(last.material, glass - (1 << 18) as f32);
-        assert!(page.has_glass());
         page.cull(IVec2::new(0, -4), &mut view(Vec3::ZERO));
+        assert!(page.has_visible_glass());
         assert!(page.bricks(false).eq([(0, 0..1)]));
         assert!(page.bricks(true).eq([(0, 1..2)]));
         page.cull(IVec2::ZERO, &mut view(Vec3::ZERO));
+        assert!(!page.has_visible_glass());
         assert!(page.bricks(true).next().is_none());
     }
 
@@ -618,7 +665,7 @@ mod tests {
             for (material, cell) in [(finish, 0), (finish - 2. * OWNER_STRIDE, 1)] {
                 let (page, data) = build(material).unwrap();
                 assert_eq!(page.bounds[cell].min.x, 63.65);
-                assert_eq!(page.has_glass(), glass);
+                assert_eq!(page.glass_start < page.batches.len(), glass);
                 let instance: Instance = pod_read_unaligned(&data);
                 assert_eq!(
                     instance.material,

@@ -1,10 +1,14 @@
-//! Camera-only visibility. These lists contain buffer offsets, never GPU
-//! handles. A local upload, detail change or window shift discards the key.
+//! Cached camera visibility and independent shadow draw lists. These lists
+//! contain buffer offsets, never GPU handles. A local upload, detail change
+//! or window shift discards the key.
 use super::{
+    chunk_offset,
     occlusion::{Occlusion, REACH},
-    planes, selected, Bounds, Instance, Scene,
+    planes, selected, terrain, Bounds, Instance, Landscape, Scene,
 };
+use crate::page;
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec3Swizzles, Vec4};
+use std::ops::Range;
 
 // Keep in sync with the end of the horizontal fade in water_surface.
 const DISTANT_WATER: f32 = 116.;
@@ -204,6 +208,57 @@ impl Walls {
     }
 }
 
+/// Solid geometry in draw order. Ranges index instances in a single upload.
+/// Chunk spans avoid looking up a GPU buffer for every individual draw.
+#[derive(Default)]
+pub(crate) struct SolidDraws {
+    pub terrain: Vec<(usize, Range<u32>)>,
+    pub chunks: Vec<(IVec2, Range<usize>)>,
+    pub batches: Vec<(usize, Range<u32>)>,
+}
+
+impl SolidDraws {
+    pub fn update<'a>(
+        &mut self,
+        clip: Mat4,
+        center: IVec2,
+        chunks: impl Iterator<Item = (IVec2, &'a Scene)>,
+        terrain: &terrain::Window,
+        walls: Option<&Occlusion>,
+    ) {
+        let planes = planes(clip);
+        let visible = |b: Bounds| b.visible(&planes) && !walls.is_some_and(|w| w.hides(b));
+        let offset = |key: IVec2| chunk_offset(key - center);
+        self.terrain.clear();
+        self.terrain
+            .extend(terrain.visible(|key, b| visible(b.translated(offset(key)))));
+        self.chunks.clear();
+        self.batches.clear();
+        for (key, scene) in chunks {
+            let shift = offset(key);
+            // Shadow casters use their own light frustum and coarse geometry.
+            let batches = if walls.is_some() {
+                &scene.batches[..]
+            } else {
+                scene.casters()
+            };
+            let first = self.batches.len();
+            // Cull before joining. Even a single rejected instance must leave a gap.
+            self.batches
+                .extend(page::merged(batches.iter().filter_map(|b| {
+                    if !visible(b.bounds.translated(shift)) {
+                        return None;
+                    }
+                    let start = (b.start / size_of::<Instance>() as u64) as u32;
+                    Some((b.mesh, start..start + b.count))
+                })));
+            if self.batches.len() != first {
+                self.chunks.push((key, first..self.batches.len()));
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct WaterDraw {
     pub chunk: IVec2,
@@ -225,6 +280,10 @@ pub(crate) struct Visibility {
     camera: Option<(Mat4, [f32; 4])>,
     ground: Ground,
     pub walls: Occlusion,
+    // Page uploads can change landscape ownership without changing local walls.
+    distant_valid: bool,
+    pub distant_glass: bool,
+    pub landscape: Vec<Range<u32>>,
     pub water: Vec<WaterDraw>,
     pub glass: Vec<GlassDraw>,
     pub animated: bool,
@@ -236,6 +295,39 @@ impl Visibility {
         self.camera = None;
         self.ground.tops.clear();
         self.ground.peak = 0.;
+    }
+
+    pub fn invalidate_distant(&mut self) {
+        self.distant_valid = false;
+    }
+
+    /// Keep ownership, visible page ranges and uncovered landscape together.
+    /// They depend on the camera and geometry, independent of lighting or waves.
+    pub fn update_distant<'a>(
+        &mut self,
+        pages: impl Iterator<Item = (IVec2, &'a mut page::Page)>,
+        landscape: Option<(&Landscape, IVec2)>,
+    ) {
+        if self.distant_valid {
+            return;
+        }
+        let (clip, eye) = self
+            .camera
+            .expect("local visibility precedes distant visibility");
+        self.distant_glass = false;
+        self.landscape.clear();
+        if eye[3] > 0. {
+            let mut view = page::View::new(clip, Vec3::from_slice(&eye));
+            view.walls = Some(&self.walls);
+            for (offset, page) in pages {
+                page.cull(offset, &mut view);
+                self.distant_glass |= page.has_visible_glass();
+            }
+            if let Some((landscape, offset)) = landscape {
+                self.landscape.extend(landscape.visible(&view, offset));
+            }
+        }
+        self.distant_valid = true;
     }
 
     fn collect_glass(
@@ -293,10 +385,11 @@ impl Visibility {
         clip: Mat4,
         eye: [f32; 4],
         chunks: impl Iterator<Item = (IVec2, Vec3, &'a Scene, &'a [u8])> + Clone,
-    ) {
+    ) -> bool {
         if self.camera == Some((clip, eye)) {
-            return;
+            return false;
         }
+        self.distant_valid = false;
         self.camera = Some((clip, eye));
         let walking = eye[3] > 0.;
         let eye = Vec3::from_slice(&eye);
@@ -388,13 +481,14 @@ impl Visibility {
                 .then_with(|| a.chunk.to_array().cmp(&b.chunk.to_array()))
                 .then_with(|| a.start.cmp(&b.start))
         });
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{cube, perspective, Prepared};
+    use crate::scene::{cube, perspective, Batch, Prepared};
 
     fn sheet(x: f32, z: f32) -> [f32; 11] {
         [0., x, -6., z, 8., 6., 8., 0., 0., 1., 4.]
@@ -408,6 +502,86 @@ mod tests {
         let eye = Vec3::new(4., 6., z);
         let clip = perspective(eye, eye + Vec3::new(0., -6., -28.), 1.2, 1.5, 0.);
         (clip, eye.extend(1.).into())
+    }
+
+    #[test]
+    fn solid_draws_keep_gaps_mesh_boundaries_and_separate_chunk_buffers() {
+        let b = Bounds {
+            min: Vec3::new(3., 4., -20.),
+            max: Vec3::new(5., 6., -19.),
+        };
+        let s = Scene {
+            batches: vec![
+                Batch::new(0, b, 0..2),
+                Batch::new(0, b, 2..4),
+                Batch::new(0, b.translated(Vec3::X * 200.), 4..6),
+                Batch::new(0, b, 6..8),
+                Batch::new(1, b, 8..9),
+            ],
+            casters: Some(vec![Batch::new(2, b, 9..10)]),
+            ..Scene::default()
+        };
+        let center = IVec2::new(-1024, 33);
+        let next = center - IVec2::Y;
+        let chunks = [(center, &s), (next, &s)];
+        let mut draws = SolidDraws::default();
+        let terrain = terrain::Window::default();
+        let (clip, _) = camera(0.);
+        draws.update(
+            clip,
+            center,
+            chunks.into_iter(),
+            &terrain,
+            Some(&Occlusion::default()),
+        );
+        assert!(draws.terrain.is_empty());
+        assert_eq!(draws.chunks, [(center, 0..3), (next, 3..6)]);
+        for (_, span) in &draws.chunks {
+            assert_eq!(
+                draws.batches[span.clone()],
+                [(0, 0..4), (0, 6..8), (1, 8..9)]
+            );
+        }
+        draws.update(clip, center, chunks.into_iter(), &terrain, None);
+        assert_eq!(draws.chunks, [(center, 0..1), (next, 1..2)]);
+        assert_eq!(draws.batches, [(2, 9..10), (2, 9..10)]);
+    }
+
+    #[test]
+    fn page_changes_refresh_landscape_ownership_without_rebuilding_local_visibility() {
+        let key = IVec2::new(0, -4);
+        let land = Landscape(vec![(key, 64., 0..6)]);
+        let glass = crate::packed_material(4 << 14);
+        let row = [0., 4., 4., 4., 1., 1., 1., 1., 1., 1., glass];
+        let (mut page, _) =
+            page::Page::build(key, &row, &[], &[Bounds::from_vertices(&cube())], &[]).unwrap();
+        let mut v = Visibility::default();
+        let (clip, eye) = camera(0.);
+        let landscape = Some((&land, IVec2::ZERO));
+        assert!(v.update(clip, eye, std::iter::empty()));
+        v.update_distant(std::iter::once((key, &mut page)), landscape);
+        assert!(v.distant_glass && v.landscape.is_empty());
+        assert!(page.bricks(true).eq([(0, 0..1)]));
+        assert!(!v.update(clip, eye, std::iter::empty()));
+        v.update_distant(
+            std::iter::from_fn(|| panic!("reculling a cached camera")),
+            landscape,
+        );
+        assert!(v.distant_glass && v.landscape.is_empty());
+        v.invalidate_distant();
+        assert!(!v.update(clip, eye, std::iter::empty()));
+        v.update_distant(std::iter::empty(), landscape);
+        assert!(!v.distant_glass);
+        assert!(v.landscape.iter().cloned().eq(std::iter::once(0..6)));
+        v.invalidate_distant();
+        v.update_distant(std::iter::empty(), Some((&land, -key)));
+        assert!(v.landscape.is_empty());
+        let (clip, eye) = camera(1.);
+        assert!(v.update(clip, eye, std::iter::empty()));
+        v.update_distant(std::iter::empty(), landscape);
+        assert!(v.landscape.iter().cloned().eq(std::iter::once(0..6)));
+        v.invalidate();
+        assert!(v.update(clip, eye, std::iter::empty()));
     }
 
     #[test]

@@ -847,6 +847,10 @@ def check_wireframe_and_overdraw(renderer, wall):
         single += box
         stacked += box * copies
     normal = frame('off', 72, 0, single)
+    # The visible cells straddle X=0. Skip a leading cell and another
+    # between them in the instance buffer without drawing across the gap.
+    skipped = [0,-90,1,0, 2,2,1, 1,0,0,0, 0,-4,40,72, 2,2,1, 1,0,0,0]
+    same(normal, frame(None, 72, 0, single + skipped), "Shifted local instance ranges")
     same(normal, frame(None, 252, 0, stacked), "Coincident copies changed the scene")
     image = frame('heat', 252, 253)
     for copies in range(1, 7):
@@ -930,7 +934,42 @@ def check_wireframe_and_overdraw(renderer, wall):
     heat(culled, (240,157), 1)
     same(frame('wire', 13, 12), frame(None, 13, 12, barrier, lod=3), "Wireframe drew a culled batch")
     frame('off', 13, 0)
-    renderer.evaluate("r => r.setShadows(true,false)")
+
+    # Orbit one distant box without uploading it again. The off-screen
+    # blue box puts the visible red one at a nonzero instance offset.
+    renderer.evaluate("""r => {
+      r.scene(new Float32Array(),3);
+      r.brickCenter(0,0);
+      r.brickPage(0,-4,new Float32Array([
+        0,0,44,0, 8,8,8, 0,0,1,0,
+        0,88,40,88, 16,16,16, 1,0,0,0,
+      ]),new Uint32Array());
+    }""")
+    for face in reversed(range(6)):  # Finish on -X to test flipped overlay vertices.
+        renderer.evaluate("""(r,face) => {
+          const center = [96,48,-160], eye = center.slice();
+          eye[face >> 1] += (face & 1) ? 44 : -44;
+          if ((face >> 1) === 1) eye[2] += .01;
+          r.walk(eye,center,.6,1.5,0,center);
+        }""", face)
+        normal = frame(None, 7, 0)  # Three faces and the sky.
+        red, green, blue = normal.getpixel((192,128))
+        assert red > max(green, blue) + 20, ("Missing distant box face", face, red, green, blue)
+    frame('mesh+xray', 7, 12)  # Six triangles per overlay.
+    frame('wire', 7, 12)       # One two-sided overlay.
+    heat(frame('heat', 7, 7), (192,128), 1)
+    same(normal, frame('off', 7, 0), "Page overlays changed the visible box")
+    # The GPU origin wraps to the same value after 256 chunks. The old
+    # page must leave the draw list and return without another upload.
+    renderer.evaluate("r => r.brickCenter(256,0)")
+    frame(None, 1, 0)
+    renderer.evaluate("r => r.brickCenter(0,0)")
+    same(normal, frame(None, 7, 0), "Rebasing lost the distant box")
+    renderer.evaluate("r => r.setSolarTick(3201)")
+    frame(None, 7, 0)  # Relighting keeps the same visible range.
+    renderer.evaluate("r => r.brickPage(0,-4,new Float32Array(),new Uint32Array())")
+    frame(None, 1, 0)
+    renderer.evaluate("r => { r.setSolarTick(3200); r.setShadows(true,false); }")
     print("Verified wireframe, overdraw, exclusive modes and triangle accounting", flush=True)
 
 
@@ -1131,7 +1170,7 @@ def check_landscape(renderer, wall):
     def boundary(z):
         renderer.evaluate("""(r,z) => {
           r.walk([32,18,z], [32,18,z-1], 1, 1.5, 0, [32,12,z]);
-          if (!r.render() || r.triangles !== (z === 56 ? 13 : 2) ||
+          if (!r.render() || r.triangles !== (z === 56 ? 7 : 2) ||
               r.shadowTriangles || r.pick(0,0).length) throw Error('Brick/skyline transition failed');
         }""", z)
         return Image.open(io.BytesIO(wall.screenshot())).convert("RGB").getpixel((192, 128))
@@ -1168,12 +1207,16 @@ def check_brick_faces(renderer, wall):
           if (axis === 1) eye[2] += 0.01; // Keep world up distinct from the view axis.
           r.walk(eye, center, 1, 1.5, 0, center);
           if (merged) {
-            const quad = new Uint8Array(16);
+            // Chunk (-2,-2) belongs to the local window. Its box and
+            // face offset the face stream and the first visible instance.
+            const box = new Float32Array([0,128,0,128, 8,8,8, 1,0,0,0]);
+            const quads = new Uint8Array(32);
+            new Int16Array(quads.buffer).set([128,0,128,10*8+5,8,24]);
             start[axis] += side * size[axis];
-            new Int16Array(quad.buffer).set([...start, 5*8+face,
+            new Int16Array(quads.buffer,16).set([...start, 5*8+face,
               size[(axis+1)%3], size[(axis+2)%3]]);
-            quad.set([...rgb,paint], 12);
-            r.meshedBrickPage(-4,-4,new Float32Array(),new Uint32Array(),quad);
+            quads.set([...rgb,paint], 28);
+            r.meshedBrickPage(-4,-4,box,new Uint32Array(),quads);
           } else {
             const tint = [1,1,0.86,1.16,1.35][paint];
             const linear = rgb.map(c => tint*((c/255+0.055)/1.055)**2.4);
@@ -1186,7 +1229,7 @@ def check_brick_faces(renderer, wall):
             start[split] += size[split];
             r.brickPage(-4,-4,new Float32Array([...first,...box()]),new Uint32Array());
           }
-          if (!r.render() || r.triangles !== (merged ? 3 : 25) ||
+          if (!r.render() || r.triangles !== (merged ? 3 : 13) ||
               r.shadowTriangles || r.pick(0,0).length) throw Error('Wrong page face count');
         }""", [face, merged])
         return Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
@@ -1203,12 +1246,15 @@ def check_brick_faces(renderer, wall):
     renderer.evaluate("""r => {
       r.scene(new Float32Array(),3);
       r.brickCenter(0,0);
+      r.brickPage(-4,-4,new Float32Array(),new Uint32Array());
       r.walk([16,8,-212],[16,8,-240],1,1.5,0,[16,2,-212]);
       r.brickPage(0,-4,new Float32Array([
         0,0,0,8,32,16,2, 0,1,0,0,
         0,0,0,16,32,16,2, 1,0,0,-128-(4<<14)
       ]),new Uint32Array());
-      r.render();
+      // Glass retains all six faces. Only the opaque box is halved.
+      if (!r.render() || r.cameraTriangles !== 6+12+1)
+        throw Error('Wrong opaque/glass page count: '+r.cameraTriangles);
       r.brickPage(0,-4,new Float32Array(),new Uint32Array());
     }""")
     red, green, blue = Image.open(io.BytesIO(wall.screenshot())).convert("RGB").getpixel((192,128))
@@ -1216,7 +1262,6 @@ def check_brick_faces(renderer, wall):
 
     renderer.evaluate("""r => {
       const none = new Float32Array(), designs = new Uint32Array();
-      r.brickPage(-4,-4,none,designs);
       // A face on the positive Z boundary still belongs to the preceding chunk.
       const quad = new Uint8Array(16);
       new Int16Array(quad.buffer).set([0,0,64,5,64,108]);
@@ -1242,7 +1287,7 @@ def check_brick_faces(renderer, wall):
       expect(16,2);  // Beyond brick range only the ridge remains.
       const box = new Float32Array([0,8,2,8,8,8,8,1,0,0,0]);
       r.meshedBrickPage(0,-4,box,designs,quad);
-      expect(0,15);  // One box, one quad and the sky.
+      expect(0,9);   // Three box faces, one quad and the sky.
       r.brickPage(0,-4,none,designs);
       expect(0,2);   // Eviction restores the ridge.
     }""")

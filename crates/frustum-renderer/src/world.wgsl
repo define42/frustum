@@ -571,9 +571,25 @@ fn page_position(position: vec3f) -> vec3f {
     return vec3f(offset.x,position.y,offset.y);
 }
 
+fn page_surface_vertex(v: Brick) -> Distant {
+    let origin = page_position(v.offset);
+    var corner = v.position;
+    var normal = v.normal;
+    // Only page::camera_cube uses the first rim gap. For each axis
+    // choose the nearer face after wrapping the origin. Inside the slab
+    // both faces point away and ordinary back-face culling handles it.
+    if v.edges.x < 0.0 && v.edges.x > -1.0 / 64.0 {
+        if dot(frame.eye.xyz - (origin + 0.5*v.scale),normal) < 0.0 {
+            corner = v.edges.yzw;
+            normal = -normal;
+        }
+    }
+    let point = corner * v.scale + origin;
+    return Distant(frame.view_proj * vec4f(point,1.0),point,normal / v.scale,vec4f(brick_paint(v),v.material));
+}
+
 @vertex fn page_brick(v: Brick) -> Distant {
-    let point = v.position * v.scale + page_position(v.offset);
-    return Distant(frame.view_proj * vec4f(point,1.0),point,v.normal / v.scale,vec4f(brick_paint(v),v.material));
+    return page_surface_vertex(v);
 }
 
 fn linear_rgb(rgb: vec3f) -> vec3f {

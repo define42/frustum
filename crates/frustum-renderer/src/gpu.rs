@@ -4,7 +4,11 @@ use crate::{
     lighting::{Lighting, DAY},
     page,
     pipeline::{self, Frame, OverlayKind, Pipelines, Targets},
-    scene::{self, terrain, visibility::Visibility, Bounds, Instance, Prepared, Scene, Vertex},
+    scene::{
+        self, chunk_offset, terrain,
+        visibility::{SolidDraws, Visibility},
+        Bounds, Instance, Prepared, Scene, Vertex,
+    },
 };
 use bytemuck::{bytes_of, cast_slice, Zeroable};
 use glam::{IVec2, Mat4, Vec3};
@@ -36,6 +40,57 @@ enum WorldPass {
     Shadow,
     Solid,
     Wire,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PagePass {
+    Opaque,
+    Glass,
+    Wireframe,
+}
+
+/// One instanced vertex stream for a sequence of draws. WebGPU can vary
+/// firstInstance while keeping the buffer bound. WebGL 2 needs zero-based
+/// instances and a byte offset for each range. Neither path copies data.
+struct InstanceBinding<'a> {
+    first_instance: bool,
+    slot: u32,
+    stride: u64,
+    bound: Option<(&'a w::Buffer, u64)>,
+}
+
+impl<'a> InstanceBinding<'a> {
+    fn new<T>(renderer: &Renderer, slot: u32) -> Self {
+        Self {
+            first_instance: renderer.backend == "webgpu",
+            slot,
+            stride: size_of::<T>() as u64,
+            bound: None,
+        }
+    }
+
+    fn draw(
+        &mut self,
+        pass: &mut w::RenderPass,
+        buffer: &'a w::Buffer,
+        base: u64,
+        vertices: Range<u32>,
+        instances: Range<u32>,
+    ) -> u64 {
+        let triangles = (vertices.len() / 3) as u64 * instances.len() as u64;
+        if self.first_instance {
+            if self.bound != Some((buffer, base)) {
+                pass.set_vertex_buffer(self.slot, buffer.slice(base..));
+                self.bound = Some((buffer, base));
+            }
+            pass.draw(vertices, instances);
+        } else {
+            let start = base + u64::from(instances.start) * self.stride;
+            pass.set_vertex_buffer(self.slot, buffer.slice(start..));
+            pass.draw(vertices, 0..instances.len() as u32);
+        }
+        triangles
+    }
 }
 
 struct Poses {
@@ -231,10 +286,6 @@ fn take_instances(scene: &mut Scene, origin: Vec3) -> Vec<Instance> {
     instances
 }
 
-fn chunk_offset(delta: IVec2) -> Vec3 {
-    Vec3::new(delta.x as f32, 0., delta.y as f32) * 64.
-}
-
 // One predicted walking window. Only wet chunks whose neighbourhood changes
 // need a second buffer. The visible scene keeps using its original one.
 struct Prediction {
@@ -275,11 +326,8 @@ fn water_halo<'a>(key: IVec2, halo: &mut Vec<Bounds>, lookup: impl Fn(IVec2) -> 
 struct Scenery {
     frame: Option<Frame>,
     people: Vec<Player>,
-    distant_glass: bool,
     // Opaque camera geometry only. The sky and copy pass are fullscreen.
     triangles: u64,
-    // Preserve the actual terrain ranges when replaying a cached view.
-    terrain: Vec<Range<u32>>,
 }
 
 impl Scenery {
@@ -310,6 +358,8 @@ pub struct Renderer {
     triangles: Triangles,
     shadow_cpu_ms: f64,
     visibility: Visibility,
+    camera_draws: SolidDraws,
+    shadow_draws: SolidDraws,
     device: w::Device,
     queue: w::Queue,
     pending: Option<Arc<AtomicU32>>,
@@ -323,6 +373,7 @@ pub struct Renderer {
     frame: Frame,
     uniform: w::Buffer,
     meshes: Vec<Mesh>,
+    camera_cube: Mesh,
     support_meshes: w::Buffer,
     support_ranges: [Range<u32>; 16],
     terrain: Terrain,
@@ -414,12 +465,15 @@ impl Renderer {
         let flag = Arc::clone(&lost);
         device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
         let (supports, support_ranges) = terrain::meshes();
+        let camera_cube = page::camera_cube();
         let mut renderer = Self {
             backend: backend.into(),
             pending: (backend == "webgpu").then(|| Arc::new(AtomicU32::new(0))),
             triangles: Triangles::default(),
             shadow_cpu_ms: 0.,
             visibility: Visibility::default(),
+            camera_draws: SolidDraws::default(),
+            shadow_draws: SolidDraws::default(),
             surface,
             config,
             pipelines,
@@ -436,6 +490,10 @@ impl Renderer {
             uniform,
             frame: Frame::zeroed(),
             meshes: Vec::new(),
+            camera_cube: Mesh {
+                buffer: vertex_buffer(&device, "Distant box face pairs", cast_slice(&camera_cube)),
+                vertices: camera_cube.len() as u32,
+            },
             support_meshes: vertex_buffer(&device, "Terrain supports", cast_slice(&supports)),
             support_ranges,
             terrain: Terrain::new(&device),
@@ -561,7 +619,7 @@ impl Renderer {
         self.set_overlay(OverlayKind::Xray, enabled);
     }
 
-    /// Outline every submitted camera triangle, including back faces.
+    /// Outline all camera geometry, restoring back faces on distant boxes.
     #[wasm_bindgen(js_name = setWireframe)]
     pub fn set_wireframe(&mut self, enabled: bool) {
         self.set_overlay(OverlayKind::Wireframe, enabled);
@@ -630,6 +688,7 @@ impl Renderer {
             return Err(error("Invalid landscape mesh"));
         }
         self.scenery.invalidate();
+        self.visibility.invalidate_distant();
         self.landscape = (!bytes.is_empty()).then(|| {
             (
                 vertex_buffer(&self.device, "Distant landscape", bytes),
@@ -646,8 +705,11 @@ impl Renderer {
     /// Keep the previous mesh aligned across a chunk boundary until its replacement arrives.
     #[wasm_bindgen(js_name = landscapeOffset)]
     pub fn landscape_offset(&mut self, x: i32, z: i32) {
-        self.frame.landscape[0] = x as f32;
-        self.frame.landscape[2] = z as f32;
+        if self.frame.landscape[0] != x as f32 || self.frame.landscape[2] != z as f32 {
+            self.visibility.invalidate_distant();
+            self.frame.landscape[0] = x as f32;
+            self.frame.landscape[2] = z as f32;
+        }
     }
 
     /// Upload or evict one cached 4 × 4 page, independently of the local scene.
@@ -674,6 +736,7 @@ impl Renderer {
         faces: &[u8],
     ) -> Result<(), JsValue> {
         self.scenery.invalidate();
+        self.visibility.invalidate_distant();
         let chunk = IVec2::new(cx, cz);
         if records.is_empty() && faces.is_empty() {
             self.pages.remove(&chunk.to_array());
@@ -1153,10 +1216,6 @@ impl Renderer {
         // The visible mesh and X-ray can be combined. Each other mode
         // needs the entire image to keep its colours meaningful.
         let exclusive = |kind| matches!(kind, OverlayKind::Wireframe | OverlayKind::Overdraw);
-        if enabled && self.landscape.is_some() && !self.overlays.iter().any(|o| o.enabled) {
-            // Record the terrain ranges if this view was cached without them.
-            self.scenery.invalidate();
-        }
         for overlay in &mut self.overlays {
             if overlay.kind == kind {
                 overlay.enabled = enabled;
@@ -1281,36 +1340,31 @@ impl Renderer {
         shader: &pipeline::Pass,
         kind: WorldPass,
     ) -> u64 {
-        let matrix = if kind == WorldPass::Shadow {
-            self.frame.light
+        let (draws, terrain) = if kind == WorldPass::Shadow {
+            (&self.shadow_draws, &self.terrain_casters)
         } else {
-            self.frame.view_proj
+            (&self.camera_draws, &self.terrain)
         };
-        let planes = scene::planes(Mat4::from_cols_array_2d(&matrix));
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
         let mut triangles = 0;
-        let terrain = if kind == WorldPass::Shadow {
-            &self.terrain_casters
-        } else {
-            &self.terrain
-        };
-        if !terrain.window.instances.is_empty() {
+        let mut instances = InstanceBinding::new::<Instance>(self, 1);
+        if !draws.terrain.is_empty() {
             pass.set_vertex_buffer(0, self.support_meshes.slice(..));
         }
-        for (mask, range) in terrain.window.visible(|key, bounds| {
-            let b = bounds.translated(chunk_offset(key - self.brick_center));
-            b.visible(&planes) && (kind == WorldPass::Shadow || !self.visibility.walls.hides(b))
-        }) {
-            let start = u64::from(range.start) * size_of::<Instance>() as u64;
-            pass.set_vertex_buffer(1, terrain.buffer.0.slice(start..));
-            let vertices = self.support_ranges[mask].clone();
-            triangles += (vertices.len() / 3 * range.len()) as u64;
-            pass.draw(vertices, 0..range.len() as u32);
+        for (mask, range) in &draws.terrain {
+            triangles += instances.draw(
+                pass,
+                &terrain.buffer.0,
+                0,
+                self.support_ranges[*mask].clone(),
+                range.clone(),
+            );
         }
         let mut last = None;
         let mut special = false;
-        for (chunk, offset) in self.local_chunks() {
+        for (key, span) in &draws.chunks {
+            let chunk = &self.chunks[key];
             if kind == WorldPass::Solid && special != chunk.scene.special_opaque {
                 special = chunk.scene.special_opaque;
                 let active = if special {
@@ -1321,27 +1375,14 @@ impl Renderer {
                 pass.set_pipeline(&active.pipeline);
                 pass.set_bind_group(0, &active.group, &[]);
             }
-            let batches = match kind {
-                WorldPass::Shadow => chunk.scene.casters(),
-                WorldPass::Solid | WorldPass::Wire => &chunk.scene.batches,
-            };
-            for batch in batches {
-                let bounds = batch.bounds.translated(offset);
-                if !bounds.visible(&planes)
-                    || (kind != WorldPass::Shadow && self.visibility.walls.hides(bounds))
-                {
-                    continue;
-                }
-                let mesh = &self.meshes[batch.mesh];
-                if last != Some(batch.mesh) {
+            for (id, range) in &draws.batches[span.clone()] {
+                let mesh = &self.meshes[*id];
+                if last != Some(*id) {
                     pass.set_vertex_buffer(0, mesh.buffer.slice(..));
-                    last = Some(batch.mesh);
+                    last = Some(*id);
                 }
-                // WebGL 2 cannot draw with a non-zero first instance. Rebase
-                // the start of the buffer instead, without a second upload.
-                pass.set_vertex_buffer(1, chunk.instances.0.slice(batch.start..));
-                pass.draw(0..mesh.vertices, 0..batch.count);
-                triangles += u64::from(mesh.vertices / 3) * u64::from(batch.count);
+                triangles +=
+                    instances.draw(pass, &chunk.instances.0, 0, 0..mesh.vertices, range.clone());
             }
         }
         triangles
@@ -1353,11 +1394,11 @@ impl Renderer {
         // Every water instance draws the first two-sided quad of mesh zero.
         pass.set_vertex_buffer(0, self.meshes[0].buffer.slice(..));
         let mut triangles = 0;
+        let mut instances = InstanceBinding::new::<Instance>(self, 1);
         for draw in &self.visibility.water {
             let buffer = &self.chunks[&draw.chunk].instances.0;
-            pass.set_vertex_buffer(1, buffer.slice(draw.start..));
-            pass.draw(0..6, 0..draw.count);
-            triangles += 2 * u64::from(draw.count);
+            let first = (draw.start / size_of::<Instance>() as u64) as u32;
+            triangles += instances.draw(pass, buffer, 0, 0..6, first..first + draw.count);
         }
         triangles
     }
@@ -1370,6 +1411,7 @@ impl Renderer {
         pass.set_bind_group(0, &shader.group, &[]);
         let mut triangles = 0;
         let mut last = None;
+        let mut instances = InstanceBinding::new::<Instance>(self, 1);
         for draw in &self.visibility.glass {
             let mesh = &self.meshes[draw.mesh];
             if last != Some(draw.mesh) {
@@ -1377,9 +1419,9 @@ impl Renderer {
                 last = Some(draw.mesh);
             }
             let buffer = &self.chunks[&draw.chunk].instances.0;
-            pass.set_vertex_buffer(1, buffer.slice(draw.start..));
-            pass.draw(0..mesh.vertices, 0..draw.count);
-            triangles += u64::from(mesh.vertices / 3) * u64::from(draw.count);
+            let first = (draw.start / size_of::<Instance>() as u64) as u32;
+            triangles +=
+                instances.draw(pass, buffer, 0, 0..mesh.vertices, first..first + draw.count);
         }
         triangles
     }
@@ -1387,73 +1429,56 @@ impl Renderer {
     fn page_instances(
         &self,
         pass: &mut w::RenderPass,
-        glass: bool,
+        kind: PagePass,
         shader: &pipeline::Pass,
     ) -> u64 {
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
         let mut triangles = 0;
         let mut last = None;
+        let mut instances = InstanceBinding::new::<Instance>(self, 1);
         for (buffer, page) in self.pages.values() {
-            for (id, range) in page.bricks(glass) {
-                let mesh = &self.meshes[id];
+            for (id, range) in page.bricks(kind == PagePass::Glass) {
+                // Full wireframe deliberately shows both sides. Transparent
+                // boxes use the ordinary glass shader and keep their mesh.
+                let mesh = if id == 0 && kind == PagePass::Opaque {
+                    &self.camera_cube
+                } else {
+                    &self.meshes[id]
+                };
                 if last != Some(id) {
                     pass.set_vertex_buffer(0, mesh.buffer.slice(..));
                     last = Some(id);
                 }
-                let start = u64::from(range.start) * size_of::<Instance>() as u64;
-                let count = range.end - range.start;
-                pass.set_vertex_buffer(1, buffer.slice(start..));
-                pass.draw(0..mesh.vertices, 0..count);
-                triangles += u64::from(mesh.vertices / 3) * u64::from(count);
+                triangles += instances.draw(pass, buffer, 0, 0..mesh.vertices, range);
             }
         }
         triangles
     }
 
-    fn distant_pass(&mut self, pass: &mut w::RenderPass) -> (u64, bool) {
-        let mut view = page::View::new(
-            Mat4::from_cols_array_2d(&self.frame.view_proj),
-            Vec3::from_slice(&self.frame.eye),
-        );
-        view.walls = Some(&self.visibility.walls);
-        let mut has_glass = false;
-        for (&origin, (_, page)) in &mut self.pages {
-            page.cull(IVec2::from_array(origin) - self.brick_center, &mut view);
-            has_glass |= page.has_glass();
+    fn landscape_pass(&self, pass: &mut w::RenderPass, shader: &pipeline::Pass) -> u64 {
+        let Some((buffer, _)) = &self.landscape else {
+            return 0;
+        };
+        let mut triangles = 0;
+        pass.set_pipeline(&shader.pipeline);
+        pass.set_bind_group(0, &shader.group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        for range in &self.visibility.landscape {
+            triangles += (range.len() / 3) as u64;
+            pass.draw(range.clone(), 0..1);
         }
-        let mut triangles = self.page_instances(pass, false, &self.pipelines.pages);
-        triangles += self.page_faces(pass, &self.pipelines.faces);
-        self.scenery.terrain.clear();
-        if let Some((buffer, landscape)) = &self.landscape {
-            let record = self.overlays.iter().any(|o| o.enabled);
-            pass.set_pipeline(&self.pipelines.landscape.pipeline);
-            pass.set_bind_group(0, &self.pipelines.landscape.group, &[]);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            let [x, _, z, _] = self.frame.landscape;
-            for range in landscape.visible(&view, IVec2::new(x as i32, z as i32)) {
-                triangles += (range.len() / 3) as u64;
-                if record {
-                    self.scenery.terrain.push(range.clone());
-                }
-                pass.draw(range, 0..1);
-            }
-        }
-        (triangles, has_glass)
+        triangles
     }
 
     fn page_faces(&self, pass: &mut w::RenderPass, shader: &pipeline::Pass) -> u64 {
         let mut triangles = 0;
-        // Draw all visible greedy faces together, reusing the culling result.
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
+        let mut faces = InstanceBinding::new::<[u8; page::FACE_STRIDE]>(self, 0);
         for (buffer, page) in self.pages.values() {
             for range in page.faces() {
-                let start = page.face_offset + u64::from(range.start) * page::FACE_STRIDE as u64;
-                let count = range.end - range.start;
-                pass.set_vertex_buffer(0, buffer.slice(start..));
-                pass.draw(0..6, 0..count);
-                triangles += 2 * u64::from(count);
+                triangles += faces.draw(pass, buffer, page.face_offset, 0..6, range);
             }
         }
         triangles
@@ -1495,23 +1520,20 @@ impl Renderer {
         let mut count = self.world_pass(pass, &pipes.solid, WorldPass::Wire);
         count += self.people_pass(pass, &pipes.people, Some(overlay));
         if self.frame.eye[3] > 0. {
-            count += self.page_instances(pass, false, &pipes.pages);
+            let kind = if overlay.kind == OverlayKind::Wireframe {
+                PagePass::Wireframe
+            } else {
+                PagePass::Opaque
+            };
+            count += self.page_instances(pass, kind, &pipes.pages);
             count += self.page_faces(pass, &pipes.faces);
-            if let Some((buffer, _)) = &self.landscape {
-                pass.set_pipeline(&pipes.landscape.pipeline);
-                pass.set_bind_group(0, &pipes.landscape.group, &[]);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                for range in &self.scenery.terrain {
-                    count += (range.len() / 3) as u64;
-                    pass.draw(range.clone(), 0..1);
-                }
-            }
+            count += self.landscape_pass(pass, &pipes.landscape);
         }
         if !self.visibility.water.is_empty() {
             count += self.water_pass(pass, &pipes.water);
         }
-        if self.scenery.distant_glass {
-            count += self.page_instances(pass, true, &pipes.glass);
+        if self.visibility.distant_glass {
+            count += self.page_instances(pass, PagePass::Glass, &pipes.glass);
         }
         // Replay the same cached pane ranges as the blended pass.
         count + self.glass_pass(pass, &pipes.glass)
@@ -1533,8 +1555,11 @@ impl Renderer {
         } else {
             IVec2::ZERO
         };
-        self.visibility.update(
-            Mat4::from_cols_array_2d(&self.frame.view_proj),
+        let clip = Mat4::from_cols_array_2d(&self.frame.view_proj);
+        self.terrain
+            .update(&self.device, &self.queue, &self.chunks, center, false);
+        if self.visibility.update(
+            clip,
             self.frame.eye,
             self.chunks.iter().map(|(&key, chunk)| {
                 (
@@ -1544,6 +1569,23 @@ impl Renderer {
                     chunk.levels.as_slice(),
                 )
             }),
+        ) {
+            self.camera_draws.update(
+                clip,
+                center,
+                self.chunks.iter().map(|(&key, c)| (key, &c.scene)),
+                &self.terrain.window,
+                Some(&self.visibility.walls),
+            );
+        }
+        let [x, _, z, _] = self.frame.landscape;
+        self.visibility.update_distant(
+            self.pages
+                .iter_mut()
+                .map(|(&key, (_, page))| (IVec2::from_array(key) - self.brick_center, page)),
+            self.landscape
+                .as_ref()
+                .map(|(_, land)| (land, IVec2::new(x as i32, z as i32))),
         );
         let sheets = !self.visibility.water.is_empty();
         let capturing = self.visibility.animated
@@ -1572,15 +1614,14 @@ impl Renderer {
         } else {
             f32::from(self.visibility.animated)
         };
-        self.terrain
-            .update(&self.device, &self.queue, &self.chunks, center, false);
         let refresh_shadow = self.shadow_refresh();
-        if refresh_shadow.is_some() {
+        if let Some(shadow_center) = refresh_shadow {
             self.terrain_casters
                 .update(&self.device, &self.queue, &self.chunks, center, true);
-        }
-        if let Some(center) = refresh_shadow {
-            self.frame.light = self.frame.lighting.projection(center, self.shadow_extent);
+            self.frame.light = self
+                .frame
+                .lighting
+                .projection(shadow_center, self.shadow_extent);
         }
         self.queue
             .write_buffer(&self.uniform, 0, bytes_of(&self.frame));
@@ -1598,8 +1639,15 @@ impl Renderer {
         let pipelines = &self.pipelines;
         let mut triangles = Triangles::default();
         let mut shadow_cpu_ms = 0.;
-        if let Some(center) = refresh_shadow {
+        if let Some(shadow_center) = refresh_shadow {
             let start = performance_now();
+            self.shadow_draws.update(
+                Mat4::from_cols_array_2d(&self.frame.light),
+                center,
+                self.chunks.iter().map(|(&key, c)| (key, &c.scene)),
+                &self.terrain_casters.window,
+                None,
+            );
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("Sun"),
                 depth_stencil_attachment: Some(depth(&pipelines.shadow_map, w::StoreOp::Store)),
@@ -1608,7 +1656,7 @@ impl Renderer {
             triangles.shadow = self.world_pass(&mut pass, &pipelines.shadow, WorldPass::Shadow);
             drop(pass); // Finish encoding before reading the clock.
             shadow_cpu_ms = performance_now() - start;
-            self.shadow_center = Some(center);
+            self.shadow_center = Some(shadow_center);
         }
         {
             let overdraw = self
@@ -1651,12 +1699,12 @@ impl Renderer {
                 triangles.camera +=
                     self.world_pass(&mut pass, &pipelines.plastic, WorldPass::Solid);
                 triangles.camera += self.people_pass(&mut pass, &pipelines.people, None);
-                self.scenery.distant_glass = false;
                 if self.frame.eye[3] > 0. {
-                    let (count, glass) = self.distant_pass(&mut pass);
-                    triangles.camera += count;
+                    triangles.camera +=
+                        self.page_instances(&mut pass, PagePass::Opaque, &pipelines.pages);
+                    triangles.camera += self.page_faces(&mut pass, &pipelines.faces);
+                    triangles.camera += self.landscape_pass(&mut pass, &pipelines.landscape);
                     self.scenery.triangles = triangles.camera;
-                    self.scenery.distant_glass = glass;
                     pass.set_pipeline(&self.pipelines.sky.pipeline);
                     pass.set_bind_group(0, &self.pipelines.sky.group, &[]);
                     pass.draw(0..3, 0..1);
@@ -1695,8 +1743,9 @@ impl Renderer {
                 }
             }
             // Blend distant pieces first, then the detailed chunk window.
-            if self.scenery.distant_glass {
-                triangles.camera += self.page_instances(&mut pass, true, &self.pipelines.glass);
+            if self.visibility.distant_glass {
+                triangles.camera +=
+                    self.page_instances(&mut pass, PagePass::Glass, &self.pipelines.glass);
             }
             triangles.camera += self.glass_pass(&mut pass, &self.pipelines.glass);
             for overlay in self.overlays.iter().filter(|o| o.enabled) {
@@ -1747,11 +1796,12 @@ impl Renderer {
             }
             if !self.visible_labels.is_empty() {
                 pass.set_pipeline(&self.pipelines.label);
+                let mut labels = InstanceBinding::new::<[f32; 5]>(self, 0);
                 for (i, id) in self.visible_labels.iter().enumerate() {
                     pass.set_bind_group(0, &self.labels[id].group, &[]);
-                    pass.set_vertex_buffer(0, self.names.0.slice(i as u64 * 20..));
-                    pass.draw(0..6, 0..1);
-                    triangles.camera += 2;
+                    let first = i as u32;
+                    triangles.camera +=
+                        labels.draw(&mut pass, &self.names.0, 0, 0..6, first..first + 1);
                 }
             }
         }

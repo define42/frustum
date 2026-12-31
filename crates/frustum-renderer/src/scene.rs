@@ -8,6 +8,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec3, Vec4};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
+pub(crate) fn chunk_offset(delta: IVec2) -> Vec3 {
+    Vec3::new(delta.x as f32, 0., delta.y as f32) * 64.
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Vertex {

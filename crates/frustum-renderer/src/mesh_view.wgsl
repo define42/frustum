@@ -20,8 +20,7 @@ fn triangle(clip: vec4f, index: u32) -> Triangle {
 }
 
 @vertex fn mesh_page(v: Brick, @builtin(vertex_index) i: u32) -> Triangle {
-    let p = v.position * v.scale + page_position(v.offset);
-    return triangle(frame.view_proj * vec4f(p,1.0),i);
+    return triangle(page_surface_vertex(v).clip,i);
 }
 
 @vertex fn mesh_face(@location(0) packed: vec4i, @location(1) span: vec2u,
