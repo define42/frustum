@@ -333,18 +333,20 @@ def check_support_sides(renderer):
       r.sceneWindow(0,0,2,3);
       r.walk([0,10,48],[0,4,28],1.2,1.5,0,[0,-100,0]);
       r.stageChunk(0,0,...column(0,24),far);
-      expect(12,12); // A staged neighbour cannot hide a visible edge.
+      expect(12,8); // Noon keeps both grazing sides in the shadow map.
       if (!r.useChunk(0,0,far)) throw Error('Lost adjacent support');
       r.sceneWindow(0,0,2,3);
-      expect(20,20); // Two cubes minus their two shared faces.
+      expect(20,12); // Both passes also omit the shared faces.
       r.sceneDetail(0,0,near);
       expect(34,0); // Keep the taller side and add the separate cap.
       r.sceneDetail(-1,0,near);
       expect(44,0);
       r.setSolarTick(2401);
-      expect(44,20); // Shadow geometry is independent of cap selection.
+      expect(44,12); // Shadow geometry is independent of cap selection.
+      r.setSolarTick(3200);
+      expect(44,10); // Only one of the shared faces points toward the sun.
       r.sceneWindow(0,0,0,3);
-      expect(24,12); // Restore the exposed face after eviction.
+      expect(24,6); // Restore the exposed face after eviction.
       r.setXray(false);
       r.scene(new Float32Array(),3);
       if (!r.render() || r.cameraTriangles !== 1) throw Error('Stale terrain after reset');
@@ -366,8 +368,8 @@ def check_staged_chunks(renderer, wall):
       }
       function expect(boxes, shadows) {
         const pick = r.pick(0,0).join();
-        if (!r.render() || r.triangles !== 12*(boxes+shadows)+1 ||
-            r.shadowTriangles !== 12*shadows || pick !== (boxes > 1 ? '16,3' : ''))
+        if (!r.render() || r.triangles !== 12*boxes+8*shadows+1 ||
+            r.shadowTriangles !== 8*shadows || pick !== (boxes > 1 ? '16,3' : ''))
           throw Error('Unexpected staged chunk draw: '+[r.triangles,r.shadowTriangles,pick]);
       }
       r.scene(new Float32Array(),3);
@@ -461,10 +463,10 @@ def check_walking_shadows(renderer):
       }
       const walk = z => r.walk([32,8,z],[32,2,24],1.2,1.5,0,[0,-100,0]);
       function expect(camera, shadows) {
-        // Each box has 12 triangles. The walking sky adds one.
+        // The camera sees full boxes, the noon shadow pass keeps four faces.
         const start = performance.now();
-        if (!r.render() || r.shadowTriangles !== 12*shadows ||
-            r.triangles !== 12*(camera+shadows)+1)
+        if (!r.render() || r.shadowTriangles !== 8*shadows ||
+            r.triangles !== 12*camera+8*shadows+1)
           throw Error('Unexpected walking draw: '+r.triangles+' / '+r.shadowTriangles);
         // A short pass can round to zero with a coarse browser clock.
         const ms = r.shadowCpuMs;
@@ -534,14 +536,14 @@ def check_sky(renderer, wall):
       r.explore([32,0,32],0,1.5,384,256);
     }""")
 
-    def ground(tick, sun, clouds, refresh=False):
+    def ground(tick, sun, clouds, refresh=0):
         triangles = renderer.evaluate("""(r,[tick,sun,clouds]) => {
           r.setSolarTick(tick);
           r.setShadows(sun,clouds);
           if (!r.render()) throw Error('Skipped ground draw');
           return r.shadowTriangles;
         }""", [tick, sun, clouds])
-        assert triangles == (12 if refresh else 0), (tick, sun, clouds, triangles)
+        assert triangles == refresh, (tick, sun, clouds, triangles)
         return capture()
 
     clear = ground(2400, False, False)
@@ -549,11 +551,13 @@ def check_sky(renderer, wall):
     assert difference(clear, shaded) > 5
     # Compare shadow patterns at equal light heights on either side of noon.
     assert difference(ground(1800, False, True), ground(3000, False, True)) > 5
-    ground(2400, True, True, refresh=True)
+    ground(2400, True, True, refresh=8)
     ground(2400, True, False)
-    ground(2401, True, False, refresh=True)
+    ground(2401, True, False, refresh=8)
     ground(2402, False, True)
-    ground(2402, True, True, refresh=True)
+    ground(2402, True, True, refresh=8)
+    ground(3200, True, False, refresh=6)
+    ground(1, True, False, refresh=10)
     ground(4800, True, True)
     print("Verified solar cycle, cloud anchoring, moving shade and shadow cache", flush=True)
 

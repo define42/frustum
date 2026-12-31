@@ -1,4 +1,4 @@
-//! Conservative screen coverage for distant draws. A bit certifies that
+//! Conservative screen coverage for camera draws. A bit certifies that
 //! every ray through a tile hits an opaque solid before the indicated depth.
 use super::{Bounds, Coverage, MARGIN};
 use glam::{Mat4, Vec2, Vec3, Vec4Swizzles};
@@ -126,7 +126,17 @@ impl Grid {
         }
     }
 
+    // Local draw ranges cannot be subdivided. Stop at the first uncovered
+    // tile instead of looking for partial coverage in the remaining rows.
+    pub(super) fn hides(&self, b: Bounds) -> bool {
+        self.classify(b, false) == Coverage::Full
+    }
+
     pub(super) fn coverage(&self, b: Bounds) -> Coverage {
+        self.classify(b, true)
+    }
+
+    fn classify(&self, b: Bounds, check_partial: bool) -> Coverage {
         if !self.occupied || !b.min.cmple(b.max).all() {
             return Coverage::Clear;
         }
@@ -157,7 +167,7 @@ impl Grid {
         let bits = mask(left, right);
         if rows.iter().all(|row| row & bits == bits) {
             Coverage::Full
-        } else if rows.iter().any(|row| row & bits != 0) {
+        } else if check_partial && rows.iter().any(|row| row & bits != 0) {
             Coverage::Partial
         } else {
             Coverage::Clear

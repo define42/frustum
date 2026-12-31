@@ -227,6 +227,8 @@ fn selected(selector: u32, levels: &[u8]) -> bool {
 pub struct Scene {
     pub batches: Vec<Batch>,
     pub special_opaque: bool,
+    // Custom scene uploads can reverse face winding with negative scales.
+    pub mirrored_boxes: bool,
     casters: Option<Vec<Batch>>,
     pub water: Vec<Batch>,
     pub glass: Vec<Batch>,
@@ -458,6 +460,10 @@ impl Prepared {
                 if surface == Surface::Solid && instance.material <= -128. {
                     scene.special_opaque = true;
                 }
+                if surface == Surface::Solid && mesh == 0 && instance.scale.iter().any(|&s| s < 0.)
+                {
+                    scene.mirrored_boxes = true;
+                }
                 if surface == Surface::Glass {
                     let tint = Vec3::from(instance.paint).extend(instance.material);
                     // Only the shared pane box guarantees uniform instance paint.
@@ -630,6 +636,19 @@ mod tests {
         assert_eq!(scene.pick(vp, 0., 0.), Some([-1, 0]));
         assert_eq!(scene.pick(vp, 0.5, 0.), Some([0, 0]));
         assert_eq!(scene.pick(vp, -0.5, 0.), None);
+    }
+
+    #[test]
+    fn mirrored_opaque_boxes_require_full_shadow_geometry() {
+        let meshes = [Bounds::from_vertices(&cube()); 2];
+        let mirrored = |mesh, width, material| {
+            let row = [mesh, 0., 0., 0., width, 1., 1., 1., 1., 1., material];
+            Scene::build(&row, &meshes, false).mirrored_boxes
+        };
+        assert!(mirrored(0., -1., 0.));
+        assert!(!mirrored(0., 1., 0.));
+        assert!(!mirrored(1., -1., 0.));
+        assert!(!mirrored(0., -1., crate::packed_material(4 << 14)));
     }
 
     #[test]

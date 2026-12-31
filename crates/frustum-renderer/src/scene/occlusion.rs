@@ -1,5 +1,5 @@
-//! Perspective camera only. Test precise nearby faces first. Distant
-//! geometry can also be hidden by several solids covering different tiles.
+//! Perspective camera only. Test precise nearby faces first. Local solid
+//! and distant draws can also be hidden by several solids covering different tiles.
 mod grid;
 use super::{planes, Bounds};
 use glam::{Mat4, Vec3, Vec4};
@@ -144,6 +144,10 @@ impl Occlusion {
         }
         let b = bounds.translated(-self.eye);
         self.faces.iter().any(|f| f.hides(b))
+    }
+
+    pub(super) fn hides_solid(&self, bounds: Bounds) -> bool {
+        self.hides(bounds) || self.grid.hides(bounds)
     }
 
     pub(crate) fn distant(&self, bounds: Bounds) -> Coverage {

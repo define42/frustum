@@ -7,6 +7,41 @@ use std::ops::Range;
 
 const SIDES: [IVec2; 4] = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y];
 
+/// The orthographic shadow map sees the same sides of every positive-scale
+/// box. Reuse the terrain masks so the GPU never fetches the opposite faces.
+/// The default keeps all faces for the camera and inspection overlays.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BoxFaces {
+    hidden: usize,
+    skip_bottom: bool,
+}
+
+impl BoxFaces {
+    pub fn for_light([x, y, z, _]: [f32; 4]) -> Self {
+        // Keep both sides at grazing angles, including the noon crossing.
+        const EPS: f32 = 0.002;
+        let mut hidden = 0;
+        for (i, face) in SIDES.iter().enumerate() {
+            if x * face.x as f32 + z * (face.y as f32) < -EPS {
+                hidden |= 1 << i;
+            }
+        }
+        Self {
+            hidden,
+            skip_bottom: y > EPS,
+        }
+    }
+
+    pub fn vertices(&self, ranges: &[Range<u32>; 16], shared: usize) -> Range<u32> {
+        let mut range = ranges[shared | self.hidden].clone();
+        // cube() emits -Y last and the shared-side masks preserve both lids.
+        if self.skip_bottom {
+            range.end -= 6;
+        }
+        range
+    }
+}
+
 /// A single vertex buffer holds the sixteen subsets of the ordinary cube.
 /// Preserve the original winding, rim data and triangle boundaries.
 pub fn meshes() -> (Vec<Vertex>, [Range<u32>; 16]) {
@@ -176,6 +211,30 @@ mod tests {
             scale: [8., top - base, 8.],
             paint: [1.; 3],
             material: 1.,
+        }
+    }
+
+    #[test]
+    fn shadow_boxes_omit_only_back_faces_in_every_terrain_mask() {
+        let (vertices, ranges) = meshes();
+        for tick in [1, 1200, 2399, 2400, 2401, 3200, 4799, 7200] {
+            let light = crate::lighting::Lighting::new(tick, true, false);
+            let sun = Vec3::from_slice(&light.sun);
+            let faces = BoxFaces::for_light(light.sun);
+            for (mask, full) in ranges.iter().enumerate() {
+                let expected: Vec<_> = vertices[full.start as usize..full.end as usize]
+                    .iter()
+                    .filter(|v| Vec3::from(v.normal).dot(sun) >= -0.002)
+                    .copied()
+                    .collect();
+                let range = faces.vertices(&ranges, mask);
+                let actual = &vertices[range.start as usize..range.end as usize];
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u8>(actual),
+                    bytemuck::cast_slice::<_, u8>(&expected),
+                    "tick {tick}, mask {mask}"
+                );
+            }
         }
     }
 

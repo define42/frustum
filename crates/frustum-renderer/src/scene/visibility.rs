@@ -227,7 +227,7 @@ impl SolidDraws {
         walls: Option<&Occlusion>,
     ) {
         let planes = planes(clip);
-        let visible = |b: Bounds| b.visible(&planes) && !walls.is_some_and(|w| w.hides(b));
+        let visible = |b: Bounds| b.visible(&planes) && !walls.is_some_and(|w| w.hides_solid(b));
         let offset = |key: IVec2| chunk_offset(key - center);
         self.terrain.clear();
         self.terrain
@@ -545,6 +545,57 @@ mod tests {
         draws.update(clip, center, chunks.into_iter(), &terrain, None);
         assert_eq!(draws.chunks, [(center, 0..1), (next, 1..2)]);
         assert_eq!(draws.batches, [(2, 9..10), (2, 9..10)]);
+    }
+
+    #[test]
+    fn combined_walls_cull_local_solids_but_preserve_gaps_and_shadow_casters() {
+        let clip = perspective(Vec3::ZERO, Vec3::Z, 1.2, 1.5, 0.);
+        let center = IVec2::new(-7, 12);
+        let key = center + IVec2::Y;
+        let target = Bounds {
+            min: Vec3::new(-26., -8., 100.),
+            max: Vec3::new(26., 8., 122.),
+        };
+        // The middle range is covered by both walls together. The nearer
+        // ranges project behind the same walls but extend in front of one.
+        let near = Bounds {
+            min: Vec3::new(-1., -0.4, 9.),
+            max: Vec3::new(2., 0.4, 40.),
+        };
+        let local = |b: Bounds| b.translated(-chunk_offset(key - center));
+        let scene = Scene {
+            batches: vec![
+                Batch::new(0, local(near), 0..1),
+                Batch::new(0, local(target), 1..4),
+                Batch::new(0, local(near), 4..5),
+            ],
+            ..Scene::default()
+        };
+        let mut draws = SolidDraws::default();
+        let chunks = [(key, &scene)];
+        let terrain = terrain::Window::default();
+        let mut walls = Occlusion::default();
+        // A gap smaller than one grid tile must reopen the middle range.
+        for (edge, hidden) in [(0.8, true), (0.11, false)] {
+            walls.clear(Vec3::ZERO, clip);
+            walls.add(Bounds {
+                min: Vec3::new(-4., -3., 5.),
+                max: Vec3::new(edge, 3., 6.),
+            });
+            walls.add(Bounds {
+                min: Vec3::new(0.3, -5., 10.),
+                max: Vec3::new(6., 5., 12.),
+            });
+            assert!(!walls.hides(target));
+            draws.update(clip, center, chunks.into_iter(), &terrain, Some(&walls));
+            if hidden {
+                assert_eq!(draws.batches, [(0, 0..1), (0, 4..5)]);
+            } else {
+                assert_eq!(draws.batches, [(0, 0..5)]);
+            }
+            draws.update(clip, center, chunks.into_iter(), &terrain, None);
+            assert_eq!(draws.batches, [(0, 0..5)]);
+        }
     }
 
     #[test]

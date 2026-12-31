@@ -39,7 +39,7 @@ The [visibility cache](src/scene/visibility.rs) retains the camera's solid, terr
 
 In Walk mode, [occlusion tests](src/scene/occlusion.rs) first check up to eight opaque faces within 48 studs. The renderer ranks faces by their shorter apparent dimension, accounting for distance, foreshortening and camera direction. A single face covering the entire box can hide local scenery, glass, water, distant bricks or landscape.
 
-For distant bricks and landscape, a [64 × 36 grid](src/scene/occlusion/grid.rs) also combines coverage from nearby solids. Each tile must lie entirely inside the projection of one opaque box. The renderer stores four masks for depths of 8, 16, 32 and 64 studs. It skips a draw only if every tile touched by its screen bounds is covered in front of the nearest corner. The grid shares the camera visibility cache. Camera motion, local geometry changes and detail switches invalidate it.
+For local opaque draws, distant bricks and landscape, a [64 × 36 grid](src/scene/occlusion/grid.rs) also combines coverage from nearby solids. Each tile must lie entirely inside the projection of one opaque box. The renderer stores four masks for depths of 8, 16, 32 and 64 studs. It skips a draw only if every tile touched by its screen bounds is covered in front of the nearest corner. Local draws stop checking at the first uncovered tile. The grid shares the camera visibility cache. Camera motion, local geometry changes and detail switches invalidate it.
 
 Both tests use solid boxes and opaque rectangular brick bodies at the active detail level. Only complete touching faces with matching selectors can join. Glass, studs and arbitrary mesh bounds cannot close an opening. The grid rejects solids crossing the near plane and insets their edges, so a narrow opening can still reveal scenery.
 
@@ -76,6 +76,8 @@ At the crossing, the viewer calls `useChunk` with the actual camera's plot flags
 The [client clock](../../client/lighting.mjs) supplies `setSolarTick` with one of 9,600 ticks in a repeating 20-minute day. Tick 0 is sunrise. [Rust](src/lighting.rs) computes the sun and moon directions, a blend between day, twilight and night, and the light projection. [WGSL](src/world.wgsl) uses those values for the sky, fog, surfaces and water. Disabling sun shadows with `setShadows` skips the depth pass.
 
 Walking chunks keep a fixed set of shadow casters. Ordinary bricks share the camera buffer. Full-plot terrain supports use a separate buffer for the coarse shadow geometry. Clearing all plot flags selects solid terrain columns, brick bodies and simplified shapes. Individual studs stay visible up close but do not cast separate shadows in this map. Changing camera detail leaves the cached depth intact. The next light update uses the same casters. Explorer and single-scene uploads use their existing opaque geometry.
+
+The shadow pass reuses the [terrain face masks](src/scene/terrain.rs) for ordinary boxes and terrain supports. The orthographic light sees the same sides of every box, so the renderer can omit faces pointing away from it before submission. It keeps both sides at grazing angles. Chunks containing mirrored boxes retain the full box mesh. Camera occlusion never removes a shadow caster.
 
 The renderer refreshes depth when the active light changes, a scene or window is committed, or the walking eye moves more than 32 studs from the cached centre. The centre snaps to the same eight-stud grid across chunk origins. This keeps nearby shadows in range even with the offline sun frozen at noon.
 

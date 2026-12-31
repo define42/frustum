@@ -1391,10 +1391,18 @@ impl Renderer {
         shader: &pipeline::Pass,
         kind: WorldPass,
     ) -> u64 {
-        let (draws, terrain) = if kind == WorldPass::Shadow {
-            (&self.shadow_draws, &self.terrain_casters)
+        let (draws, terrain, faces) = if kind == WorldPass::Shadow {
+            (
+                &self.shadow_draws,
+                &self.terrain_casters,
+                terrain::BoxFaces::for_light(self.frame.lighting.sun),
+            )
         } else {
-            (&self.camera_draws, &self.terrain)
+            (
+                &self.camera_draws,
+                &self.terrain,
+                terrain::BoxFaces::default(),
+            )
         };
         pass.set_pipeline(&shader.pipeline);
         pass.set_bind_group(0, &shader.group, &[]);
@@ -1408,11 +1416,15 @@ impl Renderer {
                 pass,
                 &terrain.buffer.0,
                 0,
-                self.support_ranges[*mask].clone(),
+                faces.vertices(&self.support_ranges, *mask),
                 range.clone(),
             );
         }
-        let mut last = None;
+        // The same buffer contains the light-facing subset for ordinary
+        // boxes. Only switch buffers when moving between mesh IDs.
+        let shadow = kind == WorldPass::Shadow;
+        let mut last = (shadow && !draws.terrain.is_empty()).then_some(0);
+        let box_range = faces.vertices(&self.support_ranges, 0);
         let mut special = false;
         for (key, span) in &draws.chunks {
             let chunk = &self.chunks[key];
@@ -1427,13 +1439,22 @@ impl Renderer {
                 pass.set_bind_group(0, &active.group, &[]);
             }
             for (id, range) in &draws.batches[span.clone()] {
-                let mesh = &self.meshes[*id];
+                let (buffer, vertices) = if shadow && *id == 0 {
+                    let range = if chunk.scene.mirrored_boxes {
+                        self.support_ranges[0].clone()
+                    } else {
+                        box_range.clone()
+                    };
+                    (&self.support_meshes, range)
+                } else {
+                    let mesh = &self.meshes[*id];
+                    (&mesh.buffer, 0..mesh.vertices)
+                };
                 if last != Some(*id) {
-                    pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+                    pass.set_vertex_buffer(0, buffer.slice(..));
                     last = Some(*id);
                 }
-                triangles +=
-                    instances.draw(pass, &chunk.instances.0, 0, 0..mesh.vertices, range.clone());
+                triangles += instances.draw(pass, &chunk.instances.0, 0, vertices, range.clone());
             }
         }
         triangles
