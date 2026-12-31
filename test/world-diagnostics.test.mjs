@@ -187,26 +187,45 @@ function timedViewer() {
   const document = {getElementById:node,hidden:false,addEventListener:(name,fn)=>{events[name]=fn;},
     createElement:()=>({setAttribute(){},append(){}})};
   const source = ['performance','diagnostics','walk','viewer'].map(script).join('\n').split('\ntry {')[0];
-  const {frame,log} = runInNewContext(source+`
+  const {frame,log,renderer} = runInNewContext(source+`
     frameReport=setupFrameReport();
     lighting={resync(){}};
     preload={installing:true};
     renderer={renderWidth:1024,renderHeight:768,samples:1,shadowCpuMs:0,shadowTriangles:42,
-      cameraTriangles:57,diagnosticTriangles:1200,cachedTriangles:1100,triangles:1299};
+      diagnosticTriangles:1200,cachedTriangles:1100};
     anchor={bricks:200,instances:100};
     player={position:[0,1,0]};
     online.reports=createReporter(2000,'test',s=>{reports.push(s)},true);
     releaseControls=()=>{};
     advance=()=>{clock.time+=clock.cpu;return clock.cpu>0;};
-    ({frame,log:frameReport.log})
+    ({frame,log:frameReport.log,renderer})
   `,{document,clock,performance:{now:()=>clock.time},reports,online:{},navigator:{maxTouchPoints:5},
     TextDecoder,innerWidth:800,innerHeight:600,devicePixelRatio:1,matchMedia:()=>({matches:true}),
     requestAnimationFrame(){},addEventListener(){}});
   return {node,log,reports,
-    step(time,cpu=0){ Object.assign(clock,{time,cpu}); frame(time); },
+    step(time,cpu=0,cameraTriangles=57){
+      renderer.cameraTriangles = cameraTriangles;
+      renderer.triangles = cameraTriangles + renderer.shadowTriangles + renderer.diagnosticTriangles;
+      Object.assign(clock,{time,cpu});
+      frame(time);
+    },
     hide(hidden){ document.hidden=hidden; events.visibilitychange(); },
   };
 }
+
+test('the HUD averages submitted draws from the previous second and skips idle callbacks', () => {
+  const {step,node,reports} = timedViewer();
+  step(0,2,1000);
+  step(250);
+  step(500,2,3000);
+  step(1000,2,2e6);
+  assert.equal(node('throughput').textContent,'3.2k tri/frame'); // 2,000 + 42 shadows + 1,200 overlay
+  step(2000);
+  assert.equal(node('throughput').textContent,'2.0M tri/frame');
+  assert.equal(reports[0].trianglesPerSecond,(1000+3000+2e6+3*42)/2);
+  step(3000);
+  assert.equal(node('throughput').textContent,'0 tri/frame');
+});
 
 test('a draw across both timer boundaries stays with its CPU peak, interval and stage timings', () => {
   const {step,reports,node} = timedViewer();
@@ -226,7 +245,7 @@ test('a draw across both timer boundaries stays with its CPU peak, interval and 
   assert.equal(first.diagnosticFrames,1);
   // The HUD's one-second window includes the overlay. The multiplayer
   // report covers two seconds and measures camera plus shadows separately.
-  assert.equal(node('throughput').textContent,'1.3k tri/s');
+  assert.equal(node('throughput').textContent,'1.3k tri/frame');
   assert.equal(first.trianglesPerSecond,49);
   for (const key of ['cameraTriangles','diagnosticTriangles','cachedTriangles'])
     assert.equal(spike[key],first[key]);
@@ -250,6 +269,7 @@ test('returning to a visible tab starts a fresh HUD window and preserves local h
   hide(false);
   for (let t=20000;t<=21024;t+=16) step(t);
   assert.equal(node('fps').textContent,'0 FPS (idle)');
+  assert.equal(node('throughput').textContent,'0 tri/frame');
   assert.equal(node('slowCount').textContent,'0 over 16.7 ms');
   assert.equal(node('stageTimes').textContent,'Idle');
   assert.equal(log.summary.over33,1);

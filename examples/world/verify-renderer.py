@@ -1697,6 +1697,7 @@ def exercise(page, args, backend):
         page.wait_for_function("""() =>
           /[1-9]/.test(document.querySelector('#fps').textContent) &&
           parseFloat(document.querySelector('#throughput').textContent) > 0""")
+        assert page.locator("#throughput").inner_text().endswith(" tri/frame")
         page.keyboard.press("h")
         hud.wait_for(state="hidden")
         page.keyboard.press("h")
@@ -1755,7 +1756,7 @@ def exercise(page, args, backend):
         page.wait_for_function("document.querySelector('#coords').textContent === 'Plot 0, 0'")
         assert position.inner_text().split(", ")[::2] == ["4", "4"]
         page.wait_for_function("document.querySelector('#fps').textContent === '0 FPS (idle)'")
-        assert page.locator("#throughput").inner_text() == "0 tri/s"
+        assert page.locator("#throughput").inner_text() == "0 tri/frame"
         shot("seed")
         page.locator("#help").click()
         page.locator("#harbor").click()

@@ -741,14 +741,14 @@ function beginTelemetry(now) {
   metrics = newMetrics(now, frames ? last : undefined);
   frameReport.update();
   const fps = frames * 1000 / elapsed;
-  const rate = triangles * 1000 / elapsed;
+  const avg = frames ? triangles / frames : 0;
   const label = frames ? (fps < 1 ? '<1' : Math.round(fps)) + ' FPS' : '0 FPS (idle)';
   if (!frames && $('fps').textContent === label) return;
   $('fps').textContent = label;
   $('peak').textContent = 'Peak ' + (peak ? Math.round(peak) : '—') + ' ms';
   $('cpu').textContent = 'CPU ' + (frames ? (cpu/frames).toFixed(1) : '—') + ' ms';
-  $('throughput').textContent = (rate >= 1e6 ? (rate/1e6).toFixed(1) + 'M'
-    : rate >= 1e3 ? (rate/1e3).toFixed(1) + 'k' : Math.round(rate)) + ' tri/s';
+  $('throughput').textContent = (avg >= 1e6 ? (avg/1e6).toFixed(1) + 'M'
+    : avg >= 1e3 ? (avg/1e3).toFixed(1) + 'k' : Math.round(avg)) + ' tri/frame';
 }
 
 function frame(time) {

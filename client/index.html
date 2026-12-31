@@ -22,7 +22,7 @@
     <div>
       <span id="peak">Peak — ms</span>
       <span id="cpu">CPU — ms</span>
-      <span id="throughput">— tri/s</span>
+      <span id="throughput">— tri/frame</span>
     </div>
     <button id="frameStats" aria-label="Open frame report" aria-describedby="slowCount" title="Last second · Amber if any sample exceeds 33.3 ms · Open frame report" aria-haspopup="dialog">
       <span id="graphics"></span>
@@ -122,7 +122,7 @@
     <label><input id="cloudShadows" type="checkbox" checked autocomplete="off"> Cloud shadows</label>
   </dd>
   <dt>Sound</dt><dd><label><input id="footsteps" type="checkbox" checked autocomplete="off"> Footsteps and wading sounds</label></dd>
-  <dt>Stats</dt><dd><label><input id="showStats" type="checkbox" checked> Show position and performance (H)</label><br>FPS counts redraws. A still view can slow down or pause.<button id="openFrames" aria-haspopup="dialog">View frame report</button></dd>
+  <dt>Stats</dt><dd><label><input id="showStats" type="checkbox" checked> Show position and performance (H)</label><br>FPS counts redraws. A still view can slow down or pause. The tri/frame value averages submitted triangles per rendered frame over the last second.<button id="openFrames" aria-haspopup="dialog">View frame report</button></dd>
   <dt>Overlays</dt><dd class="overlays">
     <label><input id="xray" type="checkbox" autocomplete="off" aria-keyshortcuts="X" disabled> X-ray (X)</label>
     See triangles hidden behind opaque surfaces. Amber marks solids. Cyan marks glass and water.
