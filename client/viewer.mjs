@@ -80,7 +80,9 @@ function loadRegion(seed, changes, content = pack) {
 function refreshRegion(next, content, save) {
   // Snapshots replace the previous set of overrides. Comparing both sets
   // catches removed plans and the old footprint of a moved building.
-  const edits = pageEdits(next, 1, 1);
+  // An edited spring source can reshape the next plot's bed. A support
+  // bordering that plot also depends on the new bed height.
+  const edits = pageEdits(next, 1, 2);
   if (!current || current.seed !== next.seed || current.generatorVersion !== next.generatorVersion ||
       current.contentChecksum !== next.contentChecksum) {
     cache.clear();
@@ -187,8 +189,10 @@ function bedAt(tile, x, z) {
   return tile.shore.heights[(Math.floor(x/2)&3) + 4*(Math.floor(z/2)&3)];
 }
 
-function sceneChunk(x, z) {
-  return expandChunk(x, z, read(api.read_scene_chunk(x, z)));
+function sceneChunk(x, z, overview = false) {
+  const chunk = expandChunk(x, z, read(api.read_scene_chunk(x, z, overview)));
+  chunk.overview = overview;
+  return chunk;
 }
 
 // Keep the walking window still when the player straddles a boundary.
@@ -216,14 +220,17 @@ function stream(cx, cz, radius, lod, eye) {
       for (let x=cx-radius; x<=cx+radius; x++) {
         if (x < -268435456 || z < -268435456 || x > 268435455 || z > 268435455) continue;
         const key = x + ',' + z;
-        if (cache.has(key)) continue;
+        // Explorer skips support depths. Upgrade such chunks once on entry
+        // to Walk, and keep walking chunks reusable in both modes.
+        const cached = cache.get(key);
+        if (cached && !(walking && cached.overview)) continue;
         const prepared = walking ? preload?.take(key,cx,cz,eye) : null;
         if (trace) {
           if (!prepared) trace.sample.loaded++;
           else if (prepared.levels) trace.sample.reused++;
           else trace.sample.repacked++;
         }
-        cache.set(key,prepared ?? sceneChunk(x,z));
+        cache.set(key,prepared ?? sceneChunk(x,z,!walking));
       }
     }
     anchor = {cx, cz, radius, lod};

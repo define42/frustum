@@ -70,6 +70,18 @@ test('a moved edit invalidates both footprints and the river across the signed b
   assert.equal(v.templates.size,1);
 });
 
+test('editing or restoring a spring source invalidates the bank two plots away', () => {
+  const v = viewer();
+  for (const edits of [[{plot:[113,-119],elevation:10}],[]]) {
+    v.populate();
+    for (const key of ['14,-15','14,-16','14,-17']) v.cache.set(key,{});
+    v.load({...initial,edits});
+    assert.ok(!v.cache.has('14,-15'));
+    assert.ok(!v.cache.has('14,-16'));
+    assert.ok(v.cache.has('14,-17'));
+  }
+});
+
 test('offline door changes and plan removal refresh all four chunks of a house', () => {
   const v = viewer();
   for (const open of [true,false,undefined]) {

@@ -127,14 +127,10 @@ function chunkRecords({tiles, levels}, selectors) {
   let plot, level;
   // Mesh 0 is the reusable unit cube. Other designs resolve lazily so map
   // views do not have to build every detailed mesh.
-  function instance(required, excluded, mesh, color, x, y, z, w, h, d, material = 0, detail = 0, hidden) {
+  function instance(required, excluded, mesh, color, x, y, z, w, h, d, material = 0, detail = 0, hidden, body = 0) {
     if (selectors) {
-      // The high byte holds a height in Quads. Terrain supports share one
-      // draw depth across both variants. Detailed bricks exclude their studs.
-      let body = 0;
-      if (typeof mesh === 'number') {
-        if (mesh < 0 || (mesh === 0 && material === 1)) body = tiles[plot].wall ?? 0;
-      } else if ((mesh.shape === 0 || mesh.shape === 3) && !mesh.transparent) {
+      // The high byte holds support depth or a brick's solid height in Quads.
+      if (typeof mesh !== 'number' && (mesh.shape === 0 || mesh.shape === 3) && !mesh.transparent) {
         body = mesh.size[1]*3;
       }
       selectors.push(required || excluded ? plot | required<<8 | excluded<<16 | body<<24 : 0);
@@ -163,6 +159,14 @@ function chunkRecords({tiles, levels}, selectors) {
     records[used++] = color[2];
     records[used++] = material;
   }
+  // Keep the entire physical column for picking and water depth. Shore
+  // rectangles and their shared skirt end at different heights, so each
+  // draws down to the same absolute cutoff using its own depth.
+  function support(required, excluded, mesh, color, x, top, z, w, d, material) {
+    const base = tiles[plot].wallBase;
+    const depth = base == null ? 0 : top-base;
+    instance(required,excluded,mesh,color,x,bottom/3,z,w,(top-bottom)/3,d,material,0,undefined,depth);
+  }
   // The plain and capped supports have identical physical bounds. A negative
   // mesh index encodes the stack height including the separately drawn cap.
   function terrain([hex, ox, oz], u, v, top, base, cap, hidden) {
@@ -182,8 +186,8 @@ function chunkRecords({tiles, levels}, selectors) {
         covered ? brick.material : brick.material - (1<<17));
       return;
     }
-    instance(0,cap,0,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,1);
-    instance(cap,0,base-top,brick.color,x,bottom/3,z,w,(top-bottom)/3,d,brick.material);
+    support(0,cap,0,brick.color,x,top,z,w,d,1);
+    support(cap,0,base-top,brick.color,x,top,z,w,d,brick.material);
     if (covered) {
       instance(cap,0,0,brick.color,x,top/3-h,z,w,h,d,brick.material);
     } else {
@@ -208,17 +212,16 @@ function chunkRecords({tiles, levels}, selectors) {
         // The dry column supplies picking bounds and water depth even when
         // hidden by physical layers. Static views use bounds-only material 8.
         const boundsOnly = (!selectors && (level & layers)) || sample.material <= -128;
-        instance(0,boundsOnly ? 0 : layers,0,sample.color,u+ox,bottom/3,v+oz,
-          sample.size[0],(top-bottom)/3,sample.size[2],boundsOnly ? 8 : 1);
+        support(0,boundsOnly ? 0 : layers,0,sample.color,u+ox,top,v+oz,
+          sample.size[0],sample.size[2],boundsOnly ? 8 : 1);
         if (sample.material <= -128 && sample.opacity !== 0)
           instance(0,layers,0,sample.color,u+ox,bottom/3,v+oz,sample.size[0],(top-bottom)/3,sample.size[2],sample.material);
       }
       if (!selectors && !(level & layers)) continue;
       const foundation = t.layers[0];
-      const skirt = foundation[2] - bottom;
-      const support = design(foundation[0]);
-      if (skirt > 0 && support.opacity !== 0)
-        instance(layers,0,0,support.color,u,bottom/3,v,8,skirt/3,8,support.material <= -128 ? support.material : 0);
+      const base = design(foundation[0]);
+      if (foundation[2] > bottom && base.opacity !== 0)
+        support(layers,0,0,base.color,u,foundation[2],v,8,8,base.material <= -128 ? base.material : 0);
       for (const [hex, ox, y, oz, exposed, hidden] of t.layers) {
         const brick = design(hex);
         if (brick.opacity === 0) continue;

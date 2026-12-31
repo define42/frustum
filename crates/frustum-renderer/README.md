@@ -67,7 +67,9 @@ To compare synchronized frame times on a fixed test scene, run `python3 examples
 
 ## Terrain joints
 
-When preparing a walking chunk, [the world generator](../frustum-world/src/plates.rs) checks each dry plot and its four neighbours, including plots across chunk boundaries. Both detail levels draw down to two studs below the lowest of those five surfaces. This reduces the area covered by buried sides while keeping the same triangles and studs. Drops over two studs, water, detailed shores, special finishes and unknown neighbours keep the full support. The renderer saves the original bounds for picking and water depth before shortening the box used for drawing, shadows and occlusion.
+When preparing a walking chunk, [the world generator](../frustum-world/src/plates.rs) checks each plot and its four neighbours, including plots across chunk boundaries. It uses the riverbed or the lowest shoreline cell wherever water covers the ground. A dry terrace also accounts for its shared foundation. The support extends two studs below the lowest of those five levels, down to bedrock at most. Dry cliffs with drops over two studs, special finishes and unknown neighbours keep full depth.
+
+The [client](../../client/chunks.mjs) converts this common bottom to a draw depth for each coarse shoreline rectangle and the detailed foundation skirt. The renderer saves the full columns for picking and water depth before shortening the boxes used for drawing, shadows and occlusion. Water surfaces, waterfalls and physical shore bricks keep their original dimensions.
 
 `Scene::build` draws a merged support up to the underside of the top brick. It reserves a Full brick when the stack height divides evenly by four Quad layers and a Quad otherwise. The [shader](src/world.wgsl) measures up from the base in groups of four layers, then one layer at a time for any remaining Quads at the top. The extension to bedrock has no extra joints. The shader measures the pixel footprint before repeating these distances, so each joint uses the same rounded edges, highlights and distance fade as individual bricks.
 

@@ -2,30 +2,39 @@
 //! Level shoreline cells can share one brick while retaining individual physics heights.
 use crate::{cap_layers, terrain, Column, Height};
 #[cfg(any(test, target_arch = "wasm32"))]
-use crate::{ChunkColumns, World, PLOTS};
+use crate::{ChunkColumns, World, BEDROCK, PLOTS};
 use frustum_brick::id::BrickId;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 impl ChunkColumns<'_> {
-    /// Keep two studs below the lowest adjacent surface, even when plots
-    /// switch cap detail independently. Omit the hint to keep full depth.
-    pub(super) fn wall_depths(&self, world: &World) -> [Option<u8>; (PLOTS * PLOTS) as usize] {
+    /// One absolute bottom in Quads for the plot's detailed and coarse
+    /// supports. Water surfaces never count as solid ground.
+    pub(super) fn wall_bases(&self, world: &World) -> [Option<i32>; (PLOTS * PLOTS) as usize] {
         const COUNT: usize = (PLOTS * PLOTS) as usize;
         const OVERLAP: i32 = 6; // Quads
-        fn top(col: &Column<'_>) -> Option<i32> {
-            if col.shore.is_some() || col.basin.is_some() || col.surface.water.is_some() {
-                return None;
+        fn floor(col: &Column<'_>) -> Option<i32> {
+            // Wet beds use solid stone regardless of the water tint. A dry
+            // shore may use the pack's finish on some of its cells.
+            if col.surface.water.is_none() {
+                let id = BrickId::try_from(col.ground).ok()?.decode();
+                if id.opacity != 7 || id.transmission != 0 || id.metalness != 0 || id.emission != 0
+                {
+                    return None;
+                }
             }
-            let id = BrickId::try_from(col.ground).ok()?.decode();
-            (id.opacity == 7 && id.transmission == 0 && id.metalness == 0 && id.emission == 0)
-                .then_some(col.surface.elevation)
+            // A shore overrides even a basin. Its shared foundation starts
+            // two Quads below this level, including on all-dry terraces.
+            Some(
+                col.shore
+                    .map_or_else(|| col.floor(), |shore| shore.base() + 1),
+            )
         }
 
-        let heights: [_; COUNT] = std::array::from_fn(|i| top(&self.columns[i].1));
+        let heights: [_; COUNT] = std::array::from_fn(|i| floor(&self.columns[i].1));
         std::array::from_fn(|i| {
             let height = heights[i]?;
             let mut low = height;
-            let [x, z] = self.columns[i].0;
+            let ([x, z], ref col, _) = self.columns[i];
             let [u, v] = [x, z].map(|p| p.rem_euclid(PLOTS));
             for [dx, dz] in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
                 let adjacent = if (0..PLOTS).contains(&(u + dx)) && (0..PLOTS).contains(&(v + dz)) {
@@ -34,16 +43,17 @@ impl ChunkColumns<'_> {
                     // Resolve border plots using the same edits and shore rules
                     // even when that chunk hasn't been streamed yet.
                     let plot = [x.checked_add(dx)?, z.checked_add(dz)?];
-                    top(&world.column(plot).ok()?)?
+                    floor(&world.column(plot).ok()?)?
                 };
                 // Leave tall cliff faces unchanged. Rescaling those triangles
                 // can shift the shading of their visible horizontal joints.
-                if height - adjacent > OVERLAP {
+                if col.shore.is_none() && col.basin.is_none() && height - adjacent > OVERLAP {
                     return None;
                 }
                 low = low.min(adjacent);
             }
-            Some((height - low + OVERLAP) as u8)
+            let base = low - OVERLAP;
+            (base > BEDROCK).then_some(base)
         })
     }
 }
@@ -121,23 +131,27 @@ mod tests {
     use crate::{Surface, MAX_FEATURE_PARTS, MAX_PARTS};
     use frustum_content::{Feature, Pack, Placement, Registry};
 
-    #[test]
-    fn terrain_walls_follow_edited_cliffs_across_chunk_edges() {
+    fn test_world() -> World {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
-        let mut world = World::new_with_version(201, Pack::from_bytes(&bytes).unwrap(), 2).unwrap();
+        World::new_with_version(201, Pack::from_bytes(&bytes).unwrap(), 2).unwrap()
+    }
+
+    #[test]
+    fn terrain_walls_follow_edited_cliffs_across_chunk_edges() {
+        let mut world = test_world();
         for plot in [[-1, -1], [-2, -1], [-1, -2], [-1, 0], [0, -1]] {
             world.edit_terrain(plot, 144).unwrap();
         }
-        let corner = |world: &World| world.chunk_columns([-1, -1]).unwrap().wall_depths(world)[63];
-        assert_eq!(corner(&world), Some(6));
+        let corner = |world: &World| world.chunk_columns([-1, -1]).unwrap().wall_bases(world)[63];
+        assert_eq!(corner(&world), Some(138));
         world.edit_terrain([0, -1], 138).unwrap();
-        assert_eq!(corner(&world), Some(12));
+        assert_eq!(corner(&world), Some(132));
         world.edit_terrain([-1, 0], 1).unwrap();
         assert_eq!(corner(&world), None);
         world.edit_terrain([-1, -1], 1).unwrap();
-        assert_eq!(corner(&world), Some(6));
+        assert_eq!(corner(&world), Some(-5));
 
         // Even a shore with a dry plot centre can have submerged cells.
         let mut layout = world.chunk_columns([-1, -1]).unwrap();
@@ -146,14 +160,31 @@ mod tests {
             heights: [-1; 16],
             water: 0,
         });
-        assert_eq!(&layout.wall_depths(&world)[62..], &[None, None]);
+        assert_eq!(layout.wall_bases(&world)[63], Some(-7));
+        layout.columns[62].1.shore.as_mut().unwrap().heights[3] = -54;
+        assert_eq!(&layout.wall_bases(&world)[62..], &[None, None]);
         for x in [i32::MIN, i32::MAX] {
             let chunk = world.chunk_columns([x.div_euclid(PLOTS), 0]).unwrap();
-            assert_eq!(
-                chunk.wall_depths(&world)[x.rem_euclid(PLOTS) as usize],
-                None
-            );
+            assert_eq!(chunk.wall_bases(&world)[x.rem_euclid(PLOTS) as usize], None);
         }
+    }
+
+    #[test]
+    fn a_spring_edit_can_expose_a_deeper_shore_across_a_chunk_border() {
+        let mut world = test_world();
+        for plot in [[113, -121], [113, -122], [114, -121], [112, -121]] {
+            world.edit_terrain(plot, 1).unwrap();
+        }
+        let bank = |w: &World| w.chunk_columns([14, -16]).unwrap().wall_bases(w)[57];
+        let pool = [113, -120];
+        assert_eq!(world.column(pool).unwrap().floor(), -3);
+        assert_eq!(bank(&world), Some(-9));
+        world.edit_terrain([113, -119], 10).unwrap();
+        let shore = world.column(pool).unwrap().shore.unwrap();
+        assert_eq!(shore.heights.iter().min(), Some(&-13));
+        assert_eq!(bank(&world), None);
+        let basin = world.chunk_columns([14, -15]).unwrap().wall_bases(&world)[1];
+        assert!(basin.is_some_and(|base| base <= -19));
     }
 
     #[test]

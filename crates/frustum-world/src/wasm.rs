@@ -183,8 +183,8 @@ struct Tile<'a> {
     surface: crate::Surface,
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    wall: Option<u8>,
+    #[serde(rename = "wallBase", skip_serializing_if = "Option::is_none")]
+    wall_base: Option<i32>,
     basin: Option<crate::Basin>,
     shore: Option<crate::Shore>,
     beach: bool,
@@ -206,21 +206,21 @@ struct Tile<'a> {
 /// the physical bricks they own, using plot-local X/Z and absolute Y.
 #[no_mangle]
 pub extern "C" fn read_chunk(cx: i32, cz: i32) -> *const u8 {
-    chunk_tiles(cx, cz, false)
+    chunk_tiles(cx, cz, false, false)
 }
 
 /// Scene tiles use offsets from the plot surface and send each repeating
 /// template once per chunk. Building fragments are unique to each plot.
 #[no_mangle]
-pub extern "C" fn read_scene_chunk(cx: i32, cz: i32) -> *const u8 {
-    chunk_tiles(cx, cz, true)
+pub extern "C" fn read_scene_chunk(cx: i32, cz: i32, overview: bool) -> *const u8 {
+    chunk_tiles(cx, cz, true, !overview)
 }
 
-fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
+fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
     output(|s| {
         let world = s.world.as_ref().ok_or("Missing world")?;
         let layout = world.chunk_columns([cx, cz])?;
-        let walls = compact.then(|| layout.wall_depths(world));
+        let walls = walking.then(|| layout.wall_bases(world));
         let mut tiles = Vec::with_capacity(layout.columns.len());
         let mut seen = std::collections::BTreeSet::new();
         for (i, (plot, col, tone)) in layout.columns.into_iter().enumerate() {
@@ -282,7 +282,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool) -> *const u8 {
             });
             tiles.push(Tile {
                 surface: col.surface,
-                wall: walls.as_ref().and_then(|depths| depths[i]),
+                wall_base: walls.as_ref().and_then(|bases| bases[i]),
                 base: compact.then(|| {
                     col.shore
                         .map_or_else(|| col.basin.map_or(-1, |b| -b.depth - 1), |s| s.base())

@@ -200,7 +200,9 @@ async function call(name, args) {
 async function compare(chunk, changes) {
   const native = await call('inspect_chunk', { chunk, details: true, includeChanges: true });
   const tiles = output(wasm.read_chunk(...chunk));
-  const scene = output(wasm.read_scene_chunk(...chunk));
+  const scene = output(wasm.read_scene_chunk(...chunk, false));
+  const overview = output(wasm.read_scene_chunk(...chunk, true));
+  assert.deepEqual(overview, scene.map(({wallBase, ...tile}) => tile));
   verifyTerrain(tiles, scene);
   const templates = new Map();
   for (const [i, tile] of scene.entries()) {

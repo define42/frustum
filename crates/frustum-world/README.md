@@ -74,6 +74,12 @@ In a part mask, bit `8 * dz + dx` marks a hidden stud relative to the minimum co
 
 The Wasm `read_scene_chunk` response can include `groundMask`, a fifth element on feature placements and a sixth on shore layers. The viewer passes these masks to `read_masked_mesh`. Hex strings preserve all 64 bits in JavaScript, and `"all"` marks full coverage. Physical placements in `read_chunk` remain unchanged.
 
+## Walking terrain supports
+
+The Wasm call `read_scene_chunk(cx, cz, overview)` includes an optional `wallBase` in walking mode. This is the absolute bottom of the visible terrain support in Quad layers. A missing value keeps the support down to bedrock. Explorer and map views pass `overview = true` to skip the neighbour checks. Entering Walk refreshes any cached overview chunks that need these measurements.
+
+The walking cache tracks edits within two plots of each chunk. Editing the source of a waterfall can replace the adjacent pool with a contoured shore, changing the support depth on the far bank.
+
 ## Distant landscape
 
 The walking viewer uses two visual layers outside its detailed 5 × 5 chunk window. Collision, picking and brick exports still use the local data.

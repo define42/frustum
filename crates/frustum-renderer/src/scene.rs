@@ -314,37 +314,42 @@ impl Prepared {
                 if sample {
                     continue;
                 }
-                // Only shorten ordinary dry supports, after saving the physical
-                // column. Draw bounds and occluders must use the same box.
-                if walking
-                    && mesh == 0
-                    && surface == Surface::Solid
-                    && (layers > 0. || instance.material == 1.)
-                    && (6..=12).contains(&depth)
-                {
-                    let keep = f32::from(depth) / 3.;
-                    if keep < instance.scale[1] {
-                        // The generator only clips buried sides surrounded
-                        // by dry neighbours. The bank remains solid inside.
-                        clipped_bank = instance.offset[1] <= 0.;
-                        instance.offset[1] += instance.scale[1] - keep;
-                        instance.scale[1] = keep;
-                    }
+            }
+            // Only supports carry a draw depth on mesh 0. Include the
+            // detailed shore skirt, which has no picking column of its own.
+            let clipped = walking && mesh == 0 && surface == Surface::Solid && depth > 0;
+            if clipped || layers > 0. || instance.material == 2. {
+                let cap = if layers > 0. && layers % 4. == 0. {
+                    4.
+                } else if layers > 0. || instance.material == 2. {
+                    1.
+                } else {
+                    0.
+                };
+                if layers > 0. {
+                    instance.material = crate::stack_material(layers - cap, instance.material);
                 }
-                // The detailed variant draws the real cap separately.
-                if layers > 0. || instance.material == 2. {
-                    let cap = if layers > 0. && layers % 4. == 0. {
-                        4.
+                if clipped {
+                    // Recover the integer grid before removing the cap. A
+                    // subtraction rounded down must not open a hairline seam.
+                    let top = ((instance.offset[1] + instance.scale[1]) * 3.).round();
+                    let base = ((top - f32::from(depth)) / 3.).max(instance.offset[1]);
+                    let end = (top - cap) / 3.;
+                    let height = end - base;
+                    // Preserve sea-level coverage for water culling when
+                    // the visible support starts above the physical bank.
+                    clipped_bank = instance.offset[1] <= 0. && base > 0.;
+                    instance.offset[1] = base;
+                    instance.scale[1] = if base + height < end {
+                        height.next_up()
                     } else {
-                        1.
+                        height
                     };
-                    if layers > 0. {
-                        instance.material = crate::stack_material(layers - cap, instance.material);
-                    }
+                } else {
                     instance.scale[1] -= cap / 3.;
-                    if instance.scale[1] <= 0. {
-                        continue;
-                    }
+                }
+                if instance.scale[1] <= 0. {
+                    continue;
                 }
             }
             if walking && surface == Surface::Solid {
@@ -745,11 +750,80 @@ mod tests {
                 if level == 0 {
                     assert_eq!(wall.scale[1], 2.);
                 } else {
-                    assert_eq!(wall.scale[1], 2. - cap / 3.);
+                    assert_eq!(wall.offset[1] + wall.scale[1], (18. - cap) / 3.);
                     assert_eq!(wall.material, crate::stack_material(layers - cap, -1.25));
                 }
             }
         }
+    }
+
+    #[test]
+    fn clipped_beds_and_banks_reach_the_cap_on_the_quad_grid() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        for top in -48..=144 {
+            let layers = if top < 0 { 1 } else { top + 1 };
+            let cap = if layers % 4 == 0 { 4 } else { 1 };
+            for depth in 6..=12_u8 {
+                let row = [
+                    -(layers as f32),
+                    0.,
+                    -55. / 3.,
+                    0.,
+                    8.,
+                    (top + 55) as f32 / 3.,
+                    8.,
+                    1.,
+                    1.,
+                    1.,
+                    0.,
+                ];
+                let selector = u32::from_le_bytes([0, 1, 0, depth]);
+                let scene =
+                    Prepared::with_selectors(&row, &meshes, true, &[selector]).finish(&meshes, &[]);
+                let wall = scene.instances[0];
+                let end = (top - cap) as f32 / 3.;
+                let actual = wall.offset[1] + wall.scale[1];
+                assert!(actual >= end && actual - end < 0.00001);
+                assert_eq!(
+                    wall.offset[1],
+                    (top - i32::from(depth)).max(-55) as f32 / 3.
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn layered_shore_skirt_and_low_detail_cells_share_a_base_without_changing_samples() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let rows = [
+            [0., 0., -55. / 3., 0., 4., 58. / 3., 8., 1., 1., 1., 1.],
+            [0., 4., -55. / 3., 0., 4., 51. / 3., 8., 1., 1., 1., 1.],
+            [0., 0., -55. / 3., 0., 8., 49. / 3., 8., 1., 1., 1., 0.],
+            [0., 4., -4. / 3., 0., 4., 4. / 3., 8., 0., 0., 1., 6.],
+        ];
+        let selectors =
+            [[0, 0, 32, 13], [0, 0, 32, 6], [0, 32, 0, 4], [0; 4]].map(u32::from_le_bytes);
+        let prepared = Prepared::with_selectors(rows.as_flattened(), &meshes, true, &selectors);
+        let original = Prepared::with_selectors(
+            rows.as_flattened(),
+            &meshes,
+            true,
+            &selectors.map(|s| s & 0x00ff_ffff),
+        );
+        assert_eq!(prepared.columns.len(), 3);
+        for (a, b) in prepared.columns.iter().zip(&original.columns) {
+            assert_eq!(a.min, b.min);
+            assert_eq!(a.max, b.max);
+        }
+        let scene = prepared.finish(&meshes, &[]);
+        let before = original.finish(&meshes, &[]);
+        assert!(scene.instances[..3]
+            .iter()
+            .all(|i| i.offset[1] == -10. / 3.));
+        assert_eq!(
+            bytemuck::bytes_of(&scene.instances[3]),
+            bytemuck::bytes_of(&before.instances[3])
+        );
     }
 
     #[test]

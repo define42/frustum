@@ -120,9 +120,9 @@ function viewer(plot = () => grass) {
     },
     sceneWindow(...args) { windows.push(args); },
   };
-  function generate(x,z) {
+  function generate(x,z,overview) {
     reads.push(x+','+z);
-    return {x,z,tiles:Array.from({length:64},(_,i)=>plot(x,z,i))};
+    return {x,z,overview,tiles:Array.from({length:64},(_,i)=>plot(x,z,i))};
   }
   const document = {getElementById:()=>({addEventListener(){}})};
   const state = runInNewContext(source + `
@@ -399,13 +399,32 @@ test('walking packs the same wall depth for both terrain supports and leaves the
   const v = viewer();
   for (const wall of [6, 12, undefined]) {
     const selectors = [];
-    const chunk = {tiles:[{...grass,wall}],levels:[0]};
+    const wallBase = wall && grass.elevation-wall;
+    const chunk = {tiles:[{...grass,wallBase}],levels:[0]};
     const records = v.chunkRecords(chunk,selectors);
     assert.deepEqual(selectors.map(s=>s>>>24),[wall ?? 0,wall ?? 0,1,0]);
     assert.equal(records[5],Math.fround(73/3));
     assert.equal(records[16],records[5]);
     assert.deepEqual(v.chunkRecords(chunk),v.chunkRecords({tiles:[grass],levels:[0]}));
   }
+});
+
+test('a mixed riverbank clips the coarse cells and detailed skirt at the same height', () => {
+  const v = viewer();
+  const tile = {...grass,wallBase:-10,base:-5,plates:[['sand',0,0],['sand',4,0]],
+    shore:{kind:'river',water:0x4267a4,heights:Array.from({length:16},(_,i)=>i%4<2 ? 3 : -4)},
+    layers:[['grass',0,-6,0,false],['sand',0,-5,0,true]]};
+  const selectors = [];
+  const chunk = {tiles:[tile],levels:[39]};
+  const records = v.chunkRecords(chunk,selectors);
+  const depths = selectors.map(s=>s>>>24);
+  // Eight water cells, two sampled columns, one skirt and the physical foundation.
+  assert.deepEqual(depths.slice(0,12),[0,0,0,0,0,0,0,0,13,6,4,0]);
+  assert.equal(records[8*11+2],Math.fround(-55/3));
+  assert.equal(records[10*11+2],Math.fround(-55/3));
+  const pool = [];
+  v.chunkRecords({tiles:[{...river,wallBase:-11}],levels:[1]},pool);
+  assert.deepEqual(pool.slice(0,3).map(s=>s>>>24),[0,8,8]);
 });
 
 test('dense and sparse chunks transfer exactly their packed 11-float rows', () => {
@@ -473,6 +492,19 @@ test('preloaded walking variants select the same terrain, trees and buildings at
     }
     assert.deepEqual(selected,visible,'eye X = '+x);
   }
+});
+
+test('entering Walk upgrades Explorer chunks once and retains their support data', () => {
+  const v = viewer();
+  v.stream(0,0,2,1,[4,10,4]);
+  assert.equal(v.cache.get('0,0').overview,true);
+  v.reads.length = 0;
+  v.walk(4,4);
+  assert.equal(v.reads.length,25);
+  assert.equal(v.cache.get('0,0').overview,false);
+  v.stream(0,0,2,1,[4,10,4]);
+  v.walk(4,4);
+  assert.equal(v.reads.length,25);
 });
 
 test('switching between explorer and walking replaces the selected and resident geometry', () => {

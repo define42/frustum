@@ -20,7 +20,7 @@ self.onmessage = ({data:{init, generation, jobs}}) => {
   }
   for (const {x,z,cx,cz} of jobs) {
     const start = performance.now();
-    const ptr = api.read_scene_chunk(x,z);
+    const ptr = api.read_scene_chunk(x,z,false);
     // Transfer a copy of the compact tiles for radar, picking and later edits.
     // Wasm owns the original and can overwrite it on its next call.
     const bytes = new Uint8Array(api.memory.buffer,ptr,api.output_len()).slice();
