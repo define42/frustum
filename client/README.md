@@ -171,7 +171,7 @@ Chase and first person use three levels of detail.
 | Range | What you see |
 | --- | --- |
 | Local 5 × 5 chunks | Playable bricks, collisions, doors and nearby players. The brick and chunk counts describe this window. |
-| Chunks within 1,016 studs of the camera | Merged terrain and building surfaces, simplified shaped bricks and grouped tree tiers. Multiplayer includes edits and building plans in this range. |
+| Chunks within 384 studs of the camera | Merged terrain and building surfaces, simplified shaped bricks and grouped tree tiers. Multiplayer includes edits and building plans in this range. |
 | [Landscape out to 4,096 studs](../crates/frustum-world/README.md#distant-landscape) | Stepped hills, snowy peaks, water, tree crowns and building silhouettes. Haze fades the distant terrain into the sky. Multiplayer uses the seed outside the received edits. |
 
 The local window stays in place until the walker travels 16 studs past a 64-stud chunk boundary on either axis. Stepping across a corner and back can therefore leave all 25 chunks in place. A one-chunk shift along one axis keeps 20 chunks and brings in five. A diagonal shift keeps 16 and brings in nine.

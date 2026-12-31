@@ -61,8 +61,8 @@ pub const PLOTS: i32 = 8;
 /// Studs along an edge of a plot and a chunk respectively.
 pub const PLOT_STUDS: i32 = 8;
 pub const STUDS: i32 = PLOTS * PLOT_STUDS;
-/// Radius in studs of the walking brick scene, including streamed LODs.
-pub const LOCAL_REACH: i32 = 1016;
+/// Radius in studs of the walking brick scene. Matches the renderer's page::REACH.
+pub const LOCAL_REACH: i32 = 6 * STUDS;
 /// Width in chunks of one independently streamed brick page.
 pub const PAGE_CHUNKS: i32 = 4;
 pub const MAX_PARTS: usize = frustum_content::MAX_PARTS;

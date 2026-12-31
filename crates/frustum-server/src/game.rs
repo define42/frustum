@@ -1409,7 +1409,7 @@ mod tests {
         let mut game = game();
         let (id, _) = game.join(None, false).unwrap();
         let nearby = json!(game.world.changes());
-        assert_eq!(WALK_EDIT_RADIUS, 18);
+        assert_eq!(WALK_EDIT_RADIUS, 8);
         let end = (WALK_EDIT_RADIUS + 1) * PLOTS;
         let world = Arc::make_mut(&mut game.world);
         world.edit_terrain([end - 1, 0], 40).unwrap();

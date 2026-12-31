@@ -107,7 +107,7 @@ The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud c
 
 The server sends the seed, generator version, pack checksum and only the plot edits and complete building plans intersecting the current region. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
 
-Walking keeps nearby players in a 5 × 5 chunk window. Sparse edits and building plans extend 18 chunks in each direction to cover the 1,016-stud brick scene, the chase camera and movement across a chunk boundary. The browser generates the more distant skyline from the seed. In explorer mode, players and edits share the requested window of up to 15 × 15 chunks.
+Walking keeps nearby players in a 5 × 5 chunk window. Sparse edits and building plans extend 8 chunks in each direction to cover the 384-stud brick scene, the chase camera and movement across a chunk boundary. The browser generates the more distant skyline from the seed. In explorer mode, players and edits share the requested window of up to 15 × 15 chunks.
 
 ## Session and network behavior
 

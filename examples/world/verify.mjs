@@ -282,11 +282,13 @@ try {
     return {bytes,chunks};
   }
   assert.equal(wasm.landscape_reach(),4096);
-  assert.equal(wasm.local_reach(),1016);
+  assert.equal(wasm.local_reach(),384);
   assert.equal(wasm.page_chunks(),4);
   const initialLandscape = landscape(0,0);
-  for (const key of ['2,0','0,-3','16,0','0,16','-16,0','0,-16','64,0','0,64','-64,0','0,-64']) {
-    assert.ok(initialLandscape.chunks.has(key));
+  // Both brick boundaries need terrain underneath when the eye moves one stud.
+  for (const n of [2,-3,6,-7,16,-16,64,-64]) {
+    assert.ok(initialLandscape.chunks.has(n+',0'));
+    assert.ok(initialLandscape.chunks.has('0,'+n));
   }
   landscape(-1,1);
   assert.ok(initialLandscape.bytes.equals(landscape(0,0).bytes));

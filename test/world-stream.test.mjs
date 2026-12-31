@@ -15,7 +15,7 @@ function viewer() {
   const scope = {
     canvas, current, dirty:false, URL, Blob, performance:{now:()=>0},
     console:{warn:(...args)=>warnings.push(args)},
-    api:{page_chunks:()=>4,local_reach:()=>1016,landscape_reach:()=>4096,landscape_drift:()=>4},
+    api:{page_chunks:()=>4,local_reach:()=>384,landscape_reach:()=>4096,landscape_drift:()=>4},
     renderer:{
       brickCenter() {},
       brickPage(x,z,rows) {
@@ -79,8 +79,9 @@ test('walking reuses GPU pages, shifts the skyline and evicts old pages', () => 
   stream.move(0,0,true);
   settle();
   assert.equal(canvas.dataset.landscape,4096);
-  assert.equal(canvas.dataset.brickReach,1016);
-  for (const key of ['-16,0','0,-16','16,0','0,16']) assert.ok(live.has(key));
+  assert.equal(canvas.dataset.brickReach,384);
+  for (const key of ['-8,0','0,-8','8,0','0,8']) assert.ok(live.has(key));
+  for (const key of ['-12,0','0,-12','12,0','0,12']) assert.ok(!live.has(key));
   const size=live.size;
   stream.move(1,0,true);
   settle();
@@ -149,7 +150,7 @@ test('a distant edit refreshes the skyline without a camera move or a gap', () =
   const {stream,settle,sky,current,reset} = viewer();
   stream.move(0,0,true);
   settle();
-  current.buildings=[{plot:[17*8,0],plan:{kind:'house'}}];
+  current.buildings=[{plot:[8*8,0],plan:{kind:'house'}}];
   reset();
   stream.move(0,0,true);
   assert.deepEqual(sky,[48]);
@@ -174,5 +175,5 @@ test('one oversized page keeps its terrain while neighboring pages load', () => 
   assert.equal(canvas.dataset.brickReach,undefined);
   stream.move(100,0,true);
   settle();
-  assert.equal(canvas.dataset.brickReach,1016);
+  assert.equal(canvas.dataset.brickReach,384);
 });

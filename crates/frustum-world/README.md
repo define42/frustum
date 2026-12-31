@@ -88,7 +88,7 @@ The walking viewer uses two visual layers outside its detailed 5 × 5 chunk wind
 
 ### Brick pages
 
-Call `world.meshed_brick_page([cx, cz])?` with the northwest chunk of a 4 × 4 group. The [page generator](src/brick_page.rs) combines stacks into one column per plot and groups the foliage of seeded tall trees into tiers. The viewer caches pages and draws the chunks that intersect a 1,016-stud radius around the eye.
+Call `world.meshed_brick_page([cx, cz])?` with the northwest chunk of a 4 × 4 group. The [page generator](src/brick_page.rs) combines stacks into one column per plot and groups the foliage of seeded tall trees into tiers. The viewer caches pages and draws the chunks that intersect a 384-stud radius around the eye.
 
 The [greedy mesher](src/brick_page/greedy.rs) works on the columns and rectangular bricks and tiles in buildings, paving and authored templates. It divides each chunk at the edges of these boxes. Where two solid cells meet, both internal faces disappear. On each plane, it joins exposed faces with the same direction, paint and material into rectangles. A chunk keeps its outer walls because its neighbors can unload independently. Edits and door changes rebuild the affected pages.
 

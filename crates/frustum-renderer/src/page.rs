@@ -8,10 +8,12 @@ use bytemuck::{bytes_of, cast_slice, pod_read_unaligned, Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec4};
 use std::{collections::BTreeMap, ops::Range};
 
-pub const REACH: f32 = 1016.;
 const STUDS: f32 = 64.;
+/// Keep in sync with frustum_world::LOCAL_REACH for streaming and edits.
+pub const REACH: f32 = 6. * STUDS;
 const SIDE: usize = 4;
-const RADIUS: i32 = (REACH / STUDS).ceil() as i32;
+// At an eye position of zero, chunk -7 ends exactly at -384 and is in range.
+const RADIUS: i32 = (REACH / STUDS) as i32 + 1;
 const WIDTH: usize = (2 * RADIUS + 1) as usize;
 const OWNER_STRIDE: f32 = (1 << 18) as f32;
 
@@ -442,16 +444,17 @@ mod tests {
 
     #[test]
     fn exact_radius_uses_nearest_chunk_edge_and_the_chase_eye() {
-        let mut v = view(Vec3::new(72., 12., 32.));
-        assert!(v.claim(IVec2::new(17, 0))); // 17×64 − 72 is exactly 1016
-        assert!(!v.claim(IVec2::new(17, 1)));
-        assert!(!v.claim(IVec2::new(18, 0)));
+        let mut v = view(Vec3::new(64., 12., 32.));
+        for x in [-6, 7] {
+            assert!(v.claim(IVec2::new(x, 0)));
+            assert!(v.covered(IVec2::new(x, 0)));
+            assert!(!v.claim(IVec2::new(x, 1)));
+            assert!(!v.covered(IVec2::new(x, 1)));
+        }
         assert!(!v.claim(IVec2::new(-2, 2)));
         assert!(v.covered(IVec2::new(-2, 2)));
-        assert!(!v.covered(IVec2::new(17, 1)));
-        let mut v = view(Vec3::new(-8., 12., 32.));
-        assert!(v.claim(IVec2::new(-17, 0)));
-        assert!(!v.claim(IVec2::new(-17, -1)));
+        assert!(!view(Vec3::new(63., 12., 32.)).claim(IVec2::new(7, 0)));
+        assert!(!view(Vec3::new(65., 12., 32.)).claim(IVec2::new(-6, 0)));
     }
 
     #[test]
@@ -731,10 +734,10 @@ mod tests {
         assert!(v.covered(IVec2::new(0, -4)));
         assert!(!v.covered(IVec2::new(1, -4)));
         let mut far = view(Vec3::ZERO);
-        page.cull(IVec2::new(0, -17), &mut far);
+        page.cull(IVec2::new(0, -8), &mut far);
         assert!(page.faces().eq(std::iter::once(1..3)));
-        assert!(!far.covered(IVec2::new(0, -17)));
-        assert!(far.covered(IVec2::new(0, -16)));
+        assert!(!far.covered(IVec2::new(0, -8)));
+        assert!(far.covered(IVec2::new(0, -7)));
     }
 
     #[test]
