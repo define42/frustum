@@ -23,9 +23,17 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 
 ### Camera visibility
 
-The renderer tests each group's bounding box against the six clip planes. In Walk mode, [occlusion tests](src/scene/occlusion.rs) also check up to eight nearby opaque faces within 48 studs. The renderer ranks faces by their shorter apparent dimension, accounting for distance, foreshortening and the camera direction. This gives a wall ahead of the eye a chance to hide a whole group even when many nearby floor tiles occupy more area. A single face must cover the entire box before the renderer skips a draw. This applies to local scenery, glass, water, distant bricks and landscape. Shadows and picking remain independent.
+The renderer tests each draw's bounding box against the six clip planes. In the local scene, the box covers only the consecutive instances selected for the current detail level. Switching levels reuses the uploaded buffer. Shadows and picking remain independent of camera visibility.
 
-The renderer builds these faces from solid boxes and the bodies of opaque rectangular bricks at the active detail level. It joins only complete touching faces with matching selectors. Windows, gaps between bricks, studs, transparent pieces and arbitrary mesh bounds cannot close an opening. The near clip plane and a small edge margin keep partially covered objects visible.
+In Walk mode, [occlusion tests](src/scene/occlusion.rs) first check up to eight opaque faces within 48 studs. The renderer ranks faces by their shorter apparent dimension, accounting for distance, foreshortening and camera direction. A single face covering the entire box can hide local scenery, glass, water, distant bricks or landscape.
+
+For distant bricks and landscape, a [64 × 36 grid](src/scene/occlusion/grid.rs) also combines coverage from nearby solids. Each tile must lie entirely inside the projection of one opaque box. The renderer stores four masks for depths of 8, 16, 32 and 64 studs. It skips a draw only if every tile touched by its screen bounds is covered in front of the nearest corner. The grid shares the camera visibility cache. Camera motion, local geometry changes and detail switches invalidate it.
+
+Both tests use solid boxes and opaque rectangular brick bodies at the active detail level. Only complete touching faces with matching selectors can join. Glass, studs and arbitrary mesh bounds cannot close an opening. The grid rejects solids crossing the near plane and insets their edges, so a narrow opening can still reveal scenery.
+
+Neighbouring terrain supports share a mesh that omits their internal faces. When the eye or near plane touches an active support, the renderer temporarily skips these supports as blockers across the walking window and bypasses the ground test for water. Other solid walls still block scenery. Moving clear of the support restores both tests without rebuilding the terrain.
+
+A [distant chunk](src/page.rs) that straddles the screen edge or overlaps partial grid coverage gets a second check per existing face, mesh and glass range. The chunk still replaces its coarse landscape even if every range is hidden. Adjacent surviving ranges with the same mesh can share a draw. The camera and inspection overlays use the same result.
 
 ### Inspecting triangles
 
@@ -107,7 +115,7 @@ Call `waterTime(seconds)` before rendering, or pass zero to freeze motion. `wate
 
 `meshedBrickPage(cx, cz, records, designs, faces)` caches a 4 × 4 group of chunks in a single GPU buffer. Use a chunk origin divisible by four on each axis. Each [merged face](../frustum-world/README.md#brick-pages) occupies 16 bytes. The vertex shader expands it into two triangles. The remaining shapes keep their own mesh instances. Either stream may be empty. `brickPage(cx, cz, records, designs)` uploads only instances, and calling it with no records evicts the entire page.
 
-`brickCenter(cx, cz)` updates the local origin without uploading the pages again. The renderer tests each chunk once using the combined bounds of its faces and instances. It draws a chunk when its nearest horizontal point is within 1,016 studs of the camera and its bounds intersect the view. Adjacent visible face ranges share one draw, as do adjacent instance ranges with the same mesh and buffer.
+`brickCenter(cx, cz)` updates the local origin without uploading the pages again. When a chunk's nearest horizontal point is within 1,016 studs of the camera, the renderer checks its combined face and instance bounds for [camera visibility](#camera-visibility). Partially visible chunks can skip individual draw ranges. Adjacent visible face ranges share one draw, as do adjacent instance ranges with the same mesh and buffer.
 
 The detailed 5 × 5 window takes precedence over streamed bricks. Both hide corresponding landscape tiles so the terrain can fill in for missing pages. The two distant passes skip shadow maps, picking and stud shading. All three layers share height-dependent haze that fades into the sky near the 4,096-stud horizon. Uploading an empty landscape clears it and restores short fog. Orthographic views skip both distant passes.
 
@@ -131,7 +139,9 @@ Metal reflects the environment through the brick's color. Emission adds the line
 
 Opacity zero skips the piece. Lower opacity or positive transmission sends any shape to the blended pass after water. It tests depth without writing it, leaves studs underneath visible and stays out of the shadow map. Transmission reveals the existing scene with more tint on rough or grazing surfaces. This approximation keeps straight sight lines through windows and requires no refraction texture.
 
-The browser draws a vertical stack of matching rectangular bricks or tiles at transmission 7 as one box to avoid tinting internal faces. The detailed chunk window sorts different tints back to front by instance center. For matching window boxes the renderer trims hidden or off-screen panes from both ends of each batch and draws the remaining range together. The depth test handles gaps inside the batch and partial cover, such as a trunk in front of a window. The visible ranges and sort order are cached until the camera or local geometry changes. Transparent doors and figures are sorted even when the body colors match because individual details can have different colors. Distant pages omit clear, non-emissive, nonmetallic window boxes and draw other transparent pieces in mesh batches.
+The browser draws a vertical stack of matching rectangular bricks or tiles at transmission 7 as one box to avoid tinting internal faces. The detailed chunk window sorts different tints back to front by instance center. Transparent doors and figures are sorted individually even when the body colors match because individual details can have different colors. For matching window boxes the renderer trims hidden or off-screen panes from both ends of each batch and sorts the surviving draws by batch center. The depth test handles gaps inside the batch and partial cover, such as a trunk in front of a window.
+
+Equal depths use signed chunk coordinates and then the instance buffer offset to break ties. The visible ranges and sort order are cached until the camera or local geometry changes. Distant pages omit clear, non-emissive, nonmetallic window boxes and draw other transparent pieces in mesh batches in signed page order. Both local and distant uploads group transparent designs by first appearance so worker completion order cannot change their order.
 
 Live GPU screenshots use the same shader and sort transparent triangles by their centers. The CPU fallback approximates reflections per face and blends only the nearest transparent layer.
 

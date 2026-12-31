@@ -10,7 +10,7 @@ use bytemuck::{bytes_of, cast_slice, Zeroable};
 use glam::{IVec2, Mat4, Vec3};
 use std::{
     cell::OnceCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ops::Range,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -336,7 +336,9 @@ pub struct Renderer {
     chunked: bool,
     landscape: Option<(w::Buffer, scene::Landscape)>,
     brick_center: IVec2,
-    pages: HashMap<IVec2, (w::Buffer, page::Page)>,
+    // Iterate pages in signed coordinate order for both glass passes,
+    // regardless of the order in which the streaming jobs completed.
+    pages: BTreeMap<[i32; 2], (w::Buffer, page::Page)>,
     shadow_center: Option<Vec3>,
     shadow_extent: f32,
     solar_tick: u32,
@@ -445,7 +447,7 @@ impl Renderer {
             chunked: false,
             landscape: None,
             brick_center: IVec2::ZERO,
-            pages: HashMap::new(),
+            pages: BTreeMap::new(),
             lost,
             shadow_center: None,
             shadow_extent: 110.,
@@ -674,7 +676,7 @@ impl Renderer {
         self.scenery.invalidate();
         let chunk = IVec2::new(cx, cz);
         if records.is_empty() && faces.is_empty() {
-            self.pages.remove(&chunk);
+            self.pages.remove(&chunk.to_array());
             return Ok(());
         }
         let bytes = size_of_val(records) as u64 + faces.len() as u64;
@@ -684,7 +686,7 @@ impl Renderer {
         let (page, data) =
             page::Page::build(chunk, records, designs, &self.bounds, faces).map_err(error)?;
         let buffer = vertex_buffer(&self.device, "Brick page", &data);
-        self.pages.insert(chunk, (buffer, page));
+        self.pages.insert(chunk.to_array(), (buffer, page));
         Ok(())
     }
 
@@ -1417,7 +1419,7 @@ impl Renderer {
         view.walls = Some(&self.visibility.walls);
         let mut has_glass = false;
         for (&origin, (_, page)) in &mut self.pages {
-            page.cull(origin - self.brick_center, &mut view);
+            page.cull(IVec2::from_array(origin) - self.brick_center, &mut view);
             has_glass |= page.has_glass();
         }
         let mut triangles = self.page_instances(pass, false, &self.pipelines.pages);

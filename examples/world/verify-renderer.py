@@ -126,6 +126,113 @@ def check_wall(page, args, backend):
     check_walking_shadows(renderer)
     check_staged_chunks(renderer, wall)
     check_support_sides(renderer)
+    check_distant_occlusion(renderer)
+    check_clipped_supports(renderer, wall)
+
+
+def check_distant_occlusion(renderer):
+    """Two offset wall sections together cover a page 248 studs from the eye."""
+    renderer.evaluate("""r => {
+      const none = new Float32Array(), designs = new Uint32Array();
+      const left = [0,24,0,19, 9,24,1, .2,.7,.3,0];
+      const right = (x, material=0) => [0,x,0,11, 9,24,1, .2,.7,.3,material];
+      const eye = x => r.walk([x,12,32],[x,12,31],1,1.5,0,[x,6,32]);
+      function expect(label, walls, visible) {
+        const triangles = 12*walls + (visible ? 2 : 0);
+        if (!r.render() || r.cameraTriangles !== triangles+1 ||
+            r.diagnosticTriangles !== triangles || r.shadowTriangles)
+          throw Error(label+' camera/X-ray: '+[r.cameraTriangles,r.diagnosticTriangles]);
+      }
+      r.setShadows(false,false);
+      r.setXray(true);
+      r.brickCenter(0,0);
+      // One +Z quad in chunk (0,-4), spanning X=0..64 at Z=-216.
+      const quad = new Uint8Array(16);
+      new Int16Array(quad.buffer).set([0,0,40,5,64,72]);
+      quad.set([255,0,0,0],12);
+      r.meshedBrickPage(0,-4,none,designs,quad);
+      eye(32);
+      for (const wall of [left,right(31)]) {
+        r.scene(new Float32Array(wall),3);
+        expect('Single wall',1,true);
+      }
+      // At depths 12 and 20 the wall projections overlap. Replace only
+      // the second section with glass without moving or uploading again.
+      const opaque = new Uint8Array(64), glass = new Uint8Array(64).fill(1);
+      const rows = new Float32Array([...left,...right(31),...right(31,-128-(4<<14))]);
+      r.sceneChunk(0,0,rows,true,new Uint32Array([0,1<<16,1<<8]),opaque);
+      r.sceneWindow(0,0,2,3);
+      expect('Overlapping walls',2,false);
+      r.sceneDetail(0,0,glass);
+      expect('Glass',2,true);
+      r.sceneDetail(0,0,opaque);
+      expect('Restored wall',2,false);
+      eye(24);
+      expect('Around the edge',2,true);
+      eye(32);
+      expect('Back behind both walls',2,false);
+      // A sub-tile opening between slopes 1/12 and 2/21 must survive.
+      r.scene(new Float32Array([...left,...right(34)]),3);
+      expect('Narrow opening',2,true);
+      r.brickPage(0,-4,none,designs);
+      r.scene(none,3);
+      expect('Cleared scene',0,false);
+      r.setXray(false);
+      r.setShadows(true,false);
+    }""")
+    print("Verified combined wall occlusion, glass, gaps and X-ray page visibility", flush=True)
+
+
+def check_clipped_supports(renderer, wall):
+    """Clipping the front support must reveal the distant quad through the removed seam."""
+    renderer.evaluate("""r => {
+      r.setShadows(false,false);
+      r.setSolarTick(3200);
+      r.brickCenter(0,0);
+      r.landscape(new Uint8Array(48)); // Enable the horizon instead of startup fog.
+      const quad = new Uint8Array(16); // Red +Z face at Z=-130.
+      new Int16Array(quad.buffer).set([0,0,126,37,64,72]);
+      quad.set([255,0,0,0],12);
+      r.meshedBrickPage(0,-4,new Float32Array(),new Uint32Array(),quad);
+    }""")
+
+    def sample(z, triangles, side=None):
+        renderer.evaluate("""(r,[z,triangles,x]) => {
+          if (x !== null) {
+            const rows = new Float32Array([
+              0,0,0,8, 8,8,8, .2,.7,.3,1,
+              0,0,0,0, 8,8,8, .2,.7,.3,1,
+              0,x,0,0, 10,8,1, .2,.7,.3,0,
+            ]);
+            const selectors = new Uint32Array([8|24<<24,24<<24,0]);
+            r.sceneChunk(0,0,rows,true,selectors,new Uint8Array(64));
+            r.sceneWindow(0,0,2,3);
+          }
+          r.walk([6,4,z],[6,4,z-1],1,1.5,0,[6,-1,z]);
+          for (const xray of [true,false]) {
+            r.setXray(xray);
+            if (!r.render() || r.cameraTriangles !== triangles+1 ||
+                r.diagnosticTriangles !== (xray ? triangles : 0) || r.shadowTriangles)
+              throw Error('Clipped supports at '+z+': '+[r.cameraTriangles,r.diagnosticTriangles]);
+          }
+        }""", [z, triangles, side])
+        return Image.open(io.BytesIO(wall.screenshot())).convert("RGB").getpixel((192,126))
+
+    # Each support has ten triangles after removing the shared faces at Z=8.
+    # Neither position of the side wall crosses the centre ray at X=6.
+    control = sample(16.02, 20+12+2, side=10)
+    assert control[0] > control[1] + 20, ("Missing red quad", control)
+    assert sample(16.02, 20+12+2, side=8) == control, "Side wall hid the quad"
+    blocked = sample(16.4, 10)  # Only the front support remains.
+    assert blocked[1] > blocked[0] + 20, ("Missing green support", blocked)
+    assert sample(16.02, 20+12+2) == control, "Quad stayed hidden after moving back"
+    renderer.evaluate("""r => {
+      r.brickPage(0,-4,new Float32Array(),new Uint32Array());
+      r.scene(new Float32Array(),3);
+      r.landscape(new Uint8Array());
+      r.setShadows(true,false);
+    }""")
+    print("Verified distant visibility through near-clipped terrain supports", flush=True)
 
 
 def check_support_sides(renderer):

@@ -92,6 +92,15 @@ impl Bounds {
         }
     }
 
+    fn intersects(self, other: Self) -> bool {
+        self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
+    }
+
+    pub(crate) fn include(&mut self, other: Self) {
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+    }
+
     pub(crate) fn extend(&mut self, mesh: Self, instance: Instance) {
         let offset = Vec3::from(instance.offset);
         let scale = Vec3::from(instance.scale);
@@ -196,13 +205,12 @@ impl Batch {
     }
 }
 
-/// One mesh and spatial cell. Ranges index the same uploaded buffer for
-/// every detail level, and the culling bounds enclose all variants.
+/// One mesh and spatial cell. Each selector run keeps its own bounds
+/// because the CPU copy of the instances is discarded after upload.
 struct Variants {
     glass: bool,
     mesh: usize,
-    bounds: Bounds,
-    runs: Vec<(u32, Range<u32>)>,
+    runs: Vec<(u32, Range<u32>, Bounds)>,
 }
 
 fn selected(selector: u32, levels: &[u8]) -> bool {
@@ -240,7 +248,25 @@ enum Surface {
     Water,
 }
 
-type Groups = BTreeMap<(Surface, usize, i32, i32), Vec<(u32, Instance)>>;
+// GPU mesh handles depend on which chunk worker finishes first. Group
+// transparent designs by first appearance in this upload, keeping boxes
+// first and preserving the existing mesh order for opaque geometry.
+#[derive(Default)]
+pub(crate) struct GlassOrder(BTreeMap<usize, usize>);
+
+impl GlassOrder {
+    pub(crate) fn key(&mut self, mesh: usize, glass: bool) -> (usize, usize) {
+        let rank = if glass && mesh != 0 {
+            let next = self.0.len() + 1;
+            *self.0.entry(mesh).or_insert(next)
+        } else {
+            0
+        };
+        (rank, mesh)
+    }
+}
+
+type Groups = BTreeMap<(Surface, (usize, usize), i32, i32), Vec<(u32, Instance)>>;
 
 /// The original water sheets survive changes to neighbouring banks. Foam
 /// and packed corner depths are calculated only after the window is known.
@@ -272,6 +298,7 @@ impl Prepared {
         selectors: &[u32],
     ) -> Self {
         let mut groups = Groups::new();
+        let mut order = GlassOrder::default();
         let mut columns = Vec::new();
         let mut walls = visibility::Walls::default();
         let mut supports = terrain::Supports::default();
@@ -297,7 +324,7 @@ impl Prepared {
             };
             let key = (
                 surface,
-                mesh,
+                order.key(mesh, surface == Surface::Glass),
                 (x / cell).floor() as i32,
                 (z / cell).floor() as i32,
             );
@@ -357,10 +384,9 @@ impl Prepared {
                 }
             }
             if walking && surface == Surface::Solid {
-                walls.push(selector, mesh, meshes[mesh], instance, clipped_bank);
-                // Keep physical and occlusion bounds intact. Only the draw
-                // moves to the shared window once neighbouring LODs are known.
-                if clipped && supports.insert(selector, instance) {
+                let shared = clipped && supports.insert(selector, instance);
+                walls.push(selector, mesh, meshes[mesh], instance, clipped_bank, shared);
+                if shared {
                     continue;
                 }
             }
@@ -409,11 +435,22 @@ impl Prepared {
             instances: Vec::with_capacity(self.groups.values().map(Vec::len).sum()),
             ..Scene::default()
         };
-        for (&(surface, mesh, _, _), instances) in &self.groups {
+        for (&(surface, (_, mesh), _, _), instances) in &self.groups {
             let water = surface == Surface::Water;
             let mut bounds = Bounds::EMPTY;
-            let start = scene.instances.len() as u32;
-            for &(_, instance) in instances {
+            let mut start = scene.instances.len() as u32;
+            let mut selector = instances[0].0;
+            let mut runs = Vec::new();
+            for &(next, instance) in instances {
+                // Water is merged as a single sheet group below. For other
+                // surfaces, finish each run while its bounds are available.
+                if !water && next != selector {
+                    let end = scene.instances.len() as u32;
+                    runs.push((selector, start..end, bounds));
+                    start = end;
+                    selector = next;
+                    bounds = Bounds::EMPTY;
+                }
                 if surface == Surface::Solid && instance.material <= -128. {
                     scene.special_opaque = true;
                 }
@@ -451,20 +488,12 @@ impl Prepared {
                 range.end = start + count as u32;
                 scene.instances.truncate(range.end as usize);
                 scene.water.push(Batch::new(mesh, bounds, range));
-            } else if instances.last().is_some_and(|&(selector, _)| selector != 0) {
-                let mut end = start;
-                let runs = instances
-                    .chunk_by(|a, b| a.0 == b.0)
-                    .map(|run| {
-                        let begin = end;
-                        end += run.len() as u32;
-                        (run[0].0, begin..end)
-                    })
-                    .collect();
+            } else if selector != 0 {
+                // Selectors are sorted, so a final zero means a static group.
+                runs.push((selector, range, bounds));
                 scene.variants.push(Variants {
                     glass: surface == Surface::Glass,
                     mesh,
-                    bounds,
                     runs,
                 });
             } else if surface == Surface::Glass {
@@ -502,19 +531,29 @@ impl Scene {
         self.batches.truncate(self.static_count);
         self.glass.truncate(self.static_glass);
         for group in &self.variants {
-            let visible = group
-                .runs
-                .iter()
-                .filter(|(selector, _)| selected(*selector, levels))
-                .map(|(_, range)| (group.mesh, range.clone()));
             let batches = if group.glass {
                 &mut self.glass
             } else {
                 &mut self.batches
             };
-            batches.extend(
-                page::merged(visible).map(|(mesh, range)| Batch::new(mesh, group.bounds, range)),
-            );
+            // Runs partition the group's upload. Only an inactive run
+            // breaks a draw, and its bounds cannot enlarge either neighbour.
+            let mut pending: Option<Batch> = None;
+            for (selector, range, bounds) in &group.runs {
+                if !selected(*selector, levels) {
+                    if let Some(batch) = pending.take() {
+                        batches.push(batch);
+                    }
+                } else if let Some(batch) = &mut pending {
+                    batch.count += range.len() as u32;
+                    batch.bounds.include(*bounds);
+                } else {
+                    pending = Some(Batch::new(group.mesh, *bounds, range.clone()));
+                }
+            }
+            if let Some(batch) = pending {
+                batches.push(batch);
+            }
         }
     }
 
@@ -697,9 +736,12 @@ mod tests {
             let mut shown = Vec::new();
             for batch in batches {
                 let i = batch.start as usize / size_of::<Instance>();
+                let mut expected = Bounds::EMPTY;
                 for cube in &upload[i..i + batch.count as usize] {
                     shown.push(cube.offset[0] as u8);
+                    expected.extend(meshes[batch.mesh], *cube);
                 }
+                assert_eq!(batch.bounds, expected);
             }
             shown.sort();
             shown
@@ -718,6 +760,40 @@ mod tests {
         check(&levels, 4, &[2, 3, 6, 7, 64]);
         check(&[0; 64], 3, &[1, 3, 5, 7, 64]);
         check(&[1; 64], 2, &[2, 4, 6, 7, 64]);
+    }
+
+    #[test]
+    fn inactive_detail_cannot_keep_a_hidden_draw_visible() {
+        let meshes = [Bounds::from_vertices(&cube())];
+        let glass = crate::packed_material(4 << 14);
+        let rows = [0., glass].map(|material| {
+            [0., 1., 6.].map(|x| [0., x, 0., 12., 1., 1., 1., 1., 1., 1., material])
+        });
+        let near = 1 << 8;
+        let far = 1 << 16;
+        let mut scene = Prepared::with_selectors(
+            rows.as_flattened().as_flattened(),
+            &meshes,
+            true,
+            &[near, near, far, near, near, far],
+        )
+        .finish(&meshes, &[]);
+        let mut walls = occlusion::Occlusion::default();
+        walls.clear(Vec3::ZERO, perspective(Vec3::ZERO, Vec3::Z, 1.2, 1.5, 0.));
+        walls.add(Bounds {
+            min: Vec3::new(-1., -1., 4.),
+            max: Vec3::new(1., 1., 5.),
+        });
+        for level in [0, 1, 0] {
+            scene.select(&[level]);
+            for draws in [&scene.batches, &scene.glass] {
+                assert_eq!(draws.len(), 1);
+                assert_eq!(draws[0].count, if level == 0 { 1 } else { 2 });
+                assert_eq!(walls.hides(draws[0].bounds), level == 1);
+            }
+            assert_eq!(scene.casters().len(), 1);
+            assert_eq!(scene.casters()[0].bounds.min.x, 6.);
+        }
     }
 
     #[test]

@@ -14,9 +14,10 @@ const PLOT: f32 = 8.;
 const SIDE: usize = 5 * 8;
 const ORIGIN: f32 = 2. * 8.;
 
-// The low three selector bytes drive detail selection. Use the high bit
-// in Walls to remember supports that reached sea level before clipping.
+// The low three selector bytes drive detail selection. Keep the physical
+// bank height flag separate from membership in the shared terrain mesh.
 const CLIPPED_BANK: u32 = 1 << 31;
+const SHARED_SUPPORT: u32 = 1 << 30;
 
 // Minimum guaranteed solid coverage from sea level up, per whole plot.
 // Only local uploads, detail changes and rebasing invalidate this grid.
@@ -106,6 +107,7 @@ impl Walls {
         mut model: Bounds,
         instance: Instance,
         clipped_bank: bool,
+        shared: bool,
     ) {
         if mesh != 0 {
             // Detailed masonry retains its real horizontal clearance. Only
@@ -122,7 +124,8 @@ impl Walls {
         if b.min.cmplt(b.max).all() {
             // Only the water grid uses the physical fill of a dry bank.
             // Keep the actual, shortened box for every face test.
-            let flags = if clipped_bank { CLIPPED_BANK } else { 0 };
+            let flags = if clipped_bank { CLIPPED_BANK } else { 0 }
+                | if shared { SHARED_SUPPORT } else { 0 };
             self.boxes.push((selector & 0x00ff_ffff | flags, b));
         }
     }
@@ -172,14 +175,29 @@ impl Walls {
         }
     }
 
-    fn collect(&self, walls: &mut Occlusion, eye: Vec3, offset: Vec3, levels: &[u8]) {
+    fn clips_support(&self, near: Bounds, offset: Vec3, levels: &[u8]) -> bool {
+        let local = near.translated(-offset);
+        self.extent.is_some_and(|extent| extent.intersects(local))
+            && self.boxes.iter().any(|&(selector, b)| {
+                selector & SHARED_SUPPORT != 0 && b.intersects(local) && selected(selector, levels)
+            })
+    }
+
+    fn collect(
+        &self,
+        walls: &mut Occlusion,
+        eye: Vec3,
+        offset: Vec3,
+        levels: &[u8],
+        skip_supports: bool,
+    ) {
         let Some(extent) = self.extent else { return };
         let local = eye - offset;
         if local.distance_squared(local.clamp(extent.min, extent.max)) > REACH * REACH {
             return;
         }
         for &(selector, b) in &self.boxes {
-            if selected(selector, levels) {
+            if (!skip_supports || selector & SHARED_SUPPORT == 0) && selected(selector, levels) {
                 walls.add(b.translated(offset));
             }
         }
@@ -226,7 +244,8 @@ impl Visibility {
         offset: Vec3,
         scene: &Scene,
         planes: &[Vec4; 6],
-        sort_axis: Option<Vec4>,
+        axis: Vec4,
+        per_pane: bool,
     ) {
         // A whole building or several houses can share one batch.
         // Refine the bounds before submitting a visible batch.
@@ -244,7 +263,7 @@ impl Visibility {
                 }
                 Some((i, pane))
             });
-            if let Some(axis) = sort_axis {
+            if per_pane {
                 for (i, pane) in visible {
                     self.glass.push(GlassDraw {
                         chunk,
@@ -263,7 +282,7 @@ impl Visibility {
                     mesh: batch.mesh,
                     start: batch.start + u64::from(first) * stride,
                     count: last - first + 1,
-                    depth: 0.,
+                    depth: axis.dot(((b.min + b.max) * 0.5).extend(1.)),
                 });
             }
         }
@@ -282,10 +301,19 @@ impl Visibility {
         let walking = eye[3] > 0.;
         let eye = Vec3::from_slice(&eye);
         self.walls.clear(eye, clip);
-        let near_floor = self
-            .walls
-            .near_floor()
-            .filter(|&y| walking && y > 0. && eye.y >= 0.2);
+        // The shared terrain mesh omits interior faces. If the near plane
+        // clips its outer surface, a neighbouring support is no longer a
+        // closed blocker. Check all chunks before adding any support, since
+        // the missing face may be across a chunk boundary.
+        let near = self.walls.near_bounds().filter(|_| walking);
+        let skip_supports = near.is_some_and(|bounds| {
+            chunks
+                .clone()
+                .any(|(_, offset, scene, levels)| scene.walls.clips_support(bounds, offset, levels))
+        });
+        let near_floor = near
+            .map(|b| b.min.y)
+            .filter(|&y| !skip_supports && y > 0. && eye.y >= 0.2);
         if walking {
             let rebuild = near_floor.is_some()
                 && self.ground.tops.is_empty()
@@ -294,27 +322,30 @@ impl Visibility {
                 self.ground.tops.resize(SIDE * SIDE, 0.);
             }
             for (_, offset, scene, levels) in chunks.clone() {
-                scene.walls.collect(&mut self.walls, eye, offset, levels);
+                scene
+                    .walls
+                    .collect(&mut self.walls, eye, offset, levels, skip_supports);
                 if rebuild {
                     self.ground.collect(&scene.walls, offset, levels);
                 }
             }
         }
 
-        // Only a common box tint can be instanced in arbitrary order.
+        // Matching box panes can stay in batches. Distance haze and
+        // lighting still make the blend order between batches matter.
         let mut panes = chunks.clone().filter(|(_, _, s, _)| !s.glass.is_empty());
-        let sort_glass = panes.next().is_some_and(|(_, _, scene, _)| {
+        let per_pane = panes.next().is_some_and(|(_, _, scene, _)| {
             scene.glass_tint.is_none()
                 || panes.any(|(_, _, other, _)| other.glass_tint != scene.glass_tint)
         });
-        let sort_axis = sort_glass.then(|| clip.row(2));
+        let axis = clip.row(2);
         self.glass.clear();
         self.water.clear();
         self.animated = false;
         self.underside_only = walking && eye.y < 0.;
         let planes = planes(clip);
         for (chunk, offset, scene, _) in chunks {
-            self.collect_glass(chunk, offset, scene, &planes, sort_axis);
+            self.collect_glass(chunk, offset, scene, &planes, axis, per_pane);
             // The near clip plane can cut away the sheet just before the eye
             // submerges. Keep the seabed light moving (see copy_surface).
             self.animated |= walking && eye.y < 0.2 && !scene.water.is_empty();
@@ -349,10 +380,14 @@ impl Visibility {
                 });
             }
         }
-        if sort_glass {
-            self.glass
-                .sort_unstable_by(|a, b| b.depth.total_cmp(&a.depth));
-        }
+        // Equal depths must not inherit hash map iteration order. Each
+        // upload has stable instance offsets even if mesh IDs change.
+        self.glass.sort_unstable_by(|a, b| {
+            b.depth
+                .total_cmp(&a.depth)
+                .then_with(|| a.chunk.to_array().cmp(&b.chunk.to_array()))
+                .then_with(|| a.start.cmp(&b.start))
+        });
     }
 }
 
@@ -373,6 +408,96 @@ mod tests {
         let eye = Vec3::new(4., 6., z);
         let clip = perspective(eye, eye + Vec3::new(0., -6., -28.), 1.2, 1.5, 0.);
         (clip, eye.extend(1.).into())
+    }
+
+    #[test]
+    fn clipping_an_active_support_opens_the_seam_across_chunks_but_keeps_walls() {
+        use crate::scene::occlusion::Coverage;
+        let meshes = [Bounds::from_vertices(&cube())];
+        let bank = |z| [0., 0., -8., z, 8., 16., 8., 0., 1., 0., 1.];
+        let wall = [0., 7., 0., 0., 2., 8., 1., 1., 0., 0., 0.];
+        let front = Prepared::with_selectors(
+            [bank(0.), wall].as_flattened(),
+            &meshes,
+            true,
+            &[(21 << 24) | (1 << 8), 0],
+        )
+        .finish(&meshes, &[]);
+        let back = Prepared::with_selectors(&bank(56.), &meshes, true, &[(21 << 24) | 56])
+            .finish(&meshes, &[]);
+        let target = Bounds {
+            min: Vec3::new(3., 3., -100.),
+            max: Vec3::new(5., 5., -99.),
+        };
+        let mut v = Visibility::default();
+        for level in [1, 0] {
+            let levels = [level];
+            let mut chunks = [
+                (-IVec2::Y, -Vec3::Z * 64., &back, &[][..]),
+                (IVec2::ZERO, Vec3::ZERO, &front, &levels[..]),
+            ];
+            for _ in 0..2 {
+                v.invalidate();
+                for z in [8.02, 8.4, 8.02] {
+                    let eye = Vec3::new(4., 4., z);
+                    let clip = perspective(eye, eye - Vec3::Z, 1.2, 1.5, 0.);
+                    v.update(clip, eye.extend(1.).into(), chunks.into_iter());
+                    let clipped = level == 1 && z == 8.02;
+                    assert_eq!(v.walls.hides(target), !clipped);
+                    assert_eq!(
+                        v.walls.distant(target),
+                        if clipped {
+                            Coverage::Clear
+                        } else {
+                            Coverage::Full
+                        }
+                    );
+                    assert!(v.walls.hides(target.translated(Vec3::X * 56.)));
+                }
+                chunks.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn matching_glass_batches_sort_by_depth_then_by_chunk_in_either_load_order() {
+        let glass = crate::packed_material(4 << 14);
+        let s = scene(&[28., 30.].map(|x| [0., x, 3., -120., 2., 4., 1., 1., 1., 1., glass]));
+        let mut chunks = [
+            (IVec2::ZERO, Vec3::ZERO, &s, &[][..]),
+            (-IVec2::X, -Vec3::X * 64., &s, &[][..]),
+            (-IVec2::Y, -Vec3::Z * 64., &s, &[][..]),
+        ];
+        let eye = Vec3::Y * 4.;
+        let clip = perspective(eye, eye - Vec3::Z, 1.2, 1.5, 0.);
+        for _ in 0..2 {
+            let mut v = Visibility::default();
+            v.update(clip, eye.extend(1.).into(), chunks.into_iter());
+            assert!(v.glass.iter().map(|d| (d.chunk, d.count)).eq([
+                (-IVec2::Y, 2),
+                (-IVec2::X, 2),
+                (IVec2::ZERO, 2)
+            ]));
+            chunks.reverse();
+        }
+    }
+
+    #[test]
+    fn equal_depth_glass_uses_upload_order_even_if_mesh_handles_change() {
+        let meshes = [Bounds::from_vertices(&cube()); 3];
+        let glass = crate::packed_material(4 << 14);
+        let (clip, eye) = camera(0.);
+        for [a, b] in [[1, 2], [2, 1]] {
+            let rows = [a, b].map(|id| [id as f32, 3., 3., -12., 2., 4., 1., 1., 1., 1., glass]);
+            let s = Scene::build(rows.as_flattened(), &meshes, true);
+            let mut v = Visibility::default();
+            v.update(
+                clip,
+                eye,
+                std::iter::once((IVec2::ZERO, Vec3::ZERO, &s, &[][..])),
+            );
+            assert!(v.glass.iter().map(|d| d.mesh).eq([a, b]));
+        }
     }
 
     #[test]

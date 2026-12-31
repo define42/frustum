@@ -1,11 +1,20 @@
-//! Perspective camera only. One solid face must hide the entire target.
-//! Never join silhouettes across a window, door or gap between walls.
+//! Perspective camera only. Test precise nearby faces first. Distant
+//! geometry can also be hidden by several solids covering different tiles.
+mod grid;
 use super::{planes, Bounds};
 use glam::{Mat4, Vec3, Vec4};
 
 pub(super) const REACH: f32 = 48.;
 const MAX_FACES: usize = 8;
 const MARGIN: f32 = 0.03;
+
+/// Partial coverage can justify checking smaller draws, never skipping them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Coverage {
+    Clear,
+    Partial,
+    Full,
+}
 
 struct Face {
     axis: usize,
@@ -46,11 +55,13 @@ pub(crate) struct Occlusion {
     planes: [Vec4; 6],
     near: Option<Vec3>,
     faces: Vec<Face>,
+    grid: grid::Grid,
 }
 
 impl Occlusion {
     pub(crate) fn clear(&mut self, eye: Vec3, clip: Mat4) {
         self.faces.clear();
+        self.grid.clear(clip);
         self.eye = eye;
         self.planes = planes(clip);
         self.near = None;
@@ -86,6 +97,7 @@ impl Occlusion {
         {
             return;
         }
+        self.grid.add(bounds);
         for axis in 0..3 {
             let distance = gap[axis];
             if distance <= near[axis] {
@@ -101,7 +113,7 @@ impl Occlusion {
             // Estimate the shorter angular span at the face centre. The
             // distance/range factor accounts for foreshortening. This keeps
             // long strips and nearby floor tiles from displacing useful
-            // walls. Only Face::hides actually rejects a batch.
+            // walls. The ranking alone never rejects a batch.
             let mut center = (b.min + b.max) * 0.5;
             center[axis] = distance;
             let priority =
@@ -134,10 +146,21 @@ impl Occlusion {
         self.faces.iter().any(|f| f.hides(b))
     }
 
-    // A bank below this height cannot contain the eye or intersect the
-    // near plane, even with a pitched or shifted perspective camera.
-    pub(super) fn near_floor(&self) -> Option<f32> {
-        self.near.map(|extent| self.eye.y - extent.y)
+    pub(crate) fn distant(&self, bounds: Bounds) -> Coverage {
+        if self.hides(bounds) {
+            Coverage::Full
+        } else {
+            self.grid.coverage(bounds)
+        }
+    }
+
+    // Conservative bounds of the eye and the entire near rectangle,
+    // including the margin computed for a shifted or pitched lens.
+    pub(super) fn near_bounds(&self) -> Option<Bounds> {
+        self.near.map(|extent| Bounds {
+            min: self.eye - extent,
+            max: self.eye + extent,
+        })
     }
 }
 
@@ -282,5 +305,51 @@ mod tests {
             assert!(o.hides(trees));
             assert!(!o.hides(trees.translated(Vec3::X * 2.)));
         }
+    }
+
+    #[test]
+    fn distant_draw_requires_unbroken_coverage_in_front_of_its_nearest_corner() {
+        let target = rect([-26., -8., 100.], [26., 8., 140.]);
+        let left = rect([-4., -3., 5.], [0.8, 3., 6.]);
+        let right = rect([-0.8, -5., 10.], [6., 5., 12.]);
+        for (a, b) in [(left, right), (right, left)] {
+            let mut o = forward();
+            o.add(a);
+            assert_eq!(o.distant(target), Coverage::Partial);
+            o.add(b);
+            assert!(!o.hides(target)); // Neither face suffices by itself.
+            assert_eq!(o.distant(target), Coverage::Full);
+            assert_ne!(
+                o.distant(rect([-1., -0.4, 9.], [2., 0.4, 40.])),
+                Coverage::Full
+            );
+            assert_ne!(o.distant(target.translated(Vec3::Y * 52.)), Coverage::Full);
+            o.clear(Vec3::ZERO, perspective(Vec3::ZERO, Vec3::Z, 1.2, 1.5, 0.));
+            // An opening inside a single tile still lets light through.
+            o.add(rect([-4., -3., 5.], [0.11, 3., 6.]));
+            o.add(rect([0.3, -5., 10.], [6., 5., 12.]));
+            assert_ne!(o.distant(target), Coverage::Full);
+        }
+    }
+
+    #[test]
+    fn grid_stays_conservative_at_the_lens_and_screen_edges() {
+        let target = rect([-140., -75., 100.], [140., 75., 125.]);
+        let mut o = forward();
+        o.add(rect([-6., -7., 0.07], [6., 7., 6.]));
+        assert_ne!(o.distant(target), Coverage::Full);
+        assert_ne!(o.grid.coverage(target), Coverage::Full);
+        o.add(rect([-12., -7., 4.], [1., 7., 6.]));
+        o.add(rect([-1., -7., 7.], [12., 7., 8.]));
+        assert_eq!(o.grid.coverage(target), Coverage::Full);
+        assert_ne!(o.grid.coverage(Bounds::EMPTY), Coverage::Full);
+        assert_ne!(
+            o.grid.coverage(rect([-1., -1., -8.], [1., 1., 18.])),
+            Coverage::Full
+        );
+        let (clip, eye) = explorer(Vec3::ZERO, 0., 0.4, 8., 8.);
+        o.clear(eye, clip);
+        o.add(rect([-12., -7., 4.], [12., 7., 6.]));
+        assert_ne!(o.distant(target), Coverage::Full);
     }
 }

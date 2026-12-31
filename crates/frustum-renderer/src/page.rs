@@ -1,6 +1,9 @@
 //! Cached 4 × 4 chunk pages for the walking brick layer. Only the GPU
-//! instances and these per-chunk draw ranges survive the initial upload.
-use crate::scene::{occlusion::Occlusion, planes, Bounds, Instance};
+//! instances and bounds for the existing draw ranges survive the initial upload.
+use crate::scene::{
+    occlusion::{Coverage, Occlusion},
+    planes, Bounds, GlassOrder, Instance,
+};
 use bytemuck::{bytes_of, cast_slice, pod_read_unaligned, Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec4};
 use std::{collections::BTreeMap, ops::Range};
@@ -66,8 +69,22 @@ impl View<'_> {
         }
     }
 
+    fn coverage(&self, bounds: Bounds) -> Coverage {
+        self.walls
+            .map_or(Coverage::Clear, |walls| walls.distant(bounds))
+    }
+
     pub fn visible(&self, bounds: Bounds) -> bool {
-        bounds.visible(&self.planes) && !self.walls.is_some_and(|walls| walls.hides(bounds))
+        bounds.visible(&self.planes) && self.coverage(bounds) != Coverage::Full
+    }
+
+    // Only called after passing the positive corner test in Bounds::visible.
+    fn crosses_plane(&self, bounds: Bounds) -> bool {
+        self.planes.iter().any(|plane| {
+            let n = plane.truncate();
+            let corner = Vec3::select(n.cmpge(Vec3::ZERO), bounds.min, bounds.max);
+            n.dot(corner) + plane.w < 0.
+        })
     }
 
     fn cell(&self, chunk: IVec2) -> Option<(usize, usize)> {
@@ -146,13 +163,24 @@ impl Face {
     }
 }
 
+struct Batch {
+    mesh: usize,
+    cell: usize,
+    bounds: Bounds,
+    range: Range<u32>,
+}
+
 pub struct Page {
     bounds: [Bounds; SIDE * SIDE],
-    batches: Vec<(usize, usize, Range<u32>)>,
+    multiple_ranges: [bool; SIDE * SIDE],
+    batches: Vec<Batch>,
     glass_start: usize,
+    face_bounds: [Bounds; SIDE * SIDE],
     face_ranges: [Range<u32>; SIDE * SIDE],
     pub face_offset: u64,
-    visible: [bool; SIDE * SIDE],
+    visible_faces: [bool; SIDE * SIDE],
+    draws: Vec<(usize, Range<u32>)>,
+    glass_draws: usize,
 }
 
 impl Page {
@@ -174,7 +202,9 @@ impl Page {
         }
         let base = origin(chunk);
         let mut bounds = [Bounds::EMPTY; SIDE * SIDE];
-        let mut groups = BTreeMap::<_, Vec<Instance>>::new();
+        let mut multiple_ranges = [false; SIDE * SIDE];
+        let mut groups = BTreeMap::new();
+        let mut order = GlassOrder::default();
         for row in rows {
             let id = row[0] as usize;
             if id as f32 != row[0] || id > designs.len() {
@@ -205,19 +235,19 @@ impl Page {
                 }
                 (x / STUDS) as usize + SIDE * (z / STUDS) as usize
             };
-            bounds[cell].extend(*meshes.get(mesh).ok_or("Unknown page mesh")?, instance);
+            let glass = crate::is_transparent(instance.material);
+            let (batch, group) = groups
+                .entry((glass, order.key(mesh, glass), cell))
+                .or_insert_with(|| (Bounds::EMPTY, Vec::new()));
+            batch.extend(*meshes.get(mesh).ok_or("Unknown page mesh")?, instance);
             instance.offset[0] += base.x;
             instance.offset[2] += base.z;
-            let glass = crate::is_transparent(instance.material);
             if glass {
                 // The glass shader also draws local bricks. Bit 18 selects
                 // wrapped page coordinates even in a camera-relative scene.
                 instance.material -= OWNER_STRIDE;
             }
-            groups
-                .entry((glass, mesh, cell))
-                .or_default()
-                .push(instance);
+            group.push(instance);
         }
         let mut batches = Vec::with_capacity(groups.len());
         // Both streams share a single GPU upload. Bind the appropriate byte
@@ -226,22 +256,29 @@ impl Page {
         let mut data = Vec::with_capacity(face_offset + packed.len());
         let mut start = 0;
         let mut glass_start = groups.len();
-        for ((glass, mesh, cell), group) in groups {
+        for ((glass, (_, mesh), cell), (batch, group)) in groups {
             if glass {
                 glass_start = glass_start.min(batches.len());
             }
             let end = start + group.len() as u32;
             data.extend_from_slice(cast_slice(&group));
-            batches.push((mesh, cell, start..end));
+            multiple_ranges[cell] = bounds[cell].min.x.is_finite();
+            bounds[cell].include(batch);
+            batches.push(Batch {
+                mesh,
+                cell,
+                bounds: batch,
+                range: start..end,
+            });
             start = end;
         }
+        let mut face_bounds = [Bounds::EMPTY; SIDE * SIDE];
         let mut face_ranges = std::array::from_fn(|_| 0..0);
         for (i, row) in faces.iter().enumerate() {
             let mut face: Face = pod_read_unaligned(row);
             let cell = usize::from(face.flags >> 3);
             let b = face.bounds(cell)?;
-            bounds[cell].min = bounds[cell].min.min(b.min);
-            bounds[cell].max = bounds[cell].max.max(b.max);
+            face_bounds[cell].include(b);
             let range = &mut face_ranges[cell];
             if range.end == 0 {
                 range.start = i as u32;
@@ -253,31 +290,75 @@ impl Page {
             face.corner[2] += base.z as i16;
             data.extend_from_slice(bytes_of(&face));
         }
+        for (i, face) in face_bounds.iter().enumerate() {
+            if face.min.x.is_finite() {
+                multiple_ranges[i] = bounds[i].min.x.is_finite();
+                bounds[i].include(*face);
+            }
+        }
         Ok((
             Self {
                 bounds,
+                multiple_ranges,
                 batches,
                 glass_start,
+                face_bounds,
                 face_ranges,
                 face_offset: face_offset as u64,
-                visible: [false; SIDE * SIDE],
+                visible_faces: [false; SIDE * SIDE],
+                draws: Vec::new(),
+                glass_draws: 0,
             },
             data,
         ))
     }
 
-    /// Cull each chunk once, using the union of the face and instance bounds.
+    /// Keep ownership at chunk granularity. Refine only existing draw ranges
+    /// where a frustum plane or a wall could separate their visibility.
     pub fn cull(&mut self, offset: IVec2, view: &mut View) {
         let shift = Vec3::new(offset.x as f32, 0., offset.y as f32) * STUDS;
-        self.visible.fill(false);
+        let mut visible = [false; SIDE * SIDE];
+        let mut refine = [false; SIDE * SIDE];
+        self.visible_faces.fill(false);
+        self.draws.clear();
+        self.glass_draws = 0;
         for (i, bounds) in self.bounds.iter().enumerate() {
             let chunk = offset + IVec2::new((i % SIDE) as i32, (i / SIDE) as i32);
             // Even off-screen bricks replace their simplified terrain. A
             // taller approximation must not poke into the view above them.
-            if bounds.min.x.is_finite() && view.claim(chunk) {
-                self.visible[i] = view.visible(bounds.translated(shift));
+            if !bounds.min.x.is_finite() || !view.claim(chunk) {
+                continue;
+            }
+            let parent = bounds.translated(shift);
+            if !parent.visible(&view.planes) {
+                continue;
+            }
+            let coverage = view.coverage(parent);
+            if coverage == Coverage::Full {
+                continue;
+            }
+            visible[i] = true;
+            refine[i] = self.multiple_ranges[i]
+                && (coverage == Coverage::Partial || view.crosses_plane(parent));
+            if !self.face_ranges[i].is_empty() {
+                self.visible_faces[i] =
+                    !refine[i] || view.visible(self.face_bounds[i].translated(shift));
             }
         }
+        if !visible.contains(&true) {
+            return;
+        }
+        // Keep the accepted, merged draws for cached water frames and overlays.
+        // Never join across the opaque/glass boundary, even for the same mesh.
+        let select = |batch: &Batch| {
+            let i = batch.cell;
+            (visible[i] && (!refine[i] || view.visible(batch.bounds.translated(shift))))
+                .then(|| (batch.mesh, batch.range.clone()))
+        };
+        let (solid, glass) = self.batches.split_at(self.glass_start);
+        self.draws.extend(merged(solid.iter().filter_map(select)));
+        self.glass_draws = self.draws.len();
+        self.draws.extend(merged(glass.iter().filter_map(select)));
     }
 
     pub fn has_glass(&self) -> bool {
@@ -286,16 +367,11 @@ impl Page {
 
     pub fn bricks(&self, glass: bool) -> impl Iterator<Item = (usize, Range<u32>)> + '_ {
         let range = if glass {
-            self.glass_start..self.batches.len()
+            self.glass_draws..self.draws.len()
         } else {
-            0..self.glass_start
+            0..self.glass_draws
         };
-        merged(
-            self.batches[range]
-                .iter()
-                .filter(|(_, cell, _)| self.visible[*cell])
-                .map(|(mesh, _, range)| (*mesh, range.clone())),
-        )
+        self.draws[range].iter().cloned()
     }
 
     pub fn faces(&self) -> impl Iterator<Item = Range<u32>> + '_ {
@@ -303,7 +379,7 @@ impl Page {
             .face_ranges
             .iter()
             .enumerate()
-            .filter(|(cell, range)| self.visible[*cell] && !range.is_empty())
+            .filter(|(cell, _)| self.visible_faces[*cell])
             .map(|(_, range)| (0, range.clone()));
         merged(ranges).map(|(_, range)| range)
     }
@@ -348,6 +424,115 @@ mod tests {
         assert!(page.bricks(true).eq([(0, 1..2)]));
         page.cull(IVec2::ZERO, &mut view(Vec3::ZERO));
         assert!(page.bricks(true).next().is_none());
+    }
+
+    #[test]
+    fn glass_designs_keep_their_order_when_mesh_handles_change() {
+        let anchor = IVec2::new(0, -4);
+        let meshes = [Bounds::from_vertices(&cube()); 3];
+        let glass = crate::packed_material(4 << 14);
+        let rows = [1., 2., 1.].map(|id| [id, 2., 0., 0., 1., 1., 1., 1., 1., 1., glass]);
+        for designs in [[1, 2], [2, 1], [1, 1]] {
+            let (mut page, _) =
+                Page::build(anchor, rows.as_flattened(), &designs, &meshes, &[]).unwrap();
+            page.cull(anchor, &mut view(Vec3::ZERO));
+            let [a, b] = designs.map(|id| id as usize);
+            if a == b {
+                assert!(page.bricks(true).eq([(a, 0..3)]));
+            } else {
+                assert!(page.bricks(true).eq([(a, 0..2), (b, 2..3)]));
+            }
+        }
+    }
+
+    #[test]
+    fn edge_chunks_refine_faces_meshes_and_glass_without_changing_ownership() {
+        let anchor = IVec2::new(0, -4);
+        let bounds = Bounds::from_vertices(&cube());
+        let glass = crate::packed_material((4 << 14) | (1 << 11));
+        let rows = [
+            [0., 4., 0., 4., 1., 1., 1., 1., 1., 1., 0.],
+            [0., 4., 0., 68., 1., 1., 1., 1., 1., 1., 0.],
+            [1., 36., 0., 4., 1., 1., 1., 1., 1., 1., 0.],
+            [0., 56., 0., 4., 1., 1., 1., 1., 1., 1., glass],
+        ];
+        let floor = Face {
+            corner: [20, 0, 4],
+            flags: 3,
+            span: [4, 4],
+            paint: [1, 2, 3, 0],
+        };
+        let (mut page, _) = Page::build(
+            anchor,
+            rows.as_flattened(),
+            &[1],
+            &[bounds; 2],
+            bytes_of(&floor),
+        )
+        .unwrap();
+        let clip = |left, right| {
+            View::new(
+                Mat4::orthographic_rh(left, right, -5., 5., 0.08, 1000.),
+                Vec3::ZERO,
+            )
+        };
+        page.cull(anchor, &mut clip(0., 10.));
+        assert!(page.bricks(false).eq([(0, 0..2)]));
+        assert!(page.faces().next().is_none() && page.bricks(true).next().is_none());
+        page.cull(anchor, &mut clip(18., 26.));
+        assert!(page.faces().eq(std::iter::once(0..1)));
+        assert!(page.bricks(false).next().is_none() && page.bricks(true).next().is_none());
+        page.cull(anchor, &mut clip(49., 62.));
+        assert!(page.bricks(true).eq([(0, 3..4)]));
+        assert!(page.faces().next().is_none() && page.bricks(false).next().is_none());
+        let mut gap = clip(10., 14.);
+        page.cull(anchor, &mut gap);
+        assert!(gap.covered(anchor));
+        assert!(page.faces().next().is_none());
+        assert!(page.bricks(false).next().is_none() && page.bricks(true).next().is_none());
+        page.cull(anchor, &mut clip(-2., 65.));
+        assert!(page.bricks(false).eq([(0, 0..2), (1, 2..3)]));
+        assert!(page.faces().eq(std::iter::once(0..1)));
+        assert!(page.bricks(true).eq([(0, 3..4)]));
+    }
+
+    #[test]
+    fn partial_wall_coverage_skips_a_face_but_keeps_glass_in_the_same_chunk() {
+        let anchor = IVec2::new(0, -4);
+        let glass = crate::packed_material(4 << 14);
+        let pane = [0., 63., 0., 40., 1., 24., 1., 1., 1., 1., glass];
+        let face = Face {
+            corner: [12, 0, 40],
+            flags: 5,
+            span: [38, 72],
+            paint: [1, 2, 3, 0],
+        };
+        let (mut page, _) = Page::build(
+            anchor,
+            &pane,
+            &[],
+            &[Bounds::from_vertices(&cube())],
+            bytes_of(&face),
+        )
+        .unwrap();
+        let eye = Vec3::new(32., 12., 32.);
+        let clip = perspective(eye, eye - Vec3::Z, 1., 1.5, 0.);
+        let mut walls = Occlusion::default();
+        for count in [1, 2, 0] {
+            walls.clear(eye, clip);
+            for (x, z, end) in [(24., 19., 32.5), (31., 11., 34.)].into_iter().take(count) {
+                walls.add(Bounds {
+                    min: Vec3::new(x, 0., z),
+                    max: Vec3::new(end, 24., z + 1.),
+                });
+            }
+            let mut view = View::new(clip, eye);
+            view.walls = Some(&walls);
+            page.cull(anchor, &mut view);
+            assert!(view.covered(anchor));
+            assert!(page.bricks(true).eq([(0, 0..1)]));
+            assert_eq!(page.faces().count(), usize::from(count != 2));
+        }
     }
 
     #[test]
