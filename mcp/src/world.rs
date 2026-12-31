@@ -3,7 +3,8 @@
 use crate::{content, editor::Editor, image, render, Frustum};
 use frustum_content::{FormationKind, Pack, Placement};
 use frustum_world::{
-    chunk_of, Changes, Input, Paving, Player, State, Structure, World, DT, PLOTS, PLOT_STUDS, STUDS,
+    chunk_of, Changes, Input, Paving, Player, State, Structure, World, DT, MAX_ELEVATION, PLOTS,
+    PLOT_STUDS, STUDS,
 };
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use schemars::JsonSchema;
@@ -68,6 +69,8 @@ struct Find {
     has_surface: Option<bool>,
     /// Terrain shape, independent of the surface material.
     formation: Option<FormationKind>,
+    /// Exact biome-local ID, defaults to matching every ID of the requested type.
+    formation_id: Option<String>,
     /// Inclusive minimum surface height in Quad layers.
     min_elevation: Option<i32>,
     /// Inclusive maximum surface height in Quad layers.
@@ -88,8 +91,8 @@ struct Place {
 struct Terrain {
     /// World plot [x,z]. One plot covers 8 × 8 studs.
     plot: [i32; 2],
-    /// Absolute dry ground height in Quad layers, 1–144.
-    #[schemars(range(min = 1, max = 144))]
+    /// Absolute dry ground height in Quad layers, 1–240.
+    #[schemars(range(min = 1, max = 240))]
     elevation: i32,
 }
 
@@ -145,7 +148,7 @@ struct Street {
     /// Last [x,z] plot, inclusive. Keep X or Z constant.
     to: [i32; 2],
     /// Absolute ground height in Quad layers, before paving.
-    #[schemars(range(min = 1, max = 144))]
+    #[schemars(range(min = 1, max = 240))]
     elevation: i32,
     paving: Paving,
 }
@@ -304,6 +307,12 @@ fn inspect(world: &World, args: Inspect) -> Result<Value, String> {
             .filter_map(|p| p.surface.surface_id.as_deref()),
     );
     result["formations"] = counts(chunk.plots.iter().filter_map(|p| p.surface.formation));
+    result["formationIds"] = counts(
+        chunk
+            .plots
+            .iter()
+            .filter_map(|p| p.surface.formation_id.as_deref()),
+    );
     result["features"] = counts(chunk.plots.iter().filter_map(|p| p.feature.as_deref()));
     let buildings: BTreeMap<_, _> = chunk
         .plots
@@ -342,9 +351,9 @@ impl Find {
         let [x, z] = self.near.unwrap_or_default();
         let r = i32::from(self.radius.unwrap_or(64));
         let min = self.min_elevation.unwrap_or(0);
-        let max = self.max_elevation.unwrap_or(144);
-        if r > 128 || min < 0 || max > 144 || min > max {
-            return Err("Use radius 0–128 and 0 ≤ minElevation ≤ maxElevation ≤ 144".into());
+        let max = self.max_elevation.unwrap_or(MAX_ELEVATION);
+        if r > 128 || min < 0 || max > MAX_ELEVATION || min > max {
+            return Err("Use radius 0–128 and 0 ≤ minElevation ≤ maxElevation ≤ 240".into());
         }
         let biome = self.biome.as_deref();
         let water = self.water.as_deref();
@@ -379,6 +388,10 @@ impl Find {
                         .has_surface
                         .is_none_or(|present| s.surface_id.is_some() == present)
                     && self.formation.is_none_or(|kind| s.formation == Some(kind))
+                    && self
+                        .formation_id
+                        .as_deref()
+                        .is_none_or(|id| s.formation_id == Some(id))
                 {
                     best = Some((d, [u, v], s));
                 }
@@ -488,6 +501,7 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
     report["biomes"] = counts(visible.clone().map(|s| s.biome));
     report["surfaces"] = counts(visible.clone().filter_map(|s| s.surface_id));
     report["formations"] = counts(visible.clone().filter_map(|s| s.formation));
+    report["formationIds"] = counts(visible.clone().filter_map(|s| s.formation_id));
     for (id, settings) in colors.surfaces {
         let [r, g, b] = settings.map_color;
         report["surfaceLegend"][id] = json!(format!("#{r:02X}{g:02X}{b:02X}"));
@@ -662,6 +676,18 @@ impl Frustum {
                 .surfaces()
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>());
+            result["formationsByBiome"] = json!(world
+                .pack()
+                .biomes()
+                .filter(|(_, b)| !b.formations.is_empty())
+                .map(|(name, b)| (
+                    name,
+                    b.formations
+                        .iter()
+                        .map(|f| (f.id(), f.kind))
+                        .collect::<BTreeMap<_, _>>()
+                ))
+                .collect::<BTreeMap<_, _>>());
             result["plotsPerChunkSide"] = json!(PLOTS);
             result["studsPerChunkSide"] = json!(STUDS);
             e.world = Some(Session {
@@ -691,7 +717,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Find the nearest matching plot in the current world by biome, water, surface ID, formation and height. Returns found=false when the search radius contains no match.",
+        description = "Find the nearest matching plot in the current world by biome, water, surface ID, formation type or ID and height. Returns found=false when the search radius contains no match.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn find_location(&self, Parameters(args): Parameters<Find>) -> CallToolResult {

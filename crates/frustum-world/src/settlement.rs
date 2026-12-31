@@ -22,7 +22,7 @@ pub struct Structure {
     /// Northwest plot after rotating the plan.
     pub plot: [i32; 2],
     /// Top of the prepared building site, in Quad layers.
-    #[schemars(range(min = 1, max = 144))]
+    #[schemars(range(min = 1, max = 240))]
     pub elevation: i32,
     pub plan: Plan,
 }
@@ -142,8 +142,8 @@ impl World {
                     .into(),
             );
         }
-        if !(1..=144).contains(&building.elevation) {
-            return Err("Site elevation must be 1–144 Quad layers".into());
+        if !(1..=crate::MAX_ELEVATION).contains(&building.elevation) {
+            return Err("Site elevation must be 1–240 Quad layers".into());
         }
         if self
             .initial_home(id)

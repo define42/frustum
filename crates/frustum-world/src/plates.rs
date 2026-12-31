@@ -204,7 +204,8 @@ mod tests {
                 biome: "forest",
                 surface_id: None,
                 formation: None,
-                elevation: 142,
+                formation_id: None,
+                elevation: crate::MAX_ELEVATION - 2,
                 water: None,
             },
             basin: None,
@@ -218,7 +219,7 @@ mod tests {
                 parts: &parts,
             }),
         };
-        assert_eq!(column.count(&[]), 35 + 3 + MAX_FEATURE_PARTS);
+        assert_eq!(column.count(&[]), 59 + 3 + MAX_FEATURE_PARTS);
         assert!(column.count(&[]) * (PLOTS * PLOTS) as usize <= MAX_PARTS);
     }
 }

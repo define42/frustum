@@ -46,6 +46,30 @@ fn no_builtin_names_needed_for_land_water_houses_or_saves() {
 }
 
 #[test]
+fn peak_boost_changes_high_ground_only_and_obeys_the_world_limit() {
+    let mut assets = custom();
+    assets[0]["houseChance"] = json!(0);
+    for (base, boost, expected) in [
+        (26, 96, 26),
+        (80, 96, 80),
+        (112, 72, 148),
+        (144, 0, 144),
+        (144, 96, frustum_world::MAX_ELEVATION),
+    ] {
+        assets[0]["world"]["elevationOffset"] = json!(base - 20);
+        assets[0]["world"]["peakBoost"] = json!(boost);
+        let world = World::new(201, compile(&assets).unwrap()).unwrap();
+        assert_eq!(world.sample([0, 0]).elevation, expected);
+        assert_eq!(
+            world.chunk([0, 0]).unwrap().plots[0].surface.elevation,
+            expected
+        );
+    }
+    assets[0]["world"]["peakBoost"] = json!(97);
+    assert!(compile(&assets).is_err());
+}
+
+#[test]
 fn water_depth_reclamation_and_underwater_clearance_follow_the_pack() {
     let mut assets = custom();
     assets.push(json!({"kind":"template","id":"seaweed","version":1,
@@ -333,4 +357,214 @@ fn crater_depth_moves_only_the_floor_and_inner_wall() {
     assert!(compile(&assets).unwrap_err().contains("depth"));
     assets[0]["world"]["formations"][0]["depth"] = json!(34);
     compile(&assets).unwrap();
+}
+
+#[test]
+fn profiles_sculpt_an_arbitrary_flat_biome_and_accept_surface_decks() {
+    use std::collections::BTreeSet;
+
+    for (profile, expected) in [
+        (
+            json!({"type":"canyon","length":20,"width":9,"depth":14}),
+            12,
+        ),
+        (
+            json!({"type":"cliff","length":20,"width":7,"height":16}),
+            42,
+        ),
+        (json!({"type":"mesa","radius":8,"height":13}), 39),
+        (json!({"type":"dune","length":20,"width":10,"height":7}), 33),
+        (
+            json!({"type":"ridge","length":24,"width":8,"height":17}),
+            43,
+        ),
+        (
+            json!({"type":"ravine","length":20,"width":5,"depth":13}),
+            13,
+        ),
+        (
+            json!({"type":"terrace","radius":9,"height":12,"steps":4}),
+            38,
+        ),
+    ] {
+        let mut assets = custom();
+        assets[0]["houseChance"] = json!(0);
+        let mut f = profile.clone();
+        f["spacing"] = json!(36);
+        f["id"] = json!("local");
+        f["surface"] = json!("snow");
+        assets[0]["world"]["formations"] = json!([f]);
+        assets[0]["world"]["surfaces"] = json!({
+            "snow":{"mapColor":[251,251,251],"templates":["ice-sheet"],"allowSpawn":true}
+        });
+        assets.push(
+            serde_json::from_str(include_str!(
+                "../../../examples/world/salt-flats/templates/ice-sheet.json"
+            ))
+            .unwrap(),
+        );
+        let w = World::new(73, compile(&assets).unwrap()).unwrap();
+        let mut heights = BTreeSet::new();
+        let mut found = None;
+        for x in -36..36 {
+            for z in -36..36 {
+                let p = [x, z];
+                let s = w.sample(p);
+                if let Some(kind) = s.formation {
+                    assert_eq!(profile["type"], kind.name());
+                    assert_eq!(s.formation_id, Some("local"));
+                    assert_eq!(s.surface_id, Some("snow"));
+                    heights.insert(s.elevation);
+                    found = Some(p);
+                } else {
+                    assert_eq!(
+                        (s.elevation, s.surface_id, s.formation_id),
+                        (26, None, None)
+                    );
+                }
+            }
+        }
+        assert!(heights.contains(&expected), "{profile}: {heights:?}");
+        if profile["type"] == "terrace" {
+            assert_eq!(heights, BTreeSet::from([29, 32, 35, 38]));
+        }
+        let p = found.unwrap();
+        assert_eq!(w.visible_plot(p).unwrap().feature.unwrap().id, "ice-sheet");
+        let mut edited = w.clone();
+        edited.edit_terrain(p, 31).unwrap();
+        assert_eq!(edited.sample(p).formation_id, None);
+        edited.regenerate_chunk(frustum_world::chunk_of(p)).unwrap();
+        assert_eq!(edited.sample(p), w.sample(p));
+        for corner in [[i32::MIN, i32::MAX], [i32::MAX, i32::MIN]] {
+            assert!((1..=frustum_world::MAX_ELEVATION).contains(&w.sample(corner).elevation));
+        }
+    }
+}
+
+#[test]
+fn names_resolve_separate_drainage_systems_even_with_forward_references() {
+    let mut assets = custom();
+    assets[0]["houseChance"] = json!(0);
+    assets[0]["world"]["formations"] = json!([
+        {"type":"channel","id":"brook","source":"lake","length":9,"width":1},
+        {"type":"basin","id":"pool","source":"outflow","radius":3},
+        {"type":"crater","id":"summit","radius":8,"rimHeight":22,"spacing":44},
+        {"type":"basin","id":"lake","radius":3,"spacing":44},
+        {"type":"channel","id":"outflow","source":"summit","length":13,"width":3},
+        {"type":"basin","id":"pond","source":"brook","radius":2}
+    ]);
+    let pack = compile(&assets).unwrap();
+    let groups = pack.formation_groups("jungle");
+    assert_eq!(groups.len(), 2);
+    assert_eq!(
+        (groups[0].root, groups[0].channel, groups[0].outlet),
+        (2, Some(4), Some(1))
+    );
+    assert_eq!(
+        (groups[1].root, groups[1].channel, groups[1].outlet),
+        (3, Some(0), Some(5))
+    );
+    let w = World::new(9, pack).unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    for x in -44..44 {
+        for z in -44..44 {
+            names.extend(w.sample([x, z]).formation_id);
+        }
+    }
+    assert_eq!(names.len(), 6, "{names:?}");
+}
+
+#[test]
+fn reject_ambiguous_names_links_unsupported_fields_and_oversized_profiles() {
+    let hill = json!({"type":"mesa","radius":5,"height":8,"spacing":24});
+    let mut assets = custom();
+    for list in [
+        json!([hill,hill]),
+        json!([hill,{"id":"mesa","type":"ridge","width":5,"length":10,"height":6,"spacing":30}]),
+        json!([{"id":"Bad Name","type":"dune","spacing":24,"length":8,"width":2,"height":4}]),
+        json!([{"type":"ravine","spacing":20,"length":35,"width":3,"depth":12}]),
+        json!([{"type":"canyon","spacing":34,"length":12,"width":4,"height":7}]),
+        json!([{"type":"terrace","radius":6,"steps":7,"height":6,"spacing":24}]),
+        json!([{"type":"cliff","length":9,"width":3,"steps":3,"height":10,"spacing":24}]),
+        json!([{"type":"arch","spacing":18,"template":"missing"}]),
+        json!([{"type":"channel","source":"missing","width":3}]),
+        json!([hill,{"type":"channel","source":"mesa","width":3}]),
+        json!([{"type":"basin","radius":4,"spacing":40},
+               {"type":"channel","source":"basin","width":3},
+               {"type":"channel","id":"other","source":"basin","width":1}]),
+        json!((0..33).map(|i|json!({"id":format!("hill-{i}"),"type":"mesa","radius":5,"height":8,"spacing":24})).collect::<Vec<_>>())
+    ] {
+        assets[0]["world"]["formations"] = list;
+        assert!(compile(&assets).is_err(),"{}",assets[0]["world"]["formations"]);
+    }
+}
+
+#[test]
+fn an_arch_is_one_walkable_site_even_if_the_biome_has_no_vegetation() {
+    let mut assets = custom();
+    assets[0]["houseChance"] = json!(0);
+    assets[0]["world"]["formations"] = json!([
+        {"type":"arch","id":"gateway","template":"sandstone-arch","spacing":14},
+        {"type":"arch","id":"crossing","template":"sandstone-arch","spacing":15}
+    ]);
+    assets.push(
+        serde_json::from_str(include_str!(
+            "../../../examples/world/content/templates/sandstone-arch.json"
+        ))
+        .unwrap(),
+    );
+    let mut world = World::new(73, compile(&assets).unwrap()).unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    let mut crossing = None;
+    for x in -32..32 {
+        for z in -32..32 {
+            let p = [x, z];
+            let Some(site) = world.scenery_at(p) else {
+                continue;
+            };
+            let name = site.formation_id.unwrap();
+            names.insert(name);
+            assert_eq!(site.footprint.size, [4, 2]);
+            for q in site.plots() {
+                let other = world.scenery_at(q).unwrap();
+                assert_eq!(
+                    (other.plot, other.formation_id),
+                    (site.plot, site.formation_id)
+                );
+                let s = world.sample(q);
+                assert_eq!(s.formation, Some(frustum_content::FormationKind::Arch));
+                assert_eq!(s.formation_id, Some(name));
+                assert_eq!(s.elevation, 26);
+                if frustum_world::chunk_of(site.plot) != frustum_world::chunk_of(q) {
+                    crossing = Some((site.plot, q));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from(["gateway", "crossing"])
+    );
+    let (anchor, opposite) = crossing.unwrap();
+    let [x, z] = anchor.map(|a| f64::from(a * 8));
+    let mut player = world.spawn_player([x + 16., z + 14.]).unwrap();
+    for _ in 0..98 {
+        player.step(
+            &world,
+            frustum_world::Input {
+                movement: [0., -1.],
+                sprint: true,
+                ..Default::default()
+            },
+        );
+    }
+    assert!(player.state().position[2] < z);
+    assert_eq!(player.state().respawns, 0);
+    world.edit_terrain(opposite, 30).unwrap();
+    assert_eq!(world.sample(anchor).formation_id, None);
+    assert_eq!(world.sample(opposite).formation, None);
+    world
+        .regenerate_chunk(frustum_world::chunk_of(opposite))
+        .unwrap();
+    assert_eq!(world.scenery_at(opposite).unwrap().plot, anchor);
 }

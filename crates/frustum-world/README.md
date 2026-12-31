@@ -40,7 +40,7 @@ Add both crates from the `crates` directory as local path dependencies. Build a 
 | Plot | Signed pair `[x,z]`, covering 8 × 8 studs |
 | Chunk | 8 × 8 plots, ordered by increasing Z and then X |
 | Placement | Minimum corner `[x,y,z]`, with X and Z in studs relative to the requested plot or chunk |
-| Elevation | Absolute Quad layers above sea level, 0 for water and 1–144 for land |
+| Elevation | Absolute Quad layers above sea level, 0 for water and 1–240 for land |
 
 Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its first plot. For example, plot `[-1,0]` lies at local X = 56 studs in chunk `[-1,0]`. Plot coordinates cover the full signed 32-bit range. Multiply the chunk coordinates by 64 using 64-bit arithmetic to recover absolute stud positions.
 
@@ -60,7 +60,11 @@ The world caches terrain suitability separately from mutable reservations. It pa
 
 ## Formations and surfaces
 
-[Biome settings](../frustum-content/README.md#formations-and-surfaces) define crater, channel and basin profiles. Linked shapes share a seeded center and orientation across chunk boundaries. Biome edges, shores and overrides can interrupt them. With the bundled pack and seed 17427, look at the crater at plot `[9,-10]`, the channel at `[7,-5]` and the lower basin at `[10,0]`. Each reports its own `formation` and the same `surfaceId` of `lava`.
+[Biome settings](../frustum-content/README.md#formations-and-surfaces) define eleven formation types. The pack resolves links by biome-local ID and precomputes each group's extent and seed value. The generator samples each profile in a rotated coordinate system shared across chunk boundaries. Linked shapes inherit the same center and orientation. Each affected plot reports its type in `formation` and its name in `formationId`.
+
+The terrain generator uses the local center elevation for mesas and terraces. Canyons and ravines cut into existing slopes. Ridges, cliffs and dunes add relief. An arch uses a multi-plot template for the span so players can pass underneath. Terrain edits suppress the arch as a whole. See the [seed 201 examples](../../client/README.md#find-terrain-formations).
+
+Biome edges, shores and overrides can interrupt them. With the bundled pack and seed 17427, look at the crater at plot `[9,-10]`, the channel at `[7,-5]` and the lower basin at `[10,0]`. Each reports its own `formation` and the same `surfaceId` of `lava`.
 
 The volcanic example has a crest at plot `[10,-18]` at layer 56. The crater floor supports lava tiles at layer 7, so the top of the lava is at layer 8. The 48-layer drop is 16 studs. Change `world.formations` in [volcanic.json](../../examples/world/content/biomes/volcanic.json) to set `depth` independently of `rimHeight`.
 
@@ -217,11 +221,11 @@ World saves include terrain, paving, building plans and door states. Player and 
 
 `World::new` creates a version 2 world. To reproduce version 1 terrain for a seed, use `World::new_with_version(seed, pack, 1)`. `World::restore` reads the generator version from the save before applying edits. Share the generator version and content pack along with a seed so other players can visit the same locations.
 
-[Version 2](src/terrain/regions.rs) places climate centers about 1,070 studs apart and warps their boundaries with two scales of noise. With the bundled settings, neighboring biomes share ground colors and vegetation across a band roughly 160 studs wide. Each plot keeps a single biome ID. Cold regions lift connected mountain ridges and keep snow across the valleys between peaks. Large ocean and lake basins retain 2 × 2 stud detail along the shore. A deterministic translation seeks dry starting ground without moving individual shorelines.
+[Version 2](src/terrain/regions.rs) places climate centers about 1,070 studs apart and warps their boundaries with two scales of noise. With the bundled settings, neighboring biomes share ground colors and vegetation across a band roughly 160 studs wide. Each plot keeps a single biome ID. Cold regions lift connected mountain ridges and keep snow across the valleys between peaks. The optional biome setting `world.peakBoost` raises high ground above layer 80. The extra height tapers toward neighboring biomes with a lower boost. Landmark placement checks the underlying slope and grades the entrance to meet the final terrain. Large ocean and lake basins retain 2 × 2 stud detail along the shore. A deterministic translation seeks dry starting ground without moving individual shorelines.
 
 Both versions use integer coordinates. A plot uses the same inputs regardless of which neighboring chunks have loaded. The pack supplies all [biome IDs and settings](../frustum-content/README.md#world-biome-settings), including ground Brick IDs, climate ranges, terrain variation and weighted templates. A template places bricks by hexadecimal `brickId` and nests other templates by name. One biome defines `world.water` for all water types. A land template starts at Y = 0 and occupies either one plot or a [larger site](#large-scenery).
 
-A terrain edit replaces the ground height and clears the previous feature. Raising water creates the configured `reclaimedLand` biome. Placing a structure replaces the feature and preserves the anchor height. A world accepts up to 4,096 edited plots and 128 saved building plans. For a chunk to stay within the 100,000-part budget at every elevation, a feature can have at most 1,523 parts touching any one plot. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings and scenery sites.
+A terrain edit replaces the ground height and clears the previous feature. Raising water creates the configured `reclaimedLand` biome. Placing a structure replaces the feature and preserves the anchor height. A world accepts up to 4,096 edited plots and 128 saved building plans. For a chunk to stay within the 100,000-part budget at every elevation, a feature can have at most 1,500 parts touching any one plot. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings and scenery sites.
 
 Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides and building plans. Existing version 1 saves without buildings or paving remain readable. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. The [multiplayer server](../frustum-server/README.md) uses `WorldAction` to validate and apply [live edits from MCP](../../mcp/README.md#edit-a-live-multiplayer-world).
 

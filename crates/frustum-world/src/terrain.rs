@@ -8,6 +8,11 @@ mod formations;
 mod regions;
 pub(super) use regions::transition;
 
+// Natural relief is measured on the same scale for every biome. Peak boosts
+// and formations can raise the final surface above this range.
+const BASE_CEILING: i64 = 144;
+const PEAK_START: i64 = 80;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Generator {
     seed: u32,
@@ -15,6 +20,7 @@ pub(super) struct Generator {
     pub(super) water: Hydrology,
     rotated: bool,
     regional: bool,
+    boost_peaks: bool,
 }
 
 impl Generator {
@@ -26,6 +32,7 @@ impl Generator {
             offset: [(phase & 255) as i64, ((phase >> 8) & 255) as i64],
             rotated: phase & (1 << 16) != 0,
             regional: version == 2,
+            boost_peaks: true,
         };
         // Choose the translation once, before any plots or edits are read.
         // Look for natural dry land at the map centre and server spawn.
@@ -43,6 +50,14 @@ impl Generator {
             }
         }
         generator
+    }
+
+    /// Survey the original slope independently of a biome's summit height.
+    pub(super) fn base_relief(self) -> Self {
+        Self {
+            boost_peaks: false,
+            ..self
+        }
     }
 }
 
@@ -62,6 +77,9 @@ pub struct Surface<B = String> {
     pub surface_id: Option<B>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formation: Option<frustum_content::FormationKind>,
+    /// Stable biome-local name of the formation at this plot.
+    #[serde(rename = "formationId", skip_serializing_if = "Option::is_none")]
+    pub formation_id: Option<B>,
 }
 
 impl Surface<&str> {
@@ -72,6 +90,7 @@ impl Surface<&str> {
             water: self.water,
             surface_id: self.surface_id.map(str::to_owned),
             formation: self.formation,
+            formation_id: self.formation_id.map(str::to_owned),
         }
     }
 }
@@ -226,7 +245,7 @@ impl Site {
         let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
         (hills + mountains(self.seed, self.x, self.z))
             .min(shore)
-            .clamp(1, 144)
+            .clamp(1, BASE_CEILING)
     }
 }
 
@@ -381,13 +400,23 @@ pub(crate) fn waterfall(generator: Generator, [x, z]: [i32; 2], pack: &Pack) -> 
         })
 }
 
-fn adjust(height: i64, baseline: i64, settings: &BiomeSettings, margins: [i64; 3]) -> i32 {
+fn adjust(
+    height: i64,
+    baseline: i64,
+    settings: &BiomeSettings,
+    margins: [i64; 3],
+    peak_boost: u8,
+) -> i32 {
     let [coast, lake, bank] = margins;
     let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
     let relief = (height - baseline) * i64::from(settings.roughness) / 100;
-    (baseline + relief + i64::from(settings.elevation_offset))
+    let ground = (baseline + relief + i64::from(settings.elevation_offset))
         .min(shore)
-        .clamp(1, 144) as i32
+        .clamp(1, BASE_CEILING);
+    // Use the shore-limited height so the boost fades out completely
+    // below the mountains. Sculpt level pools and channels afterwards.
+    let extra = (ground - PEAK_START).max(0) * i64::from(peak_boost) / (BASE_CEILING - PEAK_START);
+    (ground + extra) as i32
 }
 
 /// Sample a signed world plot. Coordinates widen before any shifts or turns
@@ -404,26 +433,58 @@ pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -
                 water: Some(kind),
                 surface_id: None,
                 formation: None,
+                formation_id: None,
             };
         }
     }
-    let land = |biome, settings: &'a BiomeSettings, height, baseline| {
+    let boost = |amount| if generator.boost_peaks { amount } else { 0 };
+    let land = |biome, settings: &'a BiomeSettings, height, baseline, peak_boost| {
         let mut s = Surface {
             biome,
-            elevation: adjust(height, baseline, settings, [coast, lake, bank]),
+            elevation: adjust(
+                height,
+                baseline,
+                settings,
+                [coast, lake, bank],
+                boost(peak_boost),
+            ),
             water: None,
             surface_id: None,
             formation: None,
+            formation_id: None,
         };
         if !settings.formations.is_empty() {
             let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
             formations::sculpt(
                 &site,
                 &settings.formations,
+                pack.formation_groups(biome),
                 baseline + i64::from(settings.elevation_offset),
                 shore,
                 &mut s,
+                |dx, dz| {
+                    // A level summit needs the natural height at its centre.
+                    // Sample the base terrain directly, without sculpting again.
+                    let center = Site {
+                        x: site.x - dx,
+                        z: site.z - dz,
+                        ..site
+                    };
+                    let margins = center.margins();
+                    let (height, lift) = if center.regional {
+                        let r = center.region(pack);
+                        (r.elevation(&center), r.peak_boost(pack, settings))
+                    } else {
+                        (center.elevation(margins), settings.peak_boost)
+                    };
+                    i64::from(adjust(height, baseline, settings, margins, boost(lift)))
+                },
             );
+            // A ridge can exceed the base ceiling even without a boost.
+            // Keep the entire slope survey on the natural elevation scale.
+            if !generator.boost_peaks {
+                s.elevation = s.elevation.min(BASE_CEILING as i32);
+            }
         }
         s
     };
@@ -435,6 +496,7 @@ pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -
             settings,
             region.elevation(&site),
             BiomeSettings::REGIONAL_BASELINE,
+            region.peak_boost(pack, settings),
         );
     }
     let Site { x, z, .. } = site;
@@ -454,7 +516,7 @@ pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -
     let (biome, settings) = pack
         .land_biome(temperature as i16, moisture.clamp(0, 100) as u8)
         .expect("validated land biomes");
-    land(biome, settings, elevation, 24)
+    land(biome, settings, elevation, 24, settings.peak_boost)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -564,19 +626,49 @@ mod tests {
 
     #[test]
     fn seeded_landmarks_are_stable_across_plot_and_lattice_boundaries() {
+        // Check the natural relief independently of deliberate cliff drops.
+        let natural = |plot| {
+            let site = super::Site::new(legacy(17_427), plot);
+            site.elevation(site.margins())
+        };
+        assert_eq!(natural([-7, -6]), 115);
         let summit = sample(17_427, [-7, -6]);
-        assert_eq!((summit.biome, summit.elevation), ("alpine", 115));
+        assert_eq!((summit.biome, summit.elevation), ("alpine", 170));
+        assert_eq!(summit.formation_id, Some("high-spine"));
         assert_eq!(sample(17_427, [0, 0]).elevation, 3);
         assert_eq!(sample(62_346, [0, 0]).water, Some("lake"));
         assert_eq!(sample(42, [0, 0]).water, Some("ocean"));
         for x in -16..16 {
             for z in -16..16 {
-                let y = sample(17_427, [x, z]).elevation;
+                let y = natural([x, z]);
                 for next in [[x + 1, z], [x, z + 1]] {
-                    assert!(y.abs_diff(sample(17_427, next).elevation) <= 24);
+                    assert!(y.abs_diff(natural(next)) <= 24);
                 }
             }
         }
+    }
+
+    #[test]
+    fn alpine_peak_boost_preserves_lake_and_shore_cells() {
+        let pack = pack();
+        let terrain = super::Generator::new(201, 2, pack.water_biome().unwrap().1.terrain);
+        let base = terrain.base_relief();
+        let peak = [266, -108];
+        assert_eq!(super::sample(terrain, peak, pack).elevation, 228);
+        assert!(super::sample(base, peak, pack).elevation < 228);
+        let mut lake = false;
+        let mut bank = false;
+        for z in -154..=-124 {
+            let p = [304, z];
+            let before = super::sample(base, p, pack);
+            let after = super::sample(terrain, p, pack);
+            let cells = shoreline(base, p, before, pack);
+            assert_eq!(before.water, after.water);
+            assert_eq!(cells, shoreline(terrain, p, after, pack));
+            lake |= before.water == Some("lake");
+            bank |= cells.is_some_and(|(kind, _)| kind == "lake");
+        }
+        assert!(lake && bank);
     }
 
     #[test]
@@ -697,7 +789,7 @@ mod tests {
                     assert!(u.hypot(v) <= 2.5 + 1e-12);
                     kinds.insert(water);
                 } else {
-                    assert!((1..=144).contains(&s.elevation));
+                    assert!((1..=crate::MAX_ELEVATION).contains(&s.elevation));
                     kinds.insert(s.biome);
                 }
             }

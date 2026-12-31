@@ -190,7 +190,7 @@ fn raised_land_stacks_remainder_quads_above_full_bricks() {
 }
 
 fn check_raised_land(mut world: World, pos: [i32; 2]) {
-    for top in 1..=144 {
+    for top in 1..=frustum_world::MAX_ELEVATION {
         world.edit_terrain(pos, top).unwrap();
         let plot = world.plot(pos).unwrap();
         assert_eq!(plot.surface.elevation, top);
@@ -411,7 +411,7 @@ fn restore_rejects_mismatched_metadata_or_invalid_edits() {
             ..edit(None, Some("pine"))
         }],
         vec![edit(Some(0), None)],
-        vec![edit(Some(145), None)],
+        vec![edit(Some(frustum_world::MAX_ELEVATION + 1), None)],
         vec![edit(Some(1), Some("grassland"))], // biome instead of template
         vec![edit(Some(1), Some("unknown"))],
         vec![edit(Some(1), None), edit(Some(2), None)],

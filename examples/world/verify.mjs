@@ -534,6 +534,45 @@ try {
   init(archWorld);
   await compare([-2,2],archWorld);
   console.log('The six-plot ice arch spans four chunks in MCP and Wasm, with a walkable opening.');
+  const landforms = {...glacier.save, seed:201};
+  assert.deepEqual(init(landforms),landforms);
+  const catalog = await call('create_world',{changes:landforms});
+  assert.equal(wasm.max_elevation(),240);
+  const summit = await call('find_location',{near:[266,-108],radius:0,minElevation:200});
+  assert.equal(summit.surface.elevation,228);
+  await compare(summit.chunk,landforms);
+  const peak = summit.plot.map(p => p*8+4);
+  samePlayer(output(wasm.spawn_player(...peak)),await call('spawn_player',{near:peak}));
+  for (const [biome, formationId, formation, near] of [
+    ['desert','high-dunes','dune',[-59,102]],
+    ['desert','low-dunes','dune',[-75,111]],
+    ['desert','red-gorge','canyon',[-86,102]],
+    ['desert','table-rock','mesa',[-156,-95]],
+    ['desert','wind-gate','arch',[-106,86]],
+    ['alpine','escarpment','cliff',[290,-139]],
+    ['alpine','high-spine','ridge',[276,-77]],
+    ['forest','cleft','ravine',[-88,45]],
+    ['forest','green-steps','terrace',[-85,55]],
+  ]) {
+    assert.equal(catalog.formationsByBiome[biome][formationId],formation);
+    const found = await call('find_location',{biome,formationId,formation,near,radius:0});
+    assert.deepEqual(found.plot,near,formationId);
+    assert.equal(found.surface.formationId,formationId);
+    const tiles = await compare(found.chunk,landforms);
+    assert.ok(tiles.some(t => t.formationId === formationId && t.formation === formation));
+    const map = await call('preview_world',{origin:near,size:[1,1]});
+    assert.equal(map.formationIds[formationId],1);
+    assert.equal(map.formations[formation],1);
+  }
+  for (const chunk of [[-14,10],[-13,10]]) {
+    const result = await call('validate_world',{chunk});
+    assert.ok(result.valid && result.checkedScenery >= 1, JSON.stringify(result.failures));
+  }
+  const gate = [-832,708];
+  samePlayer(output(wasm.spawn_player(...gate)),await call('spawn_player',{near:gate}));
+  const beyond = await run(108);
+  assert.ok(beyond.position[2] < 688 && beyond.respawns === 0);
+  console.log('All eight additional formation types and both dune IDs agree in MCP and Wasm.');
   const lake = {...original, seed:201};
   await verifyShores(lake, {ocean:[-3,-4], lake:[0,-1], river:[0,6]});
   // The bottom sand Quad at world (70, 0, -42) crosses the x=72 plot boundary.

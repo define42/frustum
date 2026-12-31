@@ -132,6 +132,7 @@
             ],
             "landmark": false,
             "mapColor": null,
+            "peakBoost": 0,
             "preservePeaks": false,
             "priority": 0,
             "regionSize": 100,
@@ -186,13 +187,13 @@
           "minimum": -144
         },
         "formations": {
-          "description": "Local landforms. Independent roots and links are resolved by type.",
+          "description": "Local landforms. Links refer to IDs in this biome.",
           "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/Formation"
           },
-          "maxItems": 3
+          "maxItems": 32
         },
         "greenTint": {
           "description": "Use the greener low-frequency ground tint.",
@@ -233,6 +234,14 @@
           },
           "maxItems": 3,
           "minItems": 3
+        },
+        "peakBoost": {
+          "description": "Extra Quad layers on high ground, ramping from zero at layer 80\nto this amount at layer 144. Lowlands and lake beds stay unchanged.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 96,
+          "minimum": 0
         },
         "preservePeaks": {
           "description": "Keep peaks when sampling the distant landscape.",
@@ -298,7 +307,7 @@
       "type": "object",
       "properties": {
         "depth": {
-          "description": "Drop from the crater crest to the exposed floor, including any surface\ntiles in the floor height. Defaults to half rimHeight, rounded up.",
+          "description": "Quad layers down from a crater crest or the banks of a canyon or ravine.",
           "type": [
             "integer",
             "null"
@@ -307,8 +316,25 @@
           "maximum": 139,
           "minimum": 1
         },
+        "height": {
+          "description": "Rise above local ground in Quad layers.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 96,
+          "minimum": 1
+        },
+        "id": {
+          "description": "Unique within the biome. Defaults to the type name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "length": {
-          "description": "Channel length in plots. Defaults to 13.",
+          "description": "Length of a linear formation in plots. Channels default to 13.",
           "type": [
             "integer",
             "null"
@@ -318,7 +344,7 @@
           "minimum": 5
         },
         "radius": {
-          "description": "Outer radius in plots of a crater or basin.",
+          "description": "Radius in plots of a crater, basin, mesa or terrace.",
           "type": [
             "integer",
             "null"
@@ -338,14 +364,10 @@
           "minimum": 2
         },
         "source": {
-          "description": "Connect a channel to a crater or basin, or a terminal basin to a channel.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FormationKind"
-            },
-            {
-              "type": "null"
-            }
+          "description": "ID of a source crater or basin for a channel, or a channel for a terminal basin.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "spacing": {
@@ -358,8 +380,25 @@
           "maximum": 192,
           "minimum": 12
         },
+        "steps": {
+          "description": "Number of concentric levels on a terrace.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 16,
+          "minimum": 2
+        },
         "surface": {
           "description": "Leave empty to sculpt ordinary terrain without a surface layer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "template": {
+          "description": "Multi-plot template providing the piers and span of an arch.",
           "type": [
             "string",
             "null"
@@ -369,7 +408,7 @@
           "$ref": "#/$defs/FormationKind"
         },
         "width": {
-          "description": "Channel width in whole plots.",
+          "description": "Width across a linear formation in plots.",
           "type": [
             "integer",
             "null"
@@ -389,7 +428,15 @@
       "enum": [
         "crater",
         "channel",
-        "basin"
+        "basin",
+        "canyon",
+        "cliff",
+        "mesa",
+        "dune",
+        "ridge",
+        "ravine",
+        "terrace",
+        "arch"
       ]
     },
     "Habitat": {

@@ -140,6 +140,11 @@ pub extern "C" fn local_reach() -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn max_elevation() -> i32 {
+    crate::MAX_ELEVATION
+}
+
+#[no_mangle]
 pub extern "C" fn bedrock() -> i32 {
     crate::BEDROCK
 }

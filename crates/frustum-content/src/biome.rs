@@ -21,6 +21,7 @@ pub struct Footprint {
 #[derive(Clone, Copy, Debug)]
 pub struct Scenery<'a> {
     pub template: &'a str,
+    pub formation_id: Option<&'a str>,
     pub plot: [i32; 2],
     pub footprint: Footprint,
 }
@@ -136,6 +137,15 @@ struct Zone {
     house_chance: u8,
     choices: Vec<Choice>,
     scenery: Vec<Choice>,
+    groups: Vec<crate::FormationGroup>,
+    arches: Vec<Arch>,
+}
+
+#[derive(Debug)]
+struct Arch {
+    index: usize,
+    bounds: Footprint,
+    salt: u64,
 }
 
 #[derive(Debug)]
@@ -189,7 +199,24 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
         if (b.shape, b.height, b.studs_x, b.studs_z) != (Shape::Brick, Height::Quad, 8, 8) {
             return Err(format!("{id}: ground {ground} must be an 8×8 Quad brick"));
         }
-        world.validate().map_err(|why| format!("{id}: {why}"))?;
+        let groups = world.validate().map_err(|why| format!("{id}: {why}"))?;
+        let mut arches = Vec::new();
+        for (index, f) in world.formations.iter().enumerate() {
+            if let Some(name) = &f.template {
+                let parts = resolved
+                    .get(name)
+                    .ok_or_else(|| format!("{id}: missing arch template {name}"))?;
+                let bounds = footprint(parts).map_err(|e| format!("{id}/{name}: {e}"))?;
+                if bounds.size == [1, 1] {
+                    return Err(format!("{id}: arch {name} requires a multi-plot template"));
+                }
+                arches.push(Arch {
+                    index,
+                    bounds,
+                    salt: f.salt(),
+                });
+            }
+        }
         for (key, surface) in &world.surfaces {
             // An explicit template edit can land outside its defining biome.
             // A name and each of its templates must resolve unambiguously.
@@ -289,6 +316,8 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             house_chance: *house_chance,
             choices,
             scenery,
+            groups,
+            arches,
         });
     }
     for zone in &zones {
@@ -369,10 +398,57 @@ impl Zone {
         Some(&self.choices[index])
     }
 
+    // A formation has its own grid independent of ordinary vegetation density.
+    // Jitter the complete rectangle within the cell, including on negative axes.
+    fn arch_at(&self, arch: &Arch, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
+        let f = &self.settings.formations[arch.index];
+        let spacing = i64::from(f.spacing.unwrap());
+        let [a, b] = p.map(|x| i64::from(x).div_euclid(spacing));
+        let key = sample(seed, a, b, arch.salt);
+        let mut plot = [0; 2];
+        for (i, cell) in [a, b].into_iter().enumerate() {
+            let width = i64::from(arch.bounds.size[i]);
+            let delta = (key >> (i * 32)) % (spacing + 1 - width) as u64;
+            let x = cell * spacing + delta as i64;
+            if !(x..x + width).contains(&i64::from(p[i])) || x + width - 1 > i64::from(i32::MAX) {
+                return None;
+            }
+            plot[i] = x.try_into().ok()?;
+        }
+        Some(Scenery {
+            template: f.template.as_deref().unwrap(),
+            formation_id: Some(f.id()),
+            plot,
+            footprint: arch.bounds,
+        })
+    }
+
+    fn scenery_at(&self, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
+        // Earlier arch reservations win over later proposals and weighted
+        // scenery. Reject the entire intersecting site from every plot.
+        let mut prior = self.arches.as_slice();
+        let mut selected = None;
+        for (i, arch) in self.arches.iter().enumerate() {
+            if let Some(site) = self.arch_at(arch, seed, p) {
+                prior = &self.arches[..i];
+                selected = Some(site);
+                break;
+            }
+        }
+        let site = selected.or_else(|| self.weighted_scenery(seed, p))?;
+        if prior
+            .iter()
+            .any(|a| site.plots().any(|q| self.arch_at(a, seed, q).is_some()))
+        {
+            return None;
+        }
+        Some(site)
+    }
+
     // One candidate per disjoint cell. Five is coprime to the chunk width,
     // so sites can span either seam without needing a neighbour's state.
     // Keep the small-template draws independent of additions to this pool.
-    fn scenery_at(&self, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
+    fn weighted_scenery(&self, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
         const CELL: i64 = MAX_SCENERY_PLOTS as i64 + 1;
         let large = self.scenery.last()?.end;
         let total = large + self.choices.last().map_or(0, |c| c.end);
@@ -397,6 +473,7 @@ impl Zone {
         }
         Some(Scenery {
             template: &c.template,
+            formation_id: None,
             plot,
             footprint: c.footprint,
         })
@@ -436,6 +513,10 @@ impl Biomes {
         self.zones
             .iter()
             .map(|z| (z.id.as_str(), z.settings.as_ref()))
+    }
+
+    pub(crate) fn groups(&self, id: &str) -> &[crate::FormationGroup] {
+        self.named(id).map_or(&[], |z| z.groups.as_slice())
     }
 
     pub(crate) fn settings(&self, id: &str) -> Option<&BiomeSettings> {
@@ -508,6 +589,12 @@ impl Biomes {
             .iter()
             .chain(&zone.scenery)
             .map(|c| c.template.as_str())
+            .chain(
+                zone.settings
+                    .formations
+                    .iter()
+                    .filter_map(|f| f.template.as_deref()),
+            )
             .chain(decks.map(String::as_str)))
     }
 

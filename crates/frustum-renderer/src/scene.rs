@@ -922,7 +922,7 @@ mod tests {
     #[test]
     fn clipped_beds_and_banks_reach_the_cap_on_the_quad_grid() {
         let meshes = [Bounds::from_vertices(&cube())];
-        for top in -48..=144 {
+        for top in -48..=crate::page::grid::MAX_ELEVATION {
             let layers = if top < 0 { 1 } else { top + 1 };
             let cap = if layers % 4 == 0 { 4 } else { 1 };
             for depth in 6..=12_u8 {

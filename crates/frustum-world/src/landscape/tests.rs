@@ -20,7 +20,7 @@ fn first_ring_matches_ground_water_and_deck_and_closes_every_step() {
 }
 
 fn check_first_ring(mut world: World) {
-    world.edit_terrain([-8, -8], 144).unwrap();
+    world.edit_terrain([-8, -8], crate::MAX_ELEVATION).unwrap();
     // Includes an edited cliff, a snow-covered summit, banks and water.
     for chunk in [[-1, -1], [0, 0], [1, 0], [-1, 0]] {
         let mesh = tile(&world, chunk, 1).unwrap();
@@ -75,6 +75,7 @@ fn check_first_ring(mut world: World) {
 #[test]
 fn coarser_tiles_keep_summit_and_reduce_geometry() {
     let world = world(17_427, 1);
+    let summit = world.sample([-7, -6]).elevation as i16;
     let mut previous = usize::MAX;
     for size in [1, 2, 4] {
         let mesh = tile(&world, [-1, -1], size).unwrap();
@@ -83,7 +84,7 @@ fn coarser_tiles_keep_summit_and_reduce_geometry() {
         assert!(mesh
             .0
             .iter()
-            .any(|v| v.point[1] == 115 && v.attributes[1] == 127));
+            .any(|v| v.point[1] == summit && v.attributes[1] == 127));
     }
 }
 
@@ -119,7 +120,7 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
                 .place_building(Structure {
                     id: "roof".into(),
                     plot: [-1, -2],
-                    elevation: 144,
+                    elevation: crate::MAX_ELEVATION,
                     plan,
                 })
                 .unwrap();
@@ -129,7 +130,9 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
                 features::buildings(&mut mesh, &world, [cx, cz], &[[0; SIDE]; SIDE]);
                 let mut area = 0;
                 for tri in mesh.0.as_chunks::<3>().0 {
-                    if tri[0].attributes[4..7] != color[1..] || tri[0].point[1] < 144 + 52 {
+                    if tri[0].attributes[4..7] != color[1..]
+                        || i32::from(tri[0].point[1]) < crate::MAX_ELEVATION + 52
+                    {
                         continue;
                     }
                     let [[x, y], [u, v], [a, b]] = tri.each_ref().map(|p| {
@@ -147,7 +150,7 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
                             Palette::Orchard => along,
                             Palette::Coastal => dx.max(dz),
                         };
-                        assert_eq!(h, 144 + 76 - 2 * drop);
+                        assert_eq!(h, crate::MAX_ELEVATION + 76 - 2 * drop);
                         [x, z]
                     });
                     let twice = (v - y) * (a - x) - (b - y) * (u - x);

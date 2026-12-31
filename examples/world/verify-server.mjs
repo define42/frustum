@@ -669,7 +669,7 @@ async function verifyWorldSwitches() {
 
 try {
   // A pre-upgrade editor may have unpublished work in the previous format.
-  const legacy = join(dir,'mcp','content-v6','templates');
+  const legacy = join(dir,'mcp','content-v7','templates');
   const draft = '{"kind":"template","id":"custom","version":1,"parts":[{"key":"log","asset":"timber","at":[0,0,0]}]}';
   await mkdir(legacy,{recursive:true});
   await writeFile(join(legacy,'custom.json'),draft);

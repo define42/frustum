@@ -24,6 +24,7 @@
     "transitionWidth": 14,
     "elevationOffset": 26,
     "roughness": 38,
+    "peakBoost": 64,
     "preservePeaks": true,
     "formations": [
       {"type": "basin", "spacing": 40, "radius": 5, "surface": "ice"},

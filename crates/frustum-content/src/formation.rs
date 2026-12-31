@@ -11,6 +11,32 @@ pub enum FormationKind {
     Crater,
     Channel,
     Basin,
+    Canyon,
+    Cliff,
+    Mesa,
+    Dune,
+    Ridge,
+    Ravine,
+    Terrace,
+    Arch,
+}
+
+impl FormationKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Crater => "crater",
+            Self::Channel => "channel",
+            Self::Basin => "basin",
+            Self::Canyon => "canyon",
+            Self::Cliff => "cliff",
+            Self::Mesa => "mesa",
+            Self::Dune => "dune",
+            Self::Ridge => "ridge",
+            Self::Ravine => "ravine",
+            Self::Terrace => "terrace",
+            Self::Arch => "arch",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -18,29 +44,38 @@ pub enum FormationKind {
 pub struct Formation {
     #[serde(rename = "type")]
     pub kind: FormationKind,
-    /// Connect a channel to a crater or basin, or a terminal basin to a channel.
-    pub source: Option<FormationKind>,
+    /// Unique within the biome. Defaults to the type name.
+    pub id: Option<String>,
+    /// ID of a source crater or basin for a channel, or a channel for a terminal basin.
+    pub source: Option<String>,
     /// Leave empty to sculpt ordinary terrain without a surface layer.
     pub surface: Option<String>,
     /// Distance between independent formations in plots.
     #[schemars(range(min = 12, max = 192))]
     pub spacing: Option<u8>,
-    /// Outer radius in plots of a crater or basin.
+    /// Radius in plots of a crater, basin, mesa or terrace.
     #[schemars(range(min = 1, max = 64))]
     pub radius: Option<u8>,
     /// Crater rim above the regional plateau, in Quad layers.
     #[schemars(range(min = 2, max = 96))]
     pub rim_height: Option<u8>,
-    /// Drop from the crater crest to the exposed floor, including any surface
-    /// tiles in the floor height. Defaults to half rimHeight, rounded up.
+    /// Quad layers down from a crater crest or the banks of a canyon or ravine.
     #[schemars(range(min = 1, max = 139))]
     pub depth: Option<u8>,
-    /// Channel width in whole plots.
+    /// Width across a linear formation in plots.
     #[schemars(range(min = 1, max = 16))]
     pub width: Option<u8>,
-    /// Channel length in plots. Defaults to 13.
+    /// Length of a linear formation in plots. Channels default to 13.
     #[schemars(range(min = 5, max = 64))]
     pub length: Option<u8>,
+    /// Rise above local ground in Quad layers.
+    #[schemars(range(min = 1, max = 96))]
+    pub height: Option<u8>,
+    /// Number of concentric levels on a terrace.
+    #[schemars(range(min = 2, max = 16))]
+    pub steps: Option<u8>,
+    /// Multi-plot template providing the piers and span of an arch.
+    pub template: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -118,29 +153,80 @@ impl Formation {
         self.length.unwrap_or(13)
     }
 
-    /// Maximum plot offset of this root and its linked shapes. The profile
-    /// warps by less than a plot. Basins add two rows of banks, channels
-    /// bend by up to three plots and have two rows of banks on each side.
-    pub fn extent(&self, forms: &[Self]) -> u16 {
-        let radius = u16::from(self.radius.unwrap_or(0));
-        let margin = if self.kind == FormationKind::Basin {
-            2
-        } else {
-            0
-        };
-        let reach = radius + margin;
-        let Some(channel) = forms.iter().find(|f| f.source == Some(self.kind)) else {
-            return reach;
-        };
-        let end = forms
-            .iter()
-            .find(|f| f.source == Some(FormationKind::Channel))
-            .and_then(|b| b.radius)
-            .map_or(0, |r| u16::from(r) + 2);
-        reach
-            .max(u16::from(channel.channel_length()) + end)
-            .max(u16::from(channel.width.unwrap_or(0)) / 2 + 5)
+    pub fn id(&self) -> &str {
+        self.id.as_deref().unwrap_or_else(|| self.kind.name())
     }
+
+    // Give named sites a stable, independent grid regardless of JSON order.
+    pub(crate) fn salt(&self) -> u64 {
+        match (self.kind, &self.id) {
+            (FormationKind::Crater, None) => 61,
+            (FormationKind::Basin, None) => 64,
+            _ => self.id().bytes().fold(0xcbf29ce484222325, |h, c| {
+                (h ^ u64::from(c)).wrapping_mul(0x100000001b3)
+            }),
+        }
+    }
+}
+
+/// Indices into one biome's formation list, resolved once at pack load.
+#[derive(Clone, Debug)]
+pub struct FormationGroup {
+    pub root: usize,
+    pub channel: Option<usize>,
+    pub outlet: Option<usize>,
+    pub extent: i64,
+    pub salt: u64,
+}
+
+fn dimensions(f: &Formation) -> Result<(), &'static str> {
+    use FormationKind::*;
+    let kind = f.kind;
+    if f.depth.is_some() && !matches!(kind, Crater | Canyon | Ravine) {
+        return Err("only a crater, canyon or ravine accepts depth");
+    }
+    if f.source.is_some() {
+        if f.spacing.is_some() {
+            return Err("linked formations inherit spacing");
+        }
+    } else if !matches!(f.spacing, Some(12..=192)) {
+        return Err("independent formations need spacing in 12–192 plots");
+    }
+    // Require exactly the parameters consumed by the selected profile.
+    let radial = matches!(kind, Crater | Basin | Mesa | Terrace);
+    let linear = matches!(kind, Canyon | Ravine | Dune | Cliff | Ridge);
+    let raised = matches!(kind, Mesa | Cliff | Dune | Ridge | Terrace);
+    if radial != f.radius.is_some()
+        || (kind == Crater) != f.rim_height.is_some()
+        || (kind == Arch) != f.template.is_some()
+        || (kind == Terrace) != f.steps.is_some()
+        || raised != f.height.is_some()
+        || (linear || kind == Channel) != f.width.is_some()
+        || kind != Channel && linear != f.length.is_some()
+        || f.source.is_some() && !matches!(kind, Channel | Basin)
+        || (kind == Arch && f.surface.is_some())
+    {
+        return Err("missing or unsupported formation parameter");
+    }
+    if f.height.is_some_and(|n| !(1..=96).contains(&n))
+        || f.radius.is_some_and(|n| !(1..=64).contains(&n))
+        || f.width.is_some_and(|n| !(1..=16).contains(&n))
+        || f.length.is_some_and(|n| !(5..=64).contains(&n))
+    {
+        return Err("formation dimensions outside supported range");
+    }
+    let valid = match kind {
+        Crater => f.radius >= Some(6) && matches!(f.rim_height, Some(2..=96)),
+        Channel => f.source.is_some(),
+        Canyon | Ravine => matches!(f.depth, Some(1..=139)),
+        Terrace => matches!(f.steps, Some(2..=16)) && f.steps <= f.height && f.steps <= f.radius,
+        Arch => f.template.as_deref().is_some_and(crate::valid_id),
+        _ => true,
+    };
+    if !valid {
+        return Err("invalid formation dimensions or source");
+    }
+    Ok(())
 }
 
 // Each link targets a single primitive in the same biome. Check graph and
@@ -149,7 +235,7 @@ pub(super) fn validate(
     forms: &[Formation],
     plateau: i64,
     surfaces: &BTreeMap<String, SurfaceSettings>,
-) -> Result<(), &'static str> {
+) -> Result<Vec<FormationGroup>, &'static str> {
     use FormationKind::*;
     for (id, s) in surfaces {
         if !crate::valid_id(id) || !(1..=16).contains(&s.templates.len()) {
@@ -162,10 +248,13 @@ pub(super) fn validate(
             return Err("expected at most four particles with density 0–1");
         }
     }
-    let find = |kind| forms.iter().find(|f| f.kind == kind);
+    if forms.len() > 32 {
+        return Err("at most 32 formations per biome");
+    }
+    let mut ids = BTreeMap::new();
     for (i, f) in forms.iter().enumerate() {
-        if forms[..i].iter().any(|p| p.kind == f.kind) {
-            return Err("duplicate formation type");
+        if !crate::valid_id(f.id()) || ids.insert(f.id(), i).is_some() {
+            return Err("invalid or duplicate formation ID");
         }
         if f.surface
             .as_ref()
@@ -173,74 +262,74 @@ pub(super) fn validate(
         {
             return Err("formation refers to an unknown surface");
         }
-        if f.kind != Crater && f.depth.is_some() {
-            return Err("only a crater accepts depth");
+        dimensions(f)?;
+    }
+    let mut next = vec![None; forms.len()];
+    for (i, f) in forms.iter().enumerate() {
+        let Some(id) = f.source.as_deref() else {
+            continue;
+        };
+        let &j = ids.get(id).ok_or("missing formation source")?;
+        if !matches!(
+            (forms[j].kind, f.kind),
+            (Crater | Basin, Channel) | (Channel, Basin)
+        ) {
+            return Err("invalid formation source type");
         }
-        let radius = f.radius.unwrap_or(0);
-        match (f.kind, f.source) {
-            (Crater, None)
-                if (6..=64).contains(&radius) && matches!(f.rim_height, Some(2..=96)) =>
-            {
-                ()
-            }
-            (Basin, None | Some(Channel))
-                if (1..=64).contains(&radius) && f.rim_height.is_none() =>
-            {
-                ()
-            }
-            (Channel, Some(Crater | Basin))
-                if matches!(f.width, Some(1..=16))
-                    && (5..=64).contains(&f.channel_length())
-                    && f.radius.is_none()
-                    && f.rim_height.is_none() =>
-            {
-                ()
-            }
-            _ => return Err("invalid formation type, dimensions or source"),
+        if next[j].replace(i).is_some() {
+            return Err("a formation can feed only one outlet");
         }
-        if f.kind != Channel && (f.width.is_some() || f.length.is_some()) {
-            return Err("only a channel accepts width and length");
+        let mut current = Some(j);
+        for _ in 0..forms.len() {
+            let Some(k) = current else { break };
+            current = forms[k].source.as_deref().and_then(|s| ids.get(s).copied());
         }
-        if f.source.is_some() {
-            if f.spacing.is_some() {
-                return Err("linked formations inherit spacing");
-            }
-            let mut root = f;
-            for _ in 0..forms.len() {
-                let Some(source) = root.source else { break };
-                root = find(source).ok_or("missing formation source")?;
-            }
-            if root.source.is_some() {
-                return Err("cyclic formation sources");
-            }
-        } else if !matches!(f.spacing, Some(12..=192)) {
-            return Err("independent formations need spacing in 12–192 plots");
+        if current.is_some() {
+            return Err("cyclic formation sources");
         }
     }
-    // Leave room for ±2 plots of seeded jitter and the smoothed banks.
-    for root in forms.iter().filter(|f| f.source.is_none()) {
-        if let Some(depth) = root.depth {
-            // Generator 2 has the lower plateau. Reserve room for tiles on
-            // the floor or downstream so a channel never has to rise.
+    let mut groups = Vec::new();
+    for (i, root) in forms.iter().enumerate().filter(|(_, f)| f.source.is_none()) {
+        let channel = next[i];
+        let outlet = channel.and_then(|c| next[c]);
+        if outlet.is_some_and(|b| next[b].is_some()) {
+            return Err("a terminal basin cannot feed a channel");
+        }
+        if root.kind == Crater {
             let crest = root.base_elevation(plateau) + i64::from(root.rim_height.unwrap());
-            let tiled_outlet = find(Channel).is_some_and(|c| c.source == Some(Crater))
-                && forms
-                    .iter()
-                    .any(|f| f.source.is_some() && f.surface.is_some());
-            let min_floor = if root.surface.is_some() || tiled_outlet {
-                2
-            } else {
-                1
-            };
-            if depth == 0 || crest - i64::from(depth) < min_floor {
+            let tiled = [Some(i), channel, outlet]
+                .into_iter()
+                .flatten()
+                .any(|j| forms[j].surface.is_some());
+            let depth = i64::from(root.depth.unwrap_or(1));
+            if depth == 0 || crest - depth < 1 + i64::from(tiled) {
                 return Err("crater depth must be positive and leave at least one Quad of supporting terrain");
             }
         }
-        // A cell with even spacing owns one fewer plot on its positive edge.
-        let limit = (root.spacing.unwrap() - 1) / 2 - 2;
-        if root.extent(forms) > u16::from(limit) {
+        // Keep the entire footprint, including bends, banks and two plots
+        // of centre jitter, inside the cell sampled by the world generator.
+        let mut extent = match root.kind {
+            Basin => i64::from(root.radius.unwrap()) + 2,
+            Crater | Mesa | Terrace => i64::from(root.radius.unwrap()),
+            Arch => continue, // Uses the template's actual footprint.
+            _ => (i64::from(root.length.unwrap()) / 2).max(i64::from(root.width.unwrap()) / 2 + 3),
+        };
+        if let Some(c) = channel {
+            let extra = outlet.map_or(0, |b| i64::from(forms[b].radius.unwrap()) + 2);
+            extent = extent
+                .max(i64::from(forms[c].channel_length()) + extra)
+                .max(i64::from(forms[c].width.unwrap()) / 2 + 5);
+        }
+        if extent > (i64::from(root.spacing.unwrap()) - 1) / 2 - 2 {
             return Err("formation exceeds spacing including its banks");
         }
+        groups.push(FormationGroup {
+            root: i,
+            channel,
+            outlet,
+            extent,
+            salt: root.salt(),
+        });
     }
-    Ok(())
+    Ok(groups)
 }

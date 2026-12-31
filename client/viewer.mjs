@@ -327,7 +327,7 @@ function location(x, z, yaw) {
   const name = plot.surfaceId ? [plot.surfaceId.replaceAll(/[-_]/g,' '),plot.formation].filter(Boolean).join(' ')
     : plot.basin?.spring ? 'waterfall' : bed < 0
     ? (water === 'ocean' && bed >= -3 ? 'shallows' : water)
-    : (plot.beach || plot.water ? 'beach' : plot.biome);
+    : (plot.beach || plot.water ? 'beach' : [plot.biome,plot.formation].filter(Boolean).join(' '));
   const site = /^building\.home--?\d+x-?\d+$/.test(plot.feature) ? name + ' house'
     : plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
@@ -443,7 +443,8 @@ function draw(cx,cz) {
   width = view.span * Math.min(aspect,1);
   height = width / aspect;
   const yaw = view.yaw*rad, pitch = view.pitch*rad;
-  const reach = player ? 0 : Math.hypot(width/2, height/(2*Math.sin(pitch))+48/Math.tan(pitch));
+  // At a shallow angle, high peaks can project into view from outside the flat map.
+  const reach = player ? 0 : Math.hypot(width/2, height/(2*Math.sin(pitch))+api.max_elevation()/3/Math.tan(pitch));
   const radius = player ? 2 : clamp(Math.ceil(reach/64 + .5), 1, 7);
   const lod = player ? 3 : view.span < 93 ? 2 : view.span < 280 ? 1 : 0;
   online?.view(player ? null : [cx,cz], radius);

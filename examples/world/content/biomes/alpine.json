@@ -4,11 +4,16 @@
   "version": 2,
   "ground": "0x173000037EFEB4E7",
   "world": {
+    "formations": [
+      {"id": "escarpment", "type": "cliff", "spacing": 50, "length": 32, "width": 9, "height": 34},
+      {"id": "high-spine", "type": "ridge", "spacing": 44, "length": 34, "width": 12, "height": 30}
+    ],
     "mapColor": [219, 231, 237],
     "regionSize": 100,
     "transitionWidth": 22,
     "elevationOffset": 0,
     "roughness": 100,
+    "peakBoost": 72,
     "preservePeaks": true,
     "landmark": true
   },

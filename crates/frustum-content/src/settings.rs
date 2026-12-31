@@ -30,6 +30,10 @@ pub struct BiomeSettings {
     /// Percent of natural relief, including mountain ridges.
     #[schemars(range(max = 300))]
     pub roughness: u16,
+    /// Extra Quad layers on high ground, ramping from zero at layer 80
+    /// to this amount at layer 144. Lowlands and lake beds stay unchanged.
+    #[schemars(range(max = 96))]
+    pub peak_boost: u8,
     /// Use the greener low-frequency ground tint.
     pub green_tint: bool,
     /// Keep peaks when sampling the distant landscape.
@@ -42,8 +46,8 @@ pub struct BiomeSettings {
     /// Allowed door design indices. Repeated entries give extra weight.
     #[schemars(length(min = 1, max = 64), inner(range(max = 4)))]
     pub door_designs: Vec<u8>,
-    /// Local landforms. Independent roots and links are resolved by type.
-    #[schemars(length(max = 3))]
+    /// Local landforms. Links refer to IDs in this biome.
+    #[schemars(length(max = 32))]
     pub formations: Vec<crate::Formation>,
     /// Material, contact and particle rules indexed by surface ID.
     pub surfaces: std::collections::BTreeMap<String, crate::SurfaceSettings>,
@@ -60,6 +64,7 @@ impl Default for BiomeSettings {
             transition_width: 22,
             elevation_offset: 0,
             roughness: 100,
+            peak_boost: 0,
             green_tint: false,
             preserve_peaks: false,
             landmark: false,
@@ -167,13 +172,16 @@ impl BiomeSettings {
     /// Land elevation before regional relief and biome adjustments, in Quads.
     pub const REGIONAL_BASELINE: i64 = 20;
 
-    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> Result<Vec<crate::FormationGroup>, &'static str> {
         if !(50..=150).contains(&self.region_size)
             || self.transition_width > 60
             || self.elevation_offset.unsigned_abs() > 144
             || self.roughness > 300
+            || self.peak_boost > 96
         {
-            return Err("invalid regionSize, transitionWidth, elevationOffset or roughness");
+            return Err(
+                "invalid regionSize, transitionWidth, elevationOffset, roughness or peakBoost",
+            );
         }
         if !(1..=64).contains(&self.house_styles.len())
             || !(1..=64).contains(&self.door_designs.len())
@@ -187,7 +195,7 @@ impl BiomeSettings {
         if self.water.is_some() && (!self.formations.is_empty() || !self.surfaces.is_empty()) {
             return Err("formations and surfaces belong to land biomes");
         }
-        crate::formation::validate(
+        let groups = crate::formation::validate(
             &self.formations,
             Self::REGIONAL_BASELINE + i64::from(self.elevation_offset),
             &self.surfaces,
@@ -220,6 +228,6 @@ impl BiomeSettings {
                 );
             }
         }
-        Ok(())
+        Ok(groups)
     }
 }

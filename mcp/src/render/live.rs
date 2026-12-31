@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn joints_follow_top_quads_above_full_courses() {
-        for layers in [1u32, 2, 3, 4, 5, 6, 7, 140, 143] {
+        for layers in [1u32, 2, 3, 4, 5, 6, 7, 140, 143, 239, 240] {
             for depth in 0..=layers {
                 let height = layers - depth;
                 let joint = height.is_multiple_of(4) || height > layers / 4 * 4;

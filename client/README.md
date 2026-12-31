@@ -93,6 +93,23 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 
 [Tour definitions](../examples/world/tours.json) supply the offline help buttons and URL fragments. Each entry selects a seed, generator version, biome, position in studs and camera angles. The build skips tours whose biome is absent from the pack. The radar and particle renderer read the active pack’s [surface settings](../crates/frustum-content/README.md#formations-and-surfaces). The health panel shows the current damage rate in HP per second.
 
+### Find terrain formations
+
+In Explore, enter seed **201**, then choose **? → Jump to a plot**. Try the following coordinates with generator version 2. To approach the sandstone arch from the south, start at `[-64,114]`, face north and walk through the opening.
+
+| Biome | Formation | Plot |
+| --- | --- | --- |
+| Desert | Sandstone arch | `[-66,109]` |
+| Desert | Canyon | `[-86,102]` |
+| Desert | Mesa | `[-156,-95]` |
+| Desert | High and low dunes | `[-59,102]` and `[-75,111]` |
+| Alpine | Cliff | `[290,-139]` |
+| Alpine | Ridge | `[276,-77]` |
+| Alpine | 76-stud summit | `[266,-108]` |
+| Alpine | View toward the lake | `[291,-130]` |
+| Forest | Ravine | `[-88,45]` |
+| Forest | Terrace | `[-85,55]` |
+
 ### Cross the glacier
 
 Choose **? → Cross the glacier** or open [the frozen lake on seed 2622](http://127.0.0.1:4173/web/world.html#glacier). Start on the ice at plot `[12,9]` and hold **W** to walk north into the red timber refuge at `[12,5]`. The darker blue on the radar marks solid ice. You can spawn and walk on it with normal traction.
@@ -224,7 +241,7 @@ JavaScript handles browser events, the HUD, WebSocket messages and the handoff b
 
 Edit [harbor.json](../examples/world/harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
 
-The [library](../examples/world/content) contains 47 templates and seven biomes that use 223 distinct hexadecimal Brick IDs. The five tall woodland trees each use 50–69 bricks and stand 20–23 studs tall. Each trunk layer is a single 2 × 2 Full brick. Oak and pine trunks have six layers. Maple, fir and snow fir have five. Edit the [forest weights](../examples/world/content/biomes/forest.json) or [grassland house chance](../examples/world/content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tall tree templates from the [woodland generator](../examples/world/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The [biome settings](../crates/frustum-content/README.md#world-biome-settings) control the terrain, vegetation, houses and radar colors. Multiplayer servers can [load new biomes over MCP](../mcp/README.md#change-biomes-in-the-live-world) without rebuilding the client.
+The [library](../examples/world/content) contains 48 templates and seven biomes that use 260 distinct hexadecimal Brick IDs. The five tall woodland trees each use 50–69 bricks and stand 20–23 studs tall. Each trunk layer is a single 2 × 2 Full brick. Oak and pine trunks have six layers. Maple, fir and snow fir have five. Edit the [forest weights](../examples/world/content/biomes/forest.json) or [grassland house chance](../examples/world/content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tall tree templates from the [woodland generator](../examples/world/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The [biome settings](../crates/frustum-content/README.md#world-biome-settings) control the terrain, vegetation, houses and radar colors. Multiplayer servers can [load new biomes over MCP](../mcp/README.md#change-biomes-in-the-live-world) without rebuilding the client.
 
 To use MCP edits in the browser, launch the server with `--content-dir` pointing to the same library used to build the page. Call `create_world`, `edit_terrain` or `place_structure`, then `inspect_chunk` with `includeChanges` set to true. Save its `changes` object as JSON. In the explorer, choose **? → Open saved world** and select that file. The viewer also accepts the full structured result of `inspect_chunk`. This is a snapshot. Later edits require another import.
 

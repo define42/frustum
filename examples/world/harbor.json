@@ -1,7 +1,7 @@
 {
   "seed": 42,
   "generatorVersion": 1,
-  "contentChecksum": 3479780017,
+  "contentChecksum": 37382444,
   "edits": [
     {"plot": [-6, 1], "elevation": 7, "template": "oak"},
     {"plot": [-6, 2], "elevation": 9, "template": "fir"},

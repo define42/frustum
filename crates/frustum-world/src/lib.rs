@@ -32,7 +32,7 @@ pub use avatar::{avatar_brick, avatar_mesh};
 pub use frustum_architecture::{DoorLayout, DoorOverride, Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_physics::{Input, Player, State, DT};
-pub use grid::{LOCAL_REACH, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
+pub use grid::{LOCAL_REACH, MAX_ELEVATION, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use settlement::{DoorLeaf, Paving, Structure, MAX_BUILDINGS};
 pub use shore_layers::{ShoreBrick, ShoreLayers};
@@ -71,13 +71,18 @@ pub const MAX_WATER_DEPTH: i32 = 54;
 pub const BEDROCK: i32 = -MAX_WATER_DEPTH - 1;
 pub const MAX_PARTS: usize = frustum_content::MAX_PARTS;
 pub const MAX_EDITS: usize = 4096;
-// Keep the existing feature budget, including room for the tallest ground stacks.
-// Checking before accepting a pack or edit keeps every generated chunk readable.
-pub const MAX_FEATURE_PARTS: usize = MAX_PARTS / (PLOTS * PLOTS) as usize - 39;
+// Ground starts at -1. The most pieces occur at MAX_ELEVATION - 2,
+// with one fewer Full brick and three Quad bricks on top.
+const _: () = assert!(MAX_ELEVATION % 4 == 0);
+pub const MAX_FEATURE_PARTS: usize =
+    MAX_PARTS / (PLOTS * PLOTS) as usize - (MAX_ELEVATION as usize / 4 + 2);
 
 fn check_feature(feature: Feature<'_>) -> Result<(), String> {
     if feature.parts.len() > MAX_FEATURE_PARTS
-        || feature.parts.iter().any(|p| p.at[1] > 32_800 - 144)
+        || feature
+            .parts
+            .iter()
+            .any(|p| p.at[1] > 32_800 - MAX_ELEVATION)
     {
         return Err(format!(
             "{} exceeds the world feature limit of {MAX_FEATURE_PARTS} parts or the vertical grid",
@@ -106,7 +111,7 @@ pub fn origin(chunk: [i32; 2]) -> Result<[i32; 2], String> {
 pub struct Edit {
     pub plot: [i32; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 144))]
+    #[schemars(range(min = 1, max = 240))]
     pub elevation: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
@@ -392,6 +397,10 @@ impl World {
         let mut surface = terrain::sample(self.generator, plot, &self.pack);
         let scenery = self.scenery_on(plot, surface.biome).map(|(site, y)| {
             surface.elevation = y;
+            if let Some(id) = site.formation_id {
+                surface.formation = Some(frustum_content::FormationKind::Arch);
+                surface.formation_id = Some(id);
+            }
             site
         });
         if let Some(site) = self.landmark {
@@ -416,11 +425,13 @@ impl World {
                 .as_ref()
                 .and_then(|id| self.templates[id].surface_id.as_deref());
             surface.formation = None;
+            surface.formation_id = None;
         } else if surface.formation.is_some()
             && (self.lots.contains_key(&plot) || home.is_some() || self.landmark_reserved(plot))
         {
             surface.surface_id = None;
             surface.formation = None;
+            surface.formation_id = None;
         }
         (surface, scenery)
     }
@@ -436,8 +447,8 @@ impl World {
             return Err("Paving needs a height and an empty plot".into());
         }
         if let Some(y) = edit.elevation {
-            if !(1..=144).contains(&y) {
-                return Err("Elevation must be 1–144 Quad layers".into());
+            if !(1..=MAX_ELEVATION).contains(&y) {
+                return Err("Elevation must be 1–240 Quad layers".into());
             }
         } else if edit.template.is_none() {
             return Err("Empty plot edit".into());

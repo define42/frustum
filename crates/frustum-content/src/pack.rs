@@ -8,7 +8,7 @@ use frustum_brick::id::BrickId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"FRCP\x07";
+const MAGIC: &[u8] = b"FRCP\x08";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the
@@ -244,6 +244,11 @@ impl Pack {
         coord: [i32; 2],
     ) -> Result<crate::Sample<'_>, String> {
         self.biomes.sample_plot(&self.resolved, biome, seed, coord)
+    }
+
+    /// Pre-resolved root, channel and outlet indices for this biome.
+    pub fn formation_groups(&self, id: &str) -> &[crate::FormationGroup] {
+        self.biomes.groups(id)
     }
 
     /// Names of all templates that can be selected in this biome.

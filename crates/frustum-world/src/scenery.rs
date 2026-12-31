@@ -63,7 +63,7 @@ impl Design {
             for row in &mut counts[first[1]..=last[1]] {
                 for n in &mut row[first[0]..=last[0]] {
                     *n += 1;
-                    if *n > MAX_FEATURE_PARTS || part.at[1] > 32_800 - 144 {
+                    if *n > MAX_FEATURE_PARTS || part.at[1] > 32_800 - crate::MAX_ELEVATION {
                         return Err(
                             "scenery exceeds the world feature limit or vertical grid".into()
                         );
@@ -212,6 +212,7 @@ impl World {
                 .unwrap_or_else(|| terrain::sample(self.generator, plot, &self.pack).elevation);
             return Some((
                 Scenery {
+                    formation_id: None,
                     plot,
                     template,
                     footprint,
@@ -303,6 +304,7 @@ impl World {
             );
         }
         let site = Scenery {
+            formation_id: None,
             template,
             plot,
             footprint,
@@ -334,6 +336,7 @@ impl World {
         if let Some(template) = edit.template.as_deref() {
             if let Some(design) = self.design(template).unwrap() {
                 let site = Scenery {
+                    formation_id: None,
                     plot,
                     template,
                     footprint: design.bounds,

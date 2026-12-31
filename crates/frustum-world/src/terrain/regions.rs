@@ -117,6 +117,19 @@ impl Region {
         self.first.biome(pack)
     }
 
+    // Taper only the extra lift on the high side of a climate boundary.
+    // Use the distances we already have, without sampling adjacent plots.
+    pub(super) fn peak_boost(&self, pack: &Pack, settings: &BiomeSettings) -> u8 {
+        let boost = settings.peak_boost;
+        let band = 2 * SPACING * i64::from(settings.transition_width);
+        let delta = self.second.distance2 - self.first.distance2;
+        if boost == 0 || delta >= band {
+            return boost;
+        }
+        let shared = boost.min(self.second.biome(pack).1.peak_boost);
+        shared + (i64::from(boost - shared) * delta / band) as u8
+    }
+
     pub(super) fn elevation(&self, site: &Site) -> i64 {
         let (a, b) = site.axes();
         let hills = 20

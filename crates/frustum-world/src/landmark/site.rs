@@ -68,12 +68,15 @@ fn survey(seed: u32, pack: &Pack) -> Option<Site> {
         {
             return None;
         }
-        // Reject steep or mixed sites cheaply. Then check every plot to
-        // catch narrow rivers, small lakes and irregular climate boundaries.
+        // Check the underlying slope before the summit boost. Changing the
+        // height of surrounding peaks should not relocate a graded city.
+        // The gate and the full footprint still use the final terrain.
+        let grade = |p| terrain::sample(generator.base_relief(), p, pack);
+        let gate_grade = grade(approach).elevation;
         for u in [0, SIDE / 2, SIDE - 1] {
             for v in [0, SIDE / 2, SIDE - 1] {
-                let s = sample([x + u, z + v]);
-                if s.biome != gate.biome || s.elevation.abs_diff(gate.elevation) > 48 {
+                let s = grade([x + u, z + v]);
+                if s.biome != gate.biome || s.elevation.abs_diff(gate_grade) > 48 {
                     return None;
                 }
             }
@@ -117,6 +120,9 @@ fn default_site_is_dry_alpine_before_grading() {
     let generator = terrain::Generator::new(201, 2, pack.water_biome().unwrap().1.terrain);
     let site = find(201, &pack).unwrap();
     assert_eq!(site.origin, [-56, 184]);
+    // This site's survey crosses a ridge above the base elevation limit.
+    let ridge = find(80, &pack).unwrap();
+    assert_eq!(ridge.origin, [224 - APPROACH_X, 494 - SIDE + 2]);
     let [x, z] = site.origin;
     for j in z..z + SIDE {
         for i in x..x + SIDE {

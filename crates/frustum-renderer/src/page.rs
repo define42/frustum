@@ -8,8 +8,9 @@ use bytemuck::{bytes_of, pod_read_unaligned, Pod, Zeroable};
 use glam::{IVec2, Mat4, Vec2, Vec3, Vec4};
 use std::{collections::BTreeMap, ops::Range};
 
+#[allow(dead_code)]
 #[path = "../../frustum-world/src/grid.rs"]
-mod grid;
+pub(crate) mod grid;
 
 const STUDS: f32 = grid::STUDS as f32;
 pub const REACH: f32 = grid::LOCAL_REACH as f32;

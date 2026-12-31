@@ -1752,14 +1752,14 @@ fn world_edits_round_trip_and_keep_content_and_model_independent() {
     let initial = s.run("inspect_chunk", query.clone());
     assert_eq!(initial["plotCount"], 64);
     assert_eq!(initial["plots"][7]["coord"], json!([-1, 0]));
-    let edited = s.run("edit_terrain", json!({"plot":[-1,0],"elevation":144}));
+    let edited = s.run("edit_terrain", json!({"plot":[-1,0],"elevation":240}));
     assert_eq!(edited["chunk"], json!([-1, 0]));
     s.run("edit_terrain", json!({"plot":[0,0],"elevation":4}));
     s.run("place_structure", json!({"plot":[-1,0],"template":"post"}));
     let saved = s.run("inspect_chunk", query.clone());
     assert_eq!(saved["editCount"], 2);
     assert_eq!(saved["features"]["post"], 1);
-    assert_eq!(saved["plots"][7]["surface"]["elevation"], 144);
+    assert_eq!(saved["plots"][7]["surface"]["elevation"], 240);
     let good = s.run("validate_world", json!({"chunk":[-1,0]}));
     assert_eq!(good["valid"], true);
     assert_checked_bricks(&saved, &good);
@@ -1822,14 +1822,14 @@ fn world_maps_search_and_limits_use_signed_plots() {
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!(&png[16..24], &[0, 0, 0, 128, 0, 0, 0, 64]);
     assert_eq!(s.call("preview_world", area.clone()), map);
-    s.run("edit_terrain", json!({"plot":[-1,17],"elevation":144}));
+    s.run("edit_terrain", json!({"plot":[-1,17],"elevation":240}));
     assert_ne!(
         s.call("preview_world", area)["content"][1],
         map["content"][1]
     );
     let found = s.run(
         "find_location",
-        json!({"near":[0,17],"radius":1,"water":"dry","minElevation":144}),
+        json!({"near":[0,17],"radius":1,"water":"dry","minElevation":240}),
     );
     assert_eq!(found["plot"], json!([-1, 17]));
     assert_eq!(found["chunk"], json!([-1, 2]));

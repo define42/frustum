@@ -2,8 +2,8 @@
 //! orientation and center so sampling a plot never needs adjacent chunks.
 use super::{hash, noise, Site, Surface};
 use frustum_content::{
-    Formation,
-    FormationKind::{Channel, Crater},
+    Formation, FormationGroup,
+    FormationKind::{self, Basin, Crater},
 };
 
 // Tenths of a plot. Local coordinates are bounded by the validated cell size.
@@ -14,31 +14,52 @@ fn distance(x: i64, z: i64) -> i64 {
 pub(super) fn sculpt<'a>(
     site: &Site,
     forms: &'a [Formation],
+    groups: &[FormationGroup],
     plateau: i64,
     shore: i64,
     surface: &mut Surface<&'a str>,
+    center_height: impl Fn(i64, i64) -> i64,
 ) {
     // Preserve detailed 2×2 shoreline cells.
     if shore < 16 {
         return;
     }
-    for root in forms.iter().filter(|f| f.source.is_none()) {
+    for group in groups {
+        let root = &forms[group.root];
         let spacing = i64::from(root.spacing.unwrap());
         let cell = |p: i64| (p + spacing / 2).div_euclid(spacing);
-        let (a, b) = (cell(site.x), cell(site.z));
-        let key = hash(site.seed, a, b, if root.kind == Crater { 61 } else { 64 });
-        let x = site.x - a * spacing - (key % 5) as i64 + 2;
-        let z = site.z - b * spacing - ((key >> 8) % 5) as i64 + 2;
+        // Offset the grids as well as the jitter, so repeated profiles with
+        // equal spacing do not all compete for the same few plots.
+        let phase = |shift| ((group.salt >> shift) & 0xffffu64) as i64 % spacing;
+        let (x, z) = (site.x + phase(16), site.z + phase(32));
+        let (a, b) = (cell(x), cell(z));
+        let key = hash(site.seed, a, b, group.salt);
+        let x = x - a * spacing - (key % 5) as i64 + 2;
+        let z = z - b * spacing - ((key >> 8) % 5) as i64 + 2;
         let (u, v) = match (key >> 16) & 3 {
             0 => (x, z),
             1 => (-z, x),
             2 => (-x, -z),
             _ => (z, -x),
         };
-        if u.abs().max(v.abs()) > i64::from(root.extent(forms)) {
+        if u.abs().max(v.abs()) > group.extent {
             continue;
         }
 
+        if !matches!(root.kind, Crater | Basin) {
+            let ground = i64::from(surface.elevation);
+            if let Some(y) = profile(root, u, v, key, ground, || center_height(x, z)) {
+                // Fade the relief into the coast. Well inland the full rise
+                // is available even on hills already at the shoreline cap.
+                let relief = (y - ground) * (shore - 15).min(16) / 16;
+                let top = (ground + relief).clamp(1, i64::from(crate::MAX_ELEVATION));
+                if top != ground {
+                    apply(surface, root, top);
+                    return;
+                }
+            }
+            continue;
+        }
         let warp = noise(site.seed, site.x, site.z, 4, 62) / 115;
         let height = i64::from(root.rim_height.unwrap_or(0));
         let base = root.base_elevation(plateau);
@@ -74,7 +95,7 @@ pub(super) fn sculpt<'a>(
             basin(root, d, level, &mut y, &mut cover);
         }
 
-        if let Some(c) = forms.iter().find(|f| f.source == Some(root.kind)) {
+        if let Some(c) = group.channel.map(|i| &forms[i]) {
             let length = i64::from(c.channel_length());
             let width = i64::from(c.width.unwrap());
             let sign = if key & (1 << 20) == 0 { 1 } else { -1 };
@@ -85,7 +106,7 @@ pub(super) fn sculpt<'a>(
             };
             // A deep crater can sit below the surrounding plateau. Keep the
             // outlet below its source, down to the lowest legal land layer.
-            let end = forms.iter().find(|f| f.source == Some(Channel));
+            let end = group.outlet.map(|i| &forms[i]);
             let outlet = (base.min(level) - 2).max(1);
             let end_top = outlet + end.unwrap_or(c).surface_height();
             let drop = (floor - end_top) * (u - 2).clamp(0, length - 3) / (length - 3);
@@ -111,12 +132,13 @@ pub(super) fn sculpt<'a>(
                 cover = Some((c, descent));
             }
         }
-        surface.elevation = y.min(shore).clamp(1, 144) as i32;
+        // A boosted summit can already exceed the shoreline cap. Constrain
+        // new rises without cutting the terrain outside the basin or banks.
+        let ceiling = shore.max(i64::from(surface.elevation));
+        surface.elevation = y.clamp(1, ceiling.min(i64::from(crate::MAX_ELEVATION))) as i32;
         // A coastline can truncate a formation without tilting a level deck.
         if let Some((form, top)) = cover.filter(|(_, top)| *top <= shore) {
-            surface.elevation = top as i32;
-            surface.formation = Some(form.kind);
-            surface.surface_id = form.surface.as_deref();
+            apply(surface, form, top);
             return;
         }
     }
@@ -136,4 +158,91 @@ fn basin<'a>(
     if edge <= 3 && cover.is_none() {
         *cover = Some((form, level));
     }
+}
+
+fn apply<'a>(s: &mut Surface<&'a str>, form: &'a Formation, top: i64) {
+    s.elevation = top as i32;
+    s.formation = Some(form.kind);
+    s.formation_id = Some(form.id());
+    s.surface_id = form.surface.as_deref();
+}
+
+// Evaluate a single profile in its local, rotated frame. Integer arithmetic
+// gives the same plot heights on the server and in the browser. The returned
+// level is the supporting terrain, with any surface deck placed on top.
+fn profile(
+    f: &Formation,
+    u: i64,
+    v: i64,
+    key: u64,
+    ground: i64,
+    center: impl FnOnce() -> i64,
+) -> Option<i64> {
+    use FormationKind::*;
+    let height = i64::from(f.height.unwrap_or(0));
+    if matches!(f.kind, Mesa | Terrace) {
+        // Octagonal contours keep the top level and make distinct ledges.
+        let (x, z) = (u.abs(), v.abs());
+        let r = i64::from(f.radius.unwrap()) * 10;
+        let d = 10 * x.max(z) + 4 * x.min(z);
+        if d >= r {
+            return None;
+        }
+        let rise = if f.kind == Mesa {
+            // Flat inner two thirds, steep flanks at the rim.
+            height * (3 * (r - d)).min(r) / r
+        } else {
+            let steps = i64::from(f.steps.unwrap());
+            height * (steps - d * steps / r) / steps
+        };
+        let level = center().clamp(1, i64::from(crate::MAX_ELEVATION) - height) + rise;
+        return Some(level.max(ground));
+    }
+
+    let length = i64::from(f.length.unwrap());
+    let width = i64::from(f.width.unwrap());
+    let row = u + length / 2;
+    if !(0..length).contains(&row) {
+        return None;
+    }
+    // Quarter-wave bends move at most one column per plot, keeping narrow
+    // ravines connected. Dune horns curve in the same direction at both ends.
+    let phase = (row + (key >> 24) as i64).rem_euclid(12);
+    let wave = 3 - (phase - 6).abs();
+    let bend = match f.kind {
+        Canyon | Ravine => wave,
+        Dune => 12 * u * u / (length * length),
+        Cliff | Ridge => wave / 2,
+        _ => unreachable!("validated linear profile"),
+    };
+    let col = v - bend + width / 2;
+    if !(0..width).contains(&col) {
+        return None;
+    }
+    // Ratios in thousandths. Both central samples reach full height on
+    // even widths. Taper along the axis so the ends merge into the bank.
+    let edge = (col + 1).min(width - col);
+    let cross = 1000 * edge / ((width + 1) / 2);
+    let taper = (1000 * (row + 1).min(length - row) / (length / 4)).min(1000);
+    let depth = i64::from(f.depth.unwrap_or(0));
+    let delta = match f.kind {
+        Canyon => -depth * (2 * cross).min(1000),
+        Ravine => -depth * cross,
+        // A sheer face on one side and a long ramp on the other.
+        Cliff => height * 1000 * (col + 1) / width,
+        // The slip face is shorter and steeper than the windward slope.
+        Dune => {
+            let peak = 2 * width / 3;
+            height
+                * if col <= peak {
+                    1000 * (col + 1) / (peak + 1)
+                } else {
+                    1000 * (width - col) / (width - peak)
+                }
+        }
+        Ridge => height * cross * (100 - 6 * wave.abs()) / 100,
+        _ => unreachable!("validated linear profile"),
+    };
+    let relief = (delta.abs() * taper + 500_000) / 1_000_000;
+    Some(ground + delta.signum() * relief.max(1))
 }

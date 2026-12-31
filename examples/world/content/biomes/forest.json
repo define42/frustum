@@ -4,6 +4,10 @@
   "version": 2,
   "ground": "0x1730000159D3B4E7",
   "world": {
+    "formations": [
+      {"id": "cleft", "type": "ravine", "spacing": 54, "length": 32, "width": 5, "depth": 14},
+      {"id": "green-steps", "type": "terrace", "spacing": 40, "radius": 9, "height": 12, "steps": 4}
+    ],
     "mapColor": [50, 116, 91],
     "regionSize": 100,
     "transitionWidth": 22,
