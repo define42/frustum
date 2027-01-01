@@ -12,6 +12,18 @@
 <body>
 <main id="game">
 <canvas id="scene" aria-label="Interactive Frustum terrain" tabindex="0"></canvas>
+<div id="mining" class="onFoot" aria-hidden="true">
+  <svg id="mineOutline">
+    <defs><path id="mineEdges"/></defs>
+    <use href="#mineEdges" stroke="#102426" stroke-opacity=".68" stroke-width="3.5"/>
+    <use href="#mineEdges" stroke="currentColor" stroke-width="1.7"/>
+  </svg>
+  <svg id="crosshair" width="38" height="38" viewBox="-19 -19 38 38">
+    <path d="M-9 0H-3M3 0H9M0 -9V-3M0 3V9" stroke="#102426" stroke-opacity=".8" stroke-width="4"/>
+    <path d="M-9 0H-3M3 0H9M0 -9V-3M0 3V9" stroke="currentColor" stroke-width="2"/>
+    <circle id="mineProgress" r="15" pathLength="1" stroke="currentColor" stroke-width="2.5" stroke-dasharray="1" stroke-dashoffset="1" transform="rotate(-90)"/>
+  </svg>
+</div>
 <header>
   <section id="telemetry" class="panel" aria-label="World position (X, Y, Z in studs) and performance" hidden>
     <div>
@@ -84,7 +96,7 @@
 </div>
 <div id="reticle" aria-hidden="true"></div>
 <div class="panel hints" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><svg viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="6.5"/><path d="M6 10h12M12 2v8"/></svg>Drag to orbit</span><span><svg viewBox="0 0 24 24"><path d="M12 3v18m-4-4 4 4 4-4M8 7l4-4 4 4"/></svg>Scroll to zoom</span></div>
-<div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> <span id="sprintHint">Sprint</span></span><span><kbd>Space</kbd> <span id="jumpHint">Jump</span></span><span><kbd>V</kbd> Camera</span><span id="mouseHint"></span></div>
+<div class="panel hints onFoot" aria-hidden="true"><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> <span id="sprintHint">Sprint</span></span><span><kbd>Space</kbd> <span id="jumpHint">Jump</span></span><span><kbd>V</kbd> Camera</span><span><kbd>Hold LMB</kbd> Mine</span><span id="mouseHint"></span></div>
 <div id="entrance" role="group" aria-label="Entrance">
   <button id="doorLeft" class="panel" hidden><kbd>[</kbd><span>Open left</span></button>
   <button id="door" class="panel" hidden><kbd>E</kbd><span>Open door</span></button>
@@ -92,6 +104,7 @@
 </div>
 <div class="onFoot touchControls">
   <div id="stick" role="group" aria-label="Drag to move or strafe. Push to the edge to sprint."><div></div></div>
+  <button id="mine" aria-label="Hold to mine" title="Hold to mine"><svg viewBox="0 0 24 24"><path d="M3 21 15 9M6 4Q15 1 21 18L13 10Z" fill="currentColor"/><path d="m2 20 2 2 10-11-2-2Z" fill="currentColor"/></svg></button>
   <button id="dive" hidden aria-label="Dive"><svg viewBox="0 0 24 24"><path d="M12 3v14m-6-6 6 6 6-6M5 21h14"/></svg></button>
   <button id="leap" aria-label="Jump"><svg viewBox="0 0 24 24"><path d="M12 17V3m-6 6 6-6 6 6M5 21h14"/></svg></button>
 </div>
@@ -110,6 +123,7 @@
   <div id="tours"></div>
   <button id="harbor" hidden>Play Harbor Row</button>
   <dl><dt>Camera</dt><dd>Press V to cycle between chase, first person and explorer. Drag to look around.</dd>
+  <dt>Mine</dt><dd>Aim the crosshair at nearby ground. Hold the left mouse button still or hold the pickaxe to dig. Release to stop. Green outlines mark reachable cells. Red marks protected ground, including your respawn point.</dd>
   <dt>Doors</dt><dd>Press E or tap the door button to open or close the entrance. Hold Shift to pull. For double doors, use [ or ] to operate one side as seen from outside.</dd>
   <dt>Walk</dt><dd id="walkHelp">Press M or choose Walk to start on dry land. Press M again to return to the explorer.</dd>
   <dt>Health</dt><dd>A damage rate appears while you stand on a hazardous surface. Jump or move to safe ground to recover. At zero health you return to your spawn point.</dd>

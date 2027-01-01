@@ -32,6 +32,10 @@ pub(crate) struct Predictor {
 }
 
 impl Predictor {
+    pub fn respawn_position(&self) -> [f64; 3] {
+        self.player.respawn_position()
+    }
+
     pub fn new(snapshot: Snapshot) -> Self {
         Self {
             player: Player::from_snapshot(snapshot.state, snapshot.controller),
@@ -287,5 +291,6 @@ mod tests {
         client.reconcile(&FLOOR[..], sample(&server, 1, 1), false);
         assert!(client.pending.is_empty());
         assert_eq!(client.display(), server.state());
+        assert_eq!(client.respawn_position(), server.state().position);
     }
 }

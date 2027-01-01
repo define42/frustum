@@ -64,7 +64,7 @@ function controls(online = null) {
     api = wasm;
     setupWalking();
     player = {position:[4,-4,4]};
-    ({stick, pointers, keys, view, checkCaptures, advancePlayer, doorControls, zoom:()=>armLength})
+    ({stick, dig, pointers, keys, view, checkCaptures, advancePlayer, doorControls, zoom:()=>armLength})
   `, {document,addEventListener,TextDecoder,matchMedia:()=>({matches:false}),online,wasm,
     inWater:([,y])=>y<0,setTimeout(){},clearTimeout(){}});
   return {emit,node,down,doubleClick,captured,document,calls,...state};
@@ -273,5 +273,19 @@ test('rise and dive release independently of the joystick while swimming', () =>
   const pad = {identifier:1,target:node('stick')};
   emit('touchend',{touches:[pad]});
   assert.deepEqual(buttons(),[false,false,true]);
+  assert.equal(stick.pointer,1);
+});
+
+test('mining touch is independent of steering and ends on release or lost capture', () => {
+  const {down,emit,dig,stick,captured,checkCaptures} = controls();
+  down('stick',1);
+  down('mine',2);
+  assert.equal(dig.pointer,2);
+  emit('pointerup',{pointerId:2});
+  assert.equal(dig.pointer,null);
+  down('mine',3);
+  captured.delete(3);
+  checkCaptures();
+  assert.equal(dig.pointer,null);
   assert.equal(stick.pointer,1);
 });

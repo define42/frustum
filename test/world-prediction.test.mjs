@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../client/multiplayer.mjs',import.meta.url),'utf8');
 
-function client() {
+function client(welcome = {}) {
   let socket, heartbeat, now = 0, size;
   const sent = [], steps = [], sync = [];
   class Socket {
@@ -38,11 +38,11 @@ function client() {
   };
   const online = runInNewContext(source+'\nconnectMultiplayer()',page);
   const receive = message => socket.onmessage({data:JSON.stringify(message)});
-  receive({type:'welcome',id:1});
+  receive({type:'welcome',id:1,...welcome});
   const state = {id:1,position:[0,0,0],distance:0,respawns:0};
   const snapshot = prediction => receive({type:'snapshot',players:[state],revision:1,online:1,prediction});
   const move = (x,z,ticks=1) => online.move(x,z,false,false,now+=17,ticks);
-  return {sent,steps,sync,move,snapshot,heartbeat,report,state};
+  return {sent,steps,sync,move,snapshot,heartbeat,report,state,online,receive};
 }
 
 test('predict exactly what was sent, including a one-frame press, turns and heartbeats', () => {
@@ -104,4 +104,24 @@ test('wait for walking-region data after Explore and accept legacy snapshots', (
   assert.deepEqual(sync.map(s=>s.reset),[true,false,true]);
   assert.equal(steps.length,2);
   assert.equal(steps[1][0],sent.at(-1).seq);
+});
+
+test('mining sends only the target and waits for the terrain snapshot', () => {
+  const legacy = client();
+  legacy.snapshot({seq:0,held:0});
+  assert.equal(legacy.online.mine(0,100,0),false);
+  const {sent,online,receive,sync,snapshot} = client({miningReach:12,miningCooldownTicks:15});
+  snapshot({seq:0,held:0});
+  assert.equal(online.mine(4,-1,9),false);
+  let confirmed;
+  assert.equal(online.mine(4,32766,9,ok=>confirmed=ok),true);
+  assert.deepEqual(sent,[{type:'mine',x:4,y:32766,z:9}]);
+  receive({type:'mineAck',x:4,y:32766,z:9,revision:2,removedQuads:3});
+  assert.equal(sync.length,1);
+  assert.equal(online.revision,1);
+  assert.equal(confirmed,undefined);
+  receive({type:'snapshot',players:[online.self],revision:2,online:1,prediction:{seq:0,held:0}});
+  assert.equal(confirmed,true);
+  snapshot();
+  assert.equal(online.mine(4,32763,9),false);
 });

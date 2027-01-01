@@ -2,7 +2,7 @@
 //! or positions are used to advance a player.
 use crate::{
     performance,
-    store::{Checkpoint, Store},
+    store::{Checkpoint, EditBatch, Store},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use frustum_content::Pack;
@@ -17,6 +17,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 use tokio::sync::oneshot;
 
 const CAPACITY: usize = 32;
+pub const MINE_TICKS: u64 = 15;
 const MCP_IDLE_TICKS: u64 = 5 * 60 * 60;
 // Cover the walking brick scene plus room for the chase camera and the
 // previous worker window during a chunk crossing.
@@ -88,6 +89,11 @@ pub enum Command {
         yaw: f64,
         pitch: f64,
     },
+    Mine {
+        x: i64,
+        y: u32,
+        z: i64,
+    },
     Door {
         revision: u64,
         #[serde(default)]
@@ -126,6 +132,7 @@ struct Guest {
     applied_seq: u32,
     held_ticks: u32,
     door_ready: u64,
+    mine_ready: u64,
     view: Option<Region>,
     reports: performance::History,
     dirty: bool,
@@ -145,6 +152,7 @@ impl Guest {
             applied_seq: 0,
             held_ticks: 0,
             door_ready: tick,
+            mine_ready: tick,
             view: None,
             reports: performance::History::default(),
             dirty: false,
@@ -331,12 +339,14 @@ impl Game {
         initial: impl FnOnce() -> Result<Changes, String>,
         spawn: [f64; 2],
     ) -> Result<Self, String> {
-        let (mut store, changes, mut revision) = Store::open_or_create(db, initial)?;
-        let saved_pack = store.saved_pack()?;
-        let pack = Pack::from_bytes(saved_pack.as_deref().unwrap_or(bundled_pack))?;
-        let saved_buildings = changes.buildings.clone();
-        let world = World::restore(changes, pack)?;
-        world.spawn_player(spawn)?;
+        let (mut store, (world, saved_pack, saved_buildings), mut revision) =
+            Store::open_checked(db, initial, |changes, saved_pack| {
+                let pack = Pack::from_bytes(saved_pack.as_deref().unwrap_or(bundled_pack))?;
+                let saved_buildings = changes.buildings.clone();
+                let world = World::restore(changes, pack)?;
+                world.spawn_player(spawn)?;
+                Ok((world, saved_pack, saved_buildings))
+            })?;
         if saved_buildings.iter().any(|b| {
             world
                 .building_at(b.plot)
@@ -527,8 +537,8 @@ impl Game {
         self.tick
     }
 
-    /// Only accepted performance reports need a sequence acknowledgement.
-    pub fn play(&mut self, id: u32, cmd: Command) -> Result<Option<u32>, String> {
+    /// Return private command acknowledgements to the sending socket.
+    pub fn play(&mut self, id: u32, cmd: Command) -> Result<Option<Value>, String> {
         let guest = self.guests.get_mut(&id).ok_or("Unknown player")?;
         let Owner::Browser(checkpoint) = &mut guest.owner else {
             return Err("Unknown player".into());
@@ -543,7 +553,7 @@ impl Game {
                     guest.player.state().position,
                     *stats,
                 )?;
-                return Ok(Some(seq));
+                return Ok(Some(json!({"type":"performanceAck","seq":seq})));
             }
             Command::Input {
                 seq,
@@ -585,6 +595,17 @@ impl Game {
                 checkpoint.position = checkpoint.spawn;
                 guest.dirty = true;
             }
+            Command::Mine { x, y, z } => {
+                if guest.view.is_some() {
+                    return Err("Return to player view before mining".into());
+                }
+                if self.tick < guest.mine_ready {
+                    return Err("Please wait before mining again".into());
+                }
+                // Throttle invalid attempts too, before sampling any terrain.
+                guest.mine_ready = self.tick + MINE_TICKS;
+                return self.mine(id, x, y, z).map(Some);
+            }
             Command::Door {
                 revision,
                 leaf,
@@ -603,6 +624,60 @@ impl Game {
         Ok(None)
     }
 
+    // A player cut can only remove terrain
+    // in one plot. No door moves or new obstacles are introduced. Recheck
+    // support for nearby respawns and checkpoints before committing.
+    fn mine(&mut self, id: u32, x: i64, y: u32, z: i64) -> Result<Value, String> {
+        let next = self.next_revision(self.revision)?;
+        let mut batch = EditBatch::default();
+        batch.record(&WorldAction::MineCell { x, y, z }, self.world.changes())?;
+        let guest = &self.guests[&id];
+        let mut affected = Vec::new();
+        let mut players = Vec::new();
+        let world = Arc::make_mut(&mut self.world);
+        let removed = world.mine_for_player(&guest.player, x, y, z, |candidate| {
+            candidate.spawn_player(self.spawn)?;
+            let side = i64::from(frustum_world::PLOT_STUDS);
+            let [xs, zs] = [x, z].map(|p| {
+                let start = (p.div_euclid(side) * side) as f64;
+                let radius = frustum_world::PLAYER_RADIUS;
+                start - radius..=start + side as f64 + radius
+            });
+            let near = |[px, _, pz]: [f64; 3]| xs.contains(&px) && zs.contains(&pz);
+            for (&other, g) in &self.guests {
+                let spawn = g.owner.spawn();
+                if near(spawn) && Player::spawn(candidate, spawn).is_err() {
+                    return Err("Mining would remove a respawn point".into());
+                }
+                if let Some(c) = g.owner.checkpoint().filter(|c| near(c.position)) {
+                    if Player::spawn(candidate, c.position).is_err() {
+                        let mut updated = c.clone();
+                        updated.position = spawn;
+                        affected.push(other);
+                        players.push(updated);
+                    }
+                }
+            }
+            self.store
+                .save_edits(next, candidate.changes(), &players, batch)
+                .map_err(|e| {
+                    eprintln!("Saving mining edit failed. {e}");
+                    "Could not save mining edit".to_string()
+                })
+        })?;
+        self.finish_checkpoints(affected, players);
+        self.revision = next;
+        Ok(json!({"type":"mineAck","x":x,"y":y,"z":z,"removedQuads":removed,"revision":next}))
+    }
+
+    fn finish_checkpoints(&mut self, affected: Vec<u32>, players: Vec<Checkpoint>) {
+        for (id, checkpoint) in affected.into_iter().zip(players) {
+            let g = self.guests.get_mut(&id).expect("validated guest");
+            g.owner = Owner::Browser(checkpoint);
+            g.dirty = false;
+        }
+    }
+
     fn next_revision(&self, revision: u64) -> Result<u64, String> {
         if revision != self.revision {
             return Err("Stale world revision. Inspect the world again".into());
@@ -618,7 +693,9 @@ impl Game {
             return Err("Expected 1 to 64 edits".into());
         }
         let mut candidate = (*self.world).clone();
+        let mut batch = EditBatch::default();
         for edit in edits {
+            batch.record(&edit, self.world.changes())?;
             edit.apply(&mut candidate)?;
         }
         self.world.check_door_swings(
@@ -627,31 +704,31 @@ impl Game {
         )?;
         candidate.spawn_player(self.spawn)?;
         let mut players = Vec::new();
-        for g in self.guests.values() {
+        let mut affected = Vec::new();
+        for (&id, g) in &self.guests {
             if !g.player.has_clearance(&candidate)
                 || candidate.door_blocks_respawn(g.owner.spawn())
                 || Player::spawn(&candidate, g.owner.spawn()).is_err()
             {
                 return Err("Edit would block a player or their respawn point".into());
             }
-            let Some(mut checkpoint) = g.owner.checkpoint().cloned() else {
+            let Some(checkpoint) = g.owner.checkpoint() else {
                 continue;
             };
-            if Player::spawn(&candidate, checkpoint.position).is_err() {
+            let blocked = Player::spawn(&candidate, checkpoint.position).is_err();
+            if !blocked && !g.dirty {
+                continue;
+            }
+            let mut checkpoint = checkpoint.clone();
+            if blocked {
                 checkpoint.position = checkpoint.spawn;
             }
+            affected.push(id);
             players.push(checkpoint);
         }
-        self.store.save(next, Some(candidate.changes()), &players)?;
-        for (g, checkpoint) in self
-            .guests
-            .values_mut()
-            .filter(|g| matches!(g.owner, Owner::Browser(_)))
-            .zip(players)
-        {
-            g.owner = Owner::Browser(checkpoint);
-            g.dirty = false;
-        }
+        self.store
+            .save_edits(next, candidate.changes(), &players, batch)?;
+        self.finish_checkpoints(affected, players);
         self.world = Arc::new(candidate);
         self.revision = next;
         Ok(())
@@ -1407,6 +1484,270 @@ mod tests {
         assert!(game.world.building_at([0, 1]).unwrap().plan.outward);
         game.play(id, Command::Respawn {}).unwrap();
         assert_eq!(game.guests[&id].player.state().position, saved.spawn);
+    }
+
+    fn mining_game() -> Game {
+        let mut game = game();
+        game.edit(
+            1,
+            [[0, 0], [1, 0], [0, 1], [1, 1], [-1, 0]]
+                .into_iter()
+                .map(|plot| WorldAction::Terrain {
+                    plot,
+                    elevation: 19,
+                })
+                .collect(),
+        )
+        .unwrap();
+        game
+    }
+
+    fn mine(x: i64, y: u32, z: i64) -> Command {
+        Command::Mine { x, y, z }
+    }
+
+    #[test]
+    fn players_racing_for_one_cell_get_one_commit_and_no_client_revision() {
+        let mut game = mining_game();
+        let (a, _) = game.join(None, false).unwrap();
+        let (b, _) = game.join(None, false).unwrap();
+        let previous = game.snapshot(b, None).1;
+        let old = game.world.clone();
+        let reply = game.play(a, mine(7, 32766, 9)).unwrap().unwrap();
+        assert_eq!(
+            reply,
+            json!({"type":"mineAck","x":7,"y":32766,"z":9,"removedQuads":3,"revision":3})
+        );
+        assert_eq!(old.terrain_at([7, 9]).unwrap().top, 32767);
+        assert_eq!(game.world.terrain_at([7, 9]).unwrap().top, 32764);
+        assert!(game
+            .play(b, mine(6, 32765, 9))
+            .unwrap_err()
+            .contains("empty"));
+        assert!(game
+            .play(a, mine(-1, 32766, 4))
+            .unwrap_err()
+            .contains("wait"));
+        assert_eq!(game.revision, 3);
+        assert_eq!(game.store.reload().unwrap(), *game.world.changes());
+        let snapshot: Value = serde_json::from_str(&game.snapshot(b, Some(previous)).0).unwrap();
+        assert_eq!(snapshot["revision"], 3);
+        assert_eq!(snapshot["changes"]["mined"].as_array().unwrap().len(), 1);
+        for _ in 0..MINE_TICKS {
+            game.step();
+        }
+        assert_eq!(
+            game.play(a, mine(-1, 32766, 4)).unwrap().unwrap()["revision"],
+            4
+        );
+    }
+
+    #[test]
+    fn mining_rejects_spoofing_remote_views_invalid_targets_and_spawn_damage() {
+        let mut game = mining_game();
+        let (id, _) = game.join(None, false).unwrap();
+        let before = game.world.changes().clone();
+        for field in [
+            "position",
+            "playerId",
+            "revision",
+            "removedQuads",
+            "restore",
+        ] {
+            let mut msg = json!({"type":"mine","x":4,"y":32766,"z":9});
+            msg[field] = 1.into();
+            assert!(serde_json::from_value::<Command>(msg).is_err());
+        }
+        assert!(
+            serde_json::from_value::<Command>(json!({"type":"mine","x":0,"y":-1,"z":0})).is_err()
+        );
+        assert!(
+            serde_json::from_value::<Command>(json!({"type":"restoreCell","x":0,"y":1,"z":0}))
+                .is_err()
+        );
+        assert!(game.play(id + 1, mine(4, 32766, 9)).is_err());
+        game.play(
+            id,
+            Command::View {
+                chunk: Some([0, 0]),
+                radius: 1,
+            },
+        )
+        .unwrap();
+        assert!(game
+            .play(id, mine(4, 32766, 9))
+            .unwrap_err()
+            .contains("view"));
+        game.play(
+            id,
+            Command::View {
+                chunk: None,
+                radius: 1,
+            },
+        )
+        .unwrap();
+        for (command, error) in [
+            (mine(4, 32766, 4), "respawn"),
+            (mine(4, 32763, 4), "obstructed"),
+            (mine(4, 32767, 9), "empty"),
+            (mine(17, 32766, 4), "reach"),
+            (mine(4, 0, 9), "reach"),
+            (mine(4, u32::MAX, 9), "sky"),
+            (mine(i64::MAX, 32766, 9), "grid"),
+        ] {
+            assert!(
+                game.play(id, command).unwrap_err().contains(error),
+                "{error}"
+            );
+            for _ in 0..MINE_TICKS {
+                game.step();
+            }
+        }
+        assert_eq!(game.revision, 2);
+        assert_eq!(game.world.changes(), &before);
+        assert_eq!(game.store.reload().unwrap(), before);
+    }
+
+    #[test]
+    fn mining_a_walked_to_plot_repairs_the_checkpoint_and_allows_falling() {
+        let mut game = mining_game();
+        let (id, token) = game.join(None, false).unwrap();
+        let spawn = game.guests[&id].owner.spawn();
+        game.play(
+            id,
+            Command::Input {
+                seq: 1,
+                movement: [0., 1.],
+                jump: false,
+                sprint: false,
+            },
+        )
+        .unwrap();
+        for _ in 0..55 {
+            game.step();
+        }
+        game.play(
+            id,
+            Command::Input {
+                seq: 2,
+                movement: [0., 0.],
+                jump: false,
+                sprint: false,
+            },
+        )
+        .unwrap();
+        game.flush().unwrap();
+        let position = game.store.load(&token).unwrap().unwrap().position;
+        assert!(position[2] > 10.);
+        game.play(id, mine(4, 32766, 11)).unwrap();
+        assert_eq!(game.store.load(&token).unwrap().unwrap().position, spawn);
+        assert_eq!(game.guests[&id].owner.checkpoint().unwrap().position, spawn);
+        for _ in 0..30 {
+            game.step();
+        }
+        let landed = game.guests[&id].player.state();
+        assert!(landed.grounded);
+        assert_eq!(landed.position[1], position[1] - 1.);
+    }
+
+    #[test]
+    fn failed_player_mining_rolls_back_sql_and_the_in_memory_mask() {
+        let source = mining_game();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mine.db");
+        let mut game = Game::open(
+            &path,
+            &source.bundled_pack,
+            || Ok(source.world.changes().clone()),
+            [4., 4.],
+        )
+        .unwrap();
+        let (id, _) = game.join(None, false).unwrap();
+        game.play(id, mine(4, 32766, 9)).unwrap();
+        for _ in 0..MINE_TICKS {
+            game.step();
+        }
+        let before = game.world.changes().clone();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject BEFORE UPDATE ON mining_sections
+            BEGIN SELECT RAISE(ABORT,'private database error'); END;",
+        )
+        .unwrap();
+        assert_eq!(
+            game.play(id, mine(4, 32763, 11)).unwrap_err(),
+            "Could not save mining edit"
+        );
+        assert_eq!(game.world.changes(), &before);
+        assert_eq!(game.store.reload().unwrap(), before);
+        assert_eq!(game.revision, 2);
+        db.execute_batch("DROP TRIGGER reject").unwrap();
+        for _ in 0..MINE_TICKS {
+            game.step();
+        }
+        assert_eq!(
+            game.play(id, mine(4, 32763, 11)).unwrap().unwrap()["removedQuads"],
+            4
+        );
+        assert_eq!(game.revision, 3);
+    }
+
+    #[test]
+    fn mining_only_batches_skip_base_and_clean_players_across_restart() {
+        let source = game();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mines.db");
+        let open = || {
+            Game::open(
+                &path,
+                &source.bundled_pack,
+                || Ok(source.world.changes().clone()),
+                [4., 4.],
+            )
+            .unwrap()
+        };
+        let mut game = open();
+        game.join(None, false).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_base BEFORE UPDATE ON world
+            BEGIN SELECT RAISE(ABORT,'rewrote base'); END;
+            CREATE TRIGGER reject_player BEFORE INSERT ON players
+            BEGIN SELECT RAISE(ABORT,'rewrote clean checkpoint'); END;",
+        )
+        .unwrap();
+        let mine = |x, y| WorldAction::MineCell { x, y, z: 0 };
+        game.edit(1, vec![mine(-1, 95), mine(0, 95), mine(0, 96)])
+            .unwrap();
+        game.edit(2, vec![mine(0, 100), mine(0, 104), mine(0, 104)])
+            .unwrap();
+        let revisions = || {
+            db.prepare("SELECT revision FROM mining_sections ORDER BY chunk_x,section_y")
+                .unwrap()
+                .query_map([], |r| r.get::<_, u64>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(revisions(), [1, 1, 2]);
+        drop(game);
+        let mut game = open();
+        assert_eq!(game.revision, 3);
+        assert!(game.world.is_mined(-1, 95, 0).unwrap());
+        assert!(game.world.is_mined(0, 107, 0).unwrap());
+        db.execute_batch("DROP TRIGGER reject_base").unwrap();
+        game.edit(
+            3,
+            vec![mine(0, 196), WorldAction::Regenerate { chunk: [0, 0] }],
+        )
+        .unwrap();
+        assert_eq!(revisions(), [1]);
+        assert_eq!(game.store.reload().unwrap(), *game.world.changes());
+        game.edit(4, vec![WorldAction::RestoreCell { x: -1, y: 95, z: 0 }])
+            .unwrap();
+        assert!(revisions().is_empty());
+        drop(game);
+        assert!(open().world.changes().mined.is_empty());
     }
 
     #[test]

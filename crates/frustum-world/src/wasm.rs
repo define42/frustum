@@ -744,3 +744,43 @@ pub extern "C" fn saved_buildings() -> *const u8 {
         serde_json::to_vec(&world.changes().buildings).map_err(|e| e.to_string())
     })
 }
+
+#[no_mangle]
+pub extern "C" fn mining_target(
+    x: f64,
+    y: f64,
+    z: f64,
+    ex: f64,
+    ey: f64,
+    ez: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+) -> *const u8 {
+    output(|s| {
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        let spawn = s
+            .player
+            .as_ref()
+            .map(Player::respawn_position)
+            .or_else(|| s.predictor.as_ref().map(|p| p.respawn_position()));
+        let target = spawn
+            .and_then(|start| world.mining_target([x, y, z], [ex, ey, ez], [dx, dy, dz], start));
+        serde_json::to_vec(&target).map_err(|e| e.to_string())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn mine_local(x: i64, y: u32, z: i64) -> *const u8 {
+    output(|s| {
+        let world = s.world.as_mut().ok_or("Missing world")?;
+        let player = s.player.as_ref().ok_or("Missing local player")?;
+        world.mine_for_player(player, x, y, z, |candidate| {
+            Player::spawn(candidate, player.respawn_position())
+                .map(|_| ())
+                .map_err(|_| "Mining would remove your respawn point".to_string())
+        })?;
+        s.landscape = None;
+        serde_json::to_vec(world.changes()).map_err(|e| e.to_string())
+    })
+}

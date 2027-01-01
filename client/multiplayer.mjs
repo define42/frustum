@@ -18,7 +18,7 @@ function connectMultiplayer() {
   let prediction = false, fresh = false, inputSeq = 0;
   const encoder = new TextEncoder();
   let input, lastSent = -Infinity, retry = 500, connected = false;
-  let supportsLook, gaze, sentLook, lastLookAt;
+  let supportsMining, supportsLook, gaze, sentLook, lastLookAt;
   let interval, performanceDetails, performanceGpu, reports, seq = 0;
   document.addEventListener('visibilitychange', resetReports);
   try { token = sessionStorage.getItem(key); } catch { /* ephemeral guest */ }
@@ -31,6 +31,22 @@ function connectMultiplayer() {
   function send(message) {
     if (!connected || socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify(message));
+  }
+
+  // Only request mining in the live walking region. The server owns the
+  // player position, reach, cooldown, and committed terrain revision.
+  let miningInterval, onMined, minedRevision;
+  function finishMine(ok) {
+    const done = onMined;
+    onMined = minedRevision = undefined;
+    done?.(ok);
+  }
+  function mine(x,y,z,done = ()=>{}) {
+    if (onMined || !supportsMining || !prediction || !player || !connected || socket.readyState !== WebSocket.OPEN) return false;
+    if (![x,y,z].every(Number.isSafeInteger) || y < 0 || y >= 65535) return false;
+    onMined = done;
+    send({type:'mine',x,y,z});
+    return true;
   }
 
   function sendReport(stats) {
@@ -117,13 +133,17 @@ function connectMultiplayer() {
   }
 
   function update(data) {
-    if (data.type === 'error') { notify(data.error); return; }
+    if (data.type === 'error') { finishMine(false); notify(data.error); return; }
+    // The following authoritative snapshot supplies the terrain and revision.
+    if (data.type === 'mineAck') { minedRevision = data.revision; return; }
     if (data.type === 'performanceAck') { reports?.acknowledge(data.seq); return; }
     if (data.type === 'welcome') {
       lighting.resync();
       id = data.id;
       token = data.token;
       supportsLook = data.supportsLook === true;
+      supportsMining = data.miningReach > 0;
+      miningInterval = (data.miningCooldownTicks || 15)*1000/60;
       const ms = data.performanceIntervalMs;
       interval = Number.isInteger(ms) && ms >= 1000 && ms <= 60000 ? ms : 0;
       // Older servers strictly reject fields outside the original schema.
@@ -195,6 +215,8 @@ function connectMultiplayer() {
     if (previous && !player && previous.soleLift !== latest.soleLift) dirty = true;
     received = performance.now();
     revision = data.revision;
+    if (refresh) finishMine(false);
+    else if (revision >= minedRevision) finishMine(true);
     crowd.sync(data.players,id);
     if (!connected || refresh) {
       connected = true;
@@ -252,6 +274,7 @@ function connectMultiplayer() {
       }
     };
     socket.onclose = () => {
+      finishMine(false);
       connected = false;
       resetReports();
       input = null;
@@ -265,6 +288,6 @@ function connectMultiplayer() {
     };
   }
   connect();
-  return { crowd, send, view:requestView, look, move, stop, get self(){ return latest; },
-    get revision(){ return revision; }, get reports(){ return reports; } };
+  return { crowd, send, mine, view:requestView, look, move, stop, get self(){ return latest; },
+    get miningInterval(){ return miningInterval; }, get revision(){ return revision; }, get reports(){ return reports; } };
 }

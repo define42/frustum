@@ -32,7 +32,7 @@ mod volume;
 mod wasm;
 mod water;
 mod world_brick;
-pub use mining::MiningSection;
+pub use mining::{MiningSection, MiningTarget, MINING_REACH};
 pub use section::{SectionKind, TerrainFace, TerrainSampler, TerrainSection};
 pub use section_edit::{SectionEdit, TerrainFill};
 pub use volume::{
@@ -46,7 +46,7 @@ pub use avatar::{avatar_brick, avatar_mesh};
 pub use frustum_architecture::{DoorLayout, DoorOverride, Kind, Palette, Plan};
 pub use frustum_camera as camera;
 pub use frustum_content::{MAX_ELEVATION, MIN_ELEVATION};
-pub use frustum_physics::{Input, Player, State, DT};
+pub use frustum_physics::{Input, Player, State, DT, RADIUS as PLAYER_RADIUS};
 pub use grid::{LOCAL_REACH, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use scale::{Scale, WorldScales};

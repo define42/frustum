@@ -508,6 +508,7 @@ function draw(cx,cz) {
     $('telemetry').hidden = !$('showStats').checked;
     frameReport.visibility();
   }
+  if (camera) mining?.aim(camera,cx,cz);
   lastDraw = lastFrame;
   location(x,z,yaw);
   dirty = camera?.settling ?? false;
@@ -573,14 +574,15 @@ function captureContact(element,e,point) {
 }
 
 function cancelContact(id) {
+  mining?.release(id);
   if (stick.pointer === id) releaseStick();
-  for (const point of swimButtons) if (point.pointer === id) point.pointer = null;
+  for (const point of holdButtons) if (point.pointer === id) point.pointer = null;
   if (pointers.delete(id)) clickAt = null;
 }
 
 function checkCaptures() {
   if (stick.pointer !== null && !$('stick').hasPointerCapture(stick.pointer)) releaseStick();
-  for (const point of swimButtons) {
+  for (const point of holdButtons) {
     if (point.pointer !== null && !$(point.id).hasPointerCapture(point.pointer)) point.pointer = null;
   }
   for (const id of pointers.keys()) if (!canvas.hasPointerCapture(id)) cancelContact(id);
@@ -609,7 +611,7 @@ function syncTouches(e) {
     return false;
   }
   if (stick.pointer !== null && ended($('stick'),stick)) releaseStick();
-  for (const point of swimButtons) {
+  for (const point of holdButtons) {
     if (point.pointer !== null && ended($(point.id),point)) point.pointer = null;
   }
   for (const [id,point] of pointers) if (ended(canvas,point)) cancelContact(id);
@@ -620,10 +622,15 @@ for (const type of ['touchstart','touchend','touchcancel']) {
 
 canvas.oncontextmenu = e => e.preventDefault();
 canvas.onpointerdown = e => {
-  if (document.pointerLockElement === canvas) return;
+  const mine = player && e.pointerType === 'mouse' && e.button === 0;
+  if (document.pointerLockElement === canvas) {
+    if (mine) mining?.press(e.pointerId);
+    return;
+  }
   canvas.focus({preventScroll:true});
   const point = {x:e.clientX, y:e.clientY};
   if (!captureContact(canvas,e,point)) return;
+  if (mine) mining?.press(e.pointerId);
   pointers.set(e.pointerId,point);
   clickAt = pointers.size === 1 && e.button === 0 ? [e.clientX,e.clientY] : null;
 };
@@ -632,6 +639,8 @@ addEventListener('pointermove', e => {
   const before = gesture();
   pointers.set(e.pointerId,{...pointers.get(e.pointerId),x:e.clientX,y:e.clientY});
   if (clickAt && Math.hypot(e.clientX-clickAt[0], e.clientY-clickAt[1]) > 4) clickAt = null;
+  // An unlocked drag turns the camera. Only a stationary hold digs.
+  if (!clickAt || !(e.buttons & 1)) mining?.release(e.pointerId);
   const after = gesture();
   const dx = after.x - before.x, dy = after.y - before.y;
   if (player && after.gap) {
@@ -863,6 +872,7 @@ function frame(time) {
       trace?.phase('otherMs');
     }
     const rendered = advance(time);
+    if (rendered || !dirty) mining?.step(time);
     const end = performance.now();
     const submitted = !!(trace && rendered);
     if (trace) {
@@ -907,6 +917,7 @@ try {
   await initRenderer(parseBytes(payload.renderer));
   frameReport = setupFrameReport();
   preload = createPreload(world.module, payload.chunkWorker);
+  mining = createMining();
   const multiplayer = document.documentElement.hasAttribute('data-multiplayer');
   lighting = setupLighting(multiplayer);
   footsteps = setupFootsteps();

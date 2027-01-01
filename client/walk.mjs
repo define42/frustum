@@ -4,15 +4,18 @@ let player, avatar, spawnXZ, orbit, lastPose, poseDistance = 0;
 let firstPerson = false, paused, armLength = 19, lens = 1;
 const stick = { pointer: null };
 const rise = { id:'leap', pointer:null }, dive = { id:'dive', pointer:null };
-const swimButtons = [rise,dive];
+const dig = {id:'mine', pointer:null};
+const holdButtons = [rise,dive,dig];
+let mining;
 
 function releaseControls({keepMouse = false} = {}) {
   if (!keepMouse) releaseMouseLook();
+  mining?.stop();
   keys.clear();
   pointers.clear();
   clickAt = null;
   online?.stop();
-  rise.pointer = dive.pointer = null;
+  rise.pointer = dive.pointer = dig.pointer = null;
   api?.reset_walk_input();
   clearStickUI();
 }
@@ -113,6 +116,7 @@ function setupMouseLook() {
   document.addEventListener('pointerlockchange', () => {
     if (document.pointerLockElement === canvas) {
       if (!mouseLook) return releaseMouseLook();
+      mining?.stop();
       pointers.clear();
       clickAt = null;
       hint.textContent = 'Esc to release mouse';
@@ -241,12 +245,13 @@ function setupWalking(trail,harbor) {
   addEventListener('pointermove', move, true);
   // A second finger can jump while the first is steering. Browsers only
   // synthesize clicks for the primary pointer. Keep keyboard activation too.
-  for (const point of swimButtons) {
+  for (const point of holdButtons) {
     const button = $(point.id);
     button.onpointerdown = e => {
       if (point.pointer !== null || !captureContact(button,e,point)) return;
       point.pointer = e.pointerId;
       if (point === rise) api.walk_jump();
+      if (point === dig) mining?.restart();
     };
   }
   $('leap').onclick = e => { if (!e.detail) api.walk_jump(); };
@@ -263,6 +268,7 @@ function advancePlayer(elapsed, time, right, down) {
   const jump = Boolean(leap), sprint = Boolean(run);
   const next = online ? online.move(dx,dz,jump,sprint,time,ticks) : read(api.step_player(dx,dz,jump,sprint,ticks));
   if (player.respawns !== next.respawns) {
+    mining?.stop();
     notify(player.damagePerSecond ? 'Health depleted. Back at spawn' : 'Back on dry land');
     dirty = true;
   }

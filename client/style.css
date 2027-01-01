@@ -140,6 +140,15 @@ h3{margin:22px 0 10px;font-size:14px}
 #trail:hover{color:#162724}
 body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touchControls{display:none}
 .walking canvas#scene{cursor:grab}
+#mining{position:fixed;inset:0;pointer-events:none;color:white}
+#mining[data-state=ready]{color:var(--green)}
+#mining[data-state=protected]{color:#ff8268}
+#mining[data-state=pending]{color:#ffcf68}
+#mining svg{fill:none;stroke-linejoin:round;stroke-linecap:round}
+#mineOutline{width:100%;height:100%;display:block}
+#crosshair{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);filter:drop-shadow(0 1px 2px #10242699)}
+#mineProgress{stroke-linecap:butt}
+
 .walking #readout{pointer-events:none}
 .walking #mapView{pointer-events:none}
 .walking #mapView span{pointer-events:none}
@@ -156,13 +165,21 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
   .walking #readout h1{font-size:14px}
   .walking #stats,.walking #mapView{display:none}
   .walking nav{bottom:165px}
-  #stick,#leap,#dive{border-radius:50%;touch-action:none;pointer-events:auto;display:grid;place-items:center;box-shadow:0 3px 14px #03221f30}
+  #stick,#leap,#dive,#mine{border-radius:50%;touch-action:none;pointer-events:auto;display:grid;place-items:center;box-shadow:0 3px 14px #03221f30}
   #stick{width:110px;height:110px;background:#10252778;border:2px solid #fff9}
   #stick div{width:45px;height:45px;background:#ffffffe3;box-shadow:0 1px 5px #12252ba1;border-radius:50%}
   #leap,#dive{width:72px;height:72px;background:var(--green);border:2px solid #fffa;color:#15281c}
+  #mine{margin-left:auto;margin-right:10px;width:62px;height:62px;background:#102527cf;border:2px solid #fffa;color:var(--green)}
+  #mine svg{width:30px;height:30px}
+  #mine:active{color:#15281c;background:var(--green)}
   #dive[hidden]{display:none}
-  #dive{margin-left:auto;margin-right:8px;background:#a5e9f4;width:60px;height:60px}
+  #dive{margin-right:8px;background:#a5e9f4;width:60px;height:60px}
   #leap svg,#dive svg{width:34px;height:34px;stroke-width:2.5}
+}
+@media(max-width:410px){
+  .walking .touchControls:has(#dive:not([hidden])) #mine{position:absolute;right:26px;bottom:96px;margin:0}
+  .walking .touchControls:has(#dive:not([hidden]))~nav{bottom:200px}
+  #dive{margin-left:auto}
 }
 @media(max-height:520px) and (any-pointer:coarse){
   .walking nav{top:calc(var(--pad) + 64px);bottom:auto;flex-direction:row}

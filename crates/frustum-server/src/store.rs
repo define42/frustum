@@ -1,10 +1,18 @@
 //! One authoritative world and private reconnect checkpoints. A world edit and
 //! the affected players are written in one SQLite transaction.
+mod mining;
 use frustum_world::{
-    supports_generator, Changes, WorldScales, MAX_BUILDINGS, MAX_EDITS, PLOT_STUDS,
+    supports_generator, Changes, MiningSection, WorldAction, WorldScales, MAX_BUILDINGS, MAX_EDITS,
+    PLOT_STUDS,
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use std::{collections::HashSet, fs::OpenOptions, io::ErrorKind, path::Path, time::Duration};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs::OpenOptions,
+    io::ErrorKind,
+    path::Path,
+    time::Duration,
+};
 
 const APP_ID: i32 = i32::from_be_bytes(*b"FRUS");
 const LOAD_PLAYER: &str = "SELECT x,y,z,sx,sy,sz FROM players WHERE token=?1";
@@ -81,13 +89,71 @@ fn identity(c: &Changes) -> (u32, u32, u32, WorldScales) {
 fn read_world(db: &Connection) -> Result<(Changes, u64), String> {
     let (data, revision): (String, u64) = db
         .query_row(
+            "SELECT data, revision FROM world JOIN world_revision USING(id)
+             WHERE id=1 AND revision>0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(db_error)?;
+    let mut saved: Changes =
+        serde_json::from_str(&data).map_err(|e| format!("Invalid saved world: {e}"))?;
+    if !saved.mined.is_empty() {
+        return Err("Unexpected inline mining data in schema 2".into());
+    }
+    saved.mined = mining::load(db, [i32::MIN; 2], [i32::MAX; 2])?;
+    Ok((saved, revision))
+}
+
+fn migrate(db: &Connection) -> Result<(Changes, u64), String> {
+    let (data, revision): (String, u64) = db
+        .query_row(
             "SELECT data, revision FROM world WHERE id=1 AND revision>0",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(db_error)?;
-    let saved = serde_json::from_str(&data).map_err(|e| format!("Invalid saved world: {e}"))?;
+    let mut saved: Changes =
+        serde_json::from_str(&data).map_err(|e| format!("Invalid saved world: {e}"))?;
+    saved.mined.sort_unstable_by_key(MiningSection::key);
+    db.execute_batch(mining::SCHEMA).map_err(db_error)?;
+    db.execute("INSERT INTO world_revision VALUES(1,?1)", [revision])
+        .map_err(db_error)?;
+    mining::insert_all(db, &saved.mined)?;
+    db.execute_batch("ALTER TABLE world DROP COLUMN revision")
+        .map_err(db_error)?;
+    db.execute("UPDATE world SET data=?1 WHERE id=1", [encode(&saved)?])
+        .map_err(db_error)?;
     Ok((saved, revision))
+}
+
+/// Collect keys before applying the actions. A chunk reset can retire many
+/// sections, including ones outside the vertical range of other actions.
+#[derive(Default)]
+pub(super) struct EditBatch {
+    base: bool,
+    touched: BTreeSet<mining::Key>,
+}
+
+impl EditBatch {
+    pub(super) fn record(&mut self, action: &WorldAction, before: &Changes) -> Result<(), String> {
+        match *action {
+            WorldAction::MineCell { x, y, z } | WorldAction::RestoreCell { x, y, z } => {
+                self.touched.insert(MiningSection::containing(x, y, z)?);
+            }
+            WorldAction::Regenerate { chunk } => {
+                self.base = true;
+                let start = before.mined.partition_point(|s| s.chunk < chunk);
+                self.touched.extend(
+                    before.mined[start..]
+                        .iter()
+                        .take_while(|s| s.chunk == chunk)
+                        .map(MiningSection::key),
+                );
+            }
+            _ => self.base = true,
+        }
+        Ok(())
+    }
 }
 
 // The server supplies World::changes(). Pack-dependent checks belong to
@@ -99,7 +165,16 @@ fn encode(c: &Changes) -> Result<String, String> {
     {
         return Err("Invalid world save".into());
     }
-    serde_json::to_string(c).map_err(|e| e.to_string())
+    if c.mined.is_empty() {
+        return serde_json::to_string(c).map_err(|e| e.to_string());
+    }
+    let base = Changes {
+        mined: vec![],
+        edits: c.edits.clone(),
+        buildings: c.buildings.clone(),
+        ..*c
+    };
+    serde_json::to_string(&base).map_err(|e| e.to_string())
 }
 
 impl Store {
@@ -108,11 +183,20 @@ impl Store {
         Self::open_or_create(path, || Ok(initial.clone()))
     }
 
-    /// Only a new, empty database consumes the supplied initial world.
+    #[cfg(test)]
     pub(super) fn open_or_create(
         path: &Path,
         initial: impl FnOnce() -> Result<Changes, String>,
     ) -> Result<(Self, Changes, u64), String> {
+        Self::open_checked(path, initial, |changes, _| Ok(changes))
+    }
+
+    /// Keep upgrades tentative until the world, pack and spawn all validate.
+    pub(super) fn open_checked<T>(
+        path: &Path,
+        initial: impl FnOnce() -> Result<Changes, String>,
+        restore: impl FnOnce(Changes, Option<Vec<u8>>) -> Result<T, String>,
+    ) -> Result<(Self, T, u64), String> {
         let mut db = connect(path)?;
         db.busy_timeout(Duration::from_millis(150))
             .map_err(db_error)?;
@@ -138,10 +222,8 @@ impl Store {
                 tx.pragma_update(None, "application_id", APP_ID)
                     .map_err(db_error)?;
                 tx.execute_batch(
-                    "PRAGMA user_version=1;
-                     CREATE TABLE world (
+                    "CREATE TABLE world (
                         id INTEGER PRIMARY KEY CHECK(id=1),
-                        revision INTEGER NOT NULL CHECK(revision>0),
                         data TEXT NOT NULL
                      ) STRICT;
                      CREATE TABLE players (
@@ -151,11 +233,16 @@ impl Store {
                      ) STRICT, WITHOUT ROWID;",
                 )
                 .map_err(db_error)?;
-                tx.execute("INSERT INTO world VALUES (1,1,?1)", [data])
+                tx.execute_batch(mining::SCHEMA).map_err(db_error)?;
+                tx.execute("INSERT INTO world_revision VALUES (1,1)", [])
+                    .map_err(db_error)?;
+                mining::insert_all(&tx, &initial.mined)?;
+                tx.execute("INSERT INTO world VALUES (1,?1)", [data])
                     .map_err(db_error)?;
                 (initial, 1)
             }
-            (APP_ID, 1) => read_world(&tx)?,
+            (APP_ID, 1) => migrate(&tx)?,
+            (APP_ID, 2) => read_world(&tx)?,
             _ => return Err("Unrecognized game database or unsupported schema version".into()),
         };
         // Check the checkpoint schema before allowing any world updates.
@@ -169,17 +256,28 @@ impl Store {
             ) STRICT;",
         )
         .map_err(db_error)?;
+        let pack = tx
+            .query_row("SELECT data FROM world_pack WHERE id=1", [], |r| r.get(0))
+            .optional()
+            .map_err(db_error)?;
+        let world = identity(&changes);
+        let restored = restore(changes, pack)?;
         tx.commit().map_err(db_error)?;
-        let store = Self {
-            db,
+        Ok((
+            Self {
+                db,
+                revision,
+                world,
+            },
+            restored,
             revision,
-            world: identity(&changes),
-        };
-        Ok((store, changes, revision))
+        ))
     }
 
     pub(super) fn reload(&self) -> Result<Changes, String> {
-        let (saved, revision) = read_world(&self.db)?;
+        let tx = self.db.unchecked_transaction().map_err(db_error)?;
+        let (saved, revision) = read_world(&tx)?;
+        tx.commit().map_err(db_error)?;
         if revision != self.revision {
             return Err(STALE.into());
         }
@@ -191,7 +289,7 @@ impl Store {
         // pack must not pair two different world revisions.
         self.db
             .query_row(
-                "SELECT p.data FROM world w LEFT JOIN world_pack p ON w.id=p.id
+                "SELECT p.data FROM world_revision w LEFT JOIN world_pack p ON w.id=p.id
                  WHERE w.id=1 AND w.revision=?1",
                 [self.revision],
                 |r| r.get(0),
@@ -234,7 +332,20 @@ impl Store {
         if changes.is_some_and(|c| identity(c) != self.world) {
             return Err("Cannot replace the saved world".into());
         }
-        self.write(revision, changes, players, None)
+        self.write(revision, changes, players, None, None)
+    }
+
+    pub(super) fn save_edits(
+        &mut self,
+        revision: u64,
+        changes: &Changes,
+        players: &[Checkpoint],
+        batch: EditBatch,
+    ) -> Result<(), String> {
+        if identity(changes) != self.world {
+            return Err("Cannot replace the saved world".into());
+        }
+        self.write(revision, Some(changes), players, None, Some(batch))
     }
 
     /// Only a whole-world replacement may change the seed, scales or content. The
@@ -255,6 +366,7 @@ impl Store {
                 pack,
                 clear_offline,
             }),
+            None,
         )
     }
 
@@ -264,6 +376,7 @@ impl Store {
         changes: Option<&Changes>,
         players: &[Checkpoint],
         replacement: Option<Replacement<'_>>,
+        batch: Option<EditBatch>,
     ) -> Result<(), String> {
         if self.revision.checked_add(u64::from(changes.is_some())) != Some(revision) {
             return Err("Unexpected world revision".into());
@@ -275,7 +388,10 @@ impl Store {
         {
             return Err("Invalid or duplicate player checkpoint".into());
         }
-        let data = changes.map(encode).transpose()?;
+        let data = changes
+            .filter(|_| batch.as_ref().is_none_or(|b| b.base))
+            .map(encode)
+            .transpose()?;
 
         // Reserve the writer before comparing revisions, even for player-only
         // saves, so another process cannot advance the world under this batch.
@@ -284,17 +400,34 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let current: u64 = tx
-            .query_row("SELECT revision FROM world WHERE id=1", [], |r| r.get(0))
+            .query_row("SELECT revision FROM world_revision WHERE id=1", [], |r| {
+                r.get(0)
+            })
             .map_err(db_error)?;
         if current != self.revision {
             return Err(STALE.into());
         }
-        if let Some(data) = data {
+        if let Some(changes) = changes {
             tx.execute(
-                "UPDATE world SET revision=?1, data=?2 WHERE id=1",
-                params![revision, data],
+                "UPDATE world_revision SET revision=?1 WHERE id=1",
+                [revision],
             )
             .map_err(db_error)?;
+            if let Some(data) = data {
+                tx.execute("UPDATE world SET data=?1 WHERE id=1", [data])
+                    .map_err(db_error)?;
+            }
+            if let Some(batch) = batch {
+                for key in batch.touched {
+                    mining::update(&tx, key, changes)?;
+                }
+            } else if replacement.as_ref().is_some_and(|r| r.clear_offline) {
+                tx.execute("DELETE FROM mining_sections", [])
+                    .map_err(db_error)?;
+                mining::insert_all(&tx, &changes.mined)?;
+            } else {
+                mining::reconcile(&tx, changes)?;
+            }
         }
         if let Some(replacement) = replacement {
             tx.execute("DELETE FROM world_pack", []).map_err(db_error)?;
@@ -368,6 +501,240 @@ mod tests {
             token: format!("{n:064x}"),
             position: [n.into(), 7. / 3., -15.75],
             spawn: [4., 1., -8.],
+        }
+    }
+
+    fn excavation(x: i32, section: u16, byte: u8) -> MiningSection {
+        let mut bytes = [0; 192];
+        bytes[7] = byte;
+        MiningSection::from_bytes([x, -1], section, &bytes).unwrap()
+    }
+
+    fn legacy_db(path: &Path, saved: &Changes) -> Connection {
+        let db = Connection::open(path).unwrap();
+        db.pragma_update(None, "application_id", APP_ID).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=1;
+            CREATE TABLE world(id INTEGER PRIMARY KEY CHECK(id=1),
+                revision INTEGER NOT NULL CHECK(revision>0),data TEXT NOT NULL) STRICT;
+            CREATE TABLE players(token TEXT PRIMARY KEY, x REAL,y REAL,z REAL,
+                sx REAL,sy REAL,sz REAL) STRICT, WITHOUT ROWID;
+            CREATE TABLE world_pack(id INTEGER PRIMARY KEY,data BLOB NOT NULL) STRICT;
+            INSERT INTO world_pack VALUES(1,x'CAFE');",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO world VALUES (1,17,?1)",
+            [serde_json::to_string(saved).unwrap()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO players VALUES (?1,1,2,3,4,5,6)",
+            [player(1).token],
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn migrate_inline_masks_once_without_losing_revision_pack_or_players() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("v1.db");
+        let saved = Changes {
+            mined: vec![
+                excavation(-2, 1, 128),
+                excavation(-2, 682, 1),
+                excavation(3, 0, 2),
+            ],
+            ..edited()
+        };
+        drop(legacy_db(&path, &saved));
+        for _ in 0..2 {
+            let (store, changes, rev) = Store::open(&path, &world()).unwrap();
+            assert_eq!(rev, 17);
+            assert_eq!(changes, saved);
+            assert_eq!(store.reload().unwrap(), saved);
+            assert_eq!(store.saved_pack().unwrap().unwrap(), [0xca, 0xfe]);
+            assert_eq!(
+                store.load(&player(1).token).unwrap().unwrap().position,
+                [1., 2., 3.]
+            );
+            let (version, data): (i32, String) = store
+                .db
+                .query_row(
+                    "SELECT user_version,data FROM pragma_user_version,world",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(version, 2);
+            assert_eq!(serde_json::from_str::<Changes>(&data).unwrap(), edited());
+            assert!(!data.contains("mined"));
+            assert_eq!(
+                mining::load(&store.db, [-2, -1], [-2, -1]).unwrap(),
+                saved.mined[..2]
+            );
+            let mask: Vec<u8> = store
+                .db
+                .query_row(
+                    "SELECT mask FROM mining_sections WHERE section_y=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(mask.len(), 192);
+            assert_eq!(mask[7], 128);
+            let section: MiningSection =
+                serde_json::from_value(serde_json::json!({"chunk":[-2,-1],"section":1,
+                "mask":format!("8{}", "0".repeat(383))}))
+                .unwrap();
+            assert_eq!(section, saved.mined[0]);
+        }
+    }
+
+    #[test]
+    fn migration_waits_for_world_validation_before_commit() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let db = legacy_db(&path, &edited());
+        let result = Store::open_checked(
+            &path,
+            || panic!("existing save"),
+            |_, _| Err::<(), _>("bad pack".to_string()),
+        );
+        assert!(matches!(result,Err(e) if e=="bad pack"));
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(Store::open(&path, &world()).unwrap().1, edited());
+    }
+
+    #[test]
+    fn invalid_inline_masks_roll_back_schema_and_data() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("broken.db");
+        let saved = Changes {
+            mined: vec![excavation(1, 0, 1), excavation(1, 0, 2)],
+            ..edited()
+        };
+        let db = legacy_db(&path, &saved);
+        assert!(Store::open(&path, &world()).is_err());
+        let (version, revision, data): (i32, u64, String) = db
+            .query_row(
+                "SELECT user_version,revision,data FROM pragma_user_version,world",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((version, revision), (1, 17));
+        assert_eq!(serde_json::from_str::<Changes>(&data).unwrap(), saved);
+        assert!(db.prepare("SELECT * FROM mining_sections").is_err());
+    }
+
+    #[test]
+    fn incremental_saves_touch_only_changed_sections_and_rollback_on_failure() {
+        let initial = Changes {
+            mined: vec![excavation(-1, 1, 1), excavation(3, 0, 2)],
+            ..edited()
+        };
+        let (mut store, _, _) = Store::open(Path::new(":memory:"), &initial).unwrap();
+        store
+            .db
+            .execute_batch(
+                "CREATE TRIGGER reject_base BEFORE UPDATE ON world
+            BEGIN SELECT RAISE(ABORT,'rewrote base'); END;
+            CREATE TRIGGER reject_other BEFORE INSERT ON mining_sections WHEN NEW.chunk_x=3
+            BEGIN SELECT RAISE(ABORT,'touched distant chunk'); END;
+            CREATE TRIGGER reject_player BEFORE INSERT ON players
+            BEGIN SELECT RAISE(ABORT,'late failure'); END;",
+            )
+            .unwrap();
+        let batch = || {
+            let mut batch = EditBatch::default();
+            for x in [-64, -56, -48] {
+                batch
+                    .record(&WorldAction::MineCell { x, y: 96, z: -1 }, &initial)
+                    .unwrap();
+            }
+            assert_eq!(batch.touched.len(), 1);
+            batch
+        };
+        let revisions = |s: &Store| {
+            s.db.prepare("SELECT revision FROM mining_sections ORDER BY chunk_x")
+                .unwrap()
+                .query_map([], |r| r.get::<_, u64>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let mut changed = initial.clone();
+        changed.mined[0] = excavation(-1, 1, 7);
+        assert!(store
+            .save_edits(2, &changed, &[player(1)], batch())
+            .is_err());
+        assert_eq!(store.reload().unwrap(), initial);
+        assert_eq!(revisions(&store), [1, 1]);
+        store.save_edits(2, &changed, &[], batch()).unwrap();
+        assert_eq!(store.reload().unwrap(), changed);
+        assert_eq!(revisions(&store), [2, 1]);
+        store.save_edits(3, &changed, &[], batch()).unwrap();
+        assert_eq!(revisions(&store), [2, 1]);
+        changed.mined.remove(0);
+        store.save_edits(4, &changed, &[], batch()).unwrap();
+        assert_eq!(revisions(&store), [1]);
+        assert_eq!(store.reload().unwrap(), changed);
+    }
+
+    #[test]
+    fn one_cut_changes_two_rows_even_with_ten_thousand_sections() {
+        let mut saved = Changes {
+            mined: (-5000..5000).map(|x| excavation(x, 1, 1)).collect(),
+            ..world()
+        };
+        let (mut store, _, _) = Store::open(Path::new(":memory:"), &saved).unwrap();
+        let before = store.db.total_changes();
+        let mut batch = EditBatch::default();
+        batch
+            .record(&WorldAction::MineCell { x: 8, y: 96, z: -1 }, &saved)
+            .unwrap();
+        saved.mined[5000] = excavation(0, 1, 3);
+        store.save_edits(2, &saved, &[], batch).unwrap();
+        // One global revision and one mining mask with its local revision.
+        assert_eq!(store.db.total_changes() - before, 2);
+        let nearby = mining::load(&store.db, [-1, -1], [1, 0]).unwrap();
+        assert_eq!(nearby, saved.mined[4999..5002]);
+    }
+
+    #[test]
+    fn replacement_removes_old_sections_and_corruption_is_rejected() {
+        let initial = Changes {
+            mined: vec![excavation(-1, 1, 1)],
+            ..world()
+        };
+        let (mut store, _, _) = Store::open(Path::new(":memory:"), &initial).unwrap();
+        let other = Changes {
+            seed: 777,
+            mined: vec![excavation(3, 682, 2)],
+            ..edited()
+        };
+        store.replace(2, &other, &[], None, true).unwrap();
+        assert_eq!(store.reload().unwrap(), other);
+        assert!(store
+            .db
+            .execute("UPDATE mining_sections SET mask=zeroblob(191)", [])
+            .is_err());
+        for corrupt in [[0u8; 192], {
+            let mut b = [0; 192];
+            b[191] = 1;
+            b
+        }] {
+            store
+                .db
+                .execute("UPDATE mining_sections SET mask=?1", [corrupt.as_slice()])
+                .unwrap();
+            assert!(store.reload().is_err());
         }
     }
 
@@ -583,7 +950,7 @@ mod tests {
         drop(Store::open(&path, &world()).unwrap());
         db.execute_batch("PRAGMA user_version=9").unwrap();
         assert!(Store::open(&path, &edited()).is_err());
-        db.execute_batch("PRAGMA user_version=1; ALTER TABLE players RENAME TO old_players")
+        db.execute_batch("PRAGMA user_version=2; ALTER TABLE players RENAME TO old_players")
             .unwrap();
         assert!(Store::open(&path, &edited()).is_err());
         db.execute_batch(

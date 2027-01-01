@@ -149,30 +149,7 @@ async fn rejected_remote_library_does_not_initialize_the_world() {
 async fn movement_regions_and_reconnect_are_authoritative() {
     let dir = tempfile::tempdir().unwrap();
 
-    let addr = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let mut server = Server(
-        server_command(dir.path())
-            .arg("--bind")
-            .arg(addr.to_string())
-            .spawn()
-            .unwrap(),
-    );
-    timeout(Duration::from_secs(10), async {
-        while TcpStream::connect(addr).await.is_err() {
-            assert!(
-                server.0.try_wait().unwrap().is_none(),
-                "server failed to start"
-            );
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("server startup timed out");
-
-    let url = format!("ws://{addr}/ws");
+    let (_server, url) = start_server(server_command(dir.path())).await;
     let (mut a, alice, first) = join(&url, None).await;
     let (mut b, bob, second) = join(&url, None).await;
     let id = &alice["id"];
@@ -233,4 +210,64 @@ async fn movement_regions_and_reconnect_are_authoritative() {
         player(&resumed, &welcome["id"]).unwrap()["position"],
         *position
     );
+}
+
+async fn start_server(mut command: Command) -> (Server, String) {
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut server = Server(command.arg("--bind").arg(addr.to_string()).spawn().unwrap());
+    timeout(Duration::from_secs(10), async {
+        while TcpStream::connect(addr).await.is_err() {
+            assert!(
+                server.0.try_wait().unwrap().is_none(),
+                "server failed to start"
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("server startup timed out");
+
+    (server, format!("ws://{addr}/ws"))
+}
+
+#[tokio::test]
+async fn mining_is_private_to_the_sender_and_published_in_both_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = server_command(dir.path());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/harbor.json");
+    let mut save: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    save["buildings"] = json!([]);
+    save["edits"] = json!([{"plot":[0,4],"elevation":19},{"plot":[1,4],"elevation":19},
+        {"plot":[0,5],"elevation":19}]);
+    fs::write(dir.path().join("mine.json"), save.to_string()).unwrap();
+    command.args(["--world", "mine.json"]);
+    let (_server, url) = start_server(command).await;
+    let (mut a, welcome, _) = join(&url, None).await;
+    let (mut b, _, _) = join(&url, None).await;
+    assert_eq!(welcome["miningCooldownTicks"], 15);
+    let request = json!({"type":"mine","x":7,"y":32766,"z":41});
+    let mut spoof = request.clone();
+    spoof["revision"] = 1.into();
+    send(&mut a, spoof).await;
+    assert_eq!(
+        until(&mut a, |s| s["type"] == "error").await["error"],
+        "Invalid command"
+    );
+    send(&mut a, request.clone()).await;
+    let ack = until(&mut a, |s| s["type"] == "mineAck").await;
+    assert_eq!(ack["revision"], 2);
+    assert_eq!(ack["removedQuads"], 3);
+    for socket in [&mut a, &mut b] {
+        let snapshot = until(socket, |s| s["revision"] == 2).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["changes"]["mined"][0]["section"], 341);
+    }
+    send(&mut b, request).await;
+    let rejected = until(&mut b, |s| s["type"] == "error").await;
+    assert_eq!(rejected["error"], "Mining target is empty");
+    let snapshot = until(&mut b, |s| s["type"] == "snapshot").await;
+    assert_eq!(snapshot["revision"], 2);
 }

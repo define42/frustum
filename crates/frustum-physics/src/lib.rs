@@ -307,6 +307,10 @@ impl Player {
         self.state
     }
 
+    pub fn respawn_position(&self) -> [f64; 3] {
+        self.start
+    }
+
     pub fn controller_state(&self) -> ControllerState {
         ControllerState {
             damage_remainder: self.damage_remainder,

@@ -648,3 +648,73 @@ fn generated_grassland_uses_the_same_grid_at_different_elevations() {
     }
     assert!(w.changes().edits.is_empty());
 }
+
+#[test]
+fn player_mining_needs_an_exposed_face_even_underground() {
+    let mut w = World::new(201, pack()).unwrap();
+    w.edit_column([-1, 0], tunnel()).unwrap();
+    w.edit_column([0, 0], TerrainColumn::flat(STREET_LEVEL))
+        .unwrap();
+    let floor = f64::from(elevation(28800)) / 3.;
+    let player = Player::spawn(&w, [-4., floor, 4.]).unwrap();
+    assert!(w.mine_for_player(&player, 0, 28813, 4, |_| Ok(())).is_ok());
+    assert!(w
+        .mine_for_player(&player, 8, 28813, 4, |_| panic!("out of reach"))
+        .is_err());
+    // From inside the chamber a low target behind the wall is hidden by
+    // a different solid cell at the entrance.
+    let before = w.changes().clone();
+    assert!(w
+        .mine_for_player(&player, 5, 28800, 4, |_| panic!("obstructed"))
+        .unwrap_err()
+        .contains("obstructed"));
+    assert_eq!(&before, w.changes());
+    assert_eq!(
+        w.mine_for_player(&player, 0, 28809, 4, |_| Ok(())).unwrap(),
+        4
+    );
+    assert_eq!(w.terrain_at([0, 4]).unwrap().cavities, [span(28808, 28816)]);
+}
+
+#[test]
+fn crosshair_finds_partial_surfaces_and_tracks_the_next_cut() {
+    let mut w = World::new(201, pack()).unwrap();
+    w.edit_terrain([0, 0], 19).unwrap();
+    w.edit_terrain([-1, 0], 19).unwrap();
+    let player = w.spawn_player([4., 4.]).unwrap();
+    let feet = player.state().position;
+    let eye = [4., feet[1] + frustum_world::camera::EYE_HEIGHT, 4.];
+    let spawn = w.mining_target(feet, eye, [0., -1., 0.], feet).unwrap();
+    assert!(spawn.protected);
+    let point = w.mining_target(feet, eye, [-7., -4.65, 0.], feet).unwrap();
+    assert_eq!((point.x, point.y, point.z), (-4, 32766, 4));
+    assert_eq!(point.min, [-8., 16. / 3., 0.]);
+    assert_eq!(point.max, [0., 19. / 3., 8.]);
+    assert!(!point.protected);
+    assert_eq!(
+        w.mine_for_player(&player, point.x, point.y, point.z, |_| Ok(()))
+            .unwrap(),
+        3
+    );
+    let next = w.mining_target(feet, eye, [-7., -4.65, 0.], feet).unwrap();
+    assert_eq!(next.y, 32763);
+    assert_eq!(next.max, [0., 16. / 3., 8.]);
+    for ray in [[0., 0., 0.], [0., 1., 0.], [f64::NAN, 0., 0.]] {
+        assert!(w.mining_target(feet, eye, ray, feet).is_none());
+    }
+}
+
+#[test]
+fn chase_camera_cannot_target_through_a_wall_or_out_of_reach() {
+    let mut w = World::new(201, pack()).unwrap();
+    for x in 0..4 {
+        w.edit_terrain([x, 0], 20).unwrap();
+    }
+    let feet = [7., 20. / 3., 4.];
+    let eye = [16.5, 20., 4.];
+    let down = [0., -1., 0.];
+    assert!(w.mining_target(feet, eye, down, feet).is_some());
+    assert!(w.mining_target(feet, [24.5, 20., 4.], down, feet).is_none());
+    w.edit_terrain([1, 0], 45).unwrap();
+    assert!(w.mining_target(feet, eye, down, feet).is_none());
+}

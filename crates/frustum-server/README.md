@@ -1,6 +1,6 @@
 # frustum-server
 
-Play in a shared Frustum world with up to 32 simultaneous guests. The Rust server owns the clock, player movement, doors and world edits. The [wgpu renderer](../frustum-renderer) runs in each browser. It draws the terrain, minifigures and player labels. The server needs no GPU.
+Play in a shared Frustum world with up to 32 simultaneous guests. The Rust server owns the clock, player movement, mining, doors and world edits. The [wgpu renderer](../frustum-renderer) runs in each browser. It draws the terrain, minifigures and player labels. The server needs no GPU.
 
 <img src="../../docs/grassland-multiplayer.png" alt="Two players on open grassland facing snow-covered hills" width="720">
 
@@ -103,11 +103,21 @@ The server rejects a save whose [pack checksum](../frustum-world/README.md#pack-
 
 SQLite pins installed custom packs. A database pinned to an older pack format needs a separate migration. Keep a backup with the previous server and client assets. [Rebuild custom packs](../frustum-content/README.md#upgrade-a-library) from templates and biomes with inline Brick IDs before using them with the new server.
 
+## Mining persistence
+
+Back up a stopped server's database before upgrading. The first successful startup upgrades SQLite schema 1 to schema 2 automatically. The migration preserves the world revision, pinned pack and player checkpoints. It rolls back if the save, pack or spawn fails validation. Older servers cannot open schema 2. To downgrade, restore the backup with the previous server and assets.
+
+Each excavated section has one row in `mining_sections`, keyed by signed chunk X, signed chunk Z and section Y. Its 192-byte mask contains 24 little-endian 64-bit words, lowest layer first. [Portable world saves](../frustum-world/README.md#mining-cells) and network snapshots continue to use hexadecimal masks.
+
+A mining-only batch writes the affected sections, the global revision and any dirty or relocated checkpoints in one transaction. It skips the base world JSON. Each section starts at revision 1 and advances once per committed batch that changes its mask. An unchanged mask retains its revision. Restoring the last cell deletes the row. Mining there again starts a new row at revision 1, so use the global world revision to order changes across deletions and world replacements.
+
+The server still loads all occupied mining sections into memory on startup. It filters snapshots by region in memory. SQLite supports bounded chunk reads using the section key. A restart, live reload or whole-world replacement can still process the entire save.
+
 ## Biomes and streaming
 
 The [world generator](../frustum-world/README.md) evaluates each 64 × 64 stud chunk independently. It discovers land biomes and one water biome from the [content pack](../frustum-content/README.md#world-biome-settings). The bundled examples are forest, grassland, desert, alpine, glacier, volcanic and ocean. The signed 32-bit plot grid spans roughly 17.18 billion studs in each direction.
 
-The server sends the seed, generator version, world scales, pack checksum and the plot edits and complete building plans affecting the current region. This includes nearby edits that place or suppress a large template across the region boundary. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
+The server sends the seed, generator version, world scales, pack checksum and the mined sections, plot edits and complete building plans affecting the current region. This includes nearby edits that place or suppress a large template across the region boundary. The browser uses that data with the bundled Rust generator in WebAssembly and releases distant chunks. No visited-chunk history accumulates in SQLite. The current [world save limits](../frustum-world/src/lib.rs) are 4,096 edited plots and 128 buildings per world.
 
 Walking keeps nearby players in a 5 × 5 chunk window. Sparse edits and building plans extend 8 chunks in each direction to cover the 384-stud brick scene, the chase camera and movement across a chunk boundary. The browser generates the more distant skyline from the seed. In explorer mode, players and edits share the requested window of up to 15 × 15 chunks.
 
@@ -121,8 +131,17 @@ Walking keeps nearby players in a 5 × 5 chunk window. Sparse edits and building
 - At 20 Hz the server sends the latest `snapshot` with tick, world revision, online count, nearby players, local player, chunk center and player radius. Each player includes `soleLift` in studs. Add it to `position[1]` when drawing the figure. The first snapshot and changes in region, view mode or revision include `changes`. Slow connections can skip frames.
 - A browser can label its inputs with an optional unsigned 32-bit `seq`. Walking snapshots include a private `prediction` object with the last simulated label, the number of ticks held under that label and the controller state needed to resume jumps and respawns. The browser replays up to 400 ms of pending input locally. The server advances on its own clock regardless of the labels. Explorer snapshots omit this field until the browser has the walking region again.
 - On join and after a whole-world switch, the next snapshot includes `contentPack`. A base64 string supplies the active compiled library and `null` selects the library embedded in the viewer. Clients clear terrain and movement caches, rebuild the region and keep their open socket. Ordinary updates omit this field and use the current library.
+- `{"type":"mine","x":7,"y":32766,"z":41}` requests a cut from the connected player. Only the target coordinates are accepted. See [Player mining](#player-mining) for validation and replies.
 - `{"type":"door","revision":1}` toggles the nearest reachable door at the specified revision. For a single house door, omit `leaf`. A double entrance accepts `"leaf":"left"` or `"leaf":"right"` to operate one side as seen from outside. The server checks each moving leaf against every connected player, including the operator. If anyone occupies the swing path, the entire edit fails and the revision stays unchanged. `{"type":"respawn"}` returns to the original spawn. `{"type":"view","chunk":[-1,2],"radius":3}` changes the explorer region. Set `chunk` to `null` to follow the player.
 - The server saves dry checkpoints every two seconds, on disconnect, during world edits and at orderly shutdown. It rechecks clearance on resume. A crash can lose recent movement. World edits are committed before broadcast.
+
+### Player mining
+
+In either walking view, aim at terrain and hold the left mouse button or touch pickaxe. The client calls `online.mine(x,y,z)` once per completed hold interval and waits for acknowledgement and the corresponding world snapshot before starting the next cut. Release to stop. The server validates every request, including protection for other players’ spawn points that the client cannot see. The server advertises `miningReach` (12 studs) and `miningCooldownTicks` (15 simulation ticks, normally 250 ms) in `welcome`. Each attempt consumes the cooldown, including a miss. Explorer view cannot mine.
+
+X and Z are signed world studs. Y identifies a solid Quad layer above bedrock, from 0 to 65,534. Aim at the surface with `top - 1`. The point chooses the [globally aligned cell](../frustum-world/README.md#mining-cells). The server traces from the simulated player's eyes toward the center of that stud and layer. The center must be in reach and the requested cell must be the first solid along the ray. Water does not block the ray. The target itself must be solid. A cut cannot remove protected surface supports, subdivided shores or a connected player's respawn point. Affected reconnect checkpoints return to the player's spawn.
+
+After SQLite commits, the sender receives a private reply such as `{"type":"mineAck","x":7,"y":32766,"z":41,"removedQuads":3,"revision":2}`. The coordinates echo the request. The next regional snapshot supplies the authoritative terrain. Clients don’t send a revision, player ID, position or removal amount. If two players target the same cell, the first successful cut wins. An empty cell, a blocked cut or a failed save returns an error and leaves the world revision unchanged. Only authenticated administrative tools can restore cells.
 
 ## Browser diagnostics
 
@@ -164,7 +183,7 @@ Use `create_world` to test the current library in a separate draft. Publishing o
 
 **Local MCP** uses the [stdio client](../../mcp/README.md#edit-a-live-multiplayer-world) and the separate `--token-file` credential. This works even when remote MCP is disabled.
 
-Keep the database, backups and token private. New files use owner-only permissions on Unix. This is a guest server for trusted environments. Anyone with access to the game can join and operate nearby doors. Use TLS and access control at a reverse proxy before sharing over an untrusted network. Forward the original Host and WebSocket upgrade for `/ws`. Keep `POST /api/live` private to the server machine. It requires a loopback connection and the server bearer token.
+Keep the database, backups and token private. New files use owner-only permissions on Unix. This is a guest server for trusted environments. Anyone with access to the game can join, mine reachable terrain and operate nearby doors. Use TLS and access control at a reverse proxy before sharing over an untrusted network. Forward the original Host and WebSocket upgrade for `/ws`. Keep `POST /api/live` private to the server machine. It requires a loopback connection and the server bearer token.
 
 ## Screenshot renderers
 
