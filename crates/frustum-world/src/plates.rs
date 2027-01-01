@@ -208,6 +208,7 @@ mod tests {
             MAX_FEATURE_PARTS
         ];
         let column = Column {
+            feature_y: crate::MAX_ELEVATION - 2,
             profile: None,
             building: None,
             blend: None,

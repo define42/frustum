@@ -239,6 +239,8 @@ struct Tile<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     layers: Option<Vec<Layer>>,
     feature: Option<String>,
+    #[serde(rename = "featureY", skip_serializing_if = "Option::is_none")]
+    feature_y: Option<i32>,
     #[serde(rename = "multiPlot", skip_serializing_if = "Option::is_none")]
     multi_plot: Option<bool>,
     #[serde(rename = "groundMask", skip_serializing_if = "Option::is_none")]
@@ -300,10 +302,10 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                 let [u, y, v] = if compact {
                     [0; 3]
                 } else {
-                    [dx * PLOT_STUDS, col.floor(), dz * PLOT_STUDS]
+                    [dx * PLOT_STUDS, col.feature_y, dz * PLOT_STUDS]
                 };
                 for (i, p) in feature.parts.iter().enumerate() {
-                    if modified && world.missing_part(plot, col.floor(), feature.offset, p) {
+                    if modified && world.missing_part(plot, col.feature_y, feature.offset, p) {
                         count -= 1;
                         continue;
                     }
@@ -370,6 +372,8 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                     .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
                     .collect(),
                 feature: col.feature_id(plot),
+                feature_y: (col.feature.is_some() && col.feature_y != col.floor())
+                    .then_some(col.feature_y),
                 multi_plot: (compact && multi_plot).then_some(true),
                 ground_mask,
                 tiers,

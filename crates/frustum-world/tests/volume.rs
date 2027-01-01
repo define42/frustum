@@ -628,7 +628,12 @@ fn mining_keeps_features_and_shores_intact() {
     let tree = [18, -15];
     let original = w.plot(tree).unwrap();
     assert_eq!(w.mine_cell(144, 100, -120).unwrap(), 4);
-    assert!(w.mine_cell(144, 32758, -120).is_err());
+    assert!(w.mine_cell(144, 32758, -120).unwrap() > 0);
+    assert!(w.sample(tree).elevation < original.surface.elevation);
+    assert_eq!(
+        w.visible_plot(tree).unwrap().feature_y,
+        original.surface.elevation
+    );
     let after = w.plot(tree).unwrap();
     assert_eq!(after.feature, original.feature);
     assert_eq!(&after.parts[1..], &original.parts[1..]);

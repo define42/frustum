@@ -412,7 +412,7 @@ impl World {
                     }
                     continue;
                 }
-                let top = column.floor();
+                let top = column.feature_y;
                 if let Some(profile) = column.profile.as_deref() {
                     if !profile.is_solid(crate::BEDROCK) {
                         ground(x, z, PLOT_STUDS as u8, base - 1, base, false);
@@ -441,7 +441,14 @@ impl World {
                         );
                     }
                 } else {
-                    ground(x, z, PLOT_STUDS as u8, base, top, column.basin.is_some());
+                    ground(
+                        x,
+                        z,
+                        PLOT_STUDS as u8,
+                        base,
+                        column.floor(),
+                        column.basin.is_some(),
+                    );
                 }
                 let modified = self.removed_in([px, pz], PLOT_STUDS);
                 // The pack guarantees a complete, level Quad deck. Use one
@@ -609,7 +616,13 @@ impl World {
                     } else {
                         0
                     };
-                    let y = f64::from(surface.elevation + floor) / 3.;
+                    // A suspended deck or building still supports its original starts.
+                    let base = if floor != 0 && self.has_mining([px, pz]) {
+                        self.column([px, pz])?.feature_y
+                    } else {
+                        surface.elevation
+                    };
+                    let y = f64::from(base + floor) / 3.;
                     for x in candidates(px, near[0]) {
                         for z in candidates(pz, near[1]) {
                             let d = (x - near[0]).powi(2) + (z - near[1]).powi(2);

@@ -223,7 +223,7 @@ function inWater([x,y,z]) {
 }
 
 function bedAt(tile, x, z) {
-  if (tile.surfaceId) return tile.elevation+1;
+  if (tile.surfaceId) return (tile.featureY ?? tile.elevation)+1;
   if (!tile.shore) return tile.basin ? -tile.basin.depth : tile.elevation;
   return tile.shore.heights[(Math.floor(x/2)&3) + 4*(Math.floor(z/2)&3)];
 }

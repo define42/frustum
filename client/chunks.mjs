@@ -241,7 +241,7 @@ function chunkRecords({tiles, levels}, selectors) {
       if (!water && !brick.opacity) continue;
       // Arbitrary liquid volumes use the transparent pass. Sea-level
       // refraction assumes one shared horizontal plane.
-      const surface = normal[1] > 0 && (y !== top || t.groundMask !== 'all');
+      const surface = normal[1] > 0 && (y !== top || t.featureY != null || t.groundMask !== 'all');
       // The dry flag is per face so the entrance stays dry even when the
       // camera is outside and a different part of the frame contains water.
       const plateFinish = 8 | (3<<4) | (7<<14); // Ordinary studded plate.
@@ -313,9 +313,10 @@ function chunkRecords({tiles, levels}, selectors) {
     }
     if (t.faces) terrainFaces(t,u,v);
     else terrain(t.plates[0],u,v,floor,t.base,t.water ? full : studs,t.groundMask);
+    const mount = t.featureY ?? floor;
     if (t.distant) {
       for (const b of t.distant) {
-        instance(farTree,0,0,b.color,u+b.x,t.elevation/3+b.y,v+b.z,b.right-b.x,b.top-b.y,b.back-b.z,b.material);
+        instance(farTree,0,0,b.color,u+b.x,mount/3+b.y,v+b.z,b.right-b.x,b.top-b.y,b.back-b.z,b.material);
       }
       if (!selectors && (level & farTree)) continue;
     }
@@ -327,7 +328,7 @@ function chunkRecords({tiles, levels}, selectors) {
       const [hex, px, py, pz, hidden] = t.parts[i];
       const info = design(hex);
       if (info.opacity === 0) continue;
-      const x = u+px, y = (floor+py)/3, z = v+pz;
+      const x = u+px, y = (mount+py)/3, z = v+pz;
       // A pane is a stack of matching glass bricks. Draw just its outer
       // box so internal horizontal faces cannot tint the same view twice.
       if (info.pane) {

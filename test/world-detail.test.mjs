@@ -584,3 +584,16 @@ test('the walking window clips at the signed plot limits', () => {
     assert.ok(z >= hi-2 && z <= hi);
   }
 });
+
+test('mined ground leaves shared tree parts and distant crowns at their mount',()=>{
+  const v=viewer();
+  const tree={...grass,feature:'tall-tree',parts:[['foliage',0,12,0]],
+    tiers:[{min:[0,12,0],max:[8,16,8],color:0xffffff}]};
+  const cut={...grass,feature:tree.feature,elevation:6,featureY:18};
+  const chunk=v.expandChunk(0,0,[tree,cut]);
+  for(const distance of [4,240]){
+    v.updateDetail(chunk,0,0,2,3,[distance,10,4]);
+    const rows=v.chunkRecords(chunk);
+    assert.equal(rows.at(-9),10);
+  }
+});

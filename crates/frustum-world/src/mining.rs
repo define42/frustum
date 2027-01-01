@@ -290,14 +290,8 @@ fn mineable(col: &Column<'_>, range: Span) -> Result<u16, String> {
         return Err("Cannot mine a subdivided shoreline".into());
     }
     let profile = col.terrain_at([0, 0]);
-    if range.bottom < profile.top
-        && range.top >= profile.top
-        && (col.feature.is_some()
-            || col.building.is_some()
-            || col.surface.water.is_some()
-            || col.surface.surface_id.is_some())
-    {
-        return Err("Mining would remove surface support".into());
+    if range.bottom < profile.top && range.top >= profile.top && col.surface.water.is_some() {
+        return Err("Mining would remove a water bed".into());
     }
     Ok((range.bottom..range.top)
         .filter(|&y| profile.is_solid(y))

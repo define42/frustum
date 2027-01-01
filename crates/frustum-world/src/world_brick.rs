@@ -153,7 +153,7 @@ impl Column<'_> {
                 let [ox, oz] = feature.offset;
                 for part in feature.parts {
                     let [x, y, z] = local_anchor(part).ok_or("Invalid world brick")?;
-                    check([ox + x, self.floor() + y, oz + z])?;
+                    check([ox + x, self.feature_y + y, oz + z])?;
                 }
             }
         }

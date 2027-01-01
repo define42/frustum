@@ -31,7 +31,8 @@ function chunkEmitters(chunk, palette, seed) {
     const u = i%8, v = i>>3, x = u*8+4, z = v*8+4;
     const root = Math.imul(chunk.x*8+u,0x9e3779b1) ^ Math.imul(chunk.z*8+v,0x85ebca77) ^ seed;
     const floor = (t.basin ? -t.basin.depth : t.elevation)/3;
-    const top = t.surfaceId ? floor+1/3 : t.shore ? t.shore.heights[10]/3 : floor;
+    const mount = t.featureY == null ? floor : t.featureY/3;
+    const top = t.surfaceId ? mount+1/3 : t.shore ? t.shore.heights[10]/3 : floor;
     for (let j=0; j<surface?.length; j++) {
       add(surface[j],root ^ Math.imul(j+1,0x27d4eb2d),x,top,z);
     }
@@ -61,7 +62,7 @@ function chunkEmitters(chunk, palette, seed) {
           if (t.feature !== rule.template) break;
           let height = 0;
           for (const [hex,,py] of t.parts) height = Math.max(height,py/3+design(hex).size[1]);
-          if (height>0) add(rule,key,x,floor+height,z);
+          if (height>0) add(rule,key,x,mount+height,z);
           break;
         }
         case 'brick': {
@@ -73,7 +74,7 @@ function chunkEmitters(chunk, palette, seed) {
             if (hex.toLowerCase() !== id) continue;
             const [w,h,d] = design(hex).size;
             const salt = Math.imul(px,73856093)^Math.imul(py,19349663)^Math.imul(pz,83492791);
-            add(rule,key^salt,x-4+px+w/2,floor+py/3+h,z-4+pz+d/2);
+            add(rule,key^salt,x-4+px+w/2,mount+py/3+h,z-4+pz+d/2);
             if (++matches===8) break;
           }
           break;

@@ -1710,6 +1710,32 @@ mod tests {
     }
 
     #[test]
+    fn player_mines_tree_support_without_moving_the_tree_after_reload() {
+        let mut game = mining_game();
+        game.edit(
+            2,
+            vec![WorldAction::Structure {
+                plot: [-1, 0],
+                template: "tall-pine".into(),
+            }],
+        )
+        .unwrap();
+        let (id, _) = game.join(None, false).unwrap();
+        let before = game.world.plot([-1, 0]).unwrap();
+        let reply = game.play(id, mine(-1, 32766, 4)).unwrap().unwrap();
+        assert_eq!(reply["removedQuads"], 3);
+        assert_eq!(game.revision, 4);
+        game.admin(Operation::Reload {
+            revision: 4,
+            pack: None,
+        })
+        .unwrap();
+        let after = game.world.plot([-1, 0]).unwrap();
+        assert_eq!(after.surface.elevation, 16);
+        assert_eq!(&after.parts[1..], &before.parts[1..]);
+    }
+
+    #[test]
     fn mining_a_walked_to_plot_repairs_the_checkpoint_and_allows_falling() {
         let mut game = mining_game();
         let (id, token) = game.join(None, false).unwrap();

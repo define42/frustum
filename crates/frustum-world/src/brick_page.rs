@@ -357,7 +357,7 @@ impl World {
                     page.bricks -= f
                         .parts
                         .iter()
-                        .filter(|p| self.missing_part(plot, col.floor(), f.offset, p))
+                        .filter(|p| self.missing_part(plot, col.feature_y, f.offset, p))
                         .count() as u32;
                 }
             }
@@ -480,6 +480,7 @@ impl World {
                 continue;
             }
             let Some(f) = col.feature else { continue };
+            let y = col.feature_y;
             if !self.removed_in(plot, PLOT_STUDS)
                 && f.id.starts_with("tall-")
                 && col.building.is_none()
@@ -503,7 +504,7 @@ impl World {
                 // Sparse seeded plants are cheaper as shared instances.
                 let merge = compact && (f.id.starts_with("building.") || self.edit(plot).is_some());
                 for part in f.parts {
-                    if self.missing_part(plot, col.floor(), f.offset, part) {
+                    if self.missing_part(plot, col.feature_y, f.offset, part) {
                         continue;
                     }
                     page.part(at(part.at), part, merge)?;

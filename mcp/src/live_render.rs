@@ -340,7 +340,8 @@ impl Scene {
                 .feature
                 .as_ref()
                 .map(|f| world.stud_coverage_at(plot, f));
-            let covered = coverage.as_ref().is_some_and(|c| c.ground == u64::MAX);
+            let covered = tile.feature_y == tile.surface.elevation
+                && coverage.as_ref().is_some_and(|c| c.ground == u64::MAX);
             for f in faces {
                 let [a, b, c] = f.min;
                 let [u, v, w] = f.max;
@@ -411,11 +412,7 @@ impl Scene {
                     plot,
                     feature,
                     &coverage.parts,
-                    [
-                        x,
-                        tile.basin.map_or(tile.surface.elevation, |b| -b.depth),
-                        z,
-                    ],
+                    [x, tile.feature_y, z],
                     None,
                 )?;
             }
@@ -532,7 +529,14 @@ impl Scene {
                 }
             }
         }
-        self.feature_parts(world, plot, feature, &coverage.parts, [x, y, z], None)
+        self.feature_parts(
+            world,
+            plot,
+            feature,
+            &coverage.parts,
+            [x, tile.feature_y, z],
+            None,
+        )
     }
 
     fn building_edges(&mut self, world: &World) -> Result<(), String> {
@@ -565,7 +569,7 @@ impl Scene {
                     plot,
                     feature,
                     &coverage.parts,
-                    [x, tile.surface.elevation, z],
+                    [x, tile.feature_y, z],
                     Some(&view),
                 )?;
             }

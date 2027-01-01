@@ -210,6 +210,8 @@ pub struct VisiblePlot<'a> {
     /// height and finish. Use World::shore_layers for physical brick boundaries.
     /// Read that height at `shore.heights[(z / 2 * 4 + x / 2) as usize]`.
     pub plates: Vec<(u64, i32, i32)>,
+    /// Original mount in Quads relative to sea level, independent of mining.
+    pub feature_y: i32,
     pub feature: Option<Feature<'a>>,
 }
 
@@ -687,6 +689,7 @@ impl World {
         let mut column = self.ground(coord, surface)?;
         if let Some(kind) = column.surface.water.filter(|_| column.profile.is_none()) {
             let basin = self.basin(coord, kind);
+            column.feature_y = -basin.depth;
             column.basin = Some(basin);
             column.feature = self.reef(coord, kind, basin.depth);
         } else if let Some(geometry) = self.landmark_geometry(coord) {
@@ -857,6 +860,7 @@ impl World {
                     })
                 }),
             building: None,
+            feature_y: surface.elevation,
             surface,
             basin: None,
             shore: None,
@@ -889,6 +893,7 @@ impl World {
             beach: column.beach,
             tone,
             plates: column.plates(tone)?,
+            feature_y: column.feature_y,
             feature: column.feature,
             column: column.profile.clone(),
         })
@@ -1006,6 +1011,8 @@ struct Column<'a> {
     shore: Option<Shore>,
     beach: bool,
     ground: u64,
+    // Capture the original mounting plane before excavation lowers the ground.
+    feature_y: i32,
     feature: Option<Feature<'a>>,
 }
 
@@ -1065,7 +1072,7 @@ impl Column<'_> {
             shore.append(&prefix, [u, v], layers, out);
             return Ok(());
         }
-        let top = self.floor();
+        let top = self.feature_y;
         if let Some(start) = self.cap_bottom() {
             out.push(Placement {
                 swing: 0,

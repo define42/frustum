@@ -253,20 +253,21 @@ fn representative<'a>(
     mesh: &mut Mesh,
     [x, z]: [i32; 2],
     size: i32,
-) -> ([i32; 2], Surface<&'a str>, bool) {
+) -> ([i32; 2], Surface<&'a str>, bool, i32) {
     // At strides one and two every plot is sampled exactly once. Draw a
     // clipped silhouette there and suppress any tree replaced by the site.
     let mut sample = |p: [i32; 2]| {
         let (mut surface, site) = world.surface_at(p, world.home_at(p));
+        let mount = surface.elevation;
         if world.has_mining(p) {
             surface = world.sample(p);
         }
         if size <= 2 {
             if let Some(s) = site {
-                features::scenery(mesh, world.scenery_geometry(s, p), p, surface.elevation);
+                features::scenery(mesh, world.scenery_geometry(s, p), p, mount);
             }
         }
-        (p, surface, site.is_some())
+        (p, surface, site.is_some(), mount)
     };
     if size == 1 {
         return sample([x, z]);
@@ -274,7 +275,7 @@ fn representative<'a>(
     let a = size / 4;
     let b = size - 1 - a;
     let mut samples = [[a, a], [b, a], [a, b], [b, b]].map(|[dx, dz]| sample([x + dx, z + dz]));
-    samples.sort_unstable_by_key(|(_, s, _)| s.elevation);
+    samples.sort_unstable_by_key(|(_, s, _, _)| s.elevation);
     if world
         .pack()
         .biome(samples[3].1.biome)
@@ -345,8 +346,14 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
         }
         // At two thousand studs and beyond, represent a whole group of
         // four chunks by one terrain sample and its dominant tree crown.
-        let (p, surface, scenery) = representative(world, &mut mesh, [ox, oz], size);
-        let col = world.ground(p, surface)?;
+        let (p, surface, scenery, mount) = representative(world, &mut mesh, [ox, oz], size);
+        let col = world.ground(
+            p,
+            Surface {
+                elevation: mount,
+                ..surface
+            },
+        )?;
         let y = surface.lake_level.unwrap_or(surface.elevation)
             + i32::from(surface.surface_id.is_some());
         let edge = PLOT_STUDS * size;
@@ -355,7 +362,7 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
         mesh.face(&corners, rgb, material);
         mesh.ground_walls(corners, [0; 4], rgb, edge);
         if let Some(tree) = col.feature.filter(|_| !scenery) {
-            features::tree(&mut mesh, tree, [edge / 2, y, edge / 2], size);
+            features::tree(&mut mesh, tree, [edge / 2, mount, edge / 2], size);
         }
         for vertex in &mut mesh.vertices {
             vertex.attributes[3] = 2;
@@ -379,8 +386,14 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
                     continue;
                 }
             }
-            let (p, surface, scenery) = representative(world, &mut mesh, plot, size);
-            let col = world.ground(p, surface)?;
+            let (p, surface, scenery, mount) = representative(world, &mut mesh, plot, size);
+            let col = world.ground(
+                p,
+                Surface {
+                    elevation: mount,
+                    ..surface
+                },
+            )?;
             let y = surface.lake_level.unwrap_or(surface.elevation)
                 + i32::from(surface.surface_id.is_some());
             let tone = if world.lots.contains_key(&p) || world.home_at(p).is_some() {
@@ -388,7 +401,7 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
             } else {
                 if let Some(tree) = col.feature.filter(|_| !scenery) {
                     let center = |i| (i as i32 * 2 + size) * PLOT_STUDS / 2;
-                    features::tree(&mut mesh, tree, [center(x), y, center(z)], size);
+                    features::tree(&mut mesh, tree, [center(x), mount, center(z)], size);
                 }
                 col.ground_tone(world.seed(), p)?
             };

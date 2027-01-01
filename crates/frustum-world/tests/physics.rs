@@ -525,3 +525,72 @@ fn excavating_packed_shore_preserves_adjacent_courses() {
     );
     assert!(!w.chunk([1, -1]).unwrap().brick_ids().any(|b| b == id));
 }
+
+#[test]
+fn player_can_mine_beside_a_trunk_without_moving_or_restoring_tree_bricks() {
+    let mut w = world(201);
+    for plot in [[0, 0], [-1, 0]] {
+        w.edit_terrain(plot, 12).unwrap();
+    }
+    w.place_structure([-1, 0], "tall-pine").unwrap();
+    let p = Player::spawn(&w, [4., 4., 4.]).unwrap();
+    let trunk = aim(&w, &p, [-8., -3., 0.]);
+    let ground = aim(&w, &p, [-5., -4.65, 0.]);
+    assert!(ground.brick.is_none() && !ground.protected);
+    let before = at(&w, -3.5, 4.);
+    let cut = |w: &mut World| {
+        w.mine_for_player(&p, ground.x, ground.y, ground.z, |_| Ok(()))
+            .unwrap()
+    };
+    assert_eq!(cut(&mut w), 4);
+    let after = at(&w, -3.5, 4.);
+    assert!(after[0].max[1] < before[0].max[1]);
+    assert_eq!(&after[1..], &before[1..]);
+    let again = aim(&w, &p, [-8., -3., 0.]);
+    assert_eq!(again.brick, trunk.brick);
+    assert_eq!(again.min, trunk.min);
+    let id = trunk.brick.unwrap();
+    w.mine_brick_for_player(&p, id, trunk.point.unwrap(), |_, _, _| Ok(()))
+        .unwrap();
+    w.mine_cell(-1, ground.y - 4, 4).unwrap();
+    let mut restored = World::restore(w.changes().clone(), pack()).unwrap();
+    assert!(restored.is_removed(id));
+    assert!(!restored
+        .chunk([-1, 0])
+        .unwrap()
+        .brick_ids()
+        .any(|b| b == id));
+    assert_eq!(restored.plot([-1, 0]).unwrap(), w.plot([-1, 0]).unwrap());
+    assert!(restored.restore_cell(-1, ground.y, 4).unwrap());
+    assert!(!restored
+        .chunk([-1, 0])
+        .unwrap()
+        .brick_ids()
+        .any(|b| b == id));
+}
+
+#[test]
+fn excavation_preserves_house_floor_door_and_paved_starts() {
+    let mut w = world(42);
+    w.place_building(Structure {
+        id: "house".into(),
+        plot: [0, 0],
+        elevation: 3,
+        plan: Plan::default(),
+    })
+    .unwrap();
+    w.pave([0, -1], [0, -1], 3, Paving::Road).unwrap();
+    let house = [1, 2];
+    let parts = w.plot(house).unwrap().parts;
+    let inside = Player::spawn(&w, [12., 7. / 3., 17.5]).unwrap();
+    let road = w.spawn_player([4., -4.]).unwrap().state().position;
+    for (x, z) in [(12, 17), (4, -4)] {
+        assert_eq!(w.mine_cell(x, 32750, z).unwrap(), 3);
+        assert_eq!(w.mine_cell(x, 32747, z).unwrap(), 4);
+    }
+    let mut w = World::restore(w.changes().clone(), pack()).unwrap();
+    assert_eq!(&w.plot(house).unwrap().parts[1..], &parts[1..]);
+    assert_eq!(w.spawn_player([4., -4.]).unwrap().state().position, road);
+    assert!(Player::spawn(&w, inside.state().position).is_ok());
+    assert_eq!(w.use_door(&inside).unwrap().id, "house");
+}

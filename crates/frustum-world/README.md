@@ -88,7 +88,7 @@ On foot, `World::mining_target` selects the first solid along the camera ray and
 
 `mine_brick_for_player` checks the reach and first hit again and commits one removal. A failed commit restores the piece. Save files store the sorted IDs in `removed`. A removal matches the anchor and full design, including rotation. It remains effective if the same design returns at that anchor. Regenerating the owning chunk clears its removals.
 
-Trees, building parts, paving, slopes, doors and individual packed shore courses can be mined. Adjacent pieces stay in place, even if they lose support. Ordinary ground uses mining cells. Shared shoreline foundations and terrain supporting structures remain protected. Water levels and coarse distant terrain keep their generated profiles.
+Trees, building parts, paving, slopes, doors and individual packed shore courses can be mined. Adjacent pieces stay in place, even if they lose support. Ordinary ground uses mining cells. Mining exposed ground under a tree, building or paved surface leaves the original bricks in place. Shared shoreline foundations and natural water beds remain protected. Water levels and coarse distant terrain keep their generated profiles.
 
 ### Mining cells
 
@@ -103,7 +103,7 @@ if let Some(y) = top.checked_sub(1) {
 }
 ```
 
-The result counts solid Quad layers removed. Repeating the operation or targeting existing air returns zero. Use `is_mined` to check the excavation bit and `restore_cell` to clear it. Existing caves and water remain in place. Tunnels can run beneath buildings and trees. Removing a protected surface support or mining a subdivided shoreline returns an error. Restore the affected masks before replacing an excavated plot with a terrain or section edit. Regenerating a chunk clears its masks.
+The result counts solid Quad layers removed. Repeating the operation or targeting existing air returns zero. Use `is_mined` to check the excavation bit and `restore_cell` to clear it. Existing caves and water remain in place. A surface cut lowers the terrain without changing the mounting height of features. The generator reconstructs that height from the plot before applying excavation masks, keeping each original `WorldBrickId` stable across saves. Natural water beds and subdivided shorelines reject surface cuts. Restore the affected masks before replacing an excavated plot with a terrain or section edit. Regenerating a chunk clears its masks.
 
 Each modified section stores 24 horizontal layers of 64 bits, or 192 bytes of mask data. The optional `mined` array in a save encodes each mask as 384 hexadecimal characters to preserve all bits in JavaScript. Each word covers one layer from the bottom up, with bit index `8 * local_plot_z + local_plot_x`. Empty sections disappear. Excavations consume no plot edits and can produce more than 32 cavities in a derived column. The authored column limits still apply to explicit replacements.
 
@@ -151,7 +151,7 @@ The volcanic example has a crest at plot `[10,-18]` at layer 56. The crater floo
 
 On seed 80, [Glacier](../../examples/world/content/biomes/glacier.json) has a frozen basin at plot `[12,1]` connected to a channel at `[12,-3]`. The player can spawn on the basin and walk north across the chunk boundary into the channel. Both shapes report `surfaceId` of `ice` and have no water volume.
 
-A named surface adds a solid tile layer one Quad above the supporting terrain elevation. The player stands on this layer. The surface definition controls spawn eligibility, contact damage, particles and map color. Generated houses skip these plots. Replacing the layer with ordinary terrain clears its effects. Regenerating the chunk restores them. Placing a registered surface template by hand activates its rules even outside its source biome.
+A named surface adds a solid tile layer one Quad above the original terrain elevation. The player stands on this layer. The surface definition controls spawn eligibility, contact damage, particles and map color. Generated houses skip these plots. Replacing the layer with ordinary terrain clears its effects. Regenerating the chunk restores them. Placing a registered surface template by hand activates its rules even outside its source biome.
 
 ## Water
 
