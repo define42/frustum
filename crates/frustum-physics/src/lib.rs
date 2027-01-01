@@ -149,6 +149,11 @@ impl Contact {
 /// Supply every collider intersecting an inclusive horizontal query rectangle.
 /// The controller performs the precise contact tests, including vertical bounds.
 pub trait Scene {
+    /// Lower respawn boundary and highest permitted head position, in studs.
+    fn vertical_limits(&self) -> [f64; 2] {
+        [-64., f64::INFINITY]
+    }
+
     fn visit(&self, min: [f64; 2], max: [f64; 2], emit: &mut dyn FnMut(Collider));
 
     /// Player contacts default to the exact scene boxes. A scene may replace
@@ -240,7 +245,7 @@ impl Player {
         let [x, y, z] = position;
         let mut supported = false;
         let mut sole_lift = 0_f64;
-        let mut blocked = false;
+        let mut blocked = y + HEIGHT > scene.vertical_limits()[1];
         scene.visit_player(
             [x - RADIUS, z - RADIUS],
             [x + RADIUS, z + RADIUS],
@@ -255,7 +260,8 @@ impl Player {
                     supported |= centered;
                     sole_lift = sole_lift.max(c.sole_lift);
                 }
-                blocked |= c.intersects_height(y) || (c.water && centered && y <= c.max[1] + EPS);
+                blocked |= c.intersects_height(y)
+                    || (c.water && centered && c.min[1] <= y + HEIGHT && y <= c.max[1] + EPS);
             },
         );
         if blocked || !supported {
@@ -332,10 +338,14 @@ impl Player {
     /// True if the current body and its respawn point remain free of solids
     /// after a change such as opening a door. This also works in midair.
     pub fn has_clearance(&self, scene: &(impl Scene + ?Sized)) -> bool {
+        let sky = scene.vertical_limits()[1];
         [self.state.position, self.start]
             .into_iter()
             .all(|position| {
-                let [x, _, z] = position;
+                let [x, y, z] = position;
+                if y + HEIGHT > sky {
+                    return false;
+                }
                 let mut clear = true;
                 scene.visit_player(
                     [x - RADIUS, z - RADIUS],
@@ -444,6 +454,8 @@ impl Player {
         } else {
             STEP_HEIGHT
         };
+        let [lower, upper] = scene.vertical_limits();
+        let highest_sole = upper - HEIGHT;
         let surface = water.filter(|w| w.surface - y <= FLOAT_DEPTH + 0.25);
         for (axis, change, intent) in [(0, dx, mx), (2, dz, mz)] {
             let v = &mut s.velocity[axis];
@@ -460,7 +472,15 @@ impl Player {
                     max_y = w.surface + if input.jump { 10. / 3. } else { BANK_HEIGHT };
                 }
             }
-            let moved = horizontal(&self.nearby, &mut s.position, axis, delta, max_y);
+            // The grounded branch accepts a completed step before the vertical
+            // sweep. Reserve headroom for both dry steps and climbing a bank.
+            let moved = horizontal(
+                &self.nearby,
+                &mut s.position,
+                axis,
+                delta,
+                max_y.min(highest_sole),
+            );
             if (moved - delta).abs() > EPS {
                 *v = 0.;
             }
@@ -492,7 +512,7 @@ impl Player {
         let mut rate = 0;
         let mut floor = f64::NEG_INFINITY;
         let mut sole_lift = 0_f64;
-        let mut ceiling = f64::INFINITY;
+        let mut ceiling = highest_sole;
         for contact in &self.nearby {
             let c = contact.at(s.position);
             if c.water || !c.under(s.position) {
@@ -550,7 +570,7 @@ impl Player {
                 }
             }
         }
-        if s.health == 0 || (s.position[1] < -64. && immersion(&self.nearby, s.position).is_none())
+        if s.health == 0 || (s.position[1] < lower && immersion(&self.nearby, s.position).is_none())
         {
             self.respawn();
         }

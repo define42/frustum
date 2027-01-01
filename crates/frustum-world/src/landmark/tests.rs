@@ -119,6 +119,7 @@ fn edits_cannot_clip_a_city_and_legacy_conflicts_survive_region_filtering() {
     assert_eq!(restored.minas_tirith_approach(), None);
     let mut legacy = world.changes().clone();
     legacy.edits.push(Edit {
+        column: None,
         plot,
         elevation: Some(13),
         template: None,

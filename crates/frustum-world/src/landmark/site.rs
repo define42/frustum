@@ -55,6 +55,10 @@ fn survey(generator: terrain::Generator, pack: &Pack) -> Option<Site> {
     }
     let seed = generator.seed;
     let sample = |p| terrain::sample(generator, p, pack);
+    let tallest = (0..(SIDE * SIDE) as usize)
+        .map(|i| super::roof(i).0)
+        .max()
+        .unwrap();
     let candidate = |[x, z]: [i32; 2]| {
         // Match the first natural plot outside the gate. Keep its path
         // clear of vegetation, including trees borrowed from another biome.
@@ -62,7 +66,9 @@ fn survey(generator: terrain::Generator, pack: &Pack) -> Option<Site> {
         let gate = sample(approach);
         if !pack.biome(gate.biome)?.landmark
             || gate.surface_id.is_some()
+            || gate.sparse()
             || gate.elevation <= 4
+            || gate.elevation + tallest > crate::MAX_ELEVATION
             || pack
                 .sample_plot(gate.biome, seed, approach)
                 .ok()?
@@ -88,7 +94,11 @@ fn survey(generator: terrain::Generator, pack: &Pack) -> Option<Site> {
         for j in z..z + SIDE {
             for i in x..x + SIDE {
                 let s = sample([i, j]);
-                if s.biome != gate.biome || s.water.is_some() || s.surface_id.is_some() {
+                if s.biome != gate.biome
+                    || s.water.is_some()
+                    || s.surface_id.is_some()
+                    || s.sparse()
+                {
                     return None;
                 }
             }

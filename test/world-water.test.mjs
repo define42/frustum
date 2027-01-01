@@ -13,6 +13,7 @@ test('floating in first person can idle without missing a dive or a landing', ()
   const memory = new WebAssembly.Memory({initial:1});
   new Float64Array(memory.buffer,8,5).set([0,0,0,0,1]);
   const scope = {
+    inWater:([,y])=>y<0,
     view, keys, initial:state(-4), reducedMotion:{ matches:true },
     document:{ hidden:false }, $:() => ({ open:false }),
     api:{ memory, walk_input(...args) {

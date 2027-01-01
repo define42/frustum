@@ -206,6 +206,10 @@ fn body(part: &Placement, brick: Brick, x: f64, layer: i32, z: f64) -> Collider 
 }
 
 impl Scene for World {
+    fn vertical_limits(&self) -> [f64; 2] {
+        [crate::BEDROCK, crate::SKY_LIMIT].map(|y| f64::from(crate::elevation(y)) / 3.)
+    }
+
     fn current(&self, xz: [f64; 2]) -> [f64; 2] {
         let plot = xz.map(|s| (s / SIDE).floor() as i32);
         let column = self
@@ -320,12 +324,12 @@ impl World {
                 let column = self
                     .column([px, pz])
                     .expect("validated world biome and feature");
-                let mut ground = |x: f64, z: f64, cells: u8, top: i32| {
+                let mut ground = |x: f64, z: f64, cells: u8, bottom: i32, top: i32, wet: bool| {
                     let side = f64::from(cells);
                     let floor = f64::from(top) / 3.;
-                    // Seal the sides of each column below the deepest adjacent bed.
+
                     let mut bed = Collider::solid(
-                        [x, f64::from(crate::BEDROCK) / 3., z],
+                        [x, f64::from(bottom) / 3., z],
                         [x + side, floor, z + side],
                     );
                     if matches!(query, Query::Player) {
@@ -336,20 +340,51 @@ impl World {
                         // Ground and shoreline cells have full stud grids.
                         studs(&Brick::new(cells, cells), x, floor, z, &mut visible);
                     }
-                    if top < 0 {
+                    if wet && top < 0 {
                         visible(
                             Collider::water([x, floor, z], [x + side, 0., z + side]),
                             None,
                         );
                     }
                 };
+                let base = crate::elevation(crate::BEDROCK);
                 if let Some(shore) = &column.shore {
                     for [dx, top, dz] in shore.cells() {
-                        ground(x + f64::from(dx), z + f64::from(dz), 2, top);
+                        ground(x + f64::from(dx), z + f64::from(dz), 2, base, top, true);
                     }
                     continue;
                 }
                 let top = column.floor();
+                if let Some(profile) = column.profile.as_deref() {
+                    if !profile.is_solid(crate::BEDROCK) {
+                        ground(x, z, PLOT_STUDS as u8, base - 1, base, false);
+                    }
+                    for span in profile.solids() {
+                        ground(
+                            x,
+                            z,
+                            PLOT_STUDS as u8,
+                            crate::elevation(span.bottom),
+                            crate::elevation(span.top),
+                            false,
+                        );
+                    }
+                    for water in &profile.water {
+                        visible(
+                            Collider::water(
+                                [x, f64::from(crate::elevation(water.bottom)) / 3., z],
+                                [
+                                    x + SIDE,
+                                    f64::from(crate::elevation(water.top)) / 3.,
+                                    z + SIDE,
+                                ],
+                            ),
+                            None,
+                        );
+                    }
+                } else {
+                    ground(x, z, PLOT_STUDS as u8, base, top, column.basin.is_some());
+                }
                 // The pack guarantees a complete, level Quad deck. Use one
                 // continuous contact for movement, including across tile seams.
                 if let Some(id) = column
@@ -358,7 +393,7 @@ impl World {
                     .filter(|_| matches!(query, Query::Player))
                 {
                     let mut deck = Collider::solid(
-                        [x, f64::from(crate::BEDROCK) / 3., z],
+                        [x, f64::from(top) / 3., z],
                         [x + SIDE, f64::from(top + 1) / 3., z + SIDE],
                     );
                     let surface = self.pack.surface(id).expect("validated surface");
@@ -367,7 +402,6 @@ impl World {
                     visible(deck, None);
                     continue;
                 }
-                ground(x, z, PLOT_STUDS as u8, top);
                 if let Some(feature) = column.feature {
                     let [ox, oz] = feature.offset;
                     let flights = if matches!(query, Query::Player) {

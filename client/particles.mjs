@@ -51,7 +51,11 @@ function chunkEmitters(chunk, palette, seed) {
           }
           break;
         case 'water':
-          if (top<0 && rule.offset>=top) add(rule,key,x,0,z);
+          if (t.column) {
+            for (const w of t.column.water ?? []) {
+              if (rule.offset >= (w.bottom-w.top)/3) add(rule,key,x,(w.top-api.sea_level())/3,z);
+            }
+          } else if (top<0 && rule.offset>=top) add(rule,key,x,0,z);
           break;
         case 'vegetation': {
           if (t.feature !== rule.template) break;

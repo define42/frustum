@@ -56,7 +56,7 @@ fn main() {
         let [x, y, z] = [at[0] + WIDTH / 2, at[1] + 1, at[2] + WIDTH / 2];
         let top = y + brick.height_layers();
         assert!(x >= 0 && z >= 0 && x + w <= WIDTH && z + d <= WIDTH);
-        assert!(y >= 0 && top <= i32::from(i16::MAX) - grid::MAX_ELEVATION);
+        assert!(y >= 0 && top <= i32::from(i16::MAX) - grid::COMPACT_ELEVATION);
         for j in z / PLOT_STUDS..=(z + d - 1) / PLOT_STUDS {
             for i in x / PLOT_STUDS..=(x + w - 1) / PLOT_STUDS {
                 let roof = &mut roofs[(j * SIDE + i) as usize];

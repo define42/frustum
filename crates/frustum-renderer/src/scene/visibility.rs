@@ -202,8 +202,16 @@ impl Walls {
         {
             return;
         }
-        for &(selector, b) in &self.boxes {
+        for &(selector, mut b) in &self.boxes {
             if (!skip_supports || selector & SHARED_SUPPORT == 0) && selected(selector, levels) {
+                // A sparse wall can extend thousands of studs to bedrock.
+                // Rank and project a nearby slice so its remote midpoint
+                // cannot displace the wall from the closest face tests.
+                if selector & SHARED_SUPPORT != 0 && b.max.y - b.min.y > REACH {
+                    let y = local.y.clamp(b.min.y, b.max.y);
+                    b.min.y = b.min.y.max(y - 2. * PLOT);
+                    b.max.y = b.max.y.min(y + 2. * PLOT);
+                }
                 walls.add(b.translated(offset));
             }
         }
@@ -289,6 +297,7 @@ pub(crate) struct Visibility {
     pub water: Vec<WaterDraw>,
     pub glass: Vec<GlassDraw>,
     pub animated: bool,
+    pub at_waterline: bool,
     pub underside_only: bool,
 }
 
@@ -438,17 +447,22 @@ impl Visibility {
         self.glass.clear();
         self.water.clear();
         self.animated = false;
+        self.at_waterline = false;
         self.underside_only = walking && eye.y < 0.;
         let planes = planes(clip);
         for (chunk, offset, scene, _) in chunks {
             self.collect_glass(chunk, offset, scene, &planes, axis, per_pane);
-            // The near clip plane can cut away the sheet just before the eye
-            // submerges. Keep the seabed light moving (see copy_surface).
-            self.animated |= walking && eye.y < 0.2 && !scene.water.is_empty();
             for batch in &scene.water {
                 let b = batch.bounds.translated(offset);
+                // A sheet at the eye can be clipped away while the bed is
+                // still visible. The viewer resolves the exact cell and
+                // volume inside these batch bounds, even on a mixed shore.
+                if walking && eye.y < 0.2 && b.min.y <= 0. && b.max.y >= 0. {
+                    self.at_waterline |=
+                        eye.xz().cmpge(b.min.xz()).all() && eye.xz().cmplt(b.max.xz()).all();
+                }
                 if !b.visible(&planes)
-                    || self.walls.hides(b)
+                    || self.walls.hides_solid(b)
                     || near_floor.is_some_and(|floor| self.ground.hides(eye, floor, b))
                 {
                     continue;
@@ -604,7 +618,7 @@ mod tests {
     #[test]
     fn page_changes_refresh_landscape_ownership_without_rebuilding_local_visibility() {
         let key = IVec2::new(0, -4);
-        let land = Landscape(vec![(key, Vec3::new(64., 85., 64.), 0..6)]);
+        let land = Landscape(vec![(key, 0., Vec3::new(64., 85., 64.), 0..6)]);
         let glass = crate::packed_material(4 << 14);
         let row = [0., 4., 4., 4., 1., 1., 1., 1., 1., 1., glass];
         let (mut page, _) =
@@ -957,6 +971,54 @@ mod tests {
             std::iter::once((IVec2::ZERO, Vec3::ZERO, &elevated, &[][..])),
         );
         assert!(v.animated);
+    }
+
+    #[test]
+    fn clipped_surface_keeps_bed_light_only_at_the_camera() {
+        let water = scene(&[sheet(0., 0.)]);
+        let mut v = Visibility::default();
+        for (x, y, at_waterline) in [
+            (4., -1., true),
+            (4., 0.01, true),
+            (4., 0.21, false),
+            (8., -1., false),
+            (-4., -1., false),
+        ] {
+            let eye = Vec3::new(x, y, 4.);
+            let clip = perspective(eye, eye - Vec3::Y - 0.001 * Vec3::Z, 1., 1.5, 0.);
+            v.update(
+                clip,
+                eye.extend(1.).into(),
+                std::iter::once((IVec2::ZERO, Vec3::ZERO, &water, &[][..])),
+            );
+            assert_eq!(v.at_waterline, at_waterline, "{eye:?}");
+            if y < 0. {
+                assert!(v.water.is_empty() && !v.animated);
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_terrain_spans_hide_water_without_drawing_or_filling_the_cave() {
+        let eye = Vec3::new(0., -2., 0.);
+        let clip = perspective(eye, eye - Vec3::Z, 1.2, 1.5, 0.);
+        let water = sheet(-4., -32.);
+        let rock = |y, height, code| [0., -8., y, -10., 16., height, 8., 1., 1., 1., code];
+        let visible = |rows: &[[f32; 11]]| {
+            let s = scene(rows);
+            assert!(s.batches.is_empty());
+            let mut v = Visibility::default();
+            v.update(
+                clip,
+                eye.extend(1.).into(),
+                std::iter::once((IVec2::ZERO, Vec3::ZERO, &s, &[][..])),
+            );
+            v.animated
+        };
+        assert!(!visible(&[rock(-12., 20., 9.), water]));
+        assert!(!visible(&[rock(-10916., 10924., 9.), water]));
+        assert!(visible(&[rock(-12., 20., 8.), water]));
+        assert!(visible(&[rock(-12., 8., 9.), rock(2., 6., 9.), water]));
     }
 
     #[test]

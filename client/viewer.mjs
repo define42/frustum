@@ -142,7 +142,7 @@ function radarColor(t) {
   if (t.feature?.startsWith('building.')) return '#d0784d';
   if (t.feature?.startsWith('paving.')) return '#f4ddae';
   const rgb = mapColors.biomes[t.biome].map(c => {
-    const x = linear(c) * (.82 + t.elevation/280);
+    const x = linear(c) * (.82 + clamp(t.elevation,-54,240)/280);
     return Math.round(255 * (x <= .0031308 ? 12.92*x : 1.055*x**(1/2.4)-.055));
   });
   return 'rgb(' + rgb.join(',') + ')';
@@ -153,6 +153,22 @@ function geometry({id, meshId = id}, detail = 0, hidden) {
   // Keep shape, direction and the low 11 bits (size, door design and trim,
   // or figure hair and posture). Body colour and finish come from the instance.
   const meshes = meshesByDetail[detail];
+  // Negative local mesh keys cannot collide with unsigned Brick IDs.
+  if (meshId < 0n) {
+    if (!meshes.has(meshId)) {
+      const face = Number(-meshId)-1, axis = face>>1;
+      const normal = [0,0,0], data = [];
+      normal[axis] = face&1 ? 1 : -1;
+      for (const i of (face&1 ? [0,1,3,0,3,2] : [0,3,1,0,2,3])) {
+        const point = [0,0,0];
+        point[(axis+1)%3] = i&1;
+        point[(axis+2)%3] = i>>1;
+        data.push(...point,...normal);
+      }
+      meshes.set(meshId,renderer.mesh(new Float32Array(data)));
+    }
+    return meshes.get(meshId);
+  }
   const designKey = meshId & ((63n << 34n) | (3n << 45n) | 0x7ffn);
   // Keep the 64 rotated mask bits separate from the authored design ID.
   const key = hidden ? designKey + '/' + hidden : designKey;
@@ -193,6 +209,17 @@ function tile(x, z) {
 
 // The same half-open two-stud cells as Shore::height_at, including west
 // and north of the origin. Normal plots retain their original height.
+function poolAt(column,y) {
+  const height = y*3 + api.sea_level();
+  return column.water?.find(w => w.bottom <= height && height < w.top);
+}
+
+function inWater([x,y,z]) {
+  const t = tile(Math.floor(x/8),Math.floor(z/8));
+  if (t?.column) return !!poolAt(t.column,y);
+  return y < 0 && (!t || bedAt(t,x,z) <= y*3);
+}
+
 function bedAt(tile, x, z) {
   if (tile.surfaceId) return tile.elevation+1;
   if (!tile.shore) return tile.basin ? -tile.basin.depth : tile.elevation;
@@ -294,12 +321,14 @@ function location(x, z, yaw) {
   }
   // Use world studs even when the renderer rebases at a chunk boundary.
   const bed = bedAt(plot,view.x,view.z);
-  const y = player ? player.position[1] : Math.max(0,bed)/3;
+  const y = player ? player.position[1] : (plot.column ? bed : Math.max(0,bed))/3;
+  const pool = plot.column && poolAt(plot.column,y);
+  const naturalWater = !plot.column && bed < 0;
   const position = [view.x,y,view.z].map(Math.round).join(', ');
   if ($('position').textContent !== position) $('position').textContent = position;
-  const water = plot.shore?.kind ?? plot.water;
+  const water = pool ? 'water' : plot.shore?.kind ?? plot.water;
   const name = plot.surfaceId ? [plot.surfaceId.replaceAll(/[-_]/g,' '),plot.formation].filter(Boolean).join(' ')
-    : plot.basin?.spring ? 'waterfall' : bed < 0
+    : plot.basin?.spring ? 'waterfall' : pool || naturalWater
     ? (water === 'ocean' && bed >= -3 ? 'shallows' : water)
     : (plot.beach || plot.water ? 'beach' : [plot.biome,plot.formation].filter(Boolean).join(' '));
   const site = /^building\.home--?\d+x-?\d+$/.test(plot.feature) ? name + ' house'
@@ -307,12 +336,14 @@ function location(x, z, yaw) {
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
   $('biome').textContent = site ? site.replaceAll(/[-_]/g,' ').replace(/\b\w/g,l=>l.toUpperCase()) : name[0].toUpperCase()+name.slice(1);
   $('coords').textContent = 'Plot ' + x + ', ' + z;
-  const wet = player && y < 0 && bed < 0;
-  const swim = Boolean(wet && -bed > 3*api.float_depth());
-  const motion = wet ? (y < -4.65 ? 'Diving' : swim ? 'Swimming' : 'Wading')
+  const wet = player && (pool || (y < 0 && naturalWater));
+  const depth = pool ? pool.top - pool.bottom : -bed;
+  const surfaceY = pool ? (pool.top-api.sea_level())/3 : 0;
+  const swim = Boolean(wet && depth > 3*api.float_depth());
+  const motion = wet ? (y < surfaceY-4.65 ? 'Diving' : swim ? 'Swimming' : 'Wading')
     : player?.grounded ? 'Grounded' : 'Airborne';
   $('height').textContent = player ? y.toFixed(1) + ' studs · ' + motion
-    : bed < 0 ? 'Depth ' + (-bed) + ' quads' : 'Height ' + bed + ' quads';
+    : pool || naturalWater ? 'Depth ' + depth + ' quads' : 'Height ' + bed + ' quads';
   if (swim !== document.body.classList.contains('swimming')) {
     document.body.classList.toggle('swimming',swim);
     $('sprintHint').textContent = swim ? 'Dive' : 'Sprint';
@@ -418,7 +449,8 @@ function draw(cx,cz) {
   height = width / aspect;
   const yaw = view.yaw*rad, pitch = view.pitch*rad;
   // At a shallow angle, high peaks can project into view from outside the flat map.
-  const reach = player ? 0 : Math.hypot(width/2, height/(2*Math.sin(pitch))+api.max_elevation()/3/Math.tan(pitch));
+  // Keep the overview streaming radius local even for worlds with enormous cliffs.
+  const reach = player ? 0 : Math.hypot(width/2, height/(2*Math.sin(pitch))+240/3/Math.tan(pitch));
   const radius = player ? 2 : clamp(Math.ceil(reach/64 + .5), 1, 7);
   const lod = player ? 3 : view.span < 93 ? 2 : view.span < 280 ? 1 : 0;
   online?.view(player ? null : [cx,cz], radius);
@@ -437,8 +469,25 @@ function draw(cx,cz) {
   if (player) {
     const {eye,target,fov,shift,foot} = camera;
     renderer.walk(eye,target,fov,aspect,shift,foot);
+    const cameraTile = tile(Math.floor(eye[0]/8)+cx*8,Math.floor(eye[2]/8)+cz*8);
+    const column = cameraTile?.column;
+    const pool = column && poolAt(column,eye[1]);
+    if (pool) renderer.waterVolume(2,(pool.top-api.sea_level())/3,(pool.bottom-api.sea_level())/3);
+    else {
+      // Match the near-plane allowance in visibility.rs. Use the camera's
+      // two-stud shore cell even when the player is in a different plot.
+      const underground = column && eye[1]*3+api.sea_level() < column.top;
+      const nearSea = eye[1] < .2;
+      const bed = nearSea && !column && (cameraTile?.shore || cameraTile?.basin)
+        ? bedAt(cameraTile,eye[0],eye[2]) : 0;
+      const dry = underground || (nearSea && (bed >= 0 || eye[1]*3 < bed));
+      renderer.waterVolume(dry ? 1 : 0,0,0);
+    }
   } else {
-    renderer.explore([view.x - cx*64, Math.max(0,bedAt(tile(x,z),view.x,view.z))/3, view.z - cz*64],yaw,pitch,width,height);
+    const focus = tile(x,z);
+    renderer.waterVolume(focus.column && focus.elevation < 0 ? 1 : 0,0,0);
+    const bed = bedAt(focus,view.x,view.z);
+    renderer.explore([view.x - cx*64, (focus.column ? bed : Math.max(0,bed))/3, view.z - cz*64],yaw,pitch,width,height);
   }
   drawAvatars();
   renderer.waterTime(reducedMotion.matches ? 0 : lastFrame/1000);
@@ -876,7 +925,7 @@ function startOffline(payload) {
     button.onclick = () => {
       $('guide').close();
       openWorld(0,tour.save);
-      enterWalk(...tour.position);
+      enterWalk(...tour.position,tour.firstPerson);
       view.yaw = tour.yaw;
       view.pitch = tour.pitch;
     };

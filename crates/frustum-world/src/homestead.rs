@@ -190,7 +190,7 @@ impl World {
         let [ox, oz] = origin(chunk).ok()?;
         let x = ox + 2 + (bits & 1) as i32;
         let z = oz + 2 + ((bits >> 1) & 1) as i32;
-        let sample = |p| terrain::sample(self.generator, p, &self.pack);
+        let sample = |p| self.generated_surface(p);
         let centre = sample([x + 1, z + 1]);
         if (bits >> 16) % 100 >= u64::from(self.pack.house_chance(centre.biome)) {
             return None;
@@ -200,7 +200,7 @@ impl World {
         for px in x..=x + 2 {
             for pz in z..=z + 2 {
                 let s = sample([px, pz]);
-                if s.water.is_some() || s.surface_id.is_some() {
+                if s.water.is_some() || s.surface_id.is_some() || s.sparse() {
                     return None;
                 }
                 low = low.min(s.elevation);
@@ -213,6 +213,7 @@ impl World {
             let s = sample(p);
             if s.water.is_some()
                 || s.surface_id.is_some()
+                || s.sparse()
                 || self.natural(p, s).ok()?.0.feature.is_some()
             {
                 return None;
@@ -233,7 +234,7 @@ impl World {
                 let styles = &settings.house_styles;
                 let doors = &settings.door_designs;
                 let style = styles[((bits >> 4) % styles.len() as u64) as usize];
-                return Some(Home {
+                let home = Home {
                     plot: [x, z],
                     elevation: y,
                     direction,
@@ -248,7 +249,17 @@ impl World {
                     } else {
                         doors[((bits >> 32) % doors.len() as u64) as usize]
                     },
-                });
+                };
+                if !crate::compact_height(y)
+                    && !home
+                        .design()
+                        .lots
+                        .iter()
+                        .all(|l| crate::fits_height(&l.owned, y))
+                {
+                    continue;
+                }
+                return Some(home);
             }
         }
         None

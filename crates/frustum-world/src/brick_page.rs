@@ -47,6 +47,15 @@ fn finish(p: &Parameters) -> f32 {
     }
 }
 
+fn exposed_finish(p: &Parameters, bottom: u16) -> f32 {
+    if bottom < crate::SEA_LEVEL {
+        // Bit 19 keeps dry terrain out of the renderer's sea-plane approximation.
+        -(128. + (p.material_bits() | (1 << 19)) as f32)
+    } else {
+        finish(p)
+    }
+}
+
 fn rectangular(p: &Parameters) -> bool {
     p.shape_type == Shape::Brick as u8 || p.shape_type == Shape::Tile as u8
 }
@@ -327,72 +336,163 @@ impl World {
         let mut shores: [crate::shore_layers::Builder; (PAGE_CHUNKS * PAGE_CHUNKS) as usize] =
             std::array::from_fn(|_| Default::default());
         let last = PAGE_CHUNKS * PLOTS - 1;
+        let width = (ox.saturating_add(last) - ox + 1) as usize;
+        let mut columns = Vec::with_capacity(width * (last + 1) as usize);
         for z in oz..=oz.saturating_add(last) {
             for x in ox..=ox.saturating_add(last) {
-                let plot = [x, z];
-                let col = self.column(plot)?;
-                let tone = col.ground_tone(self.seed(), plot)?;
-                if let Some(shore) = col.shore {
-                    let i = (z - oz) / PLOTS * PAGE_CHUNKS + (x - ox) / PLOTS;
-                    shores[i as usize].add(
-                        plot,
-                        shore,
-                        col.surface.water.is_none().then_some(tone),
-                    )?;
-                    page.bricks += 1; // shared support
-                } else {
-                    page.bricks += col.count(&[]) as u32;
-                }
-                let [u, v] = [x - ox, z - oz].map(|a| a * PLOT_STUDS);
-                let y = col.surface.elevation;
-                let material = match col.surface.water {
-                    Some("ocean") => 2,
-                    Some("lake") => 3,
-                    Some("river") => 4,
-                    _ => 1,
-                };
-                let ground = design(tone);
-                let water = col.surface.water.is_some();
-                if water || ground.opacity != 0 {
+                columns.push(([x, z], self.column([x, z])?));
+            }
+        }
+        let profiles =
+            crate::section::Profiles::new(self, [ox, oz], width, columns.iter().map(|(_, c)| c))?;
+        for (index, &(plot @ [x, z], ref col)) in columns.iter().enumerate() {
+            let tone = col.ground_tone(self.seed(), plot)?;
+            if let Some(shore) = col.shore {
+                let i = (z - oz) / PLOTS * PAGE_CHUNKS + (x - ox) / PLOTS;
+                shores[i as usize].add(plot, shore, col.surface.water.is_none().then_some(tone))?;
+                page.bricks += 1; // shared support
+            } else {
+                page.bricks += col.count(&[]) as u32;
+            }
+            let [u, v] = [x - ox, z - oz].map(|a| a * PLOT_STUDS);
+            let y = col.surface.elevation;
+            let material = match col.surface.water {
+                Some("ocean") => 2,
+                Some("lake") => 3,
+                Some("river") => 4,
+                _ => 1,
+            };
+            let ground = design(tone);
+            let water = col.surface.water.is_some();
+            // A page needs a lower bound for each block, never a list of
+            // detailed faces. The first opening on any side exposes the
+            // support, even when that opening is a cave under a high deck.
+            let adjacent = profiles.adjacent(index);
+            let low = adjacent
+                .into_iter()
+                .flatten()
+                .filter_map(|other| {
+                    if let Some(profile) = other.profile.as_deref() {
+                        Some(crate::elevation(
+                            profile
+                                .cavities
+                                .first()
+                                .map_or(profile.top, |gap| gap.bottom),
+                        ))
+                    } else if col.profile.is_some() {
+                        Some(other.floor())
+                    } else {
+                        None
+                    }
+                })
+                .min();
+            if let Some(profile) = col.profile.as_deref() {
+                // Keep the underside of an isolated chamber even when all
+                // four neighbours are solid up to the surface.
+                let first_open = profile
+                    .cavities
+                    .first()
+                    .map_or(profile.top, |gap| gap.bottom);
+                let base = low
+                    .and_then(crate::absolute_y)
+                    .map_or(first_open, |y| y.min(first_open));
+                for s in profile.solids().chain(profile.water.iter().copied()) {
+                    let liquid = profile.water.contains(&s);
+                    if !liquid && ground.opacity == 0 {
+                        continue;
+                    }
+                    let bottom = s.bottom.max(base.min(s.top - 1));
                     page.block(
                         Block {
-                            at: [u, -1, v],
-                            size: [PLOT_STUDS, y + 1, PLOT_STUDS],
-                            color: ground.color,
-                            material,
+                            at: [u, crate::elevation(bottom), v],
+                            size: [PLOT_STUDS, i32::from(s.top - bottom), PLOT_STUDS],
+                            color: if liquid { 0x409dc8 } else { ground.color },
+                            material: if liquid { 3 } else { 1 },
                         },
                         compact,
-                        if water { 0. } else { finish(&ground) },
+                        if liquid {
+                            0.
+                        } else {
+                            exposed_finish(&ground, bottom)
+                        },
                     )?;
                 }
-                // Distant water is opaque. Reefs only appear in the near scene.
-                if col.basin.is_some() {
-                    continue;
+                if !profile.is_solid(crate::BEDROCK) {
+                    page.block(
+                        Block {
+                            at: [u, crate::elevation(crate::BEDROCK) - 1, v],
+                            size: [PLOT_STUDS, 1, PLOT_STUDS],
+                            color: ground.color,
+                            material: 1,
+                        },
+                        compact,
+                        exposed_finish(&ground, crate::BEDROCK),
+                    )?;
                 }
-                let Some(f) = col.feature else { continue };
-                if f.id.starts_with("tall-") && col.building.is_none() && self.edit(plot).is_none()
-                {
-                    for t in self.tree_tiers(f) {
-                        let extent = std::array::from_fn(|i| t.max[i] - t.min[i]);
-                        let [x, h, z] = t.min;
-                        page.push(
-                            0,
-                            [u + x, y + h, v + z],
-                            extent,
-                            linear(t.color),
-                            t.material,
+            } else if water || ground.opacity != 0 {
+                let bottom = low.unwrap_or(-1).min(-1);
+                // Keep the coarse sheet opaque, but split off the exposed
+                // rock below its bed when a neighbouring plot is deeper.
+                let mut base = bottom;
+                if let Some(basin) = col.basin {
+                    let bed = col.shore.map_or(-basin.depth, |s| s.base() + 1).min(-1);
+                    if bottom < bed {
+                        let rock = design(col.shore.map_or_else(|| basin.bed(), |s| s.support()));
+                        page.block(
+                            Block {
+                                at: [u, bottom, v],
+                                size: [PLOT_STUDS, bed - bottom, PLOT_STUDS],
+                                color: rock.color,
+                                material: 1,
+                            },
+                            compact,
+                            exposed_finish(&rock, crate::absolute_y(bottom).unwrap()),
                         )?;
+                        base = bed;
                     }
-                } else {
-                    let [a, b] = f.offset;
-                    let at = |[px, py, pz]: [i32; 3]| [u + a + px, y + py, v + b + pz];
-                    // Houses, paving and authored templates form solid runs.
-                    // Sparse seeded plants are cheaper as shared instances.
-                    let merge =
-                        compact && (f.id.starts_with("building.") || self.edit(plot).is_some());
-                    for part in f.parts {
-                        page.part(at(part.at), part, merge)?;
-                    }
+                }
+                page.block(
+                    Block {
+                        at: [u, base, v],
+                        size: [PLOT_STUDS, y - base, PLOT_STUDS],
+                        color: ground.color,
+                        material,
+                    },
+                    compact,
+                    if water {
+                        0.
+                    } else if bottom < -1 {
+                        exposed_finish(&ground, crate::absolute_y(bottom).unwrap())
+                    } else {
+                        finish(&ground)
+                    },
+                )?;
+            }
+            // Distant water is opaque. Reefs only appear in the near scene.
+            if col.basin.is_some() {
+                continue;
+            }
+            let Some(f) = col.feature else { continue };
+            if f.id.starts_with("tall-") && col.building.is_none() && self.edit(plot).is_none() {
+                for t in self.tree_tiers(f) {
+                    let extent = std::array::from_fn(|i| t.max[i] - t.min[i]);
+                    let [x, h, z] = t.min;
+                    page.push(
+                        0,
+                        [u + x, y + h, v + z],
+                        extent,
+                        linear(t.color),
+                        t.material,
+                    )?;
+                }
+            } else {
+                let [a, b] = f.offset;
+                let at = |[px, py, pz]: [i32; 3]| [u + a + px, y + py, v + b + pz];
+                // Houses, paving and authored templates form solid runs.
+                // Sparse seeded plants are cheaper as shared instances.
+                let merge = compact && (f.id.starts_with("building.") || self.edit(plot).is_some());
+                for part in f.parts {
+                    page.part(at(part.at), part, merge)?;
                 }
             }
         }
@@ -642,6 +742,49 @@ mod tests {
         assert!(page.push(0, [0; 3], [1; 3], [0.; 3], 0.).is_err());
         page.ids.clear();
         page.push(0, [0; 3], [1; 3], [0.; 3], 0.).unwrap();
+    }
+
+    #[test]
+    fn isolated_chamber_keeps_its_ceiling_in_a_distant_page() {
+        let mut world = sample_world(201, crate::GENERATOR_VERSION);
+        let mut column = crate::TerrainColumn::flat(crate::STREET_LEVEL);
+        column.cavities.push(crate::Span {
+            bottom: 30000,
+            top: 30060,
+        });
+        world.edit_column([0, 0], column).unwrap();
+        let (_, _, rows) = decode(&world, [0, 0]);
+        assert!(rows.iter().any(|r| r[1] == 0.
+            && r[3] == 0.
+            && r[2] == crate::elevation(30060) as f32 / 3.
+            && r[5] == (crate::STREET_LEVEL - 30060) as f32 / 3.));
+    }
+
+    #[test]
+    fn river_support_reaches_the_dry_cut_on_both_page_paths() {
+        let mut world = sample_world(201, crate::GENERATOR_VERSION);
+        let river = [0, 56];
+        let depth = world.column(river).unwrap().basin.unwrap().depth;
+        world.edit_terrain([1, 56], -600).unwrap();
+        for compact in [false, true] {
+            let bytes = world.build_page([0, 4], compact).unwrap();
+            let start = (if compact { 16 } else { 8 })
+                + 8 * u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+            let count = if compact {
+                u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize
+            } else {
+                (bytes.len() - start) / 44
+            };
+            let rows = bytes[start..start + 44 * count].chunks_exact(44);
+            assert!(rows.into_iter().any(|r| {
+                let read = |n: usize| f32::from_le_bytes(r[n * 4..n * 4 + 4].try_into().unwrap());
+                read(1) == 0.
+                    && read(3) == 192.
+                    && read(2) == -200.
+                    && read(5) == (600 - depth) as f32 / 3.
+                    && read(10) < -524288.
+            }));
+        }
     }
 
     #[test]

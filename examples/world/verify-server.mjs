@@ -570,10 +570,11 @@ async function compareChunks(client,forestGround,expected = ['alpine','desert','
     verifyTerrain(tiles,read(wasm.read_scene_chunk(...chunk, false)));
     const native = (await call('inspect_live_world',{chunk})).chunk;
     assert.equal(native.brickCount,tiles.reduce((sum,t) => sum+t.count,0));
-    assert.deepEqual(native.plots,tiles.map(({count,feature,ground,tone,plates,layers,parts,basin,beach,shore,...surface},i) => {
+    assert.deepEqual(native.plots,tiles.map(({count,feature,ground,tone,plates,layers,parts,basin,beach,shore,column,faces,...surface},i) => {
       biomes.add(surface.biome);
       if (forestGround && surface.biome === 'forest' && !beach) assert.equal(ground,forestGround);
-      return {coord:[chunk[0]*8+i%8,chunk[1]*8+Math.floor(i/8)],partCount:count,feature,basin,beach,shore,surface};
+      return {coord:[chunk[0]*8+i%8,chunk[1]*8+Math.floor(i/8)],partCount:count,feature,basin,beach,shore,surface,
+        ...(column ? {column} : {})};
     }));
   }
   assert.deepEqual([...biomes].sort(),expected);
@@ -761,11 +762,17 @@ try {
   const edited = await remoteCall('edit_live_world',args);
   assert.equal(edited.revision,current.revision+1);
   await remoteCall('edit_live_world',args,/stale/i);
-  const result = await edit(edited.revision,[tree]);
+  const passage = {kind:'column',plot:[-7,1],column:{top:32768,
+    cavities:[{bottom:28800,top:28818}],water:[{bottom:28800,top:28803}]}};
+  const result = await edit(edited.revision,[tree,passage]);
+  const section = (await remoteCall('inspect_live_world',{chunk:[-1,0],section:300})).section;
+  assert.equal(section.kind,'mixed');
+  assert.ok(section.faces.some(f => f.water && f.min[1]===28803));
   const afterTrees = await screenshot(remoteRpc,'render_live_region',west,result.revision);
   assert.ok(!beforeTrees.png.equals(afterTrees.png),'Live PNG should reflect the new trees');
   for (const client of [a,b]) {
     await client.until(s => s.revision === result.revision);
+    assert.deepEqual(client.changes.edits.find(e => String(e.plot)==='-7,1').column,passage.column);
     assert.ok(client.changes.edits.some(e => String(e.plot)==='-6,1' && e.template==='maple'));
     assert.ok(client.changes.edits.some(e => String(e.plot)==='-6,2' && e.template==='maple'));
   }

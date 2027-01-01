@@ -3,9 +3,11 @@
 
 use frustum_content::{BiomeSettings, Habitat, Hydrology, Pack, WaterSettings};
 
+mod caves;
 mod contours;
 mod formations;
 mod regions;
+pub(super) use caves::CaveSites;
 pub(super) use regions::transition;
 
 // Natural relief is measured on the same scale for every biome. Peak boosts
@@ -78,7 +80,7 @@ pub(crate) use contours::shoreline;
 pub struct Surface<B = String> {
     /// ID borrowed from the current pack in hot paths and owned in exported plots.
     pub biome: B,
-    /// Top of the ground before studs, in Quad layers above sea level.
+    /// Top of the ground before studs, in signed sea-relative Quad layers.
     pub elevation: i32,
     /// Water at level zero: river, lake or ocean.
     pub water: Option<&'static str>,
@@ -90,6 +92,23 @@ pub struct Surface<B = String> {
     /// Stable biome-local name of the formation at this plot.
     #[serde(rename = "formationId", skip_serializing_if = "Option::is_none")]
     pub formation_id: Option<B>,
+    /// World plot coordinates of the generated cave's surface landing.
+    #[serde(rename = "caveEntrance", skip_serializing_if = "Option::is_none")]
+    pub cave_entrance: Option<[i32; 2]>,
+    /// A generated passage uses absolute boundaries like an edited column.
+    #[serde(skip)]
+    pub(crate) cavity: Option<crate::Span>,
+}
+
+impl<B> Surface<B> {
+    pub(super) fn needs_profile(&self) -> bool {
+        self.sparse() || (self.water.is_none() && !crate::compact_height(self.elevation))
+    }
+
+    pub(super) fn sparse(&self) -> bool {
+        use frustum_content::FormationKind::{Cave, DryBasin};
+        matches!(self.formation, Some(Cave | DryBasin))
+    }
 }
 
 impl Surface<&str> {
@@ -101,6 +120,8 @@ impl Surface<&str> {
             surface_id: self.surface_id.map(str::to_owned),
             formation: self.formation,
             formation_id: self.formation_id.map(str::to_owned),
+            cave_entrance: self.cave_entrance,
+            cavity: self.cavity,
         }
     }
 }
@@ -442,18 +463,25 @@ fn adjust(
     baseline: i64,
     settings: &BiomeSettings,
     margins: [i64; 3],
-    peak_boost: u8,
+    peak_boost: u16,
 ) -> i32 {
     let [coast, lake, bank] = margins;
     let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
     let relief = (height - baseline) * i64::from(settings.roughness) / 100;
-    let ground = (baseline + relief + i64::from(settings.elevation_offset))
-        .min(shore)
-        .clamp(1, BASE_CEILING);
+    let plateau = baseline + i64::from(settings.elevation_offset);
+    // Keep natural relief and the peak ramp on their original scale.
+    // Extend authored plateaus inland, tapering to the same shore cells.
+    let ground = if (1..=BASE_CEILING).contains(&plateau) {
+        (plateau + relief).min(shore).clamp(1, BASE_CEILING)
+    } else {
+        let bank_height = (baseline + relief).min(shore).clamp(1, BASE_CEILING);
+        bank_height + (plateau + relief - bank_height) * (shore - 15).clamp(0, 16) / 16
+    };
     // Use the shore-limited height so the boost fades out completely
     // below the mountains. Sculpt level pools and channels afterwards.
-    let extra = (ground - PEAK_START).max(0) * i64::from(peak_boost) / (BASE_CEILING - PEAK_START);
-    (ground + extra) as i32
+    let extra = (ground.min(BASE_CEILING) - PEAK_START).max(0) * i64::from(peak_boost)
+        / (BASE_CEILING - PEAK_START);
+    (ground + extra).clamp(crate::MIN_ELEVATION.into(), crate::MAX_ELEVATION.into()) as i32
 }
 
 /// Sample a signed world plot. Coordinates widen before any shifts or turns
@@ -471,6 +499,8 @@ pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -
                 surface_id: None,
                 formation: None,
                 formation_id: None,
+                cave_entrance: None,
+                cavity: None,
             };
         }
     }
@@ -489,6 +519,8 @@ pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -
             surface_id: None,
             formation: None,
             formation_id: None,
+            cave_entrance: None,
+            cavity: None,
         };
         if !settings.formations.is_empty() {
             let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);
@@ -496,7 +528,7 @@ pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -
                 &site,
                 &settings.formations,
                 pack.formation_groups(biome),
-                baseline + i64::from(settings.elevation_offset),
+                (baseline + i64::from(settings.elevation_offset)).min(crate::MAX_ELEVATION.into()),
                 shore,
                 &mut s,
                 |dx, dz| {

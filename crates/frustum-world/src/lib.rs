@@ -20,20 +20,28 @@ mod plates;
 mod prediction;
 mod scale;
 mod scenery;
+mod section;
 mod settlement;
 mod shore_layers;
 mod studs;
 mod terrain;
+mod volume;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 mod water;
+pub use section::{SectionKind, TerrainFace, TerrainSampler, TerrainSection};
+pub use volume::{
+    absolute_y, elevation, Span, TerrainColumn, BEDROCK, MAX_INTERVALS, SEA_LEVEL, SECTION_HEIGHT,
+    SKY_LIMIT, STREET_LEVEL,
+};
 
 pub use action::{DoorAction, WorldAction};
 pub use avatar::{avatar_brick, avatar_mesh};
 pub use frustum_architecture::{DoorLayout, DoorOverride, Kind, Palette, Plan};
 pub use frustum_camera as camera;
+pub use frustum_content::{MAX_ELEVATION, MIN_ELEVATION};
 pub use frustum_physics::{Input, Player, State, DT};
-pub use grid::{LOCAL_REACH, MAX_ELEVATION, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
+pub use grid::{LOCAL_REACH, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
 pub use scale::{Scale, WorldScales};
 pub use settlement::{DoorLeaf, Paving, Structure, MAX_BUILDINGS};
@@ -47,6 +55,7 @@ use frustum_content::{merge_bricks, Feature, Pack, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     sync::{Arc, OnceLock},
 };
@@ -71,24 +80,33 @@ pub const fn supports_generator(version: u32) -> bool {
 /// Lowest possible bed surface below sea level, in Quad layers.
 pub const MAX_WATER_DEPTH: i32 = 54;
 /// Bottom of the deepest bed plate. Extend solid walls to this level.
-pub const BEDROCK: i32 = -MAX_WATER_DEPTH - 1;
+pub const COAST_BASE: i32 = -MAX_WATER_DEPTH - 1;
 pub const MAX_PARTS: usize = frustum_content::MAX_PARTS;
 pub const MAX_EDITS: usize = 4096;
-// Ground starts at -1. The most pieces occur at MAX_ELEVATION - 2,
-// with one fewer Full brick and three Quad bricks on top.
-const _: () = assert!(MAX_ELEVATION % 4 == 0);
-pub const MAX_FEATURE_PARTS: usize =
-    MAX_PARTS / (PLOTS * PLOTS) as usize - (MAX_ELEVATION as usize / 4 + 2);
+// Each flat plot owns a surface cap. Buried rock is implicit.
+pub const MAX_FEATURE_PARTS: usize = MAX_PARTS / (PLOTS * PLOTS) as usize - 1;
+
+fn compact_height(y: i32) -> bool {
+    (1..=grid::COMPACT_ELEVATION).contains(&y)
+}
+
+fn fits_height(parts: &[Placement], base: i32) -> bool {
+    parts.iter().all(|p| {
+        let y = base + p.at[1];
+        y >= MIN_ELEVATION
+            && y + BrickId::try_from(p.brick_id)
+                .unwrap()
+                .brick()
+                .unwrap()
+                .height_layers()
+                <= MAX_ELEVATION
+    })
+}
 
 fn check_feature(feature: Feature<'_>) -> Result<(), String> {
-    if feature.parts.len() > MAX_FEATURE_PARTS
-        || feature
-            .parts
-            .iter()
-            .any(|p| p.at[1] > 32_800 - MAX_ELEVATION)
-    {
+    if feature.parts.len() > MAX_FEATURE_PARTS {
         return Err(format!(
-            "{} exceeds the world feature limit of {MAX_FEATURE_PARTS} parts or the vertical grid",
+            "{} exceeds the world feature limit of {MAX_FEATURE_PARTS} parts",
             feature.id
         ));
     }
@@ -114,12 +132,23 @@ pub fn origin(chunk: [i32; 2]) -> Result<[i32; 2], String> {
 pub struct Edit {
     pub plot: [i32; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 240))]
+    #[schemars(range(min = -32748, max = 32787))]
     pub elevation: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<TerrainColumn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paving: Option<Paving>,
+}
+
+impl Edit {
+    fn height(&self) -> Option<i32> {
+        self.column
+            .as_ref()
+            .map(|c| elevation(c.top))
+            .or(self.elevation)
+    }
 }
 
 /// Portable save data. Store the matching content pack alongside this document.
@@ -143,6 +172,7 @@ pub struct Changes {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Plot {
+    pub column: Option<TerrainColumn>,
     pub surface: Surface,
     pub basin: Option<Basin>,
     pub shore: Option<Shore>,
@@ -158,6 +188,7 @@ pub struct Plot {
 /// Visible geometry for a renderer. The feature borrows the same placements
 /// as collision queries. Buried fill does not need to be expanded into bricks.
 pub struct VisiblePlot<'a> {
+    pub column: Option<Cow<'a, TerrainColumn>>,
     pub surface: Surface<&'a str>,
     pub basin: Option<Basin>,
     pub shore: Option<Shore>,
@@ -175,6 +206,8 @@ pub struct VisiblePlot<'a> {
 #[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlotInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<TerrainColumn>,
     pub coord: [i32; 2],
     pub surface: Surface,
     pub basin: Option<Basin>,
@@ -198,6 +231,7 @@ pub struct Chunk {
 // colours depend on the original brick sizes and are cached separately.
 #[derive(Debug, Default)]
 struct CachedTemplate {
+    vertical: OnceLock<(i32, i32)>,
     design: OnceLock<Result<Option<Box<scenery::Design>>, String>>,
     // Explicit edits keep the configured contact rules even outside a biome.
     surface_id: Option<String>,
@@ -224,6 +258,8 @@ pub struct World {
     sites: Arc<homestead::Sites>,
     surveys: Arc<scenery::Surveys>,
     landmark: Option<landmark::Site>,
+    caves: Option<Arc<terrain::CaveSites>>,
+    has_sparse_formations: bool,
     water_color: u32,
 }
 
@@ -290,9 +326,19 @@ impl World {
             }
         }
         let generator = terrain::Generator::scaled(seed, version, water.terrain, scales);
+        use frustum_content::FormationKind::{Cave, DryBasin};
+        let has_formation = |kind| {
+            pack.biomes()
+                .any(|(_, b)| b.formations.iter().any(|f| f.kind == kind))
+        };
+        let landmark = landmark::select(generator, &pack);
+        let caves = has_formation(Cave).then(|| Arc::new(terrain::CaveSites::new(landmark)));
+        let has_sparse_formations = caves.is_some() || has_formation(DryBasin);
         let world = Self {
             generator,
-            landmark: landmark::select(generator, &pack),
+            landmark,
+            caves,
+            has_sparse_formations,
             pack: Arc::new(pack),
             templates: Arc::new(templates),
             changes,
@@ -430,7 +476,7 @@ impl World {
         plot: [i32; 2],
         home: Option<homestead::Home>,
     ) -> (Surface<&str>, Option<frustum_content::Scenery<'_>>) {
-        let mut surface = terrain::sample(self.generator, plot, &self.pack);
+        let mut surface = self.generated_surface(plot);
         let scenery = self.scenery_on(plot, surface.biome).map(|(site, y)| {
             surface.elevation = y;
             if let Some(id) = site.formation_id {
@@ -446,7 +492,7 @@ impl World {
             .lots
             .get(&plot)
             .map(|lot| lot.elevation)
-            .or_else(|| self.edit(plot).and_then(|e| e.elevation))
+            .or_else(|| self.edit(plot).and_then(Edit::height))
             .or_else(|| home.map(|h| h.elevation))
         {
             surface.elevation = y;
@@ -460,14 +506,20 @@ impl World {
                 .template
                 .as_ref()
                 .and_then(|id| self.templates[id].surface_id.as_deref());
-            surface.formation = None;
-            surface.formation_id = None;
+            if edit.height().is_some() || !surface.sparse() {
+                surface.formation = None;
+                surface.formation_id = None;
+                surface.cave_entrance = None;
+                surface.cavity = None;
+            }
         } else if surface.formation.is_some()
             && (self.lots.contains_key(&plot) || home.is_some() || self.landmark_reserved(plot))
         {
             surface.surface_id = None;
             surface.formation = None;
             surface.formation_id = None;
+            surface.cave_entrance = None;
+            surface.cavity = None;
         }
         (surface, scenery)
     }
@@ -482,9 +534,17 @@ impl World {
         if edit.paving.is_some() && (edit.template.is_some() || edit.elevation.is_none()) {
             return Err("Paving needs a height and an empty plot".into());
         }
-        if let Some(y) = edit.elevation {
-            if !(1..=MAX_ELEVATION).contains(&y) {
-                return Err("Elevation must be 1–240 Quad layers".into());
+        if let Some(column) = &edit.column {
+            if edit.elevation.is_some() || edit.paving.is_some() {
+                return Err("Supply one terrain representation per plot".into());
+            }
+            column.validate()?;
+            if edit.template.is_some() && column.water.iter().any(|w| w.bottom >= column.top) {
+                return Err("Structures need dry ground".into());
+            }
+        } else if let Some(y) = edit.elevation {
+            if absolute_y(y).is_none() {
+                return Err("Elevation outside bedrock and sky boundaries".into());
             }
         } else if edit.template.is_none() {
             return Err("Empty plot edit".into());
@@ -493,6 +553,18 @@ impl World {
             .is_some()
         {
             return Err("Raise the terrain before placing a structure on water".into());
+        }
+        let base = || {
+            edit.height()
+                .unwrap_or_else(|| self.generated_surface(edit.plot).elevation)
+        };
+        let parts = if let Some(id) = &edit.template {
+            Some(self.pack.resolve(id)?)
+        } else {
+            edit.paving.map(|p| p.feature().parts)
+        };
+        if parts.is_some_and(|parts| !fits_height(parts, base())) {
+            return Err("Placement crosses bedrock or sky limit".into());
         }
         self.check_scenery(edit)
     }
@@ -520,6 +592,7 @@ impl World {
             world.replace(Edit {
                 plot,
                 elevation: Some(elevation),
+                column: None,
                 template: None,
                 paving: None,
             })
@@ -529,10 +602,12 @@ impl World {
     /// Center a template on its dry footprint, starting at its northwest plot.
     pub fn place_structure(&mut self, plot: [i32; 2], template: &str) -> Result<(), String> {
         let elevation = self.edit(plot).and_then(|e| e.elevation);
+        let column = self.edit(plot).and_then(|e| e.column.clone());
         self.change_site(false, |world| {
             world.replace(Edit {
                 plot,
                 elevation,
+                column,
                 template: Some(template.into()),
                 paving: None,
             })
@@ -598,6 +673,7 @@ impl World {
         // reefs and existing saves. A waterfall also needs its entire pool.
         if column.feature.is_none()
             && self.edit(coord).is_none()
+            && column.profile.is_none()
             && !self.landmark_reserved(coord)
             && column.basin.is_none_or(|b| b.spring.is_none())
         {
@@ -656,6 +732,20 @@ impl World {
         ))
     }
 
+    fn template_fits(&self, id: &str, y: i32) -> bool {
+        let &(low, high) = self.templates[id].vertical.get_or_init(|| {
+            self.pack
+                .resolve(id)
+                .unwrap()
+                .iter()
+                .fold((0, 0), |(lo, hi), p| {
+                    let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
+                    (lo.min(p.at[1]), hi.max(p.at[1] + brick.height_layers()))
+                })
+        });
+        y + low >= MIN_ELEVATION && y + high <= MAX_ELEVATION
+    }
+
     // Shared by local bricks and distant samples. Keep architectural
     // geometry lazy so a terrain query never needs to construct a house.
     fn ground<'a>(
@@ -668,8 +758,9 @@ impl World {
         // A template replaces scenery only. A height override replaces the bank.
         let beach = surface.water.is_none()
             && surface.surface_id.is_none()
+            && !surface.needs_profile()
             && surface.elevation <= i32::from(self.generator.water.beach_height)
-            && edit.is_none_or(|e| e.elevation.is_none())
+            && edit.is_none_or(|e| e.height().is_none())
             && terrain::beach(self.generator, coord);
         let ground = if beach {
             self.pack
@@ -686,12 +777,30 @@ impl World {
                 .map(|id| self.pack.feature(id))
                 .transpose()?
                 .or_else(|| edit.paving.map(Paving::feature))
-        } else if surface.water.is_some() || beach || self.landmark_reserved(coord) {
+        } else if surface.water.is_some()
+            || surface.sparse()
+            || beach
+            || self.landmark_reserved(coord)
+        {
             None
         } else {
-            sample.feature
+            sample
+                .feature
+                .filter(|f| self.template_fits(f.id, surface.elevation))
         };
         Ok(Column {
+            profile: edit
+                .and_then(|e| e.column.as_ref())
+                .map(Cow::Borrowed)
+                .or_else(|| {
+                    surface.needs_profile().then(|| {
+                        Cow::Owned(TerrainColumn {
+                            top: absolute_y(surface.elevation).expect("generated terrain in range"),
+                            cavities: surface.cavity.into_iter().collect(),
+                            water: Vec::new(),
+                        })
+                    })
+                }),
             building: None,
             surface,
             basin: None,
@@ -699,7 +808,7 @@ impl World {
             beach,
             ground,
             green_tint: self.pack.biome(surface.biome).unwrap().green_tint,
-            blend: if beach || edit.is_some_and(|e| e.elevation.is_some()) {
+            blend: if beach || edit.is_some_and(|e| e.height().is_some()) {
                 None
             } else {
                 blend
@@ -709,7 +818,14 @@ impl World {
     }
 
     pub fn visible_plot(&self, coord: [i32; 2]) -> Result<VisiblePlot<'_>, String> {
-        let column = self.column(coord)?;
+        self.visible_column(coord, &self.column(coord)?)
+    }
+
+    fn visible_column<'a>(
+        &'a self,
+        coord: [i32; 2],
+        column: &Column<'a>,
+    ) -> Result<VisiblePlot<'a>, String> {
         let tone = column.ground_tone(self.seed(), coord)?;
         Ok(VisiblePlot {
             surface: column.surface,
@@ -719,6 +835,7 @@ impl World {
             tone,
             plates: column.plates(tone)?,
             feature: column.feature,
+            column: column.profile.clone(),
         })
     }
 
@@ -743,6 +860,7 @@ impl World {
             shore: column.shore,
             beach: column.beach,
             feature: column.feature_id(coord),
+            column: column.profile.map(Cow::into_owned),
             parts,
         })
     }
@@ -792,6 +910,7 @@ impl World {
                 beach: column.beach,
                 feature: column.feature_id(coord),
                 part_count: parts.len() - start,
+                column: column.profile.map(Cow::into_owned),
             });
         }
         Ok(Chunk {
@@ -812,9 +931,10 @@ struct Blend {
     weight: u8,
 }
 
-/// A stack of 8 × 8 bricks starting at Y = -1 on land or at the bed in water.
+/// One plot with an implicit solid base, or an explicit vertical profile.
 /// Detailed shores use layer placements shared across plots in the chunk.
 struct Column<'a> {
+    profile: Option<Cow<'a, TerrainColumn>>,
     building: Option<&'a building_parts::BuildingPlot>,
     blend: Option<Blend>,
     surface: Surface<&'a str>,
@@ -843,12 +963,20 @@ impl Column<'_> {
         })
     }
 
+    fn cap_height(&self) -> i32 {
+        if self.profile.is_some() {
+            1
+        } else {
+            cap_layers(self.surface.elevation + 1)
+        }
+    }
+
     fn count(&self, layers: &[ShoreBrick]) -> usize {
         if self.shore.is_some() {
             return 1 + layers.len();
         }
         // Flat water has one bed piece and a surface elevation of zero.
-        stack_count(self.surface.elevation + 1) + self.feature.map_or(0, |f| f.parts.len())
+        1 + self.feature.map_or(0, |f| f.parts.len())
     }
 
     fn append(
@@ -868,11 +996,8 @@ impl Column<'_> {
             return Ok(());
         }
         let top = self.floor();
-        let start = top - cap_layers(self.surface.elevation + 1);
+        let start = top - self.cap_height();
         let brick_id = self.flat_plate(tone)?;
-        if self.basin.is_none() {
-            append_fill(&prefix, [u, -1, v], start, brick_id, out)?;
-        }
         out.push(Placement {
             swing: 0,
             key: format!("{prefix}/ground"),
@@ -900,46 +1025,10 @@ impl Column<'_> {
     }
 }
 
-// Build from the base in Full bricks, each four layers high. The remaining
-// zero to three Quads finish the stack at the walking surface.
-fn stack_count(layers: i32) -> usize {
-    debug_assert!(layers > 0);
-    (layers / 4 + layers % 4) as usize
-}
-
 fn cap_layers(layers: i32) -> i32 {
-    debug_assert!(layers > 0);
-    if layers % 4 == 0 {
+    if layers > 0 && layers % 4 == 0 {
         4
     } else {
         1
     }
-}
-
-fn append_fill(
-    prefix: &str,
-    [x, mut y, z]: [i32; 3],
-    end: i32,
-    cap: u64,
-    out: &mut Vec<Placement>,
-) -> Result<(), String> {
-    debug_assert!(end >= y);
-    let full_id = if end - y >= 4 {
-        let mut design = BrickId::try_from(cap).map_err(|e| e.to_string())?.decode();
-        design.height = Height::Full;
-        BrickId::encode(design).map_err(|e| e.to_string())?.raw()
-    } else {
-        cap
-    };
-    while y < end {
-        let full = end - y >= 4;
-        out.push(Placement {
-            swing: 0,
-            key: format!("{prefix}/fill/{y}"),
-            at: [x, y, z],
-            brick_id: if full { full_id } else { cap },
-        });
-        y += if full { 4 } else { 1 };
-    }
-    Ok(())
 }

@@ -1,6 +1,7 @@
 // Shared by the viewer and the walking worker. Both pack exactly the same
 // instance variants. Each supplies its own Wasm API and mesh lookup.
 const designs = new Map(), templates = new Map();
+const dryTerrainFinish = 1 << 19; // Matches NO_SEA_TINT in world.wgsl.
 
 // The scene uses linear RGB. Only the 2D radar needs CSS colors.
 function linear(byte) {
@@ -26,8 +27,9 @@ function design(hex) {
   const transparent = transmission !== 0 || opacity !== 7;
   // Match Parameters::material_bits. All 17 bits fit exactly in the existing
   // instance float, below the ordinary plastic range (-104 to 0).
+  const finish = roughness | ior<<4 | metal<<7 | emission<<8 | transmission<<11 | opacity<<14;
   const material = transparent || metal || emission
-    ? -128 - (roughness | ior<<4 | metal<<7 | emission<<8 | transmission<<11 | opacity<<14)
+    ? -128 - finish
     : finishes[ior][roughness];
   // A rotated 1×2 brick and a 2×1 brick have identical world geometry.
   // Reuse the mesh for their actual footprint, keeping the authored ID intact.
@@ -35,7 +37,7 @@ function design(hex) {
   const meshId = shape === 0 || shape === 3
     ? (id & ~((3n << 45n) | 1023n)) | BigInt((size[0]-1) | ((size[2]-1) << 5))
     : id;
-  const info = { id, meshId, color, size, material, shape, transparent, pane, opacity, css: 'rgb('+rgb.join(',')+')' };
+  const info = { id, meshId, color, size, material, finish, shape, transparent, pane, opacity, css: 'rgb('+rgb.join(',')+')' };
   designs.set(hex, info);
   return info;
 }
@@ -123,7 +125,7 @@ function chunkRecords({tiles, levels}, selectors) {
   // shores grow the buffer geometrically without counting every part first.
   let records = new Float32Array(11 * tiles.length * (selectors ? 16 : 4));
   let used = 0;
-  const bottom = api.bedrock();
+  const bottom = api.coast_base();
   let plot, level;
   // Mesh 0 is the reusable unit cube. Other designs resolve lazily so map
   // views do not have to build every detailed mesh.
@@ -195,6 +197,62 @@ function chunkRecords({tiles, levels}, selectors) {
       if (cap !== full) instance(cap,full,0,brick.color,x,top/3-h,z,w,h,d,3);
     }
   }
+  // Sparse plots and their neighbours share six immutable, one-sided
+  // rectangles. Only the exposed height intervals produce triangles.
+  function terrainFaces(t,u,v) {
+    const sea = api.sea_level();
+    const paint = design(t.plates[0][0]);
+    const spans = t.column?.cavities ?? [];
+    const top = t.column?.top ?? sea + (t.basin ? -t.basin.depth : t.elevation);
+    if (t.shore) {
+      for (const [hex,x,z] of t.plates) {
+        const [w,,d] = design(hex).size;
+        const height = t.shore.heights[z*2+x/2];
+        instance(0,0,0,paint.color,u+x,-sea/3,v+z,w,(height+sea)/3,d,8);
+      }
+    } else {
+      let base = 0;
+      // The sparse faces already draw the rock. Reuse its solid intervals
+      // for occlusion, leaving both cavities and clear materials open.
+      const bounds = paint.transparent ? 8 : 9;
+      for (let i=0; i<=spans.length; i++) {
+        const end = spans[i]?.bottom ?? top;
+        if (end > base || end === 0)
+          instance(0,0,0,paint.color,u,(base-sea)/3,v,8,(end-base)/3,8,bounds);
+        base = spans[i]?.top;
+      }
+    }
+    for (const {min:[x,y,z],max:[a,b,c],normal,water,ignoreSeaTint} of t.faces) {
+      // The shared wave pass draws only the top of natural water. An
+      // exposed vertical edge beside a dry cut still needs a liquid face.
+      if (water && !t.column && normal[1] > 0) continue;
+      const axis = normal.findIndex(n => n !== 0);
+      const meshId = -BigInt(1 + 2*axis + (normal[axis]>0));
+      const size = [a-x || 1, (b-y)/3 || 1, c-z || 1];
+      let brick = paint;
+      if (t.shore) {
+        const cellX = x - Number(normal[0]>0), cellZ = z - Number(normal[2]>0);
+        const plate = t.plates.find(([hex,u,v]) => {
+          const [w,,d] = design(hex).size;
+          return cellX >= u && cellX < u+w && cellZ >= v && cellZ < v+d;
+        });
+        if (plate) brick = design(plate[0]);
+      }
+      if (!water && !brick.opacity) continue;
+      // Arbitrary liquid volumes use the transparent pass. Sea-level
+      // refraction assumes one shared horizontal plane.
+      const surface = normal[1] > 0 && (y !== top || t.groundMask !== 'all');
+      // The dry flag is per face so the entrance stays dry even when the
+      // camera is outside and a different part of the frame contains water.
+      const plateFinish = 8 | (3<<4) | (7<<14); // Ordinary studded plate.
+      const finish = surface && brick.material > -128 ? plateFinish : brick.finish;
+      const material = water ? -128-(3 | 2<<4 | 5<<11 | 4<<14)
+        : ignoreSeaTint ? -128-(finish | dryTerrainFinish | (surface ? 1<<17 : 0))
+        : !surface ? brick.material : brick.material <= -128 ? brick.material-(1<<17) : 3;
+      const color = water ? [.055,.37,.57] : brick.color;
+      instance(0,0,{meshId},color,u+x,(y-sea)/3,v+z,...size,material);
+    }
+  }
   for (plot=0; plot<tiles.length; plot++) {
     const t = tiles[plot];
     level = levels[plot];
@@ -206,6 +264,10 @@ function chunkRecords({tiles, levels}, selectors) {
       for (let j = 0; j < heights.length; j++) {
         const h = heights[j];
         if (h < 0) instance(0,0,0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
+      }
+      if (t.faces) {
+        terrainFaces(t,u,v);
+        continue;
       }
       for (const [hex, ox, oz] of t.plates) {
         const top = heights[oz*2 + ox/2], sample = design(hex);
@@ -249,7 +311,8 @@ function chunkRecords({tiles, levels}, selectors) {
         instance(0,0,0,color,x+(dx-1)*1.5,h-.2,z+(dz-1)*1.5,3,.2,3,6);
       }
     }
-    terrain(t.plates[0],u,v,floor,t.base,t.water ? full : studs,t.groundMask);
+    if (t.faces) terrainFaces(t,u,v);
+    else terrain(t.plates[0],u,v,floor,t.base,t.water ? full : studs,t.groundMask);
     if (t.distant) {
       for (const b of t.distant) {
         instance(farTree,0,0,b.color,u+b.x,t.elevation/3+b.y,v+b.z,b.right-b.x,b.top-b.y,b.back-b.z,b.material);

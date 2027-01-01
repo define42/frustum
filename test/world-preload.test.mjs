@@ -20,7 +20,7 @@ function fixture() {
   tiles[0] = {...grass,feature:'building.tower',groundMask:'all',parts:[[brick,0,0,0,'all'],[brick,0,4,0,'0x8000000000000001']]};
   const bytes = new TextEncoder().encode(JSON.stringify(tiles));
   const wasm = {
-    memory:bytes, output_len:()=>bytes.length, bedrock:()=>-55,
+    memory:bytes, output_len:()=>bytes.length, coast_base:()=>-55,
     read_scene_chunk:(x,z)=>{ calls.reads.push([x,z]); return 0; },
   };
   const gpu = {

@@ -31,7 +31,7 @@ function verifyPlot(tile, i, expected) {
     assert.equal(plates.length, 1);
   }
   const floor = basin ? -basin.depth : elevation;
-  const base = shore ? Math.min(1, ...shore.heights) - 1 : basin ? floor - 1 : -1;
+  const base = shore ? Math.min(1, ...shore.heights) - 1 : basin || tile.column ? floor - 1 : -1;
   const heightAt = (x, z) => shore ? shore.heights[4 * Math.floor(z / 2) + Math.floor(x / 2)] : floor;
   const covered = new Uint8Array(16);
   for (const [id, x, z] of plates) {
@@ -55,7 +55,7 @@ function verifyPlot(tile, i, expected) {
     assert.equal(height, layers % 4 === 0 ? 'full' : 'quad');
     if (!shore) {
       if (!basin) assert.deepEqual(cap, {...design, height});
-      assert.equal(tile.count, parts.length + Math.floor(layers / 4) + layers % 4);
+      assert.equal(tile.count, parts.length + 1);
     }
   }
   assert.ok(covered.every(n => n === 1), 'terrain leaves a gap');

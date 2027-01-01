@@ -126,7 +126,7 @@ function viewer(plot = () => grass) {
   }
   const document = {getElementById:()=>({addEventListener(){}})};
   const state = runInNewContext(source + `
-    api = {bedrock:()=>-55};
+    api = {coast_base:()=>-55,sea_level:()=>32748};
     renderer = gpu;
     landscape = pages;
     sceneChunk = generate;
@@ -364,6 +364,40 @@ test('special ground uses the ID on both support and cap and keeps its picking b
     const hidden = v.chunkRecords({tiles:[terrain({opacity:0})],levels});
     assert.equal(hidden.length,11);
     assert.equal(hidden[10],8);
+  }
+});
+
+test('a natural river beside a dry cut keeps its exposed side and one wave sheet', () => {
+  const v = viewer();
+  const faces = [
+    {min:[0,32748,0],max:[8,32748,8],normal:[0,1,0],water:true},
+    {min:[8,32745,0],max:[8,32748,8],normal:[1,0,0],water:true},
+    {min:[8,32148,0],max:[8,32745,8],normal:[1,0,0],water:false,ignoreSeaTint:true},
+  ];
+  const tile = {...river,faces,plates:[[encodeBrickId(8,8,'quad',0x4488ee),0,0]]};
+  const rows = v.chunkRecords({tiles:[tile],levels:[7]},[]);
+  assert.equal(rows.length,44);
+  assert.equal(rows[10],6); // natural river
+  assert.equal(rows[21],9); // solid bounds
+  assert.equal(rows[24],-1);
+  assert.equal(rows[27],1);
+  assert.ok(rows[32] < -128); // transparent side
+  assert.equal(rows[35],-200);
+  assert.equal(rows[38],199);
+  assert.ok(rows[43] < -(1<<19)); // rock below the bed
+});
+
+test('only opaque rock spans block water and the cave stays open', () => {
+  const v = viewer();
+  for (const [options,code] of [[{},9],[{opacity:0},8],[{transmission:4},8]]) {
+    const column = {top:32766,cavities:[{bottom:32742,top:32760}]};
+    const plates = [[encodeBrickId(8,8,'quad',0x4488ee,options),0,0]];
+    const records = v.chunkRecords({tiles:[{...grass,plates,column,faces:[]}],levels:[7]},[]);
+    assert.equal(records.length,22);
+    assert.deepEqual([records[10],records[21]],[code,code]);
+    assert.equal(records[2]+records[5],-2);
+    assert.equal(records[13],4);
+    assert.equal(records[13]+records[16],6);
   }
 });
 

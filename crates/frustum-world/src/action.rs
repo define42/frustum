@@ -34,8 +34,13 @@ pub enum WorldAction {
     RemoveBuilding {
         id: String,
     },
+    Column {
+        plot: [i32; 2],
+        column: crate::TerrainColumn,
+    },
     Terrain {
         plot: [i32; 2],
+        #[schemars(range(min = -32748, max = 32787))]
         elevation: i32,
     },
     Structure {
@@ -45,6 +50,7 @@ pub enum WorldAction {
     Pave {
         from: [i32; 2],
         to: [i32; 2],
+        #[schemars(range(min = -32748, max = 32787))]
         elevation: i32,
         paving: Paving,
     },
@@ -59,6 +65,7 @@ impl WorldAction {
             Self::Door(action) => action.apply(world).map(|_| ()),
             Self::Building { building } => world.place_building(building),
             Self::RemoveBuilding { id } => world.remove_building(&id),
+            Self::Column { plot, column } => world.edit_column(plot, column),
             Self::Terrain { plot, elevation } => world.edit_terrain(plot, elevation),
             Self::Structure { plot, template } => world.place_structure(plot, &template),
             Self::Pave {

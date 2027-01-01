@@ -10,5 +10,5 @@ pub const LOCAL_REACH: i32 = 6 * STUDS;
 /// Width in chunks of one independently streamed brick page.
 pub const PAGE_CHUNKS: i32 = 4;
 
-/// Highest supporting terrain in Quad layers, or 80 studs above sea level.
-pub const MAX_ELEVATION: i32 = 240;
+/// Upper bound for the compact support renderer. Taller land uses sparse faces.
+pub const COMPACT_ELEVATION: i32 = 240;

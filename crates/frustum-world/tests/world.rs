@@ -5,7 +5,7 @@ use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
 };
-use frustum_content::{Asset, Pack, Placement, Reference, Registry};
+use frustum_content::{Asset, Pack, Reference, Registry};
 use frustum_world::{
     chunk_of, origin, Changes, Chunk, Edit, Paving, Plan, Plot, Structure, World,
     GENERATOR_VERSION, MAX_EDITS, PLOTS, PLOT_STUDS, STUDS,
@@ -141,7 +141,7 @@ fn check_chunk_queries(world: World) {
             assert_eq!(info.beach, plot.beach);
             assert_eq!(info.part_count, plot.parts.len());
             if plot.shore.is_none() {
-                check_flat_stack(&world, info.coord, &plot);
+                check_flat_cap(&world, info.coord, &plot);
             }
             for mut part in plot.parts {
                 part.at[0] += dx * PLOT_STUDS;
@@ -154,29 +154,9 @@ fn check_chunk_queries(world: World) {
     }
 }
 
-// Full bricks sit at the bottom. Up to three Quads finish the stack.
-// Every course has the cap's footprint, rotation and material.
-fn check_stack(parts: &[Placement], [x, z]: [i32; 2], bottom: i32, top: i32, cap: u64) -> usize {
-    assert!(top > bottom);
-    let layers = (top - bottom) as usize;
-    let full = layers / 4;
-    let count = full + layers % 4;
-    let mut expected = BrickId::try_from(cap).unwrap().decode();
-    let mut y = bottom;
-    for (i, part) in parts[..count].iter().enumerate() {
-        assert_eq!(part.at, [x, y, z]);
-        expected.height = if i < full { Height::Full } else { Height::Quad };
-        assert_eq!(BrickId::try_from(part.brick_id).unwrap().decode(), expected);
-        y += if i < full { 4 } else { 1 };
-    }
-    assert_eq!(y, top);
-    assert_eq!(parts[count - 1].brick_id, cap);
-    count
-}
-
 // The sampler still reports the Quad design as its tone. A water plot
 // has a separate surface color and a single Quad on the bottom.
-fn check_flat_stack(world: &World, [x, z]: [i32; 2], plot: &Plot) -> u64 {
+fn check_flat_cap(world: &World, [x, z]: [i32; 2], plot: &Plot) -> u64 {
     assert!(plot.shore.is_none());
     let visible = world.visible_plot([x, z]).unwrap();
     assert_eq!(visible.plates.len(), 1);
@@ -196,7 +176,22 @@ fn check_flat_stack(world: &World, [x, z]: [i32; 2], plot: &Plot) -> u64 {
         assert_eq!(BrickId::encode(design).unwrap().raw(), visible.tone);
         (-1, plot.surface.elevation)
     };
-    let count = check_stack(&plot.parts, [0, 0], bottom, top, cap);
+    let count = 1;
+    let height = if visible.column.is_none() && (top - bottom) % 4 == 0 {
+        4
+    } else {
+        1
+    };
+    assert_eq!(plot.parts[0].at, [0, top - height, 0]);
+    assert_eq!(plot.parts[0].brick_id, cap);
+    assert_eq!(
+        id.decode().height,
+        if height == 4 {
+            Height::Full
+        } else {
+            Height::Quad
+        }
+    );
     assert_eq!(plot.parts[count - 1].key, format!("tile/{x}/{z}/ground"));
     assert_eq!(
         plot.parts.len(),
@@ -206,7 +201,7 @@ fn check_flat_stack(world: &World, [x, z]: [i32; 2], plot: &Plot) -> u64 {
 }
 
 #[test]
-fn raised_land_stacks_remainder_quads_above_full_bricks() {
+fn land_keeps_only_the_exposed_cap_across_the_height_range() {
     let world = World::new_with_version(42, pack(), 1).unwrap();
     let pos = [0, 0];
     let sea = world.plot(pos).unwrap();
@@ -215,25 +210,32 @@ fn raised_land_stacks_remainder_quads_above_full_bricks() {
     assert_eq!(bed.depth, 29);
     assert_eq!(sea.parts[0].at, [0, -bed.depth - 1, 0]);
     assert_eq!(sea.parts.len(), 1);
-    check_flat_stack(&world, pos, &sea);
+    check_flat_cap(&world, pos, &sea);
     check_raised_land(world, pos);
     let regional = World::new(42, pack()).unwrap();
     let ocean = [136, 0];
     let sea = regional.plot(ocean).unwrap();
     assert_eq!(sea.surface.water, Some("ocean"));
-    check_flat_stack(&regional, ocean, &sea);
+    check_flat_cap(&regional, ocean, &sea);
     check_raised_land(regional, ocean);
 }
 
 fn check_raised_land(mut world: World, pos: [i32; 2]) {
-    for top in 1..=frustum_world::MAX_ELEVATION {
+    for top in (1..=240).chain([
+        frustum_world::MIN_ELEVATION,
+        -1,
+        0,
+        241,
+        32767,
+        frustum_world::MAX_ELEVATION,
+    ]) {
         world.edit_terrain(pos, top).unwrap();
         let plot = world.plot(pos).unwrap();
         assert_eq!(plot.surface.elevation, top);
         assert_eq!(plot.basin, None);
         assert_eq!(plot.surface.biome, "grassland");
         assert!(plot.surface.water.is_none() && plot.feature.is_none());
-        check_flat_stack(&world, pos, &plot);
+        check_flat_cap(&world, pos, &plot);
     }
 }
 
@@ -256,7 +258,7 @@ fn check_ground_finish(mut world: World) {
             .sample_plot(&plot.surface.biome, world.seed(), pos)
             .unwrap()
             .ground;
-        let id = check_flat_stack(&world, pos, &plot);
+        let id = check_flat_cap(&world, pos, &plot);
         let plate = BrickId::try_from(id).unwrap().decode();
         let mut expected = BrickId::try_from(ground).unwrap().decode();
         expected.color = plate.color;
@@ -288,7 +290,7 @@ fn check_foundations(mut world: World) {
         let plot = world.plot(pos).unwrap();
         assert_eq!(plot.surface.elevation, 9);
         assert_eq!(
-            check_flat_stack(&world, pos, &plot),
+            check_flat_cap(&world, pos, &plot),
             world
                 .pack()
                 .sample_plot(&plot.surface.biome, world.seed(), pos)
@@ -435,6 +437,7 @@ fn restore_rejects_mismatched_metadata_or_invalid_edits() {
     assert!(World::restore(bad, pack()).is_err());
 
     let edit = |elevation, template: Option<&str>| Edit {
+        column: None,
         plot: [0, 0],
         elevation,
         template: template.map(str::to_owned),
@@ -446,7 +449,7 @@ fn restore_rejects_mismatched_metadata_or_invalid_edits() {
             plot: [136, 0], // unraised ocean in generator 2
             ..edit(None, Some("pine"))
         }],
-        vec![edit(Some(0), None)],
+        vec![edit(Some(frustum_world::MIN_ELEVATION - 1), None)],
         vec![edit(Some(frustum_world::MAX_ELEVATION + 1), None)],
         vec![edit(Some(1), Some("grassland"))], // biome instead of template
         vec![edit(Some(1), Some("unknown"))],
@@ -598,7 +601,7 @@ fn check_shorelines(mut world: World, plots: [[i32; 2]; 3]) {
         let original = check_shore_chunk(&world, chunk_of(p));
         world.edit_terrain(p, 8).unwrap();
         let restored = World::restore(world.changes().clone(), pack()).unwrap();
-        check_flat_stack(&restored, p, &restored.plot(p).unwrap());
+        check_flat_cap(&restored, p, &restored.plot(p).unwrap());
         world.regenerate_chunk(chunk_of(p)).unwrap();
         assert_eq!(world.chunk(chunk_of(p)).unwrap(), original);
     }
@@ -743,7 +746,7 @@ fn check_shore_chunk(world: &World, coord: [i32; 2]) -> Chunk {
         let [px, pz] = info.coord;
         assert_eq!(support.key, format!("tile/{px}/{pz}/ground"));
         assert_eq!(support.at, [0, shore.base() - 1, 0]);
-        assert!(support.at[1] >= frustum_world::BEDROCK);
+        assert!(support.at[1] >= frustum_world::COAST_BASE);
         assert_eq!(support.brick_id, shore.support());
         let base = BrickId::try_from(support.brick_id).unwrap().decode();
         assert_eq!(
@@ -860,7 +863,7 @@ fn shore_courses_preserve_quarter_turned_ground() {
 fn placing_a_template_preserves_the_ground_at_a_biome_boundary() {
     let mut world = World::new(201, pack()).unwrap();
     let plot = [0, -1];
-    let tone = check_flat_stack(&world, plot, &world.plot(plot).unwrap());
+    let tone = check_flat_cap(&world, plot, &world.plot(plot).unwrap());
     let plates = world.visible_plot(plot).unwrap().plates;
     // An explicit height edit at the same elevation keeps the local tint
     // but removes the contribution of the neighbouring forest.
@@ -875,5 +878,5 @@ fn placing_a_template_preserves_the_ground_at_a_biome_boundary() {
     assert_eq!(after.feature.unwrap().id, "flowers");
     assert_eq!(after.tone, tone);
     assert_eq!(after.plates, plates);
-    check_flat_stack(&world, plot, &world.plot(plot).unwrap());
+    check_flat_cap(&world, plot, &world.plot(plot).unwrap());
 }

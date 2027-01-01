@@ -63,10 +63,8 @@ impl Design {
             for row in &mut counts[first[1]..=last[1]] {
                 for n in &mut row[first[0]..=last[0]] {
                     *n += 1;
-                    if *n > MAX_FEATURE_PARTS || part.at[1] > 32_800 - crate::MAX_ELEVATION {
-                        return Err(
-                            "scenery exceeds the world feature limit or vertical grid".into()
-                        );
+                    if *n > MAX_FEATURE_PARTS {
+                        return Err("scenery exceeds the world feature limit".into());
                     }
                 }
             }
@@ -213,7 +211,7 @@ impl World {
             let template = edit.template.as_deref()?;
             let footprint = self.design(template).ok()??.bounds;
             let y = edit
-                .elevation
+                .height()
                 .unwrap_or_else(|| terrain::sample(self.generator, plot, &self.pack).elevation);
             return Some((
                 Scenery {
@@ -235,6 +233,9 @@ impl World {
             return None;
         }
         let y = self.scenery_height(site, biome)?;
+        if !self.template_fits(site.template, y) {
+            return None;
+        }
         if (!self.changes.edits.is_empty() || !self.lots.is_empty())
             && site.plots().any(|at| {
                 self.edit(at).is_some()
@@ -266,7 +267,7 @@ impl World {
         let mut high = i32::MIN;
         let mut anchor = 0;
         let valid = site.plots().all(|at| {
-            let s = terrain::sample(self.generator, at, &self.pack);
+            let s = self.generated_surface(at);
             if at == plot {
                 anchor = s.elevation;
             }
@@ -328,9 +329,9 @@ impl World {
             {
                 return Err(format!("Scenery plot {p:?} is occupied"));
             }
-            let s = terrain::sample(self.generator, p, &self.pack);
+            let s = self.generated_surface(p);
             if (s.water.is_some() || s.formation.is_some() || s.surface_id.is_some())
-                && !(p == plot && edit.elevation.is_some())
+                && !(p == plot && edit.height().is_some())
             {
                 return Err(format!("Scenery needs dry, unreserved ground at {p:?}"));
             }

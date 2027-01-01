@@ -56,7 +56,7 @@ fn step(center: [i32; 2], chunk: [i32; 2]) -> Option<i32> {
 
 impl Landscape {
     /// A little-endian triangle list, relative to the center chunk's origin.
-    /// Each 16-byte vertex has i16 X, Y, Z, two i8 chunk offsets, a signed
+    /// Each 16-byte vertex has i16 X, street-relative Y, Z, two i8 chunk offsets, a signed
     /// normalized byte normal and a double-width flag, then sRGB and a water code.
     /// X and Z are studs and Y is Quad layers, just like local placements.
     pub fn mesh(&mut self, center: [i32; 2]) -> Result<Vec<u8>, String> {
@@ -78,18 +78,52 @@ impl Landscape {
                     Some(m) => m,
                     None => tile(&self.world, chunk, size)?,
                 };
-                count += mesh.0.len();
+                count += mesh.vertices.len();
                 next.insert(key, mesh);
             }
         }
         self.chunks = next;
-        let mut bytes = Vec::with_capacity(count * 16);
+        // A dry depression can continue into a neighbour at a different
+        // resolution. Index just the below-sea perimeter samples, in plots
+        // relative to the camera chunk, so neither tile needs regeneration.
+        let mut lows = std::collections::HashMap::new();
         for (([cx, cz], _), mesh) in &self.chunks {
+            for edge in &mesh.low_edges {
+                lows.insert(edge.cell([cx - center[0], cz - center[1]]), edge.a[1]);
+            }
+        }
+        let mut seam = Mesh::default();
+        let mut bytes = Vec::with_capacity(count * 16);
+        for (([cx, cz], size), mesh) in &self.chunks {
             let (dx, dz) = (cx - center[0], cz - center[1]);
-            for v in &mesh.0 {
-                let [x, y, z] = v.point.map(i32::from);
-                for n in [x + dx * STUDS, y, z + dz * STUDS] {
-                    bytes.extend((n as i16).to_le_bytes());
+            seam.vertices.clear();
+            for edge in &mesh.low_edges {
+                let [x, z] = edge.cell([dx, dz]);
+                let [u, v] = edge.outward();
+                let top = lows.get(&[x + u, z + v]).copied().unwrap_or(0);
+                if top > edge.a[1] {
+                    let [a, b] = [edge.a, edge.b];
+                    seam.quad(b, a, [a[0], top, a[2]], [b[0], top, b[2]], edge.color);
+                    if *size > PLOTS {
+                        for v in seam.vertices.iter_mut().rev().take(6) {
+                            v.attributes[3] = 2;
+                        }
+                    }
+                }
+            }
+            for v in mesh.vertices.iter().chain(&seam.vertices) {
+                let [x, y, z] = v.point;
+                for n in [
+                    x + dx * STUDS,
+                    y.clamp(crate::MIN_ELEVATION, crate::MAX_ELEVATION)
+                        - crate::elevation(crate::STREET_LEVEL),
+                    z + dz * STUDS,
+                ] {
+                    bytes.extend(
+                        i16::try_from(n)
+                            .expect("packed landscape coordinate")
+                            .to_le_bytes(),
+                    );
                 }
                 bytes.extend([dx as u8, dz as u8]);
                 bytes.extend(v.attributes);
@@ -101,12 +135,38 @@ impl Landscape {
 
 struct Vertex {
     // Landmark roofs can exceed 255 Quad layers. Match the packed grid.
-    point: [i16; 3],
+    point: Point,
     attributes: [u8; 8],
 }
 
 #[derive(Default)]
-struct Mesh(Vec<Vertex>);
+struct Mesh {
+    vertices: Vec<Vertex>,
+    low_edges: Vec<LowEdge>,
+}
+
+// One plot-wide segment, directed clockwise around its owner.
+struct LowEdge {
+    a: Point,
+    b: Point,
+    color: u32,
+}
+
+impl LowEdge {
+    fn outward(&self) -> [i32; 2] {
+        [
+            (self.a[2] - self.b[2]) / PLOT_STUDS,
+            (self.b[0] - self.a[0]) / PLOT_STUDS,
+        ]
+    }
+
+    fn cell(&self, chunk: [i32; 2]) -> [i32; 2] {
+        let outward = self.outward();
+        std::array::from_fn(|i| {
+            chunk[i] * PLOTS + self.a[i * 2].min(self.b[i * 2]) / PLOT_STUDS - outward[i].max(0)
+        })
+    }
+}
 
 type Point = [i32; 3];
 
@@ -123,10 +183,17 @@ impl Mesh {
         debug_assert!(length > 0.);
         let [u, v, w] = n.map(|v| (127. * v / length).round() as i8 as u8);
         let [_, r, g, b] = rgb.to_be_bytes();
+        // Regular dry land is 255. Code 254 exempts the face from sea tint
+        // when a dry cut below sea level appears in the coarse landscape.
+        let water = if water == 255 && points.iter().any(|p| p[1] < 0) {
+            254
+        } else {
+            water
+        };
         let indices = [0, 1, 2, 0, 2, 3];
         for &i in &indices[..3 * (points.len() - 2)] {
-            self.0.push(Vertex {
-                point: points[i].map(|x| i16::try_from(x).expect("chunk-local vertex")),
+            self.vertices.push(Vertex {
+                point: points[i],
                 attributes: [u, v, w, 0, r, g, b, water],
             });
         }
@@ -144,6 +211,28 @@ impl Mesh {
         let corners = [[x, top, z], [x, top, v], [u, top, v], [u, top, z]];
         self.face(&corners, color, 255);
         self.walls(corners, [y; 4], color);
+    }
+
+    fn ground_walls(&mut self, corners: [Point; 4], levels: [i32; 4], color: u32, side: i32) {
+        self.walls(corners, levels, color);
+        if corners[0][1] >= 0 {
+            return;
+        }
+        for i in 0..4 {
+            let mut a = corners[i];
+            let end = corners[(i + 1) % 4];
+            let axis = if a[0] == end[0] { 0 } else { 2 };
+            if a[axis] != 0 && a[axis] != side {
+                continue;
+            }
+            let step = (end[2 - axis] - a[2 - axis]).signum() * PLOT_STUDS;
+            while a != end {
+                let mut b = a;
+                b[2 - axis] += step;
+                self.low_edges.push(LowEdge { a, b, color });
+                a = b;
+            }
+        }
     }
 
     fn walls(&mut self, corners: [Point; 4], levels: [i32; 4], color: u32) {
@@ -232,12 +321,19 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
         if members.iter().any(|&c| world.landmark_chunk(c)) {
             for c in members {
                 let mut part = tile(world, c, PLOTS)?;
-                for v in &mut part.0 {
-                    v.point[0] += ((c[0] - chunk[0]) * STUDS) as i16;
-                    v.point[2] += ((c[1] - chunk[1]) * STUDS) as i16;
+                for v in &mut part.vertices {
+                    v.point[0] += (c[0] - chunk[0]) * STUDS;
+                    v.point[2] += (c[1] - chunk[1]) * STUDS;
                     v.attributes[3] = 2;
                 }
-                mesh.0.append(&mut part.0);
+                for edge in &mut part.low_edges {
+                    for p in [&mut edge.a, &mut edge.b] {
+                        p[0] += (c[0] - chunk[0]) * STUDS;
+                        p[2] += (c[1] - chunk[1]) * STUDS;
+                    }
+                }
+                mesh.vertices.append(&mut part.vertices);
+                mesh.low_edges.append(&mut part.low_edges);
             }
             return Ok(mesh);
         }
@@ -250,11 +346,11 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
         let (rgb, material) = paint_top(&col, col.ground)?;
         let corners = [[0, y, 0], [0, y, edge], [edge, y, edge], [edge, y, 0]];
         mesh.face(&corners, rgb, material);
-        mesh.walls(corners, [0; 4], rgb);
+        mesh.ground_walls(corners, [0; 4], rgb, edge);
         if let Some(tree) = col.feature.filter(|_| !scenery) {
             features::tree(&mut mesh, tree, [edge / 2, y, edge / 2], size);
         }
-        for vertex in &mut mesh.0 {
+        for vertex in &mut mesh.vertices {
             vertex.attributes[3] = 2;
         }
         return Ok(mesh);
@@ -317,10 +413,11 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
                 },
                 if z > 0 { heights[z - 1][x] } else { 0 },
             ];
-            mesh.walls(
+            mesh.ground_walls(
                 [[u, y, v], [u, y, back], [right, y, back], [right, y, v]],
                 levels,
                 rgb,
+                STUDS,
             );
             // Merge consecutive identical tops, particularly on open water.
             if x + stride == SIDE

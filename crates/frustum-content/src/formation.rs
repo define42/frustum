@@ -1,4 +1,5 @@
 //! Landforms describe geometry. Named surfaces supply appearance and gameplay.
+use crate::{MAX_ELEVATION, MIN_ELEVATION};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,6 +20,9 @@ pub enum FormationKind {
     Ravine,
     Terrace,
     Arch,
+    Cave,
+    #[serde(rename = "dry-basin")]
+    DryBasin,
 }
 
 impl FormationKind {
@@ -35,6 +39,8 @@ impl FormationKind {
             Self::Ravine => "ravine",
             Self::Terrace => "terrace",
             Self::Arch => "arch",
+            Self::Cave => "cave",
+            Self::DryBasin => "dry-basin",
         }
     }
 }
@@ -51,26 +57,28 @@ pub struct Formation {
     /// Leave empty to sculpt ordinary terrain without a surface layer.
     pub surface: Option<String>,
     /// Distance between independent formations in plots.
-    #[schemars(range(min = 12, max = 192))]
-    pub spacing: Option<u8>,
-    /// Radius in plots of a crater, basin, mesa or terrace.
+    #[schemars(range(min = 12))]
+    pub spacing: Option<u16>,
+    /// Radius in plots of a crater, basin, dry basin, mesa or terrace.
     #[schemars(range(min = 1, max = 64))]
     pub radius: Option<u8>,
     /// Crater rim above the regional plateau, in Quad layers.
-    #[schemars(range(min = 2, max = 96))]
-    pub rim_height: Option<u8>,
-    /// Quad layers down from a crater crest or the banks of a canyon or ravine.
-    #[schemars(range(min = 1, max = 139))]
-    pub depth: Option<u8>,
+    #[schemars(range(min = 2))]
+    pub rim_height: Option<u16>,
+    /// Descent in Quads for a crater, canyon, ravine or cave. A dry basin
+    /// measures its depth below sea level.
+    #[schemars(range(min = 1))]
+    pub depth: Option<u16>,
     /// Width across a linear formation in plots.
     #[schemars(range(min = 1, max = 16))]
     pub width: Option<u8>,
-    /// Length of a linear formation in plots. Channels default to 13.
+    /// Length of a linear formation in plots. A cave measures its covered
+    /// passage and adds the entrance separately. Channels default to 13.
     #[schemars(range(min = 5, max = 64))]
     pub length: Option<u8>,
-    /// Rise above local ground in Quad layers.
-    #[schemars(range(min = 1, max = 96))]
-    pub height: Option<u8>,
+    /// Rise above local ground or cave passage clearance in Quad layers.
+    #[schemars(range(min = 1))]
+    pub height: Option<u16>,
     /// Number of concentric levels on a terrace.
     #[schemars(range(min = 2, max = 16))]
     pub steps: Option<u8>,
@@ -97,11 +105,6 @@ pub struct SurfaceSettings {
 }
 
 impl Formation {
-    /// Keep room for the crest and banks within the world's height range.
-    pub fn base_elevation(&self, plateau: i64) -> i64 {
-        plateau.clamp(4, 140 - i64::from(self.rim_height.unwrap_or(0)))
-    }
-
     /// The one-Quad surface, when present, sits on top of the terrain.
     pub fn surface_height(&self) -> i64 {
         i64::from(self.surface.is_some())
@@ -140,33 +143,33 @@ pub struct FormationGroup {
 fn dimensions(f: &Formation) -> Result<(), &'static str> {
     use FormationKind::*;
     let kind = f.kind;
-    if f.depth.is_some() && !matches!(kind, Crater | Canyon | Ravine) {
-        return Err("only a crater, canyon or ravine accepts depth");
+    if f.depth.is_some() && !matches!(kind, Crater | Canyon | Ravine | Cave | DryBasin) {
+        return Err("formation does not accept depth");
     }
     if f.source.is_some() {
         if f.spacing.is_some() {
             return Err("linked formations inherit spacing");
         }
-    } else if !matches!(f.spacing, Some(12..=192)) {
-        return Err("independent formations need spacing in 12–192 plots");
+    } else if !matches!(f.spacing, Some(12..)) {
+        return Err("independent formations need spacing of at least 12 plots");
     }
     // Require exactly the parameters consumed by the selected profile.
-    let radial = matches!(kind, Crater | Basin | Mesa | Terrace);
-    let linear = matches!(kind, Canyon | Ravine | Dune | Cliff | Ridge);
-    let raised = matches!(kind, Mesa | Cliff | Dune | Ridge | Terrace);
+    let radial = matches!(kind, Crater | Basin | DryBasin | Mesa | Terrace);
+    let linear = matches!(kind, Canyon | Ravine | Dune | Cliff | Ridge | Cave);
+    let has_height = matches!(kind, Mesa | Cliff | Dune | Ridge | Terrace | Cave);
     if radial != f.radius.is_some()
         || (kind == Crater) != f.rim_height.is_some()
         || (kind == Arch) != f.template.is_some()
         || (kind == Terrace) != f.steps.is_some()
-        || raised != f.height.is_some()
+        || has_height != f.height.is_some()
         || (linear || kind == Channel) != f.width.is_some()
         || kind != Channel && linear != f.length.is_some()
         || f.source.is_some() && !matches!(kind, Channel | Basin)
-        || (kind == Arch && f.surface.is_some())
+        || (matches!(kind, Arch | Cave | DryBasin) && f.surface.is_some())
     {
         return Err("missing or unsupported formation parameter");
     }
-    if f.height.is_some_and(|n| !(1..=96).contains(&n))
+    if f.height == Some(0)
         || f.radius.is_some_and(|n| !(1..=64).contains(&n))
         || f.width.is_some_and(|n| !(1..=16).contains(&n))
         || f.length.is_some_and(|n| !(5..=64).contains(&n))
@@ -174,10 +177,25 @@ fn dimensions(f: &Formation) -> Result<(), &'static str> {
         return Err("formation dimensions outside supported range");
     }
     let valid = match kind {
-        Crater => f.radius >= Some(6) && matches!(f.rim_height, Some(2..=96)),
+        Crater => f.radius >= Some(6) && matches!(f.rim_height, Some(2..)),
         Channel => f.source.is_some(),
-        Canyon | Ravine => matches!(f.depth, Some(1..=139)),
-        Terrace => matches!(f.steps, Some(2..=16)) && f.steps <= f.height && f.steps <= f.radius,
+        Canyon | Ravine => matches!(f.depth, Some(1..)),
+        Cave => {
+            matches!(f.depth, Some(6..))
+                && matches!(f.height, Some(22..))
+                && matches!(f.width, Some(1..=4))
+                && matches!(f.length, Some(5..=24))
+        }
+        DryBasin => {
+            f.depth
+                .is_some_and(|d| d > 0 && i32::from(d) <= -MIN_ELEVATION)
+                && f.radius >= Some(6)
+        }
+        Terrace => {
+            matches!(f.steps, Some(2..=16))
+                && f.steps.map(u16::from) <= f.height
+                && f.steps <= f.radius
+        }
         Arch => f.template.as_deref().is_some_and(crate::valid_id),
         _ => true,
     };
@@ -208,6 +226,9 @@ pub(super) fn validate(
         return Err("at most 32 formations per biome");
     }
     let mut ids = BTreeMap::new();
+    if forms.iter().filter(|f| f.kind == Cave).count() > 1 {
+        return Err("a biome can define one cave profile");
+    }
     for (i, f) in forms.iter().enumerate() {
         if !crate::valid_id(f.id()) || ids.insert(f.id(), i).is_some() {
             return Err("invalid or duplicate formation ID");
@@ -252,15 +273,23 @@ pub(super) fn validate(
             return Err("a terminal basin cannot feed a channel");
         }
         if root.kind == Crater {
-            let crest = root.base_elevation(plateau) + i64::from(root.rim_height.unwrap());
+            let crest = plateau + i64::from(root.rim_height.unwrap());
             let tiled = [Some(i), channel, outlet]
                 .into_iter()
                 .flatten()
                 .any(|j| forms[j].surface.is_some());
-            let depth = i64::from(root.depth.unwrap_or(1));
-            if depth == 0 || crest - depth < 1 + i64::from(tiled) {
-                return Err("crater depth must be positive and leave at least one Quad of supporting terrain");
+            let depth = i64::from(root.depth.unwrap_or(root.rim_height.unwrap().div_ceil(2)));
+            if crest > i64::from(MAX_ELEVATION) {
+                return Err("crater rim exceeds the sky limit");
             }
+            if depth == 0 || crest - depth < i64::from(MIN_ELEVATION) + i64::from(tiled) {
+                return Err(
+                    "crater depth must be positive and leave room for the floor above bedrock",
+                );
+            }
+        }
+        if root.kind == Cave && u32::from(root.height.unwrap()) + 3 > u32::from(u16::MAX) {
+            return Err("cave clearance must leave room for the roof");
         }
         // Keep the entire footprint, including bends, banks and two plots
         // of centre jitter, inside the cell sampled by the world generator.
@@ -293,8 +322,13 @@ impl FormationGroup {
         let (channel, outlet) = (self.channel, self.outlet);
         let mut extent = match root.kind {
             Basin => scale(root.radius.unwrap()) + 2,
-            Crater | Mesa | Terrace => {
+            Crater | Mesa | Terrace | DryBasin => {
                 scale(root.radius.unwrap()).max(i64::from(root.steps.unwrap_or(1)))
+            }
+            Cave => {
+                let [run, width] = root.cave_size(&scale);
+                // Include one plot outside the entrance when surveying access.
+                (run / 2 + 1).max(width / 2)
             }
             Arch => unreachable!("arches use their template footprint"),
             _ => (scale(root.length.unwrap()).max(5) / 2).max(scale(root.width.unwrap()) / 2 + 3),
@@ -306,5 +340,20 @@ impl FormationGroup {
                 .max(scale(forms[c].width.unwrap()) / 2 + 5);
         }
         extent
+    }
+}
+
+impl Formation {
+    /// Number of entrance steps at no more than five Quad layers per step.
+    pub fn cave_steps(&self) -> i64 {
+        i64::from(self.depth.unwrap().div_ceil(5))
+    }
+
+    /// Dimensions including a level landing and the descending entrance.
+    pub fn cave_size(&self, scale: impl Fn(u8) -> i64) -> [i64; 2] {
+        [
+            1 + self.cave_steps() + scale(self.length.unwrap()).max(5),
+            scale(self.width.unwrap()),
+        ]
     }
 }

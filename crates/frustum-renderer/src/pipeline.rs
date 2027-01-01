@@ -22,6 +22,7 @@ pub(super) struct Frame {
     pub(super) landscape: [f32; 4],
     pub(super) brick_origin: [f32; 4],
     pub(super) lighting: crate::lighting::Lighting,
+    pub(super) liquid: [f32; 4],
 }
 
 pub const DEPTH: w::TextureFormat = w::TextureFormat::Depth24Plus;

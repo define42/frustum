@@ -352,6 +352,7 @@ mod tests {
     fn edited() -> Changes {
         Changes {
             edits: vec![Edit {
+                column: None,
                 plot: [-2, 4],
                 elevation: Some(12),
                 template: None,

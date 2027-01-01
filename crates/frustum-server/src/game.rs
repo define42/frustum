@@ -197,7 +197,7 @@ impl Guest {
                     self.last_input = tick;
                     // A land jump is one press. Swimmers can hold it to rise.
                     let input = job.input;
-                    if self.player.state().position[1] >= 0. {
+                    if input.jump && world.water_at(self.player.state().position).is_none() {
                         job.input.jump = false;
                     }
                     input
@@ -848,12 +848,17 @@ impl Game {
             }
             Operation::Inspect(Inspect {
                 chunk,
+                section,
                 include_changes,
             }) => {
                 if let Some(coord) = chunk {
                     let chunk = self.world.chunk(coord)?;
                     result["chunk"] =
                         json!({"coord":coord,"plots":chunk.plots,"brickCount":chunk.parts.len()});
+                }
+                if let Some(section) = section {
+                    let coord = chunk.ok_or("Section inspection requires a chunk")?;
+                    result["section"] = json!(self.world.terrain_section(coord, section)?);
                 }
                 if include_changes {
                     result["changes"] = json!(self.world.changes());

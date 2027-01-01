@@ -1,0 +1,15 @@
+{
+  "kind": "biome",
+  "id": "karst",
+  "version": 1,
+  "ground": "0x173000033D3094E7",
+  "temperature": [-50, 16],
+  "moisture": [0, 100],
+  "density": 0,
+  "world": {
+    "roughness": 20,
+    "formations": [
+      {"type": "cave", "id": "limestone-passage", "spacing": 48, "length": 10, "width": 2, "depth": 40, "height": 24}
+    ]
+  }
+}

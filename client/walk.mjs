@@ -256,7 +256,7 @@ function advancePlayer(elapsed, time, right, down) {
   if ($('guide').open || $('frameReport').open || document.hidden) return;
   const ptr = api.walk_input(elapsed,view.yaw,right,down,
     keys.has(' ') || rise.pointer !== null, keys.has('shift') || dive.pointer !== null,
-    player.position[1] < 0);
+    inWater(player.position));
   if (!ptr) return;
   const [dx,dz,leap,run,ticks] = new Float64Array(api.memory.buffer,ptr,5);
   // The multiplayer protocol requires JSON booleans.
@@ -276,7 +276,7 @@ function advancePlayer(elapsed, time, right, down) {
   else if (moving) poseDistance += Math.hypot(dxMoved,dzMoved);
   // Buoyancy settles asymptotically. A floating player is never grounded,
   // but a stationary first-person camera can still idle between wave frames.
-  const floating = !next.grounded && next.position[1] < 0 &&
+  const floating = !next.grounded && inWater(next.position) &&
     Math.abs(next.position[1]-player.position[1]) < 1e-6;
   const poseInterval = floating && !reducedMotion.matches ? 1000/24 : 200;
   dirty ||= moved || player.health !== next.health || player.damagePerSecond !== next.damagePerSecond || next.soleLift !== player.soleLift ||

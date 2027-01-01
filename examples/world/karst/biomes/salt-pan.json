@@ -1,0 +1,15 @@
+{
+  "kind": "biome",
+  "id": "salt-pan",
+  "version": 1,
+  "ground": "0x173000032C9D84E7",
+  "temperature": [17, 50],
+  "moisture": [0, 100],
+  "density": 0,
+  "world": {
+    "roughness": 15,
+    "formations": [
+      {"type": "dry-basin", "id": "salt-basin", "spacing": 42, "radius": 9, "depth": 18}
+    ]
+  }
+}

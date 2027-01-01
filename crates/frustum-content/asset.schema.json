@@ -180,12 +180,12 @@
           "minItems": 1
         },
         "elevationOffset": {
-          "description": "Extra Quad layers above the natural land elevation.",
+          "description": "Signed Quad offset from the regional baseline (street level).",
           "type": "integer",
           "format": "int16",
           "default": 0,
-          "maximum": 144,
-          "minimum": -144
+          "maximum": 32767,
+          "minimum": -32768
         },
         "formations": {
           "description": "Local landforms. Links refer to IDs in this biome.",
@@ -248,9 +248,9 @@
         "peakBoost": {
           "description": "Extra Quad layers on high ground, ramping from zero at layer 80\nto this amount at layer 144. Lowlands and lake beds stay unchanged.",
           "type": "integer",
-          "format": "uint8",
+          "format": "uint16",
           "default": 0,
-          "maximum": 96,
+          "maximum": 32643,
           "minimum": 0
         },
         "preservePeaks": {
@@ -317,23 +317,23 @@
       "type": "object",
       "properties": {
         "depth": {
-          "description": "Quad layers down from a crater crest or the banks of a canyon or ravine.",
+          "description": "Descent in Quads for a crater, canyon, ravine or cave. A dry basin\nmeasures its depth below sea level.",
           "type": [
             "integer",
             "null"
           ],
-          "format": "uint8",
-          "maximum": 139,
+          "format": "uint16",
+          "maximum": 65535,
           "minimum": 1
         },
         "height": {
-          "description": "Rise above local ground in Quad layers.",
+          "description": "Rise above local ground or cave passage clearance in Quad layers.",
           "type": [
             "integer",
             "null"
           ],
-          "format": "uint8",
-          "maximum": 96,
+          "format": "uint16",
+          "maximum": 65535,
           "minimum": 1
         },
         "id": {
@@ -344,7 +344,7 @@
           ]
         },
         "length": {
-          "description": "Length of a linear formation in plots. Channels default to 13.",
+          "description": "Length of a linear formation in plots. A cave measures its covered\npassage and adds the entrance separately. Channels default to 13.",
           "type": [
             "integer",
             "null"
@@ -354,7 +354,7 @@
           "minimum": 5
         },
         "radius": {
-          "description": "Radius in plots of a crater, basin, mesa or terrace.",
+          "description": "Radius in plots of a crater, basin, dry basin, mesa or terrace.",
           "type": [
             "integer",
             "null"
@@ -369,8 +369,8 @@
             "integer",
             "null"
           ],
-          "format": "uint8",
-          "maximum": 96,
+          "format": "uint16",
+          "maximum": 65535,
           "minimum": 2
         },
         "source": {
@@ -386,8 +386,8 @@
             "integer",
             "null"
           ],
-          "format": "uint8",
-          "maximum": 192,
+          "format": "uint16",
+          "maximum": 65535,
           "minimum": 12
         },
         "steps": {
@@ -446,7 +446,9 @@
         "ridge",
         "ravine",
         "terrace",
-        "arch"
+        "arch",
+        "cave",
+        "dry-basin"
       ]
     },
     "Habitat": {

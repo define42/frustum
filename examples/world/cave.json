@@ -1,0 +1,24 @@
+{
+  "seed": 201,
+  "generatorVersion": 2,
+  "contentChecksum": 986843088,
+  "biomeScale": 0.5,
+  "waterScale": 0.75,
+  "formationScale": 1,
+  "edits": [
+    {"plot": [-5, 4], "column": {"top": 32762}},
+    {"plot": [-4, 4], "column": {"top": 32757}},
+    {"plot": [-3, 4], "column": {"top": 32752}},
+    {"plot": [-2, 4], "column": {"top": 32747}},
+    {"plot": [-1, 4], "column": {"top": 32772, "cavities": [{"bottom": 32742, "top": 32765}]}, "template": "rocks"},
+    {"plot": [0, 4], "column": {"top": 32771, "cavities": [{"bottom": 32742, "top": 32765}]}},
+    {"plot": [1, 4], "column": {"top": 32770, "cavities": [{"bottom": 32742, "top": 32765}]}},
+    {"plot": [1, 5], "column": {"top": 32771, "cavities": [{"bottom": 32742, "top": 32768}]}},
+    {"plot": [1, 6], "column": {"top": 32770, "cavities": [{"bottom": 32737, "top": 32768}], "water": [{"bottom": 32737, "top": 32741}]}},
+    {"plot": [1, 7], "column": {"top": 32769, "cavities": [{"bottom": 32731, "top": 32767}], "water": [{"bottom": 32731, "top": 32741}]}},
+    {"plot": [2, 4], "column": {"top": 32769, "cavities": [{"bottom": 32742, "top": 32765}]}},
+    {"plot": [2, 5], "column": {"top": 32770, "cavities": [{"bottom": 32742, "top": 32768}]}},
+    {"plot": [2, 6], "column": {"top": 32770, "cavities": [{"bottom": 32724, "top": 32768}], "water": [{"bottom": 32724, "top": 32741}]}},
+    {"plot": [2, 7], "column": {"top": 32769, "cavities": [{"bottom": 32724, "top": 32767}], "water": [{"bottom": 32724, "top": 32741}]}}
+  ]
+}

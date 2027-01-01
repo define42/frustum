@@ -61,7 +61,7 @@ const HORIZON: f32 = 4096.;
 mod tests {
     #[test]
     fn finish_codes_fit_without_rounding_or_confusing_solid_and_blended_draws() {
-        for bits in 0..1 << 19 {
+        for bits in 0..1 << 20 {
             let material = super::packed_material(bits);
             assert_eq!((-material - 128.) as u32, bits);
             let opacity = (bits >> 14) & 7;

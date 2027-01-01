@@ -145,8 +145,18 @@ pub extern "C" fn max_elevation() -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn bedrock() -> i32 {
+pub extern "C" fn bedrock() -> u16 {
     crate::BEDROCK
+}
+
+#[no_mangle]
+pub extern "C" fn sea_level() -> u16 {
+    crate::SEA_LEVEL
+}
+
+#[no_mangle]
+pub extern "C" fn coast_base() -> i32 {
+    crate::COAST_BASE
 }
 
 #[no_mangle]
@@ -210,6 +220,10 @@ enum ScenePart {
 
 #[derive(Serialize)]
 struct Tile<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column: Option<std::borrow::Cow<'a, crate::TerrainColumn>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    faces: Option<Vec<crate::TerrainFace>>,
     #[serde(flatten)]
     surface: crate::Surface<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,10 +267,11 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
     output(|s| {
         let world = s.world.as_ref().ok_or("Missing world")?;
         let layout = world.chunk_columns([cx, cz])?;
-        let walls = walking.then(|| layout.wall_bases(world));
+        let profiles = layout.profiles(world)?;
+        let walls = walking.then(|| layout.cached_wall_bases(&profiles));
         let mut tiles = Vec::with_capacity(layout.columns.len());
         let mut seen = std::collections::BTreeSet::new();
-        for (i, (plot, col, tone)) in layout.columns.into_iter().enumerate() {
+        for (i, &(plot, ref col, tone)) in layout.columns.iter().enumerate() {
             let [dx, dz] = plot.map(|p| p.rem_euclid(PLOTS));
             let mut parts = Vec::new();
             let mut ground_mask = None;
@@ -319,11 +334,16 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                 pieces
             });
             tiles.push(Tile {
+                faces: profiles.faces(i),
                 surface: col.surface,
                 wall_base: walls.as_ref().and_then(|bases| bases[i]),
                 base: compact.then(|| {
-                    col.shore
-                        .map_or_else(|| col.basin.map_or(-1, |b| -b.depth - 1), |s| s.base())
+                    if col.profile.is_some() {
+                        col.floor() - 1
+                    } else {
+                        col.shore
+                            .map_or_else(|| col.basin.map_or(-1, |b| -b.depth - 1), |s| s.base())
+                    }
                 }),
                 basin: col.basin,
                 shore: col.shore,
@@ -342,6 +362,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                 count: col.count(owned),
                 layers,
                 parts,
+                column: col.profile.as_deref().map(std::borrow::Cow::Borrowed),
             });
         }
         serde_json::to_vec(&tiles).map_err(|e| e.to_string())

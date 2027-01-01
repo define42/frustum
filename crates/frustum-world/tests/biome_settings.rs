@@ -24,6 +24,186 @@ fn custom() -> Vec<Value> {
 }
 
 #[test]
+fn seeded_caves_connect_to_the_surface_and_dry_basins_stay_dry() {
+    use frustum_content::FormationKind::{Cave, DryBasin};
+    use frustum_world::{absolute_y, chunk_of, Input, Player, TerrainColumn};
+
+    let mut assets = custom();
+    assets[0]["world"]["formations"] = json!([
+        {"type":"cave","id":"passage","spacing":48,"length":10,"width":1,"depth":40,"height":24},
+        {"type":"dry-basin","id":"sink","spacing":36,"radius":8,"depth":12}
+    ]);
+    let mut world = World::new(201, compile(&assets).unwrap()).unwrap();
+    let other_seed = World::new(202, compile(&assets).unwrap()).unwrap();
+    let plots = || (-48..=48).flat_map(|z| (-48..=48).map(move |x| [x, z]));
+    let entrance = plots()
+        .find(|&p| {
+            world.sample(p).cave_entrance == Some(p)
+                && other_seed.sample(p).cave_entrance != Some(p)
+        })
+        .expect("seeded cave entrance");
+    let direction = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+        .into_iter()
+        .find(|&[dx, dz]| {
+            let next = world.sample([entrance[0] + dx, entrance[1] + dz]);
+            next.cave_entrance == Some(entrance) && next.elevation < 26
+        })
+        .unwrap();
+    let along = |step: i32| std::array::from_fn(|i| entrance[i] + step * direction[i]);
+    let studs = |p: [i32; 2]| p.map(|x| i64::from(x) * 8 + 4);
+    let below = along(9);
+    let floor = -14;
+    let air = world.terrain_at(studs(below)).unwrap();
+    assert_eq!(
+        air.clearance(absolute_y(floor).unwrap()),
+        Some((absolute_y(floor).unwrap(), absolute_y(floor + 24),))
+    );
+    assert!(air.water.is_empty());
+    assert_eq!(world.sample(below).formation, Some(Cave));
+    let seam = (10..=18)
+        .find(|&n| chunk_of(along(n)) != chunk_of(along(n - 1)))
+        .unwrap();
+    let across = world
+        .terrain_section(chunk_of(along(seam)), absolute_y(floor).unwrap() / 96)
+        .unwrap();
+    assert!(across.faces.iter().any(|f| f.normal[1] == 1));
+    assert!(world.terrain_faces(along(seam)).unwrap().is_some());
+
+    let [x, z] = studs(along(-1)).map(|n| n as f64);
+    let mut player = world.spawn_player([x, z]).unwrap();
+    assert_eq!(player.state().position, [x, 26. / 3., z]);
+    let [tx, tz] = studs(along(seam)).map(|n| n as f64);
+    let axis = usize::from(direction[0] == 0);
+    let position = |p: &Player| p.state().position[2 * axis];
+    let sign = f64::from(direction[axis]);
+    let target = [tx, tz][axis];
+    for _ in 0..1200 {
+        player.step(
+            &world,
+            Input {
+                movement: direction.map(f64::from),
+                ..Default::default()
+            },
+        );
+        if (position(&player) - target) * sign >= 0. {
+            break;
+        }
+    }
+    assert!(
+        (position(&player) - target).abs() < 0.2,
+        "{:?}",
+        player.state()
+    );
+    assert_eq!(player.state().position[1], f64::from(floor) / 3.);
+    assert!(world.water_at(player.state().position).is_none());
+    let start = [x, z][axis];
+    for _ in 0..1200 {
+        player.step(
+            &world,
+            Input {
+                movement: direction.map(|v| f64::from(-v)),
+                ..Default::default()
+            },
+        );
+        if (position(&player) - start) * sign <= 0. {
+            break;
+        }
+    }
+    assert!(
+        (position(&player) - start).abs() < 0.2,
+        "{:?}",
+        player.state()
+    );
+    assert_eq!(player.state().position[1], 26. / 3.);
+    assert_eq!(player.state().respawns, 0);
+
+    let basin = plots()
+        .find(|&p| {
+            let s = world.sample(p);
+            s.formation == Some(DryBasin) && s.elevation == -12
+        })
+        .expect("dry basin below sea level");
+    let [bx, bz] = studs(basin).map(|n| n as f64);
+    let position = [bx, -4., bz];
+    assert!(Player::spawn(&world, position).is_ok());
+    assert!(world.water_at(position).is_none());
+    assert_eq!(
+        world.terrain_at(studs(basin)).unwrap(),
+        TerrainColumn::flat(absolute_y(-12).unwrap())
+    );
+    assert!(world.terrain_faces(basin).unwrap().is_some());
+    assert!(world.changes().edits.is_empty());
+
+    let restored = World::restore(world.changes().clone(), compile(&assets).unwrap()).unwrap();
+    for p in [entrance, below, basin] {
+        assert_eq!(restored.plot(p).unwrap(), world.plot(p).unwrap());
+    }
+    world
+        .edit_column(below, TerrainColumn::flat(absolute_y(26).unwrap()))
+        .unwrap();
+    assert_ne!(world.terrain_at(studs(below)).unwrap(), air);
+    world.regenerate_chunk(chunk_of(below)).unwrap();
+    assert_eq!(world.terrain_at(studs(below)).unwrap(), air);
+}
+
+#[test]
+fn biome_json_rejects_unwalkable_cave_clearance_and_wet_dry_basins() {
+    let mut assets = custom();
+    for form in [
+        json!({"type":"cave","spacing":48,"length":10,"width":1,"depth":40,"height":12}),
+        json!({"type":"cave","spacing":12,"length":24,"width":4,"depth":60,"height":24}),
+        json!({"type":"dry-basin","spacing":36,"radius":8}),
+    ] {
+        assets[0]["world"]["formations"] = json!([form]);
+        assert!(compile(&assets).is_err());
+    }
+    assets[0]["world"]["formations"] = json!([]);
+    assets[1]["world"]["formations"] =
+        json!([{"type":"dry-basin","spacing":36,"radius":8,"depth":12}]);
+    assert!(compile(&assets).is_err());
+}
+
+#[test]
+fn example_pack_places_caves_and_dry_basins_in_different_biomes() {
+    use frustum_content::FormationKind::{Cave, DryBasin};
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/karst");
+    let bytes = Registry::load(path).unwrap().compile().unwrap();
+    let world = World::configured(201, Pack::from_bytes(&bytes).unwrap()).unwrap();
+    let mut cave = None;
+    let mut basin = None;
+    for z in -96..=96 {
+        for x in -96..=96 {
+            let plot = [x, z];
+            let s = world.sample(plot);
+            match s.formation {
+                Some(Cave) => {
+                    assert_eq!((s.biome, s.water), ("karst", None));
+                    if s.cave_entrance == Some(plot) {
+                        cave = Some(plot);
+                    }
+                }
+                Some(DryBasin) => {
+                    assert_eq!((s.biome, s.water), ("salt-pan", None));
+                    if s.elevation < 0 {
+                        basin = Some(plot);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        cave.is_some(),
+        "seed 201 must have a walk-in cave in the example area"
+    );
+    assert!(
+        basin.is_some(),
+        "seed 201 must have a dry basin below sea level in the example area"
+    );
+}
+
+#[test]
 fn no_builtin_names_needed_for_land_water_houses_or_saves() {
     let assets = custom();
     let pack = compile(&assets).unwrap();
@@ -54,7 +234,8 @@ fn peak_boost_changes_high_ground_only_and_obeys_the_world_limit() {
         (80, 96, 80),
         (112, 72, 148),
         (144, 0, 144),
-        (144, 96, frustum_world::MAX_ELEVATION),
+        (144, 96, 240),
+        (144, 32643, frustum_world::MAX_ELEVATION),
     ] {
         assets[0]["world"]["elevationOffset"] = json!(base - 20);
         assets[0]["world"]["peakBoost"] = json!(boost);
@@ -65,7 +246,7 @@ fn peak_boost_changes_high_ground_only_and_obeys_the_world_limit() {
             expected
         );
     }
-    assets[0]["world"]["peakBoost"] = json!(97);
+    assets[0]["world"]["peakBoost"] = json!(32644);
     assert!(compile(&assets).is_err());
 }
 
@@ -382,7 +563,7 @@ fn formation_scale_changes_the_footprint_and_keeps_vertical_dimensions() {
 fn crater_depth_moves_only_the_floor_and_inner_wall() {
     use frustum_content::FormationKind::Crater;
     let mut assets = salt_flats();
-    let make = |depth: Option<u8>, covered: bool| {
+    let make = |depth: Option<u16>, covered: bool| {
         let mut crater = json!({"type":"crater","spacing":48,"radius":16,"rimHeight":10});
         if let Some(depth) = depth {
             crater["depth"] = json!(depth);
@@ -397,10 +578,10 @@ fn crater_depth_moves_only_the_floor_and_inner_wall() {
         World::new(98, compile(&assets)?)
     };
 
-    // Plateau 26 + rim 10. A bare floor can go down to layer 1.
+    // Plateau 26 + rim 10. A bare floor can go down to bedrock.
     let default = build(None, false).unwrap();
-    let deep = build(Some(35), false).unwrap();
-    let ice = build(Some(34), true).unwrap();
+    let deep = build(Some(32784), false).unwrap();
+    let ice = build(Some(32783), true).unwrap();
     let mut floors = 0;
     let mut crest = 0;
     for plot in (-24..24).flat_map(|x| (-24..24).map(move |z| [x, z])) {
@@ -410,8 +591,14 @@ fn crater_depth_moves_only_the_floor_and_inner_wall() {
         assert_eq!((b.formation, c.formation), (a.formation, a.formation));
         if a.formation == Some(Crater) {
             assert_eq!((a.elevation, a.surface_id), (31, None));
-            assert_eq!((b.elevation, b.surface_id), (1, None));
-            assert_eq!((c.elevation, c.surface_id), (1, Some("ice")));
+            assert_eq!(
+                (b.elevation, b.surface_id),
+                (frustum_world::MIN_ELEVATION, None)
+            );
+            assert_eq!(
+                (c.elevation, c.surface_id),
+                (frustum_world::MIN_ELEVATION, Some("ice"))
+            );
             floors += 1;
         }
         crest = crest.max(b.elevation);
@@ -422,17 +609,17 @@ fn crater_depth_moves_only_the_floor_and_inner_wall() {
     }
     assert!(floors > 0);
     assert_eq!(crest, 36);
-    for (depth, covered) in [(0, false), (36, false), (35, true)] {
+    for (depth, covered) in [(0, false), (32785, false), (32784, true)] {
         assert!(build(Some(depth), covered).err().unwrap().contains("depth"));
     }
     // A tile at the end of a bare channel also needs a supporting layer.
     assets[0]["world"]["formations"] = json!([
-        make(Some(35), false),
+        make(Some(32784), false),
         {"type":"channel","source":"crater","width":2},
         {"type":"basin","source":"channel","radius":2,"surface":"ice"}
     ]);
     assert!(compile(&assets).unwrap_err().contains("depth"));
-    assets[0]["world"]["formations"][0]["depth"] = json!(34);
+    assets[0]["world"]["formations"][0]["depth"] = json!(32783);
     compile(&assets).unwrap();
 }
 
@@ -661,4 +848,79 @@ fn an_arch_is_one_walkable_site_even_if_the_biome_has_no_vegetation() {
         .regenerate_chunk(frustum_world::chunk_of(opposite))
         .unwrap();
     assert_eq!(world.scenery_at(opposite).unwrap().plot, anchor);
+}
+
+#[test]
+fn json_plateaus_reach_both_absolute_boundaries_without_filling_the_column() {
+    use frustum_world::{elevation, BEDROCK, SECTION_HEIGHT, SKY_LIMIT};
+    let mut assets = custom();
+    for (offset, y) in [(i16::MIN, BEDROCK), (i16::MAX, SKY_LIMIT)] {
+        assets[0]["world"]["elevationOffset"] = json!(offset);
+        let world = World::new(201, compile(&assets).unwrap()).unwrap();
+        let chunk = world.chunk([0, 0]).unwrap();
+        for p in chunk.plots {
+            assert_eq!(p.surface.elevation, elevation(y));
+            assert_eq!(p.column.unwrap().top, y);
+            if y == SKY_LIMIT {
+                assert!(p.feature.is_none());
+            }
+        }
+        let faces = world.terrain_faces([0, 0]).unwrap().unwrap();
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].min[1], y);
+        let section = world.terrain_section([0, 0], y / SECTION_HEIGHT).unwrap();
+        assert_eq!(section.faces.len(), 64);
+        assert!(!world.meshed_brick_page([0, 0]).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn full_range_landforms_use_wide_dimensions_and_stay_inside_the_world() {
+    use frustum_world::{MAX_ELEVATION, MIN_ELEVATION};
+    let mut assets = custom();
+    assets[0]["houseChance"] = json!(0);
+    for (form, expected) in [
+        (
+            json!({"type":"dry-basin","spacing":36,"radius":8,"depth":32748}),
+            MIN_ELEVATION,
+        ),
+        (
+            json!({"type":"canyon","spacing":48,"length":20,"width":9,"depth":32774}),
+            MIN_ELEVATION,
+        ),
+        (
+            json!({"type":"mesa","spacing":36,"radius":8,"height":32761}),
+            MAX_ELEVATION,
+        ),
+    ] {
+        assets[0]["world"]["formations"] = json!([form]);
+        let world = World::new(201, compile(&assets).unwrap()).unwrap();
+        let plot = (-48..48)
+            .flat_map(|x| (-48..48).map(move |z| [x, z]))
+            .find(|&p| world.sample(p).elevation == expected)
+            .unwrap();
+        assert_eq!(world.sample(plot).water, None);
+        assert!(world.terrain_faces(plot).unwrap().is_some());
+    }
+    assets[0]["world"]["formations"] =
+        json!([{"type":"dry-basin","spacing":36,"radius":8,"depth":32749}]);
+    assert!(compile(&assets).is_err());
+    assets[0]["world"]["formations"] =
+        json!([{"type":"cave","spacing":240,"length":10,"width":1,"depth":400,"height":32}]);
+    let world = World::new(201, compile(&assets).unwrap()).unwrap();
+    let void = (-240..240)
+        .flat_map(|x| (-240..240).map(move |z| [x, z]))
+        .find_map(|p| {
+            world.sample(p).cave_entrance.and_then(|_| {
+                world
+                    .terrain_at(p.map(|n| i64::from(n) * 8))
+                    .unwrap()
+                    .cavities
+                    .first()
+                    .copied()
+            })
+        })
+        .unwrap();
+    assert_eq!(frustum_world::elevation(void.bottom), 26 - 400);
+    assert_eq!(void.top - void.bottom, 32);
 }

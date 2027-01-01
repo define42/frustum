@@ -18,8 +18,8 @@ impl Scale {
         self.0
     }
 
-    pub(crate) fn length(self, n: u8) -> i64 {
-        (i64::from(n) * i64::from(self.0) + 50) / 100
+    pub(crate) fn length(self, n: impl Into<i64>) -> i64 {
+        (n.into() * i64::from(self.0) + 50) / 100
     }
 }
 

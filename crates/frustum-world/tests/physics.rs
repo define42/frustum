@@ -108,13 +108,27 @@ fn soles_follow_studs_across_flush_paving_without_changing_walk_height() {
 fn stacked_ground_and_water_reflect_edits_and_regeneration() {
     let mut w = world_v1(42);
     let sea = Collider::water([0., -29. / 3., 0.], [8., 0., 8.]);
-    let bed = Collider::solid([0., -55. / 3., 0.], [8., -29. / 3., 8.]);
+    let bed = Collider::solid(
+        [
+            0.,
+            f64::from(frustum_world::elevation(frustum_world::BEDROCK)) / 3.,
+            0.,
+        ],
+        [8., -29. / 3., 8.],
+    );
     assert_eq!(at(&w, 4., 4.), [bed, sea]);
     assert!(Player::spawn(&w, [4., 0., 4.]).is_err());
     w.edit_terrain([0, 0], 144).unwrap();
     assert_eq!(
         at(&w, 4., 4.),
-        [Collider::solid([0., -55. / 3., 0.], [8., 48., 8.])]
+        [Collider::solid(
+            [
+                0.,
+                f64::from(frustum_world::elevation(frustum_world::BEDROCK)) / 3.,
+                0.
+            ],
+            [8., 48., 8.]
+        )]
     );
     assert_eq!(
         w.spawn_player([4., 4.]).unwrap().state().position,
@@ -379,7 +393,11 @@ fn check_shorelines(w: World, plots: [[i32; 2]; 3]) {
             assert_eq!(
                 hits[0],
                 Collider::solid(
-                    [x, f64::from(frustum_world::BEDROCK) / 3., z],
+                    [
+                        x,
+                        f64::from(frustum_world::elevation(frustum_world::BEDROCK)) / 3.,
+                        z
+                    ],
                     [x + 2., bed, z + 2.],
                 )
             );

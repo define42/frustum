@@ -73,7 +73,7 @@ static GRADE: LazyLock<Vec<i32>> = LazyLock::new(|| {
 });
 
 impl Site {
-    fn index(self, [x, z]: [i32; 2]) -> Option<usize> {
+    pub(super) fn index(self, [x, z]: [i32; 2]) -> Option<usize> {
         let [u, v] = self.origin;
         if !(u..u + SIDE).contains(&x) || !(v..v + SIDE).contains(&z) {
             return None;

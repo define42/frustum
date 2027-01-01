@@ -3,8 +3,8 @@
 use crate::{content, editor::Editor, image, render, Frustum};
 use frustum_content::{FormationKind, Pack, Placement};
 use frustum_world::{
-    chunk_of, Changes, Input, Paving, Player, Scale, State, Structure, World, WorldScales, DT,
-    GENERATOR_VERSION, MAX_ELEVATION, PLOTS, PLOT_STUDS, STUDS,
+    chunk_of, elevation, Changes, Input, Paving, Player, Scale, State, Structure, TerrainColumn,
+    World, WorldScales, BEDROCK, DT, GENERATOR_VERSION, PLOTS, PLOT_STUDS, SKY_LIMIT, STUDS,
 };
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use schemars::JsonSchema;
@@ -49,6 +49,8 @@ struct Chunk {
 struct Inspect {
     /// Signed [chunkX,chunkZ]. One chunk spans 8 × 8 plots.
     chunk: [i32; 2],
+    /// Optional vertical section, numbered from bedrock in 96-Quad increments (0–682).
+    section: Option<u16>,
     /// Include the surface and feature of every plot in the chunk.
     #[serde(default)]
     details: bool,
@@ -97,9 +99,11 @@ struct Place {
 struct Terrain {
     /// World plot [x,z]. One plot covers 8 × 8 studs.
     plot: [i32; 2],
-    /// Absolute dry ground height in Quad layers, 1–240.
-    #[schemars(range(min = 1, max = 240))]
-    elevation: i32,
+    /// Dry ground in sea-relative Quads, -32748 through 32787. Omit when specifying column.
+    #[schemars(range(min = -32748, max = 32787))]
+    elevation: Option<i32>,
+    /// Absolute Quad heights. Bedrock 0, sea 32748, street 32768, sky 65535.
+    column: Option<TerrainColumn>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -153,8 +157,8 @@ struct Street {
     from: [i32; 2],
     /// Last [x,z] plot, inclusive. Keep X or Z constant.
     to: [i32; 2],
-    /// Absolute ground height in Quad layers, before paving.
-    #[schemars(range(min = 1, max = 240))]
+    /// Sea-relative ground height in Quad layers, before paving.
+    #[schemars(range(min = -32748, max = 32787))]
     elevation: i32,
     paving: Paving,
 }
@@ -304,6 +308,9 @@ fn inspect(world: &World, args: Inspect) -> Result<Value, String> {
     let chunk = world.chunk(args.chunk)?;
     let mut result = status(world);
     result["chunk"] = json!(args.chunk);
+    if let Some(section) = args.section {
+        result["section"] = json!(world.terrain_section(args.chunk, section)?);
+    }
     result["brickCount"] = json!(chunk.parts.len());
     result["plotCount"] = json!(chunk.plots.len());
     result["biomes"] = counts(chunk.plots.iter().map(|p| p.surface.biome.as_str()));
@@ -358,10 +365,10 @@ impl Find {
     fn search(self, world: &World) -> Result<Value, String> {
         let [x, z] = self.near.unwrap_or_default();
         let r = i32::from(self.radius.unwrap_or(64));
-        let min = self.min_elevation.unwrap_or(0);
-        let max = self.max_elevation.unwrap_or(MAX_ELEVATION);
-        if r > 128 || min < 0 || max > MAX_ELEVATION || min > max {
-            return Err("Use radius 0–128 and 0 ≤ minElevation ≤ maxElevation ≤ 240".into());
+        let min = self.min_elevation.unwrap_or(elevation(BEDROCK));
+        let max = self.max_elevation.unwrap_or(elevation(SKY_LIMIT));
+        if r > 128 || min < elevation(BEDROCK) || max > elevation(SKY_LIMIT) || min > max {
+            return Err("Use radius 0–128 and -32748 ≤ minElevation ≤ maxElevation ≤ 32787".into());
         }
         let biome = self.biome.as_deref();
         let water = self.water.as_deref();
@@ -736,7 +743,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Count bricks, biomes, water and features in one 64 × 64 stud world chunk. Optionally list plots or include the complete changes for restoring the world.",
+        description = "Count bricks, biomes, water and features in one 64 × 64 stud world chunk. Optionally inspect exposed faces of one vertical section, list plots or include the complete changes for restoring the world.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn inspect_chunk(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
@@ -768,12 +775,16 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Set the absolute ground height of one world plot. Clears water and features on that plot. The active model is unchanged.",
+        description = "Set one plot using either elevation above sea level or a sparse column with absolute top, cavities and water. Replaces previous terrain and features. The active model is unchanged.",
         annotations(open_world_hint = false)
     )]
     async fn edit_terrain(&self, Parameters(args): Parameters<Terrain>) -> CallToolResult {
         self.json(move |e| {
-            let w = active(e)?.edit(|w| w.edit_terrain(args.plot, args.elevation))?;
+            let w = active(e)?.edit(|w| match (args.elevation, args.column) {
+                (Some(y), None) => w.edit_terrain(args.plot, y),
+                (None, Some(column)) => w.edit_column(args.plot, column),
+                _ => Err("Provide exactly one of elevation or column".into()),
+            })?;
             Ok(
                 json!({"plot":args.plot,"chunk":chunk_of(args.plot),"surface":w.sample(args.plot),
                 "editCount":w.changes().edits.len()}),

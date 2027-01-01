@@ -52,8 +52,8 @@ pub struct Instance {
     /// Terrain uses 1 for a whole column, 2 under separate plates and
     /// 3 for a box plate with shader studs at medium distance. 4–6 select
     /// ocean, lake and river surfaces. 7 is a vertical sheet of falling water.
-    /// Input material 8 marks a bounds-only shoreline sample. It is removed
-    /// before draw batching. Special finishes use [crate::packed_material].
+    /// Input materials 8 and 9 are bounds only. 9 also marks an opaque
+    /// terrain interval. Special finishes use [crate::packed_material].
     /// Opaque supports use [crate::stack_material].
     pub material: f32,
 }
@@ -150,7 +150,7 @@ pub fn planes(matrix: Mat4) -> [Vec4; 6] {
 pub const LANDSCAPE_STRIDE: usize = 16;
 
 /// One contiguous vertex range per chunk in the packed landscape buffer.
-pub struct Landscape(Vec<(IVec2, Vec3, Range<u32>)>);
+pub struct Landscape(Vec<(IVec2, f32, Vec3, Range<u32>)>);
 
 impl Landscape {
     pub fn build(bytes: &[u8]) -> Self {
@@ -165,17 +165,16 @@ impl Landscape {
             let span = if group[0][11] == 2 { 128. } else { 64. };
             // A landmark can rise well above a mountain. Cache each cell's
             // true top once so the frustum and occlusion tests see its towers.
-            let top = group
+            let (low, high) = group
                 .as_flattened()
                 .as_chunks::<LANDSCAPE_STRIDE>()
                 .0
                 .iter()
-                .map(|v| i16::from_le_bytes([v[2], v[3]]))
-                .max()
-                .unwrap();
-            let size = Vec3::new(span, f32::from(top) / 3., span);
+                .map(|v| (f32::from(i16::from_le_bytes([v[2], v[3]])) + 20.) / 3.)
+                .fold((0_f32, 0_f32), |(lo, hi), y| (lo.min(y), hi.max(y)));
+            let size = Vec3::new(span, high - low, span);
             let end = start + group.len() as u32 * 3;
-            chunks.push((chunk, size, start..end));
+            chunks.push((chunk, low, size, start..end));
             start = end;
         }
         Self(chunks)
@@ -186,12 +185,12 @@ impl Landscape {
         view: &'a page::View,
         offset: IVec2,
     ) -> impl Iterator<Item = Range<u32>> + 'a {
-        let ranges = self.0.iter().filter_map(move |(anchor, size, range)| {
+        let ranges = self.0.iter().filter_map(move |(anchor, low, size, range)| {
             let chunk = *anchor + offset;
             if view.covered(chunk) {
                 return None;
             }
-            let min = Vec3::new(chunk.x as f32, 0., chunk.y as f32) * 64.;
+            let min = Vec3::new(chunk.x as f32 * 64., *low, chunk.y as f32 * 64.);
             let bounds = Bounds {
                 min,
                 max: min + *size,
@@ -350,9 +349,10 @@ impl Prepared {
             );
             let pool =
                 water && instance.material != 7. && instance.offset[1] + instance.scale[1] == 0.;
-            // Physical bricks can span multiple heights and plots. Retain the
-            // original sampled columns solely for picking and bank depth.
-            let sample = row[0] == 0. && instance.material == 8.;
+            // Physical bricks can span multiple heights and plots. Keep
+            // their sampled columns for picking, bank depth and occlusion.
+            let solid_span = row[0] == 0. && instance.material == 9.;
+            let sample = solid_span || (row[0] == 0. && instance.material == 8.);
             let mut clipped_bank = false;
             if sample || layers > 0. || instance.material == 1. || instance.material == 2. || pool {
                 // Every variant covers the same physical surface. Keep only
@@ -363,6 +363,11 @@ impl Prepared {
                     columns.push(bounds);
                 }
                 if sample {
+                    if walking && solid_span {
+                        // The surface mesh omits internal faces just like
+                        // shared supports. Use the same near-clip guard.
+                        walls.push(selector, mesh, meshes[mesh], instance, false, true);
+                    }
                     continue;
                 }
             }
@@ -611,15 +616,54 @@ pub fn pick_chunks<'a>(
         .map(|(p, _)| [(p.x as i32).div_euclid(8), (p.z as i32).div_euclid(8)])
 }
 
+#[cfg(test)]
 pub fn explorer(focus: Vec3, yaw: f32, pitch: f32, w: f32, h: f32) -> (Mat4, Vec3) {
+    explorer_for_bounds(focus, yaw, pitch, w, h, std::iter::empty())
+}
+
+/// Fit depth independently of map zoom. Project each draw's bounding box
+/// onto the camera axes, ignoring batches outside the orthographic window.
+/// Picking proxies can extend to bedrock and are deliberately excluded.
+pub(crate) fn explorer_for_bounds(
+    focus: Vec3,
+    yaw: f32,
+    pitch: f32,
+    w: f32,
+    h: f32,
+    bounds: impl Iterator<Item = Bounds>,
+) -> (Mat4, Vec3) {
     let direction = Vec3::new(
         yaw.sin() * pitch.cos(),
         pitch.sin(),
         yaw.cos() * pitch.cos(),
     );
-    let eye = focus + 655. * direction;
-    let projection = Mat4::orthographic_rh(-w / 2., w / 2., -h / 2., h / 2., 1., 1400.);
-    (projection * Mat4::look_to_rh(eye, -direction, Vec3::Y), eye)
+    let mut view = Mat4::look_to_rh(focus, -direction, Vec3::Y);
+    let extent = glam::Mat3::from_mat4(view).abs();
+    let (mut front, mut back) = (0_f32, 0_f32);
+    for b in bounds {
+        let center = view.transform_point3((b.min + b.max) * 0.5);
+        let radius = extent * ((b.max - b.min) * 0.5);
+        if center.x.abs() > w * 0.5 + radius.x || center.y.abs() > h * 0.5 + radius.y {
+            continue;
+        }
+        front = front.max(center.z + radius.z);
+        back = back.min(center.z - radius.z);
+    }
+    // Leave room for moving avatars and water. Keep the usual eye distance
+    // for lighting and translate along view Z so panning stays stable.
+    const MARGIN: f32 = 32.;
+    let distance = 655_f32.max(front + MARGIN + 1.);
+    let eye = focus + distance * direction;
+    view.w_axis.z -= distance;
+    let projection = Mat4::orthographic_rh(
+        -w / 2.,
+        w / 2.,
+        -h / 2.,
+        h / 2.,
+        distance - front - MARGIN,
+        distance - back + MARGIN,
+    );
+    (projection * view, eye)
 }
 
 pub fn perspective(eye: Vec3, target: Vec3, fov: f32, aspect: f32, shift: f32) -> Mat4 {
@@ -631,6 +675,41 @@ pub fn perspective(eye: Vec3, target: Vec3, fov: f32, aspect: f32, shift: f32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_fits_bedrock_and_sky_without_changing_zoom() {
+        let center = Vec3::new(4., 0., 4.);
+        let bounds = |x, y| Bounds {
+            min: Vec3::new(x, y, 0.),
+            max: Vec3::new(x + 8., y + 1., 8.),
+        };
+        let terrain = [bounds(-8., -10916.), bounds(8., 10928.)];
+        for focus in [center, center + Vec3::Y * 10929., center - Vec3::Y * 10916.] {
+            let camera = |b: &[Bounds]| {
+                explorer_for_bounds(
+                    focus,
+                    0.,
+                    89.99_f32.to_radians(),
+                    64.,
+                    64.,
+                    b.iter().copied(),
+                )
+            };
+            let (vp, eye) = camera(&terrain);
+            assert!(eye.y > 10929.);
+            for b in terrain {
+                for p in [b.min, b.max] {
+                    let projected = vp.project_point3(p);
+                    assert!((0. ..=1.).contains(&projected.z));
+                    assert!((projected.x - (p.x - focus.x) / 32.).abs() < 1e-4);
+                }
+            }
+            assert_eq!(
+                camera(&[terrain[0], terrain[1], bounds(500., 50000.)]),
+                (vp, eye)
+            );
+        }
+    }
 
     #[test]
     fn groups_instances_and_picks_signed_columns() {
@@ -922,7 +1001,7 @@ mod tests {
     #[test]
     fn clipped_beds_and_banks_reach_the_cap_on_the_quad_grid() {
         let meshes = [Bounds::from_vertices(&cube())];
-        for top in -48..=crate::page::grid::MAX_ELEVATION {
+        for top in -48..=crate::page::grid::COMPACT_ELEVATION {
             let layers = if top < 0 { 1 } else { top + 1 };
             let cap = if layers % 4 == 0 { 4 } else { 1 };
             for depth in 6..=12_u8 {

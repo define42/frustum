@@ -35,6 +35,9 @@ pub struct Inspect {
     /// Include plots and a brick count for this signed [chunkX,chunkZ].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chunk: Option<[i32; 2]>,
+    /// Optional 96-Quad vertical section of the requested chunk, numbered from bedrock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<u16>,
     /// Include the server's saved world changes.
     #[serde(default)]
     pub include_changes: bool,

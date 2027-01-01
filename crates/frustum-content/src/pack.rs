@@ -8,7 +8,7 @@ use frustum_brick::id::BrickId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"FRCP\x09";
+const MAGIC: &[u8] = b"FRCP\x0A";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the

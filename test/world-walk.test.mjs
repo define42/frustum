@@ -40,6 +40,7 @@ function walker(multiplayer = false) {
     free() { calls.freed = this; }
   }
   const scope = {
+    inWater:([,y])=>y<0,
     api, view, rad, keys, dirty:true, document:{hidden:false}, $:()=>({open:false}),
     read:state=>state, online:multiplayer ? {move:step,look(){}} : null,
     lastFrame:0, reducedMotion:{matches:false}, performance:{now:()=>calls.time},

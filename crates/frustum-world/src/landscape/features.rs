@@ -33,7 +33,7 @@ pub(super) fn scenery(
             paint = (w * d, finish.color);
         }
     }
-    let top = (y + max[1]).min(i32::from(i16::MAX));
+    let top = (y + max[1]).min(crate::MAX_ELEVATION);
     if paint.0 > 0 && y + min[1] < top {
         mesh.block(
             [u + min[0].max(0), y + min[1], v + min[2].max(0)],

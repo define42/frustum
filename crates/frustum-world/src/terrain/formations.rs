@@ -1,10 +1,55 @@
 //! Random-access, seeded terrain profiles. Links inherit their source's grid,
 //! orientation and center so sampling a plot never needs adjacent chunks.
 use super::{hash, noise, Site, Surface};
+const MIN: i64 = crate::MIN_ELEVATION as i64;
+const MAX: i64 = crate::MAX_ELEVATION as i64;
 use frustum_content::{
     Formation, FormationGroup,
     FormationKind::{self, Basin, Crater},
 };
+
+pub(super) struct Cell {
+    pub local: [i64; 2],
+    pub direction: [i64; 2],
+    pub offset: [i64; 2],
+    pub key: u64,
+}
+
+pub(super) fn cell(site: &Site, forms: &[Formation], group: &FormationGroup) -> Option<Cell> {
+    let root = &forms[group.root];
+    let scale = site.scales.formation_scale;
+    let extent = if scale.percent() == 100 {
+        group.extent
+    } else {
+        group.scaled_extent(forms, |n| scale.length(n))
+    };
+    // Keep the entire footprint inside its cell at every formation scale.
+    let spacing = scale.length(root.spacing.unwrap()).max(2 * extent + 5);
+    let grid = |p: i64| (p + spacing / 2).div_euclid(spacing);
+    // Offset the grids as well as the jitter, so repeated profiles with
+    // equal spacing do not all compete for the same few plots.
+    let phase = |shift| ((group.salt >> shift) & 0xffffu64) as i64 % spacing;
+    let (x, z) = (site.x + phase(16), site.z + phase(32));
+    let (a, b) = (grid(x), grid(z));
+    let key = hash(site.seed, a, b, group.salt);
+    let x = x - a * spacing - (key % 5) as i64 + 2;
+    let z = z - b * spacing - ((key >> 8) % 5) as i64 + 2;
+    if x.abs().max(z.abs()) > extent {
+        return None;
+    }
+    let (local, direction) = match (key >> 16) & 3 {
+        0 => ([x, z], [1, 0]),
+        1 => ([-z, x], [0, -1]),
+        2 => ([-x, -z], [-1, 0]),
+        _ => ([z, -x], [0, 1]),
+    };
+    Some(Cell {
+        local,
+        direction,
+        offset: [x, z],
+        key,
+    })
+}
 
 // Tenths of a plot. Local coordinates are bounded by the validated cell size.
 fn distance(x: i64, z: i64) -> i64 {
@@ -27,30 +72,30 @@ pub(super) fn sculpt<'a>(
     let scale = site.scales.formation_scale;
     for group in groups {
         let root = &forms[group.root];
-        let extent = if scale.percent() == 100 {
-            group.extent
-        } else {
-            group.scaled_extent(forms, |n| scale.length(n))
+        // The entire cave footprint is surveyed before altering any column.
+        if root.kind == FormationKind::Cave {
+            continue;
+        }
+        let Some(Cell {
+            local: [u, v],
+            offset: [x, z],
+            key,
+            ..
+        }) = cell(site, forms, group)
+        else {
+            continue;
         };
-        // Preserve the entire chain when the requested spacing would cut
-        // through a channel, its banks or an outlet in the next cell.
-        let spacing = scale.length(root.spacing.unwrap()).max(2 * extent + 5);
-        let cell = |p: i64| (p + spacing / 2).div_euclid(spacing);
-        // Offset the grids as well as the jitter, so repeated profiles with
-        // equal spacing do not all compete for the same few plots.
-        let phase = |shift| ((group.salt >> shift) & 0xffffu64) as i64 % spacing;
-        let (x, z) = (site.x + phase(16), site.z + phase(32));
-        let (a, b) = (cell(x), cell(z));
-        let key = hash(site.seed, a, b, group.salt);
-        let x = x - a * spacing - (key % 5) as i64 + 2;
-        let z = z - b * spacing - ((key >> 8) % 5) as i64 + 2;
-        let (u, v) = match (key >> 16) & 3 {
-            0 => (x, z),
-            1 => (-z, x),
-            2 => (-x, -z),
-            _ => (z, -x),
-        };
-        if u.abs().max(v.abs()) > extent {
+        if root.kind == FormationKind::DryBasin {
+            let radius = scale.length(root.radius.unwrap()).max(3) * 10;
+            let distance = distance(u, v);
+            if distance < radius {
+                let ground = i64::from(surface.elevation);
+                let depth = i64::from(root.depth.unwrap());
+                let bank = radius * 2 / 3;
+                let cut = (ground + depth) * (radius - distance).min(bank) / bank;
+                apply(surface, root, ground - cut);
+                return;
+            }
             continue;
         }
 
@@ -60,7 +105,7 @@ pub(super) fn sculpt<'a>(
                 // Fade the relief into the coast. Well inland the full rise
                 // is available even on hills already at the shoreline cap.
                 let relief = (y - ground) * (shore - 15).min(16) / 16;
-                let top = (ground + relief).clamp(1, i64::from(crate::MAX_ELEVATION));
+                let top = (ground + relief).clamp(MIN, MAX - root.surface_height());
                 if top != ground {
                     apply(surface, root, top);
                     return;
@@ -70,7 +115,7 @@ pub(super) fn sculpt<'a>(
         }
         let warp = noise(site.seed, site.x, site.z, 4, 62) / 115;
         let height = i64::from(root.rim_height.unwrap_or(0));
-        let base = root.base_elevation(plateau);
+        let base = plateau.min(MAX - height.max(root.surface_height()));
         // Work in exposed heights for the inner wall and connected channel.
         // Only the supporting terrain is stored in Surface.elevation.
         let depth = root.depth.map_or((height + 1) / 2, i64::from);
@@ -115,10 +160,10 @@ pub(super) fn sculpt<'a>(
             // A deep crater can sit below the surrounding plateau. Keep the
             // outlet below its source, down to the lowest legal land layer.
             let end = group.outlet.map(|i| &forms[i]);
-            let outlet = (base.min(level) - 2).max(1);
+            let outlet = (base.min(level) - 2).max(MIN);
             let end_top = outlet + end.unwrap_or(c).surface_height();
             let drop = (floor - end_top) * (u - 2).clamp(0, length - 3) / (length - 3);
-            let descent = (floor - drop - c.surface_height()).max(1);
+            let descent = (floor - drop - c.surface_height()).max(MIN);
             // Measure the distance outside the deck. Even widths are offset
             // by half a plot to keep the specified number of columns.
             let left = bend(u) - width / 2;
@@ -143,10 +188,14 @@ pub(super) fn sculpt<'a>(
         }
         // A boosted summit can already exceed the shoreline cap. Constrain
         // new rises without cutting the terrain outside the basin or banks.
-        let ceiling = shore.max(i64::from(surface.elevation));
-        surface.elevation = y.clamp(1, ceiling.min(i64::from(crate::MAX_ELEVATION))) as i32;
+        let ceiling = if shore >= 32 {
+            MAX
+        } else {
+            shore.max(i64::from(surface.elevation))
+        };
+        surface.elevation = y.clamp(MIN, ceiling) as i32;
         // A coastline can truncate a formation without tilting a level deck.
-        if let Some((form, top)) = cover.filter(|(_, top)| *top <= shore) {
+        if let Some((form, top)) = cover.filter(|(_, top)| *top <= ceiling) {
             apply(surface, form, top);
             return;
         }
@@ -171,7 +220,7 @@ fn basin<'a>(
 }
 
 fn apply<'a>(s: &mut Surface<&'a str>, form: &'a Formation, top: i64) {
-    s.elevation = top as i32;
+    s.elevation = top.clamp(MIN, MAX - form.surface_height()) as i32;
     s.formation = Some(form.kind);
     s.formation_id = Some(form.id());
     s.surface_id = form.surface.as_deref();
@@ -209,7 +258,7 @@ fn profile(
             let steps = i64::from(f.steps.unwrap());
             height * (steps - d * steps / r) / steps
         };
-        let level = center().clamp(1, i64::from(crate::MAX_ELEVATION) - height) + rise;
+        let level = center().clamp(MIN, MAX - height) + rise;
         return Some(level.max(ground));
     }
 

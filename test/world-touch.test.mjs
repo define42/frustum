@@ -66,7 +66,7 @@ function controls(online = null) {
     player = {position:[4,-4,4]};
     ({stick, pointers, keys, view, checkCaptures, advancePlayer, doorControls, zoom:()=>armLength})
   `, {document,addEventListener,TextDecoder,matchMedia:()=>({matches:false}),online,wasm,
-    setTimeout(){},clearTimeout(){}});
+    inWater:([,y])=>y<0,setTimeout(){},clearTimeout(){}});
   return {emit,node,down,doubleClick,captured,document,calls,...state};
 }
 

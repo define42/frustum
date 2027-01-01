@@ -604,7 +604,7 @@ impl Renderer {
     /// True when water animation can change the last view, including the seabed.
     #[wasm_bindgen(getter = waterVisible)]
     pub fn water_visible(&self) -> bool {
-        self.visibility.animated
+        self.visibility.animated || (self.visibility.at_waterline && self.frame.liquid[0] == 0.)
     }
 
     /// Chunk-local sources move only when the streamed window changes.
@@ -1088,8 +1088,25 @@ impl Renderer {
         self.scene_lod(lod);
     }
 
+    /// A sparse volume can contain dry space below the global sea or
+    /// a pool with its own surface. The ocean shader stays on its fast path.
+    #[wasm_bindgen(js_name = waterVolume)]
+    pub fn water_volume(&mut self, mode: u8, top: f32, bottom: f32) {
+        self.frame.liquid = [f32::from(mode), top, bottom, 0.];
+    }
+
     pub fn explore(&mut self, focus: &[f32], yaw: f32, pitch: f32, width: f32, height: f32) {
-        let (view, eye) = scene::explorer(Vec3::from_slice(focus), yaw, pitch, width, height);
+        let bounds = self.local_chunks().flat_map(|(chunk, offset)| {
+            let scene = &chunk.scene;
+            scene
+                .batches
+                .iter()
+                .chain(&scene.water)
+                .chain(&scene.glass)
+                .map(move |batch| batch.bounds.translated(offset))
+        });
+        let (view, eye) =
+            scene::explorer_for_bounds(Vec3::from_slice(focus), yaw, pitch, width, height, bounds);
         self.particles.focus = Vec3::from_slice(focus);
         self.camera(view, eye, None);
     }
@@ -1721,7 +1738,8 @@ impl Renderer {
                 .map(|(_, land)| (land, IVec2::new(x as i32, z as i32))),
         );
         let sheets = !self.visibility.water.is_empty();
-        let capturing = self.visibility.animated
+        let animated = self.water_visible();
+        let capturing = animated
             && self.frame.eye[3] > 0.
             && pipeline::WaterTargets::supports_capture(self.config.format);
         if (sheets || capturing)
@@ -1742,10 +1760,10 @@ impl Renderer {
         let capture = self.targets.water.as_ref().filter(|_| capturing);
         self.frame.viewport[3] = if capturing {
             2.
-        } else if sheets && !self.visibility.animated {
+        } else if sheets && !animated {
             3. // Distant water keeps the captured bed tint without moving light.
         } else {
-            f32::from(self.visibility.animated)
+            f32::from(animated)
         };
         let refresh_shadow = self.shadow_refresh();
         if let Some(shadow_center) = refresh_shadow {

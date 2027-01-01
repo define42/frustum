@@ -127,8 +127,8 @@ All land settings in `world` are optional. Generator 2 samples regional centers 
 | `mapColor` | Three RGB bytes for the radar and MCP overview before shading. Defaults to the ground color. |
 | `regionSize` | Relative influence on neighboring regions in generator 2, from 50 to 150. Default 100. Increasing every region equally leaves their relative sizes unchanged. |
 | `transitionWidth` | Half-width of the generator 2 ground and vegetation blend in grid units of roughly 3.58 studs. Range 0–60, default 22. Adjacent regions average their widths. Zero on either side makes the boundary sharp. |
-| `elevationOffset`, `roughness` | Add −144 to 144 Quad layers and scale relief by 0–300%. Defaults are 0 and 100. Zero roughness gives a level base of 20 layers in generator 2 or 24 in generator 1. Shores still slope down. The base terrain is limited to 1–144 layers. |
-| `peakBoost` | Add 0–96 Quad layers to summits. The default is 0. The lift increases linearly from zero at base layer 80 to the full amount at 144. The generator applies it after shore shaping and before formations. Alpine uses 72 (24 studs) and Glacier uses 64 (21⅓ studs). |
+| `elevationOffset`, `roughness` | Add −32,768 to 32,767 Quads to street level and scale relief by 0–300%. Defaults are 0 and 100. With zero roughness and no boost, the regional inland plateau is at absolute height `32768 + elevationOffset`. Shorelines taper to meet the water. |
+| `peakBoost` | Add 0–32,643 Quad layers to summits, up to the sky limit. The default is 0. The lift increases linearly from zero at base layer 80 to the full amount at 144. The generator applies it after shore shaping and before formations. Alpine uses 72 (24 studs) and Glacier uses 64 (21⅓ studs). |
 | `greenTint`, `preservePeaks`, `landmark` | Enable greener ground variation, preserve peaks on the horizon, or allow the city landmark at suitable sites. Each defaults to false. |
 | `houseStyles`, `doorDesigns` | Choose from the built-in house palettes `classic`, `coastal`, `orchard` and door indices 0–4. Each list has 1–64 entries and defaults to all choices. Repeat entries for extra weight. Generator 1 uses the first door. The separate `houseChance` setting and site checks govern placement. |
 
@@ -172,13 +172,15 @@ For example, the following list defines two sizes of dune and a linked pair of f
 ]
 ```
 
-Set `spacing` to 12–192 plots on independent entries. Allow room for the complete shape, banks, center variation and any outlet. Links inherit their source's grid and orientation. The first matching terrain profile takes priority where footprints overlap. Set `surface` to apply a named deck to the sculpted ground. Arches use the Brick IDs of a [large scenery template](#large-scenery-templates) for materials and leave the opening clear.
+Set `spacing` to 12–65,535 plots on independent entries. Allow room for the complete shape, banks, center variation and any outlet. Links inherit their source's grid and orientation. The first matching terrain profile takes priority where footprints overlap. Set `surface` to apply a named deck to the sculpted ground. Arches use the Brick IDs of a [large scenery template](#large-scenery-templates) for materials and leave the opening clear.
+
+The [Karst example pack](../../examples/world/karst) puts `cave` formations in a cool limestone biome and `dry-basin` formations in a warmer salt-pan biome. A seed chooses the location and orientation. Each cave has a surface landing, a stepped descent and a covered passage. Its entire footprint must fit in the same dry biome, clear of shores, landmarks and other formations. A dry basin cuts dry land down below sea level. The usual hydrology rules still decide where rivers, lakes and oceans begin.
 
 The standalone [salt flats pack](../../examples/world/salt-flats) uses an ice basin to feed a channel of damaging brine. Run `npm run world -- examples/world/salt-flats` from the repository root to build this example, then open `target/world/index.html`. Run `npm run world` to rebuild the bundled game.
 
 | Shape | Settings |
 | --- | --- |
-| `crater` | Independent. Set `radius` to 6–64 plots and `rimHeight` to 2–96 Quad layers. Optional `depth` measures the drop from the crest to the exposed floor in Quad layers. It defaults to half of `rimHeight`, rounded up. |
+| `crater` | Independent. Set `radius` to 6–64 plots and `rimHeight` to 2–65,535 Quad layers, subject to the sky limit. Optional `depth` measures the drop from the crest to the exposed floor in Quad layers. It defaults to half of `rimHeight`, rounded up. |
 | `channel` | Set `source` to a crater or basin ID, `width` to 1–16 plots and optional `length` to 5–64 plots (default 13). |
 | `basin` | Set `radius` to 1–64 plots. Use `spacing` for an independent basin or set `source` to a channel ID for a terminal pool. |
 | `canyon` | Winding depression with a broad floor. Set `length`, `width` and `depth`. |
@@ -187,14 +189,16 @@ The standalone [salt flats pack](../../examples/world/salt-flats) uses an ice ba
 | `ridge` | Meandering crest with lower saddles. Set `length`, `width` and `height`. |
 | `dune` | Curved crest with a steep slip face. Set `length`, `width` and `height`. |
 | `mesa` | Flat summit with steep sides. Set `radius` and `height`. |
+| `cave` | One profile per biome. Set `length` to 5–24 plots of covered passage, `width` to 1–4 plots, `depth` to 6–65,535 Quads of descent, and `height` to 22–65,532 Quads of clearance. Allow one entrance step per five Quads of descent in `spacing`. Generation skips sites where the floor would cross bedrock or the three-Quad roof would cross the sky. |
+| `dry-basin` | Set `radius` to 6–64 plots and `depth` to 1–32,748 Quads below sea level. |
 | `terrace` | Concentric level shelves. Set `radius`, `height` and `steps` (2–16, at most the radius and height). |
 | `arch` | Specify a multi-plot `template` such as [sandstone-arch](../../examples/world/content/templates/sandstone-arch.json). The engine checks the entire site, levels it and uses the template's actual collision geometry. |
 
-For the linear shapes, `length` is 5–64 plots and `width` is 1–16 plots. Mesa and terrace radii are 1–64 plots. Set `height` to 1–96 Quad layers or `depth` to 1–139 Quad layers. Relief tapers toward shorelines and stays within the 1–240 layer world limits. Arches follow their own spacing regardless of the biome's vegetation density. The author supplies the piers and span in the template.
+For the linear shapes, `length` is 5–64 plots and `width` is 1–16 plots. Mesa and terrace radii are 1–64 plots. Set `height` or `depth` to 1–65,535 Quad layers. Relief tapers toward shorelines and stops at bedrock or the sky. Dry cuts below sea level stay dry. Arches follow their own spacing regardless of the biome's vegetation density. The author supplies the piers and span in the template.
 
 One stud equals three Quad layers. In the example the crest is 24 layers above the plateau and the lava surface is 48 layers (16 studs) below the crest. Changing `depth` leaves the outer slopes and rim unchanged. A connected channel and terminal basin descend with a deep floor. Shorelines can still cut through the formation.
 
-For a crater, choose a `depth` that leaves at least one layer of supporting terrain above sea level. The compiler reserves space for a one-Quad tile if the crater or a connected shape uses a named surface. For the bundled volcanic plateau at layer 32 with `rimHeight: 24`, the maximum is 54 with tiles or 55 on bare ground.
+For a crater, the crest must fit under the sky and the floor must be at or above bedrock. The compiler reserves space for a one-Quad tile if the crater or a connected shape uses a named surface. For the bundled volcanic plateau at layer 32 with `rimHeight: 24`, the maximum is 32,803 with tiles or 32,804 on bare ground.
 
 Each surface needs an RGB `mapColor` and 1–16 template choices. Each template must cover one 8 × 8 plot exactly once at Y = 0 with opaque, non-transmissive Quad tiles. The Brick IDs supply color and emission. The generator chooses a template by seed and plot. Use separate templates for ordinary scenery. A deck template belongs to one surface ID across the pack, so a manually placed deck has the same behavior. Biomes sharing an ID must supply identical definitions.
 
@@ -289,7 +293,7 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v9 stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v10 uses 16-bit formation spacing, heights, depths and peak boosts. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
@@ -299,9 +303,9 @@ The bundled libraries are already converted. Loading or seeding a library fails 
 2. In each biome, replace the ground name with the corresponding hexadecimal ID. Keep the weighted template names. Only `templates/` and `biomes/` belong in the new source directory.
 3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
 4. Replace legacy `type` entries for smoke and steam with [particle rules](#particle-rules) using the `mist` shape. Convert any RGB arrays for particles to hex colors.
-5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v9.
+5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v10.
 
-Remote MCP starts a new workspace in `mcp/content-v9` beside the database and preserves older workspaces including `mcp/content-v8`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
+Remote MCP starts a new workspace in `mcp/content-v10` beside the database and preserves older workspaces including `mcp/content-v9`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
 
 ## Run checks
 

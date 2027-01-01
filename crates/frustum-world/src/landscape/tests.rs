@@ -30,7 +30,7 @@ fn check_first_ring(mut world: World) {
                 let p = [ox + x, oz + z];
                 let col = world.column(p).unwrap();
                 let deck = col.surface.surface_id.is_some();
-                let top = col.surface.elevation as i16 + i16::from(deck);
+                let top = col.surface.elevation + i32::from(deck);
                 let paint = if deck {
                     let tiles = world.pack().resolve(col.feature.unwrap().id).unwrap();
                     tiles[tiles.len() / 2].brick_id
@@ -44,9 +44,9 @@ fn check_first_ring(mut world: World) {
                 } else {
                     water_code(col.surface)
                 };
-                let [u, v] = [x, z].map(|i| (i * PLOT_STUDS) as i16);
+                let [u, v] = [x, z].map(|i| i * PLOT_STUDS);
                 assert!(
-                    mesh.0.as_chunks::<3>().0.iter().any(|tri| {
+                    mesh.vertices.as_chunks::<3>().0.iter().any(|tri| {
                         let attr = tri[0].attributes;
                         attr[1] == 127
                             && attr[4..7] == rgb[1..]
@@ -64,7 +64,7 @@ fn check_first_ring(mut world: World) {
         if chunk == [-1, -1] {
             for (endpoint, normal) in [([0, 0, 8], [-127i8, 0, 0]), ([8, 0, 0], [0, 0, -127])] {
                 assert!(mesh
-                    .0
+                    .vertices
                     .iter()
                     .any(|v| v.point == endpoint && v.attributes[..3] == normal.map(|n| n as u8)));
             }
@@ -75,14 +75,14 @@ fn check_first_ring(mut world: World) {
 #[test]
 fn coarser_tiles_keep_summit_and_reduce_geometry() {
     let world = world(17_427, 1);
-    let summit = world.sample([-7, -6]).elevation as i16;
+    let summit = world.sample([-7, -6]).elevation;
     let mut previous = usize::MAX;
     for size in [1, 2, 4] {
         let mesh = tile(&world, [-1, -1], size).unwrap();
-        assert!(mesh.0.len() < previous);
-        previous = mesh.0.len();
+        assert!(mesh.vertices.len() < previous);
+        previous = mesh.vertices.len();
         assert!(mesh
-            .0
+            .vertices
             .iter()
             .any(|v| v.point[1] == summit && v.attributes[1] == 127));
     }
@@ -93,11 +93,11 @@ fn trees_and_seeded_houses_have_distinct_silhouettes() {
     let world = world(26_289, 1);
     let mesh = tile(&world, [-1, 0], 1).unwrap();
     // Oak crown and the pitched roof of home--1x0.
-    assert!(mesh.0.iter().any(|v| v.point == [60, 106, 20]));
+    assert!(mesh.vertices.iter().any(|v| v.point == [60, 106, 20]));
     let house = world.home_in([-1, 0], None).unwrap().structure();
     let color = house.plan.colors()[2].to_be_bytes();
     let peaks = mesh
-        .0
+        .vertices
         .iter()
         .filter(|v| v.point[1] == 115 && v.attributes[4..7] == color[1..])
         .count();
@@ -107,6 +107,7 @@ fn trees_and_seeded_houses_have_distinct_silhouettes() {
 
 #[test]
 fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
+    let base = crate::MAX_ELEVATION - 128;
     let mut world = world(42, 1);
     for palette in [Palette::Classic, Palette::Coastal, Palette::Orchard] {
         for direction in 0..4 {
@@ -120,7 +121,7 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
                 .place_building(Structure {
                     id: "roof".into(),
                     plot: [-1, -2],
-                    elevation: crate::MAX_ELEVATION,
+                    elevation: base,
                     plan,
                 })
                 .unwrap();
@@ -129,14 +130,12 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
                 let mut mesh = Mesh::default();
                 features::buildings(&mut mesh, &world, [cx, cz], &[[0; SIDE]; SIDE]);
                 let mut area = 0;
-                for tri in mesh.0.as_chunks::<3>().0 {
-                    if tri[0].attributes[4..7] != color[1..]
-                        || i32::from(tri[0].point[1]) < crate::MAX_ELEVATION + 52
-                    {
+                for tri in mesh.vertices.as_chunks::<3>().0 {
+                    if tri[0].attributes[4..7] != color[1..] || tri[0].point[1] < base + 52 {
                         continue;
                     }
                     let [[x, y], [u, v], [a, b]] = tri.each_ref().map(|p| {
-                        let [x, h, z] = p.point.map(i32::from);
+                        let [x, h, z] = p.point;
                         assert!(x <= STUDS && z <= STUDS);
                         let dx = (cx * STUDS + x - 4).abs();
                         let dz = (cz * STUDS + z + 4).abs();
@@ -150,7 +149,7 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
                             Palette::Orchard => along,
                             Palette::Coastal => dx.max(dz),
                         };
-                        assert_eq!(h, crate::MAX_ELEVATION + 76 - 2 * drop);
+                        assert_eq!(h, base + 76 - 2 * drop);
                         [x, z]
                     });
                     let twice = (v - y) * (a - x) - (b - y) * (u - x);
@@ -169,7 +168,7 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
 fn white_tower_keeps_its_height_across_all_skyline_resolutions() {
     let world = world(201, crate::GENERATOR_VERSION);
     let center = world.landmark.unwrap().origin.map(|p| p / PLOTS + 3);
-    let peak = |mesh: &Mesh| mesh.0.iter().map(|v| v.point[1]).max().unwrap();
+    let peak = |mesh: &Mesh| mesh.vertices.iter().map(|v| v.point[1]).max().unwrap();
     let tower = peak(&tile(&world, center, 1).unwrap());
     assert!(tower > 255);
     for size in [2, 4, 8] {
@@ -178,7 +177,7 @@ fn white_tower_keeps_its_height_across_all_skyline_resolutions() {
     let pair = center.map(|n| n.div_euclid(2) * 2);
     let mesh = tile(&world, pair, 16).unwrap();
     assert_eq!(peak(&mesh), tower);
-    assert!(mesh.0.iter().all(|v| v.attributes[3] == 2));
+    assert!(mesh.vertices.iter().all(|v| v.attributes[3] == 2));
 }
 
 #[test]
@@ -220,10 +219,32 @@ fn rings_cover_every_visible_chunk_with_no_overlap_after_a_rebase() {
 fn double_width_cells_cover_their_owners_even_at_the_grid_limit() {
     for chunk in [[-2, -2], [i32::MIN / PLOTS, i32::MAX / PLOTS - 1]] {
         let mesh = tile(&world(42, crate::GENERATOR_VERSION), chunk, 16).unwrap();
-        assert!(mesh.0.iter().all(|v| v.attributes[3] == 2));
+        assert!(mesh.vertices.iter().all(|v| v.attributes[3] == 2));
         assert!(mesh
-            .0
+            .vertices
             .iter()
             .any(|v| v.point[0] == 128 && v.point[2] == 128));
     }
+}
+
+#[test]
+fn distant_cliffs_join_below_sea_level_across_chunk_edges() {
+    let mut world = world(42, crate::GENERATOR_VERSION);
+    world.edit_terrain([7, 3], crate::MIN_ELEVATION).unwrap();
+    world.edit_terrain([8, 3], -300).unwrap();
+    let bytes = world.landscape().mesh([0, 0]).unwrap();
+    let mut heights = Vec::new();
+    for v in bytes.chunks_exact(16) {
+        let coord = |i: usize| i32::from(i16::from_le_bytes([v[i], v[i + 1]]));
+        if coord(0) == STUDS
+            && (24..=32).contains(&coord(4))
+            && v[8] == (-127i8) as u8
+            && v[6..8] == [0, 0]
+        {
+            heights.push(coord(2) + crate::elevation(crate::STREET_LEVEL));
+        }
+    }
+    heights.sort_unstable();
+    heights.dedup();
+    assert_eq!(heights, [crate::MIN_ELEVATION, -300]);
 }

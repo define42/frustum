@@ -29,6 +29,8 @@ The worker keeps the device, pipelines and 1024² shadow map between requests. E
 
 ### Camera visibility
 
+Explorer projects the bounds of solid, water and glass batches onto the map camera axes. The batches that overlap the viewport set the depth range. The camera can move back to include tall terrain without changing orthographic zoom. Offscreen peaks do not widen the clipping range.
+
 The renderer bounds each avatar around its belt using the maximum vertex distance across uploaded poses. The bound accounts for lean, yaw and pose blending. Bodies outside the final camera frustum skip the camera and overlay draws and the comparison for water background reuse. Name labels have independent screen-space bounds, and movement and footstep sounds continue offscreen.
 
 The renderer tests each draw's bounding box against the six clip planes. In the local scene, the box covers only the consecutive instances selected for the current detail level. Switching levels reuses the uploaded buffer. Shadows and picking remain independent of camera visibility.
@@ -41,13 +43,13 @@ The [visibility cache](src/scene/visibility.rs) retains the camera's solid, terr
 
 In Walk mode, [occlusion tests](src/scene/occlusion.rs) first check up to eight opaque faces within 48 studs. The renderer ranks faces by their shorter apparent dimension, accounting for distance, foreshortening and camera direction. A single face covering the entire box can hide local scenery, glass, water, distant bricks or landscape.
 
-For local opaque draws, distant bricks and landscape, the renderer also builds a [hierarchical depth buffer](src/scene/occlusion/grid.rs) on the CPU. It projects opaque blockers within 96 studs into a 256 × 144 grid using the current camera. Each tile must lie entirely inside the projection of one solid. The tile records the nearest guaranteed blocker depth, measured conservatively across the solid's visible faces.
+For local opaque draws, water, distant bricks and landscape, the renderer also builds a [hierarchical depth buffer](src/scene/occlusion/grid.rs) on the CPU. It projects opaque blockers within 96 studs into a 256 × 144 grid using the current camera. Each tile must lie entirely inside the projection of one solid. The tile records the nearest guaranteed blocker depth, measured conservatively across the solid's visible faces.
 
 Each 4 × 4 block of tiles stores its nearest and farthest depths in a 64 × 36 grid. Uncovered tiles count as infinitely far away. The renderer checks whole blocks first and inspects individual tiles along mixed edges. It skips a draw only when every tile touched by its projected bounds is blocked in front of its nearest corner. Partial coverage can trigger finer checks of distant groups. Both WebGL 2 and WebGPU reuse this depth buffer with the camera visibility cache, without a GPU readback.
 
 Both tests use solid boxes and opaque rectangular brick bodies at the active detail level. Only complete touching faces with matching selectors can join. Glass, studs and arbitrary mesh bounds cannot close an opening. The grid rejects solids crossing the near plane and insets their edges, so a narrow opening can still reveal scenery.
 
-Neighbouring terrain supports share a mesh that omits their internal faces. When the eye or near plane touches an active support, the renderer temporarily skips these supports as blockers across the walking window and bypasses the ground test for water. Other solid walls still block scenery. Moving clear of the support restores both tests without rebuilding the terrain.
+Neighbouring terrain supports share a mesh that omits their internal faces. Sparse terrain uses one bounds record per solid interval. Material 9 marks opaque rock for occlusion and picking. Material 8 retains picking bounds for clear terrain. Neither adds triangles. When the eye or near plane touches an active support, the renderer temporarily skips these supports as blockers across the walking window and bypasses the ground test for water. Other solid walls still block scenery. Moving clear of the support restores both tests without rebuilding the terrain.
 
 Each [distant chunk](src/page.rs) still replaces its coarse landscape even if all its geometry is hidden. When a chunk crosses a view boundary or has partial wall coverage, the renderer checks its mesh, glass and packed face ranges. Ranges that are still partly visible get a finer check in **32 × 32 × 16 stud groups** (X × Z × height).
 
@@ -129,7 +131,9 @@ The fade to distant opaque water uses horizontal distance, so raising the camera
 
 A submerged walking camera looking at sea-level sheets alone uses a smaller shader without shadow or cloud textures. It keeps the same waves, internal reflection, refraction and haze. If a raised pool or waterfall is also visible, the general shader handles both sides of the water and skips sunlight and foam on the underside.
 
-Call `waterTime(seconds)` before rendering, or pass zero to freeze motion. `waterVisible` reports whether water animation may change the last view. Culled or distant static sheets do not trigger idle redraws. At and below the waterline the viewer keeps animating seabed light even if the surface is outside the camera view. Wave coordinates repeat every 256 studs and time wraps every 128 seconds so scrolling across chunk boundaries preserves the animation.
+Call `waterTime(seconds)` before rendering, or pass zero to freeze motion. `waterVisible` reports whether water animation may change the last view. Culled or distant static sheets do not trigger idle redraws. Wave coordinates repeat every 256 studs and time wraps every 128 seconds so scrolling across chunk boundaries preserves the animation.
+
+The viewer calls `waterVolume(mode, top, bottom)` using the camera's terrain column and shore cell. Mode 0 keeps seabed light moving when the camera is inside a natural water column or within 0.2 studs above it, even when the surface is clipped. Mode 1 keeps underground air and dry basins clear. Mode 2 uses the bounds of an independent pool in sea-relative studs. Dry faces below sea level carry finish bit 19 and use the sky alpha code in the capture so that a nearby water surface cannot add moving underwater light to the rock.
 
 ## Walking horizon
 

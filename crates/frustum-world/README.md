@@ -54,15 +54,25 @@ Use `World::configured(seed, pack)` to match new games. Use `World::with_scales(
 | Plot | Signed pair `[x,z]`, covering 8 × 8 studs |
 | Chunk | 8 × 8 plots, ordered by increasing Z and then X |
 | Placement | Minimum corner `[x,y,z]`, with X and Z in studs relative to the requested plot or chunk |
-| Elevation | Absolute Quad layers above sea level, 0 for water and 1–240 for land |
+| Surface elevation and placement Y | Signed Quad layers relative to sea level, −32,748 to 32,787 for terrain |
+| Terrain column boundaries | Unsigned Quad layers with bedrock at 0, sea at 32,748, street level at 32,768 and the sky limit at 65,535 |
+| Vertical section | 96 Quad layers over one horizontal chunk, numbered from bedrock |
 
 Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its first plot. For example, plot `[-1,0]` lies at local X = 56 studs in chunk `[-1,0]`. Plot coordinates cover the full signed 32-bit range. Multiply the chunk coordinates by 64 using 64-bit arithmetic to recover absolute stud positions.
 
-`sample` queries only terrain. `plot` and `chunk` return actual Frustum brick placements. Each ordinary land stack starts at Y = −1. A Full brick spans four Quad layers. Stack 8 × 8 Full bricks from the base, then add any remaining Quads on top. For example, elevation 12 uses three Full bricks from −1 to 11 and one Quad from 11 to 12. Elevation 11 needs just the three Full bricks. A stack thinner than four layers uses Quads throughout. Paved plots and building foundations follow the same rule. On exposed land, the color varies between plots and blends at biome boundaries. Physics and picking use one continuous floor across each flat plot. [Detailed shores](#detailed-shores) use 2 × 2 cells. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
+`sample` queries the surface. `plot` and `chunk` return exposed surface bricks and features. An ordinary flat plot lists one 8 × 8 cap regardless of terrain height. The engine represents the ground below as solid intervals. [Detailed shores](#detailed-shores) use 2 × 2 cells. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
 
 Buildings, shorelines and templates use the same [rectangle packer](../frustum-content/src/merge.rs). It prefers large rectangles up to 8 × 8 studs. A building, scenery or shore brick may span plots in one chunk. Its minimum X and Z determine which plot owns, counts and exports it. Use `World::chunk` to get all the bricks covering a plot. Flat terrain and building foundations already use full 8 × 8 footprints.
 
 Each single-plot template, including a tree, merges within its own plot so it can be edited independently. The world caches the merged placements on first use and shares them across world snapshots. Plot queries, close-up rendering and collision detection use the same pieces. The explorer and walking views share distant tree bounds and colors computed from the original branches, so merging cannot change the dominant foliage color. The original pack, its checksum and the authored placements returned by `Pack::resolve` and `Pack::preview` stay unchanged.
+
+## Vertical terrain
+
+`TerrainColumn` stores a top boundary and up to 32 cavities. A cavity removes solid ground between its `bottom` and `top` boundaries. Up to 32 separate water intervals can fill a cavity or sit above ground. Each interval includes its lower boundary and excludes its upper boundary. Each list must be sorted with a gap between successive intervals. Collision uses the resulting solid spans for floors and ceilings. Three Quad layers equal one stud.
+
+Terrain edits, paving and building foundations use the same sea-relative range. All parts must fit between bedrock and the sky. Generation skips scenery that would exceed either boundary. The renderer uses the exposed faces of sparse columns for dry terrain outside the compact range of 1–240 Quads and for adjacent walls.
+
+Use `World::terrain_at` to resolve the column at an X/Z stud coordinate. Use `World::edit_column` or the live `column` action to replace a plot and store the profile in the save. `World::terrain_section` samples a single vertical section and returns its occupancy and exposed faces. For example, a completely buried section has zero faces. A land biome can opt into seeded `cave` and `dry-basin` formations in JSON. Both use the same sparse terrain as column edits. Regenerating a chunk restores the profiles selected by its seed and pack.
 
 ## Large scenery
 
@@ -74,7 +84,7 @@ The world caches terrain suitability separately from mutable reservations. It pa
 
 ## Formations and surfaces
 
-[Biome settings](../frustum-content/README.md#formations-and-surfaces) define eleven formation types. The pack resolves links by biome-local ID and precomputes each group's extent and seed value. The generator samples each profile in a rotated coordinate system shared across chunk boundaries. Linked shapes inherit the same center and orientation. Each affected plot reports its type in `formation` and its name in `formationId`.
+[Biome settings](../frustum-content/README.md#formations-and-surfaces) define the available formations. The pack resolves links by biome-local ID and precomputes each group's extent and seed value. The generator samples each profile in a rotated coordinate system shared across chunk boundaries. Linked shapes inherit the same center and orientation. Each affected plot reports its type in `formation` and its name in `formationId`. A cave also reports its surface landing in `caveEntrance`, as a world plot coordinate.
 
 The terrain generator uses the local center elevation for mesas and terraces. Canyons and ravines cut into existing slopes. Ridges, cliffs and dunes add relief. An arch uses a multi-plot template for the span so players can pass underneath. Terrain edits suppress the arch as a whole. See the [seed 201 examples](../../client/README.md#find-terrain-formations).
 
@@ -124,6 +134,10 @@ The walking viewer uses two visual layers outside its detailed 5 × 5 chunk wind
 
 ### Brick pages
 
+Chunk, section and page generation share the columns in each batch and sample one extra strip along each edge. For irregular views, reuse a single `world.terrain_sampler()` across calls to `plot` to share neighbours for the duration of a render. Drop the sampler before editing the world.
+
+Distant pages use the first opening in each neighbouring column to decide how far a wall must extend. A dry cut beside a river exposes both the water and the rock below the riverbed. A cavity also keeps its own ceiling, even when all adjacent plots are solid.
+
 Call `world.meshed_brick_page([cx, cz])?` with the northwest chunk of a 4 × 4 group. The [page generator](src/brick_page.rs) combines stacks into one column per plot and groups the foliage of seeded tall trees into tiers. The viewer caches pages and draws the chunks that intersect a 384-stud radius around the eye.
 
 The [greedy mesher](src/brick_page/greedy.rs) works on the columns and rectangular bricks and tiles in buildings, paving and authored templates. It divides each chunk at the edges of these boxes. Where two solid cells meet, both internal faces disappear. On each plane, it joins exposed faces with the same direction, paint and material into rectangles. A chunk keeps its outer walls because its neighbors can unload independently. Edits and door changes rebuild the affected pages.
@@ -150,7 +164,7 @@ Call `let mut horizon = world.landscape();` once for a world snapshot, then `hor
 
 The [generator](src/landscape.rs) starts with 8-stud plots, then groups them into 16, 32, 64 and 128-stud cells with distance. It favors high alpine samples to preserve peaks and lower terrain elsewhere to retain water channels. It merges adjacent matching tops, omits buried walls and closes tile edges down to sea level. The same seed, pack and available edits determine terrain, tree paints and building sites.
 
-The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in absolute Quad layers), two signed bytes for the tile's chunk offsets from the center, three signed normalized normal bytes, one flag byte (2 for a tile spanning 2 × 2 chunks), three sRGB bytes and a surface code (0 ocean, 1 lake, 2 river, 3–9 surface emission levels 1–7, 255 ordinary land).
+The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in Quad layers relative to street level), two signed bytes for the tile's chunk offsets from the center, three signed normalized normal bytes, one flag byte (2 for a tile spanning 2 × 2 chunks), three sRGB bytes and a surface code (0 ocean, 1 lake, 2 river, 3–9 surface emission levels 1–7, 255 ordinary land).
 
 ## Minas Tirith in Alpine
 
@@ -239,7 +253,7 @@ World saves include terrain, paving, building plans and door states. Player and 
 
 Both versions use integer coordinates. A plot uses the same inputs regardless of which neighboring chunks have loaded. The pack supplies all [biome IDs and settings](../frustum-content/README.md#world-biome-settings), including ground Brick IDs, climate ranges, terrain variation and weighted templates. A template places bricks by hexadecimal `brickId` and nests other templates by name. One biome defines `world.water` for all water types. A land template starts at Y = 0 and occupies either one plot or a [larger site](#large-scenery).
 
-A terrain edit replaces the ground height and clears the previous feature. Raising water creates the configured `reclaimedLand` biome. Placing a structure replaces the feature and preserves the anchor height. A world accepts up to 4,096 edited plots and 128 saved building plans. For a chunk to stay within the 100,000-part budget at every elevation, a feature can have at most 1,500 parts touching any one plot. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings and scenery sites.
+A terrain edit replaces the ground profile and clears the previous feature. Raising water creates the configured `reclaimedLand` biome. Placing a structure replaces the feature and preserves the anchor height. A world accepts up to 4,096 edited plots and 128 saved building plans. The 100,000-part chunk budget allows up to 1,561 feature parts per flat plot alongside its surface cap. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings and scenery sites.
 
 Serialize `World::changes()` with Serde and keep the original FRCP pack. The document stores the seed, generator version, content checksum and sorted plot overrides and building plans. Existing version 1 saves without buildings or paving remain readable. Restore checks compatibility before accepting any edits. The checksum detects accidental mismatches. Use trusted packs. Changes stay in memory until the caller saves them. The [multiplayer server](../frustum-server/README.md) uses `WorldAction` to validate and apply [live edits from MCP](../../mcp/README.md#edit-a-live-multiplayer-world).
 

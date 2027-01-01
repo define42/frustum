@@ -362,7 +362,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Read the running multiplayer server's world revision, tick, players and counts. Optionally inspect one chunk or the saved changes. This is separate from the local model and session world.",
+        description = "Read the running multiplayer server's world revision, tick, players and counts. Optionally inspect a chunk, its vertical section or the saved changes. This is separate from the local model and session world.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn inspect_live_world(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {

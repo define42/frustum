@@ -80,6 +80,7 @@ impl Frame {
             // No local avatar contact shadow. The attachment encodes sRGB.
             foot: [0., -100., 0., 0.],
             viewport: [w, h, 0., 0.],
+            liquid: [0.; 4],
             // Screenshots use local geometry and the shader's short-range fog.
             landscape: [0.; 4],
             brick_origin: [x, 0., z, 0.],

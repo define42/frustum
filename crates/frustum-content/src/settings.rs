@@ -24,16 +24,15 @@ pub struct BiomeSettings {
     /// Half width of the regional blend in climate grid units. Zero disables it.
     #[schemars(range(max = 60))]
     pub transition_width: u8,
-    /// Extra Quad layers above the natural land elevation.
-    #[schemars(range(min = -144, max = 144))]
+    /// Signed Quad offset from the regional baseline (street level).
     pub elevation_offset: i16,
     /// Percent of natural relief, including mountain ridges.
     #[schemars(range(max = 300))]
     pub roughness: u16,
     /// Extra Quad layers on high ground, ramping from zero at layer 80
     /// to this amount at layer 144. Lowlands and lake beds stay unchanged.
-    #[schemars(range(max = 96))]
-    pub peak_boost: u8,
+    #[schemars(range(max = 32643))]
+    pub peak_boost: u16,
     /// Use the greener low-frequency ground tint.
     pub green_tint: bool,
     /// Keep peaks when sampling the distant landscape.
@@ -172,6 +171,10 @@ pub struct Underwater {
     pub patch: [i16; 2],
 }
 
+/// Sea-relative Quad boundaries shared by content validation and the world.
+pub const MIN_ELEVATION: i32 = -32_748;
+pub const MAX_ELEVATION: i32 = MIN_ELEVATION + u16::MAX as i32;
+
 impl BiomeSettings {
     /// Land elevation before regional relief and biome adjustments, in Quads.
     pub const REGIONAL_BASELINE: i64 = 20;
@@ -179,9 +182,8 @@ impl BiomeSettings {
     pub(crate) fn validate(&self) -> Result<Vec<crate::FormationGroup>, &'static str> {
         if !(50..=150).contains(&self.region_size)
             || self.transition_width > 60
-            || self.elevation_offset.unsigned_abs() > 144
             || self.roughness > 300
-            || self.peak_boost > 96
+            || self.peak_boost > (MAX_ELEVATION - 144) as u16
         {
             return Err(
                 "invalid regionSize, transitionWidth, elevationOffset, roughness or peakBoost",

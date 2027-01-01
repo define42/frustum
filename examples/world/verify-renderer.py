@@ -142,6 +142,8 @@ def check_wall(page, args, backend):
     check_water_optics(renderer, wall)
     check_waterline(renderer, wall)
     check_seabed_light(renderer, wall)
+    check_dry_ground_below_sea_level(renderer, wall)
+    check_cave_lighting(renderer, wall)
     check_water_depth(renderer, wall)
     check_water_cache(renderer, wall)
     check_water_visibility(renderer, wall)
@@ -1259,6 +1261,68 @@ def check_seabed_light(renderer, wall):
     assert ImageStat.Stat(motion(.01, 0)).mean[0] > 1, "Missing light at the waterline"
     renderer.evaluate("r => r.setShadows(true,false)")
     print("Verified world-aligned seabed light below and at the waterline", flush=True)
+
+
+def check_dry_ground_below_sea_level(renderer, wall):
+    """Keep dry terrain dry while actual water is also visible."""
+    def render(dry, mode):
+        renderer.evaluate("""(r, [dry, mode]) => {
+          const finish = -128 - (8 | (3<<4) | (7<<14) | (dry ? 1<<19 : 0));
+          r.setShadows(false,false);
+          r.scene(new Float32Array([
+            0,-12,-6,-14,24,2,28, .70,.60,.48,finish,
+            0, 12,-9,-14,22,9,28, .03,.24,.63,4,
+          ]),3);
+          r.walk([0,5,14],[0,-4,0],1,1.5,0,[0,-100,0]);
+          r.waterVolume(mode,0,0);
+          if (!r.render()) throw Error('Missing dry floor frame');
+        }""", [dry, mode])
+        image = Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+        return image.crop((150,90,234,170))
+
+    reference = render(True, 1)
+    flagged = render(True, 0)
+    unflagged = render(False, 0)
+    dry_change = ImageStat.Stat(ImageChops.difference(reference, flagged)).mean[0]
+    wet_change = ImageStat.Stat(ImageChops.difference(reference, unflagged)).mean[0]
+    assert dry_change < 1 and wet_change > 5, ("Sea tint on dry faces", dry_change, wet_change)
+    renderer.evaluate("r => {r.waterVolume(0,0,0); r.setShadows(true,false);}")
+    print("Verified dry faces below sea level keep their color beside actual water", flush=True)
+
+
+def check_cave_lighting(renderer, wall):
+    """Advance only wave time with the eye below sea level on a dry floor."""
+    def motion(mode, water, animated):
+        renderer.evaluate("""(r, [mode, water]) => {
+          const finish = -128 - (8 | (3<<4) | (7<<14) | (1<<17) | (1<<19));
+          r.setShadows(false,false);
+          r.scene(new Float32Array([
+            0,-15,-6,-20,18,2,36, .70,.60,.48,finish,
+            0,...water, .03,.24,.63,4,
+          ]),3);
+          r.walk([0,-1,10],[0,-4,1],1,1.5,0,[0,-100,0]);
+          r.waterVolume(mode,0,mode === 2 ? -9 : 0);
+        }""", [mode, water])
+        images = []
+        for t in (0, 1.7):
+            active = renderer.evaluate("""(r,t) => {
+              r.waterTime(t);
+              if (!r.render()) throw Error('Missing cave frame');
+              return r.waterVisible;
+            }""", t)
+            assert active == animated, ("Unexpected water processing", mode, water, active)
+            image = Image.open(io.BytesIO(wall.screenshot())).convert("RGB")
+            images.append(image.crop((10,135,180,245)))
+        assert ImageChops.difference(*images).getbbox() is None, ("Moving light on dry rock", mode, water)
+
+    motion(1, [-12,-9,24,22,9,28], False)  # Water entirely behind the camera.
+    motion(1, [3,-9,-18,12,9,28], True)   # A visible sheet still needs waves.
+    motion(0, [3,-9,-18,12,9,28], True)   # The face flag survives the capture pass.
+    # A clipped sheet directly above the eye can belong to a separate volume.
+    for mode in (0, 1, 2):
+        motion(mode, [-1,-9,9,2,9,2], mode == 0)
+    renderer.evaluate("r => {r.waterVolume(0,0,0); r.setShadows(true,false);}")
+    print("Verified dry cave lighting and offscreen water culling", flush=True)
 
 
 def check_water_depth(renderer, wall):

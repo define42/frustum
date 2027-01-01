@@ -22,7 +22,7 @@ pub struct Structure {
     /// Northwest plot after rotating the plan.
     pub plot: [i32; 2],
     /// Top of the prepared building site, in Quad layers.
-    #[schemars(range(min = 1, max = 240))]
+    #[schemars(range(min = -32748, max = 32787))]
     pub elevation: i32,
     pub plan: Plan,
 }
@@ -142,8 +142,8 @@ impl World {
                     .into(),
             );
         }
-        if !(1..=crate::MAX_ELEVATION).contains(&building.elevation) {
-            return Err("Site elevation must be 1–240 Quad layers".into());
+        if crate::absolute_y(building.elevation).is_none() {
+            return Err("Site elevation outside bedrock and sky boundaries".into());
         }
         if self
             .initial_home(id)
@@ -156,6 +156,9 @@ impl World {
             return Err(format!("Limit is {MAX_BUILDINGS} buildings"));
         }
         let design = generate_at(&building.plan, building.plot)?;
+        if !crate::fits_height(&design.parts, building.elevation) {
+            return Err("Building crosses bedrock or sky limit".into());
+        }
         let size = design.size.map(|v| v / PLOT_STUDS);
         // Index the mount positions once, including entrances split over
         // two plots. The northwest lot owns the index for this building.
@@ -184,6 +187,7 @@ impl World {
             if self.landmark_reserved(coord)
                 || self.placed.contains_key(&coord)
                 || self.edit(coord).is_some()
+                || (self.has_sparse_formations && self.generated_surface(coord).sparse())
                 || self.lots.get(&coord).is_some_and(|lot| lot.id() != id)
             {
                 return Err(format!("Plot {coord:?} is already occupied"));
@@ -403,6 +407,7 @@ impl World {
         for z in a[1]..=b[1] {
             for x in a[0]..=b[0] {
                 let edit = Edit {
+                    column: None,
                     plot: [x, z],
                     elevation: Some(elevation),
                     template: None,

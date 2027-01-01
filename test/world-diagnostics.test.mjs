@@ -139,7 +139,7 @@ test('the game records local stages independently of the HUD, dialogs and networ
     lighting={update(){}};
     landscape={upload(){clock.time+=4;}};
     preload={installing:false};
-    renderer={renderWidth:1024,renderHeight:768,shadowCpuMs:1,shadowTriangles:45,triangles:99,render(){clock.time+=8;return true;},walk(){},waterTime(){}};
+    renderer={renderWidth:1024,renderHeight:768,shadowCpuMs:1,shadowTriangles:45,triangles:99,render(){clock.time+=8;return true;},walk(){},waterTime(){},waterVolume(){}};
     player={};
     advancePlayer=()=>{clock.time+=2;};
     walkingWindow=()=>{clock.time+=3;return [0,0];};

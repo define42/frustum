@@ -1,16 +1,35 @@
 //! Native and Wasm surface samples share a terrain finish.
 //! Level shoreline cells can share one brick while retaining individual physics heights.
-use crate::{cap_layers, terrain, Column, Height};
+use crate::{terrain, Column, Height};
 #[cfg(any(test, target_arch = "wasm32"))]
-use crate::{ChunkColumns, World, BEDROCK, PLOTS};
+use crate::{ChunkColumns, World, COAST_BASE, PLOTS};
 use frustum_brick::id::BrickId;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 impl ChunkColumns<'_> {
+    pub(super) fn profiles<'a>(
+        &'a self,
+        world: &'a World,
+    ) -> Result<crate::section::Profiles<'a>, String> {
+        crate::section::Profiles::new(
+            world,
+            self.columns[0].0,
+            PLOTS as usize,
+            self.columns.iter().map(|(_, c, _)| c),
+        )
+    }
+
+    #[cfg(test)]
+    fn wall_bases(&self, world: &World) -> [Option<i32>; (PLOTS * PLOTS) as usize] {
+        self.cached_wall_bases(&self.profiles(world).unwrap())
+    }
+
     /// One absolute bottom in Quads for the plot's detailed and coarse
     /// supports. Water surfaces never count as solid ground.
-    pub(super) fn wall_bases(&self, world: &World) -> [Option<i32>; (PLOTS * PLOTS) as usize] {
-        const COUNT: usize = (PLOTS * PLOTS) as usize;
+    pub(super) fn cached_wall_bases(
+        &self,
+        profiles: &crate::section::Profiles<'_>,
+    ) -> [Option<i32>; (PLOTS * PLOTS) as usize] {
         const OVERLAP: i32 = 6; // Quads
         fn floor(col: &Column<'_>) -> Option<i32> {
             // Wet beds use solid stone regardless of the water tint. A dry
@@ -30,21 +49,12 @@ impl ChunkColumns<'_> {
             )
         }
 
-        let heights: [_; COUNT] = std::array::from_fn(|i| floor(&self.columns[i].1));
         std::array::from_fn(|i| {
-            let height = heights[i]?;
+            let col = &self.columns[i].1;
+            let height = floor(col)?;
             let mut low = height;
-            let ([x, z], ref col, _) = self.columns[i];
-            let [u, v] = [x, z].map(|p| p.rem_euclid(PLOTS));
-            for [dx, dz] in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
-                let adjacent = if (0..PLOTS).contains(&(u + dx)) && (0..PLOTS).contains(&(v + dz)) {
-                    heights[((v + dz) * PLOTS + u + dx) as usize]?
-                } else {
-                    // Resolve border plots using the same edits and shore rules
-                    // even when that chunk hasn't been streamed yet.
-                    let plot = [x.checked_add(dx)?, z.checked_add(dz)?];
-                    floor(&world.column(plot).ok()?)?
-                };
+            for other in profiles.adjacent(i) {
+                let adjacent = floor(other?)?;
                 // Leave tall cliff faces unchanged. Rescaling those triangles
                 // can shift the shading of their visible horizontal joints.
                 if col.shore.is_none() && col.basin.is_none() && height - adjacent > OVERLAP {
@@ -53,7 +63,7 @@ impl ChunkColumns<'_> {
                 low = low.min(adjacent);
             }
             let base = low - OVERLAP;
-            (base > BEDROCK).then_some(base)
+            (base > COAST_BASE).then_some(base)
         })
     }
 }
@@ -107,7 +117,7 @@ impl Column<'_> {
         if let Some(basin) = self.basin {
             return Ok(basin.bed());
         }
-        if cap_layers(self.surface.elevation + 1) == 1 {
+        if self.cap_height() == 1 {
             return Ok(tone);
         }
         let mut cap = BrickId::try_from(tone).map_err(|e| e.to_string())?.decode();
@@ -198,6 +208,7 @@ mod tests {
             MAX_FEATURE_PARTS
         ];
         let column = Column {
+            profile: None,
             building: None,
             blend: None,
             surface: Surface {
@@ -205,6 +216,8 @@ mod tests {
                 surface_id: None,
                 formation: None,
                 formation_id: None,
+                cave_entrance: None,
+                cavity: None,
                 elevation: crate::MAX_ELEVATION - 2,
                 water: None,
             },
@@ -219,7 +232,7 @@ mod tests {
                 parts: &parts,
             }),
         };
-        assert_eq!(column.count(&[]), 59 + 3 + MAX_FEATURE_PARTS);
+        assert_eq!(column.count(&[]), 1 + MAX_FEATURE_PARTS);
         assert!(column.count(&[]) * (PLOTS * PLOTS) as usize <= MAX_PARTS);
     }
 }

@@ -156,7 +156,11 @@ impl Snapshot {
         let fov: f32 = if width < height { 82. } else { 68. };
         let perspective = frame.map(|f| (local(f.eye), local(f.target), fov.to_radians()));
         let wedge = perspective.and_then(|p| Wedge::new(p, width as f32 / height as f32));
-        let mut scene = Scene::new(deadline, frame.is_some_and(|f| f.eye[1] < 0.));
+        let mut scene = Scene::new(
+            deadline,
+            frame.is_some_and(|f| self.world.water_at(f.eye).is_some()),
+        );
+        let mut sampler = self.world.terrain_sampler();
         let end = radius + i32::from(frame.is_some());
         for z in -radius..end {
             for x in -radius..end {
@@ -167,7 +171,7 @@ impl Snapshot {
                 let at = [x * PLOT_STUDS, z * PLOT_STUDS];
                 let [u, v] = at.map(|a| (a + PLOT_STUDS / 2) as f32);
                 if wedge.as_ref().is_none_or(|w| w.includes(u, v)) {
-                    scene.plot(&self.world, [px, pz], at)?;
+                    scene.plot(&mut sampler, [px, pz], at)?;
                 }
             }
         }
@@ -294,9 +298,15 @@ impl Scene {
         Ok(())
     }
 
-    fn plot(&mut self, world: &World, plot: [i32; 2], [x, z]: [i32; 2]) -> Result<(), String> {
+    fn plot(
+        &mut self,
+        sampler: &mut frustum_world::TerrainSampler<'_>,
+        plot: [i32; 2],
+        [x, z]: [i32; 2],
+    ) -> Result<(), String> {
         self.check(0)?;
-        let tile = world.visible_plot(plot)?;
+        let world = sampler.world();
+        let (tile, faces) = sampler.plot(plot)?;
         let side = PLOT_STUDS as f32;
         // These static renderers draw opaque water. Above water, show
         // just the surface and falls. Below it, place the reef on its bed.
@@ -309,6 +319,105 @@ impl Scene {
             };
             srgb(fabric::rgb(rgb).map(|c| c * tint))
         };
+        if let Some(faces) = faces {
+            let paint = BrickId::try_from(tile.plates[0].0)
+                .map_err(|e| e.to_string())?
+                .decode();
+            let finish_at = |x: i32, z: i32| {
+                if tile.shore.is_none() {
+                    return paint;
+                }
+                tile.plates
+                    .iter()
+                    .find_map(|&(id, u, v)| {
+                        let brick = BrickId::try_from(id).ok()?;
+                        let [w, d] = Piece::new([0; 3], brick.brick().ok()?).footprint();
+                        ((u..u + w).contains(&x) && (v..v + d).contains(&z)).then(|| brick.decode())
+                    })
+                    .unwrap_or(paint)
+            };
+            let coverage = tile
+                .feature
+                .as_ref()
+                .map(|f| world.stud_coverage_at(plot, f));
+            let covered = coverage.as_ref().is_some_and(|c| c.ground == u64::MAX);
+            for f in faces {
+                let [a, b, c] = f.min;
+                let [u, v, w] = f.max;
+                let axis = f.normal.iter().position(|&n| n != 0).unwrap();
+                let mut high = f.normal[axis] > 0;
+                let (color, material) = if f.water {
+                    if self.submerged {
+                        high = !high;
+                    }
+                    let color = tile.shore.map_or_else(
+                        || {
+                            if let Some(kind) = tile.surface.water {
+                                let rgb = BrickId::try_from(tile.tone).unwrap().decode().color;
+                                water_color(rgb, kind)
+                            } else {
+                                0x409dc8
+                            }
+                        },
+                        |shore| water_color(shore.water, shore.kind),
+                    );
+                    (color, BOX)
+                } else {
+                    let paint = finish_at(
+                        i32::from(a) - i32::from(f.normal[0] > 0),
+                        i32::from(c) - i32::from(f.normal[2] > 0),
+                    );
+                    if paint.opacity == 0 {
+                        continue;
+                    }
+                    let studs = f.normal[1] > 0
+                        && !(covered && frustum_world::elevation(b) == tile.surface.elevation);
+                    (paint.color, painted(if studs { PLATE } else { BOX }, paint))
+                };
+                self.check(2)?;
+                self.face(
+                    [
+                        (x + i32::from(a)) as f32,
+                        frustum_world::elevation(b) as f32 / 3.,
+                        (z + i32::from(c)) as f32,
+                    ],
+                    [f32::from(u - a), f32::from(v - b) / 3., f32::from(w - c)],
+                    axis,
+                    high,
+                    color,
+                    material,
+                );
+            }
+            if let Some(basin) = tile.basin {
+                if let Some(spring) = basin.spring.filter(|_| !self.submerged) {
+                    let rgb = BrickId::try_from(tile.tone)
+                        .map_err(|e| e.to_string())?
+                        .decode()
+                        .color;
+                    self.waterfall(
+                        [x as f32, 0., z as f32],
+                        spring,
+                        water_color(rgb, tile.surface.water.unwrap_or_default()),
+                    )?;
+                }
+            }
+            if let (Some(feature), Some(coverage)) = (tile.feature, coverage) {
+                if feature.id.starts_with("building.") || world.is_large_template(feature.id) {
+                    ChunkView::mark(&mut self.buildings, plot, [x, z]);
+                }
+                self.feature_parts(
+                    feature,
+                    &coverage.parts,
+                    [
+                        x,
+                        tile.basin.map_or(tile.surface.elevation, |b| -b.depth),
+                        z,
+                    ],
+                    None,
+                )?;
+            }
+            return Ok(());
+        }
         let mut y = tile.surface.elevation;
         let mut base = -1;
         if let Some(shore) = tile.shore {
@@ -336,7 +445,7 @@ impl Scene {
         // Keep the region's surface framing. Divers also see the sides of
         // shallower beds and the shared Quad beneath each detailed shore.
         let bottom = if self.submerged {
-            frustum_world::BEDROCK
+            frustum_world::COAST_BASE
         } else {
             -1
         };
@@ -940,7 +1049,9 @@ mod tests {
             .unwrap();
         for (plot, expected) in [([0, 0], PLATE), ([1, 0], BOX)] {
             let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
-            scene.plot(&world, plot, [0, 0]).unwrap();
+            scene
+                .plot(&mut world.terrain_sampler(), plot, [0, 0])
+                .unwrap();
             let ground: Vec<_> = scene
                 .faces
                 .iter()
@@ -963,7 +1074,9 @@ mod tests {
         // covered. Check the actual live plot, including its mesh cache.
         world.place_structure([0, 0], "tall-oak").unwrap();
         let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
-        scene.plot(&world, [0, 0], [0, 0]).unwrap();
+        scene
+            .plot(&mut world.terrain_sampler(), [0, 0], [0, 0])
+            .unwrap();
         let mut saved = 0;
         for (&(raw, hidden), faces) in &scene.meshes {
             if hidden != 0 && hidden != u64::MAX {
@@ -1000,7 +1113,9 @@ mod tests {
                 })
                 .unwrap();
             let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
-            scene.plot(&world, [1, 2], [8, 16]).unwrap();
+            scene
+                .plot(&mut world.terrain_sampler(), [1, 2], [8, 16])
+                .unwrap();
             let mut seen = vec![false; hinges.len()];
             for face in scene.faces.iter().filter(|t| t.rgb == HANDLE_COLORS[31]) {
                 for [x, _, z] in face.points {
@@ -1074,6 +1189,28 @@ mod tests {
     }
 
     #[test]
+    fn dry_cut_exposes_both_the_water_and_the_rock_below_it() {
+        let mut world = world();
+        let coral = [-1, -2];
+        let bed = -(world.visible_plot(coral).unwrap().basin.unwrap().depth as f32) / 3.;
+        world.edit_terrain([0, -2], -600).unwrap();
+        let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
+        scene
+            .plot(&mut world.terrain_sampler(), coral, [0, 0])
+            .unwrap();
+        for (low, high) in [(-200., bed), (bed, 0.)] {
+            assert!(
+                scene.faces.iter().any(|tri| {
+                    tri.points.iter().all(|p| p[0] == 8.)
+                        && tri.points.iter().any(|p| (p[1] - low).abs() < 0.0001)
+                        && tri.points.iter().any(|p| (p[1] - high).abs() < 0.0001)
+                }),
+                "missing east face from {low} to {high}"
+            );
+        }
+    }
+
+    #[test]
     fn diving_reveals_the_reef_at_bed_height_and_seals_the_bank() {
         // Use the original seed 42 reef, bank and waterfall coordinates.
         let world = world();
@@ -1081,13 +1218,17 @@ mod tests {
         let bed = -(world.visible_plot(coral).unwrap().basin.unwrap().depth as f32) / 3.;
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut above = Scene::new(deadline, false);
-        above.plot(&world, coral, [0, 0]).unwrap();
+        above
+            .plot(&mut world.terrain_sampler(), coral, [0, 0])
+            .unwrap();
         assert!(above
             .faces
             .iter()
             .flat_map(|t| t.points)
             .all(|p| (-1. / 3. ..=0.).contains(&p[1])));
-        above.plot(&world, [19, -15], [8, 0]).unwrap();
+        above
+            .plot(&mut world.terrain_sampler(), [19, -15], [8, 0])
+            .unwrap();
         assert!(above
             .faces
             .iter()
@@ -1095,7 +1236,9 @@ mod tests {
             .any(|p| p[1] > 11. / 3.));
 
         let mut below = Scene::new(deadline, true);
-        below.plot(&world, coral, [0, 0]).unwrap();
+        below
+            .plot(&mut world.terrain_sampler(), coral, [0, 0])
+            .unwrap();
         assert!(below
             .faces
             .iter()
@@ -1109,11 +1252,15 @@ mod tests {
         assert!((highest - (bed + 5. / 3.)).abs() < 1e-5);
         below.faces.clear();
         let bank = [3, -8];
-        below.plot(&world, bank, [0, 0]).unwrap();
+        below
+            .plot(&mut world.terrain_sampler(), bank, [0, 0])
+            .unwrap();
         let tile = world.visible_plot(bank).unwrap();
         let shore = tile.shore.unwrap();
         above.faces.clear();
-        above.plot(&world, bank, [0, 0]).unwrap();
+        above
+            .plot(&mut world.terrain_sampler(), bank, [0, 0])
+            .unwrap();
         for scene in [&mut above, &mut below] {
             scene.shore_layers(&world).unwrap();
             // The top of a spanning piece can be covered in some cells.
@@ -1167,7 +1314,13 @@ mod tests {
             let mut scene = Scene::new(Instant::now() + Duration::from_secs(3), false);
             for (i, plot) in plots.into_iter().enumerate() {
                 if visible & (1 << i) != 0 {
-                    scene.plot(&world, plot, plot.map(|p| (p + 1) * 8)).unwrap();
+                    scene
+                        .plot(
+                            &mut world.terrain_sampler(),
+                            plot,
+                            plot.map(|p| (p + 1) * 8),
+                        )
+                        .unwrap();
                 }
             }
             scene.building_edges(&world).unwrap();

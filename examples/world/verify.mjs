@@ -15,8 +15,8 @@ const bundled = html.match(/<script id="assets" type="application\/json">(.*?)<\
 assert.ok(bundled, 'Missing offline world assets');
 const {tours, trail, harbor, village} = JSON.parse(bundled[1]);
 const tour = id => tours.find(t => t.id === id).save;
-const reef = tour('swim'), meadow = tour('grassland');
-for (const [name, save] of Object.entries({trail, harbor, riverbank:village})) {
+const reef = tour('swim'), meadow = tour('grassland'), cave = tour('cave');
+for (const [name, save] of Object.entries({trail, harbor, cave, riverbank:village})) {
   assert.deepEqual(save, JSON.parse(await readFile('examples/world/'+name+'.json')), name);
 }
 
@@ -244,9 +244,9 @@ async function compare(chunk, changes) {
   }
   assert.deepEqual(native.changes, changes);
   assert.equal(tiles.reduce((sum, tile) => sum + tile.count, 0), native.brickCount);
-  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, layers, parts, basin, beach, shore, ...surface }, i) => ({
+  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, layers, parts, basin, beach, shore, faces, column, ...surface }, i) => ({
     coord: [chunk[0] * 8 + i % 8, chunk[1] * 8 + Math.floor(i / 8)],
-    surface, basin, beach, shore, feature, partCount: count,
+    surface, basin, beach, shore, feature, partCount: count, ...(column ? {column} : {}),
   })), native.plots);
   return tiles;
 }
@@ -558,8 +558,85 @@ try {
   console.log('The six-plot ice arch spans four chunks in MCP and Wasm, with a walkable opening.');
   const landforms = {...glacier.save, seed:201};
   assert.deepEqual(init(landforms),landforms);
+  await call('create_world',{changes:landforms});
+  const column = {top:32768,cavities:[{bottom:28800,top:28818}],water:[{bottom:28800,top:28804}]};
+  await call('edit_terrain',{plot:[0,0],column});
+  const sparse = await call('inspect_chunk',{chunk:[0,0],includeChanges:true,section:300});
+  assert.equal(sparse.section.kind,'mixed');
+  assert.equal(sparse.section.modified,true);
+  assert.equal(wasm.bedrock(),0);
+  assert.equal(wasm.sea_level(),32748);
+  init(sparse.changes);
+  const sparseTiles = await compare([0,0],sparse.changes);
+  assert.deepEqual(sparseTiles[0].column,column);
+  assert.ok(sparseTiles[0].faces.some(f => f.min[1]===28818 && f.normal[1]===-1));
+  assert.ok(sparseTiles[0].faces.some(f => f.water && f.max[1]===28804));
+  const across = output(wasm.read_scene_chunk(-1,0,false))[7];
+  assert.ok(across.faces.some(f => f.min[1]===28800 && f.normal[0]===1));
+  console.log('MCP and Wasm agree on a flooded passage and the wall across its chunk seam.');
+
+  // Two ordinary terrain edits span the full vertical range across a chunk edge.
+  await call('edit_terrain',{plot:[7,0],elevation:32787});
+  await call('edit_terrain',{plot:[8,0],elevation:-32748});
+  const cliff = await call('inspect_chunk',{chunk:[0,0],includeChanges:true,section:682});
+  init(cliff.changes);
+  const summitTile = (await compare([0,0],cliff.changes))[7];
+  const baseTile = (await compare([1,0],cliff.changes))[0];
+  assert.equal(summitTile.column.top,65535);
+  assert.equal(baseTile.column.top,0);
+  assert.ok(summitTile.faces.some(f => f.normal[0]===1 && f.min[1]===0 && f.max[1]===65535));
+  assert.ok(baseTile.faces.some(f => f.normal[1]===1 && f.min[1]===0));
+  console.log('MCP and Wasm agree on a full-height cliff from bedrock to sky.');
+
+  // Follow the authored route from dry surface to the pool and back at walking speed.
+  await call('create_world',{changes:cave});
+  init(cave);
+  const caveWest = await compare([-1,0],cave);
+  const caveEast = await compare([0,0],cave);
+  const floor = 32742, roof = 32765;
+  for (const [tile, direction, boundary] of [[caveWest[39],1,8],[caveEast[32],-1,0]]) {
+    assert.ok(!tile.faces.some(f => f.normal[0]===direction && f.min[0]===boundary &&
+      f.min[1]<roof && f.max[1]>floor), 'A face blocks the passage at the chunk seam');
+  }
+  const caveSpawn = tours.find(t => t.id==='cave').position;
+  const outside = samePlayer(output(wasm.spawn_player(...caveSpawn)),await call('spawn_player',{near:caveSpawn}));
+  assert.deepEqual(outside.position,[-44,19/3,36]);
+  assert.ok(outside.grounded);
+  async function walkCave([x,z],steps) {
+    const state = samePlayer(output(wasm.step_player(x,z,false,false,steps)),
+      await call('step_player',{movement:[x,z],steps}));
+    assert.equal(state.respawns,0);
+    assert.equal(state.health,outside.health);
+    return state;
+  }
+  const beneathEntrance = await walkCave([1,0],274);
+  assert.ok(beneathEntrance.position[0] > -8 && beneathEntrance.position[0] < 0);
+  assert.equal(beneathEntrance.position[1],-2);
+  const acrossSeam = await walkCave([1,0],60);
+  assert.ok(acrossSeam.position[0] > 0 && acrossSeam.position[0] < 8);
+  assert.equal(acrossSeam.position[1],-2);
+  await walkCave([1,0],70);
+  await walkCave([0,0],20);
+  const shallows = await walkCave([0,1],209);
+  assert.ok(shallows.position[2] > 56 && shallows.grounded);
+  await walkCave([0,0],40);
+  await walkCave([1,0],68);
+  const floating = await walkCave([0,0],30);
+  assert.ok(floating.position[0] > 16 && !floating.grounded);
+  assert.ok(Math.abs(floating.position[1] - (-7/3 - wasm.float_depth())) < 0.02);
+  await walkCave([-1,0],71);
+  await walkCave([0,0],20);
+  await walkCave([0,-1],205);
+  await walkCave([0,0],20);
+  await walkCave([-1,0],405);
+  const returned = await walkCave([0,0],20);
+  assert.ok(returned.grounded && returned.position[0] < -40);
+  assert.equal(returned.position[1],outside.position[1]);
+  console.log('The cave tour walks in from the surface, crosses the dry seam, swims and returns to daylight in MCP and Wasm.');
+
+  init(landforms);
   const catalog = await call('create_world',{changes:landforms});
-  assert.equal(wasm.max_elevation(),240);
+  assert.equal(wasm.max_elevation(),32787);
   const summit = await call('find_location',{near:[266,-108],radius:0,minElevation:200});
   assert.equal(summit.surface.elevation,228);
   await compare(summit.chunk,landforms);

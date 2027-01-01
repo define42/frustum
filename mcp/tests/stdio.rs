@@ -1701,20 +1701,7 @@ fn assert_checked_bricks(survey: &Value, report: &Value) {
     assert_eq!(report["checkedPlots"], 64);
     // Check every exposed brick and feature. Detailed shores include
     // all physical layers and their supports, counted once per owner.
-    let fill: u64 = survey["plots"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|plot| plot["shore"].is_null())
-        .map(|plot| {
-            let layers = plot["surface"]["elevation"].as_u64().unwrap() + 1;
-            layers / 4 + layers % 4 - 1
-        })
-        .sum();
-    assert_eq!(
-        report["checkedBricks"],
-        survey["brickCount"].as_u64().unwrap() - fill
-    );
+    assert_eq!(report["checkedBricks"], survey["brickCount"]);
     assert_eq!(report["brickCount"], survey["brickCount"]);
 }
 
@@ -1859,7 +1846,7 @@ fn world_maps_search_and_limits_use_signed_plots() {
         ("preview_world", json!({"size":[257,1]})),
         ("preview_world", json!({"origin":[i32::MAX,0],"size":[2,2]})),
         ("inspect_chunk", json!({"chunk":[i32::MIN,0]})),
-        ("edit_terrain", json!({"plot":[-1,17],"elevation":0})),
+        ("edit_terrain", json!({"plot":[-1,17],"elevation":-32749})),
         (
             "place_structure",
             json!({"plot":[-1,17],"template":"missing"}),
@@ -1904,7 +1891,7 @@ fn world_player_replays_fixed_inputs_and_resets_only_after_successful_world_edit
             "place_structure",
             json!({"plot":[0,0],"template":"unknown"}),
         ),
-        ("edit_terrain", json!({"plot":[0,0],"elevation":0})),
+        ("edit_terrain", json!({"plot":[0,0],"elevation":32788})),
         ("regenerate_chunk", json!({"chunk":[i32::MIN,0]})),
         (
             "create_world",

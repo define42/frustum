@@ -65,7 +65,7 @@ function game(backend = 'webgpu', reduced = true) {
       get framesInFlight(){state.reads++; return state.pending;},
       setXray(value){state.xray=value;}, setMeshView(value){state.mesh=value;},
       setWireframe(value){state.wireframe=value;}, setOverdraw(value){state.overdraw=value;},
-      walk(point){eye=point[0];}, waterTime(){},
+      walk(point){eye=point[0];}, waterTime(){},waterVolume(){},
       render(){state.pending++; state.drawn.push(eye); return true;},
     },
   });

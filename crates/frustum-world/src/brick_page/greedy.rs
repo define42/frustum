@@ -22,7 +22,8 @@ impl Block {
     pub fn fits(&self) -> bool {
         // Leave overhanging architecture and unusually tall custom templates
         // as regular instances, with their original placement ownership.
-        self.end(1) <= i32::from(i16::MAX)
+        self.at[1] >= i32::from(i16::MIN)
+            && self.end(1) <= i32::from(i16::MAX)
             && [0, 2]
                 .into_iter()
                 .all(|i| self.at[i] % STUDS + self.size[i] <= STUDS)

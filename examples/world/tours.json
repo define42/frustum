@@ -38,5 +38,26 @@
     "position": [100, 76],
     "yaw": 0,
     "pitch": 18
+  },
+  {
+    "id": "cave",
+    "label": "Explore the cave",
+    "biome": "grassland",
+    "world": "cave",
+    "position": [-44, 36],
+    "yaw": -90,
+    "pitch": 10,
+    "firstPerson": true
+  },
+  {
+    "id": "karst-caves",
+    "label": "Walk into a seeded cave",
+    "biome": "karst",
+    "seed": 201,
+    "generatorVersion": 2,
+    "position": [-292, -52],
+    "yaw": -90,
+    "pitch": 10,
+    "firstPerson": true
   }
 ]
