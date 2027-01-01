@@ -141,7 +141,7 @@ To find the river waterfall on the same seed, switch to Explore and use **? → 
 
 For a lake with a small island, jump to `[53,41]` from the reef tour. The shoreline, minimap and depth readout follow 2 × 2 stud height samples on the banks, even where one brick spans several samples. Dry patches support a player even where the surrounding plot is mostly water.
 
-The [water shader](../crates/frustum-renderer/README.md#water) blends turquoise shallows into deeper blue water. Walk mode adds reflections of nearby scenery and refraction over the reef. Explore uses sky reflections. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
+The [water shader](../crates/frustum-renderer/README.md#water) blends turquoise shallows into deeper blue water. When mining lets a lake, river or ocean spread across a bank, its waves continue over the newly flooded cells at sea level. Lower pools and underground streams keep their own surfaces. Walk mode adds reflections of nearby scenery and refraction over the reef. Explore uses sky reflections. Distant water uses a simpler opaque surface. The browser's reduced motion preference freezes the water animation.
 
 ## Sun, moon and clouds
 

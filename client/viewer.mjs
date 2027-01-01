@@ -222,7 +222,50 @@ function tile(x, z) {
 
 // Runtime water is independent of the saved terrain sent to workers.
 // Each 2×2 stud sample can have several disjoint vertical spans.
-let flowCells = new Map(), flowMasks = new Map();
+let flowCells = new Map(), flowMasks = new Map(), flowSurfaces = new Map();
+
+// Carry the nearest lake, river or ocean paint across connected surface
+// samples. Only label cells already filled by the server, once per update.
+// Enclosed pools and falls keep their independent transparent faces.
+function refreshFlowSurfaces() {
+  const sea = api.sea_level(), next = new Map(), open = new Set(), queue = [];
+  const sides = [[-2,0],[2,0],[0,-2],[0,2]];
+  const index = (x,z) => ((z&7)>>1)*4 + ((x&7)>>1);
+  for (const [key,spans] of flowCells) {
+    if (!spans.some(s=>s.top === sea)) continue;
+    const {x,z} = spans[0];
+    const t = tile(Math.floor(x/8),Math.floor(z/8));
+    if (!t || t.column?.top > sea ||
+        t.shoreSolids?.some(([i,,hi])=>i === index(x,z) && hi > sea)) continue;
+    open.add(key);
+    for (const [dx,dz] of sides) {
+      const u = x+dx, v = z+dz;
+      const source = tile(Math.floor(u/8),Math.floor(v/8));
+      if (naturalSea(source,index(u,v))) {
+        next.set(key,source);
+        queue.push([x,z,source]);
+        break;
+      }
+    }
+  }
+  for (const [x,z,source] of queue) {
+    for (const [dx,dz] of sides) {
+      const u = x+dx, v = z+dz, key = u+','+v;
+      if (!open.has(key) || next.has(key)) continue;
+      next.set(key,source);
+      queue.push([u,v,source]);
+    }
+  }
+  // A cut can join or separate pools even where the depth has not changed.
+  for (const [key,[{x,z}]] of flowCells) {
+    if (next.get(key) === flowSurfaces.get(key)) continue;
+    const chunk = cache.get(Math.floor(x/64)+','+Math.floor(z/64));
+    const plot = ((z&63)>>3)*8 + ((x&63)>>3);
+    if (chunk) chunk.repack = (chunk.repack ?? 0n) | (1n << BigInt(plot));
+  }
+  flowSurfaces = next;
+}
+
 function updateFlow(rows) {
   const cells = new Map(), masks = new Map(), changed = new Map();
   for (const [x,bottom,z,top] of rows) {
@@ -278,6 +321,22 @@ function poolAt(t,x,y,z) {
 function inWater([x,y,z]) {
   const t = tile(Math.floor(x/8),Math.floor(z/8));
   return !!poolAt(t,x,y,z) || (!t?.column && y < 0 && (!t || bedAt(t,x,z) <= y*3));
+}
+
+// Keep the same refraction pass as the connected lake on both sides of
+// the waterline. The eye can cross the surface before the near plane does.
+function cameraWater(t,x,y,z) {
+  const pool = poolAt(t,x,y,z);
+  if (y < .2) {
+    const u = Math.floor(x/2), v = Math.floor(z/2);
+    const natural = (t?.basin || t?.shore) && naturalSea(t,(v&3)*4+(u&3));
+    const flooded = flowSurfaces.size && flowSurfaces.has(u*2+','+v*2);
+    if ((natural || flooded) && (y >= 0 || pool?.top === api.sea_level())) return [0,0,0];
+    if (natural && !pool && y*3 >= bedAt(t,x,z)) return [0,0,0];
+  }
+  if (pool) return [2,(pool.top-api.sea_level())/3,(pool.bottom-api.sea_level())/3];
+  const underground = t?.column && y*3+api.sea_level() < t.column.top;
+  return [underground || y < .2 ? 1 : 0,0,0];
 }
 
 function bedAt(tile, x, z) {
@@ -358,6 +417,7 @@ function stream(cx, cz, radius, lod, eye) {
   }
   anchor.x = eye[0];
   anchor.z = eye[2];
+  if ((moved || anchor.flowChanged) && (flowCells.size || flowSurfaces.size)) refreshFlowSurfaces();
   anchor.flowChanged = false;
   let bricks = 0, instances = 0, upload = moved;
   for (const chunk of cache.values()) {
@@ -365,7 +425,7 @@ function stream(cx, cz, radius, lod, eye) {
       if (chunk.rebuild || chunk.repack) {
         const selectors = lod === 3 ? [] : null;
         const mask = flowMasks.get(chunk.x+','+chunk.z);
-        const records = chunkRecords(chunk,selectors,mask && {mask,cells:flowCells,tile});
+        const records = chunkRecords(chunk,selectors,mask && {mask,cells:flowCells,surfaces:flowSurfaces,tile});
         chunk.repack = 0n;
         trace?.phase('uploadsMs');
         renderer.sceneChunk(chunk.x,chunk.z,records,lod === 3,chunk.packed?.selectors ?? new Uint32Array(),chunk.levels);
@@ -555,19 +615,7 @@ function draw(cx,cz) {
     const {eye,target,fov,shift,foot} = camera;
     renderer.walk(eye,target,fov,aspect,shift,foot);
     const cameraTile = tile(Math.floor(eye[0]/8)+cx*8,Math.floor(eye[2]/8)+cz*8);
-    const column = cameraTile?.column;
-    const pool = poolAt(cameraTile,eye[0]+cx*64,eye[1],eye[2]+cz*64);
-    if (pool) renderer.waterVolume(2,(pool.top-api.sea_level())/3,(pool.bottom-api.sea_level())/3);
-    else {
-      // Match the near-plane allowance in visibility.rs. Use the camera's
-      // two-stud shore cell even when the player is in a different plot.
-      const underground = column && eye[1]*3+api.sea_level() < column.top;
-      const nearSea = eye[1] < .2;
-      const bed = nearSea && !column && (cameraTile?.shore || cameraTile?.basin)
-        ? bedAt(cameraTile,eye[0],eye[2]) : 0;
-      const dry = underground || (nearSea && (bed >= 0 || eye[1]*3 < bed));
-      renderer.waterVolume(dry ? 1 : 0,0,0);
-    }
+    renderer.waterVolume(...cameraWater(cameraTile,eye[0]+cx*64,eye[1],eye[2]+cz*64));
   } else {
     const focus = tile(x,z);
     renderer.waterVolume(focus.column && focus.elevation < 0 ? 1 : 0,0,0);

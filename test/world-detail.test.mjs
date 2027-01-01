@@ -109,8 +109,9 @@ function viewer(plot = () => grass) {
       assert.equal(selectors.length,walking ? rows.length/11 : 0);
       assert.equal(levels.length,64);
       for (let i=0; i<rows.length; i+=11) {
-        assert.ok(rows[i+1] >= 0 && rows[i+1] < 64);
-        assert.ok(rows[i+3] >= 0 && rows[i+3] < 64);
+        // The outward +X and +Z face meshes can lie on the far edge.
+        assert.ok(rows[i+1] >= 0 && (rows[i+1] < 64 || rows[i+1] === 64 && rows[i] === 2));
+        assert.ok(rows[i+3] >= 0 && (rows[i+3] < 64 || rows[i+3] === 64 && rows[i] === 6));
       }
       uploads.push(x+','+z);
     },
@@ -134,7 +135,7 @@ function viewer(plot = () => grass) {
     const decode = design;
     design = id => fixtures[id] ?? decode(id);
     geometry = (info,level=0,hidden) => info.meshId < 0n ? Number(-info.meshId) : hidden ? 999 : 17 + 3*info.shape + level;
-    ({cache, windowAxis, stream, expandChunk, updateDetail, chunkRecords, updateFlow, inWater, poolAt, anchor:()=>anchor})
+    ({cache, windowAxis, stream, expandChunk, updateDetail, chunkRecords, updateFlow, inWater, poolAt, cameraWater, anchor:()=>anchor})
   `, {document, TextDecoder, performance, gpu, pages, generate, fixtures:designs, online:null});
   function walk(x,z) {
     const cx = state.windowAxis(x,state.anchor()?.cx);
@@ -391,6 +392,75 @@ test('flow-only updates repack changed plots while the camera stands still', () 
   assert.deepEqual(owner.packed.records,records);
   assert.deepEqual(v.reads,[]);
   assert.deepEqual(v.moves,[[0,0,true]]);
+});
+
+function plotRows(v,key,index) {
+  const {records,starts} = v.cache.get(key).packed;
+  return Array.from({length:starts[index+1]-starts[index]},(_,i)=>{
+    const offset = (starts[index]+i)*11;
+    return Array.from(records.slice(offset,offset+11));
+  });
+}
+
+test('newly flooded patches of mixed shore share the lake sheet at (73, 0, -35)', () => {
+  // Seed 201. Two originally dry 2×2 samples on a lake plot lose their
+  // sand course. Their neighbours retain the original water and terrain.
+  const heights = [-2,-2,-2,-2,-2,-1,1,2,2,3,4,4,4,4,4,4];
+  const shore = {...river,water:'lake',basin:{depth:2},
+    shore:{kind:'lake',water:3247822,heights},layers:[['grass',0,-4,0,false]],
+    shoreSolids:heights.map((h,i)=>[i,0,32748+([6,7].includes(i)?-3:h)])};
+  const cut = {...grass,elevation:-4,plates:[[encodeBrickId(8,8,'full',0x448822),0,0]],
+    column:{top:32744,cavities:[{bottom:32732,top:32736}]},
+    faces:[32732,32744].map(y=>({min:[0,y,0],max:[8,y,8],normal:[0,1,0],ignoreSeaTint:true}))};
+  const v = viewer((x,z,i)=>x===1 && z===-1 && i===24 ? shore :
+    x===1 && z===-1 && i===25 ? cut : grass);
+  const waves = i => plotRows(v,'1,-1',i).filter(r=>r[10]===5);
+  v.walk(73,-35);
+  const original = waves(24);
+  assert.equal(original.length,6);
+  v.updateFlow([[68,32745,-38,32748],[70,32745,-38,32748],[72,32744,-38,32748]]);
+  v.walk(73,-35);
+  const sheets = [...waves(24),...waves(25)];
+  assert.equal(sheets.length,9);
+  assert.equal(new Set(sheets.map(r=>[r[1],r[3]].join())).size,9);
+  for (const r of sheets) {
+    assert.deepEqual(r.slice(7),original[0].slice(7));
+    assert.equal(r[2]+r[5],0);
+  }
+  assert.deepEqual(sheets.filter(r=>r[3]===26).map(r=>[r[1],Math.round(r[5]*3)]),
+    [[0,2],[2,1],[4,3],[6,3],[8,4]]);
+  for (const y of [-.5,.1]) assert.equal(v.cameraWater(cut,73,y,-37)[0],0);
+  assert.equal(v.cameraWater(cut,73,-2,-37)[0],1);
+  const deckDry = () => plotRows(v,'1,-1',25)
+    .filter(r=>r[0]===20).map(r=>r[10] <= -128 && !!((-128-r[10]) & (1<<19)));
+  assert.deepEqual(deckDry(),[true,true]);
+  const fullPlot = Array.from({length:16},(_,i)=>[72+(i%4)*2,32744,-40+(i>>2)*2,32748]);
+  v.updateFlow([[68,32745,-38,32748],[70,32745,-38,32748],...fullPlot]);
+  v.walk(73,-35);
+  assert.equal(waves(25).length,16);
+  assert.deepEqual(deckDry(),[true,false]); // The cave floor remains dry.
+  v.updateFlow([]);
+  v.walk(73,-35);
+  assert.deepEqual(waves(24),original);
+  assert.deepEqual(waves(25),[]);
+  assert.deepEqual(deckDry(),[true,true]);
+});
+
+test('only connected sea-level flow carries river waves across chunk borders', () => {
+  const cut = {...grass,elevation:-8,column:{top:32740},faces:[]};
+  const v = viewer((x,z,i)=>x===-1 && z===0 && i===7 ? river : cut);
+  const flow = [[0,32740,2,32748],[2,32740,2,32748],[4,32740,2,32744],[6,32740,2,32748]];
+  v.updateFlow(flow);
+  v.walk(2,2);
+  const sheets = () => plotRows(v,'0,0',0).filter(r=>r[10]===6);
+  assert.deepEqual(sheets().map(r=>r[1]),[0,2]);
+  assert.equal(v.cameraWater(cut,3,-.4,3)[0],0);
+  assert.equal(v.cameraWater(cut,5,-2,3)[0],2); // Lower pool.
+  assert.equal(v.cameraWater(cut,7,-.4,3)[0],2); // Isolated pool.
+  v.updateFlow(flow.slice(1));
+  v.walk(2,2);
+  assert.deepEqual(sheets(),[]);
+  assert.equal(v.cameraWater(cut,3,-.4,3)[0],2);
 });
 
 test('a water front clips against a pool and a ledge across a signed chunk boundary', () => {

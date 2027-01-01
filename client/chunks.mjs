@@ -50,6 +50,16 @@ const waterTint = { ocean:.86, lake:1.16, river:1.35 };
 // assumes one shared horizontal plane.
 const liquidColor = [.055,.37,.57], liquidFinish = -128-(3 | 2<<4 | 5<<11 | 4<<14);
 
+// A mixed shore can also have a coarse basin. Only the original wet
+// samples have a generated water surface.
+function naturalSea(t,index) {
+  return t?.shore ? t.shore.heights[index] < 0 : !!t?.basin;
+}
+
+function shoreTint({kind,water}) {
+  return [16,8,0].map(bit => linear((water >> bit) & 255) * waterTint[kind]);
+}
+
 function waterSpans(t,index,sea,flow) {
   const water = [...(flow ?? []), ...(t?.column?.water ?? [])];
   const bed = t?.shore?.heights[index] ?? (t?.basin ? -t.basin.depth : 0);
@@ -67,7 +77,7 @@ function waterSpans(t,index,sea,flow) {
 // Adjacent cells can have different floors, roofs and multiple wet layers.
 // Clip against the neighbouring solids as well as the water so a buried
 // passage never draws through a wall or tints the same view twice.
-function flowFaces(flow,sea,emit) {
+function flowFaces(flow,sea,emit,sheet) {
   const samples = new Map();
   function sample(x,z) {
     const key = x+','+z;
@@ -88,16 +98,19 @@ function flowFaces(flow,sea,emit) {
       rock.push({bottom,top});
     }
     const wet = waterSpans(t,index,sea,flow.cells.get(key));
-    const seaSurface = t?.basin || t?.shore?.heights[index] < 0;
-    const cell = {rock,wet,seaSurface,blocked:[...rock,...wet].sort((a,b)=>a.bottom-b.bottom)};
+    const source = naturalSea(t,index) ? t : flow.surfaces?.get(key);
+    const cell = {rock,wet,source,blocked:[...rock,...wet].sort((a,b)=>a.bottom-b.bottom)};
     samples.set(key,cell);
     return cell;
   }
   return (x,z) => {
-    const {rock,wet,seaSurface} = sample(x,z);
+    const {rock,wet,source} = sample(x,z);
     const solid = y => rock.some(s => s.bottom <= y && y < s.top);
     for (const {bottom,top} of wet) {
-      if (!(seaSurface && top === sea) && !solid(top)) emit(3,x,top,z,2,0,2);
+      if (!solid(top)) {
+        if (top === sea && source) sheet(x,z,bottom,source);
+        else emit(3,x,top,z,2,0,2);
+      }
       if (bottom > 0 && !solid(bottom-1)) emit(2,x,bottom,z,2,0,2);
       for (const [face,dx,dz] of [[0,-2,0],[1,2,0],[4,0,-2],[5,0,2]]) {
         let low = bottom;
@@ -202,7 +215,7 @@ function chunkRecords(chunk, selectors, flow) {
   let records = new Float32Array(11 * tiles.length * (selectors ? 16 : 4));
   let used = 0;
   const bottom = api.coast_base();
-  let plot, level, resampleWater;
+  let plot, level, resampleWater, floodedCells;
   function reserve(length) {
     if (length <= records.length) return;
     const larger = new Float32Array(Math.max(length, records.length*2));
@@ -300,8 +313,8 @@ function chunkRecords(chunk, selectors, flow) {
         base = spans[i]?.top;
       }
     }
-    for (const {min:[x,y,z],max:[a,b,c],normal,water,ignoreSeaTint} of t.faces) {
-      // The shared wave pass draws only the top of natural water. An
+    for (const {min:[x,y,z],max:[a,b,c],normal,water,ignoreSeaTint:dry} of t.faces) {
+      // The shared wave pass draws the top of sea-level water. An
       // exposed vertical edge beside a dry cut still needs a liquid face.
       if (water && (resampleWater || (t.basin || !t.column) && normal[1] > 0 && y === sea)) continue;
       const axis = normal.findIndex(n => n !== 0);
@@ -319,7 +332,8 @@ function chunkRecords(chunk, selectors, flow) {
       if (!water && !brick.opacity) continue;
       const surface = normal[1] > 0 && (y !== top || t.featureY != null || t.groundMask !== 'all');
       // The dry flag is per face so the entrance stays dry even when the
-      // camera is outside and a different part of the frame contains water.
+      // whole deck above it has become a lake bed.
+      const ignoreSeaTint = dry && !(floodedCells === 16 && normal[1] > 0 && y === top);
       const plateFinish = 8 | (3<<4) | (7<<14); // Ordinary studded plate.
       const finish = surface && brick.material > -128 ? plateFinish : brick.finish;
       const material = water ? liquidFinish
@@ -385,6 +399,12 @@ function chunkRecords(chunk, selectors, flow) {
   const liquid = flow && flowFaces(flow,sea,(face,x,y,z,w,h,d) => {
     const meshId = -BigInt(face+1);
     instance(0,0,{meshId},liquidColor,x-chunk.x*64,(y-sea)/3,z-chunk.z*64,w||1,h/3||1,d||1,liquidFinish);
+  },(x,z,bed,source) => {
+    const depth = (sea-bed)/3;
+    const color = source.shore ? shoreTint(source.shore) : topColor(source);
+    const kind = source.shore?.kind ?? source.water;
+    if (bed === tiles[plot].column?.top) floodedCells++;
+    instance(0,0,0,color,x-chunk.x*64,-depth,z-chunk.z*64,2,depth,2,waterMaterial[kind]);
   });
   for (plot=0; plot<tiles.length; plot++) {
     if (starts) starts[plot] = used/11;
@@ -399,18 +419,21 @@ function chunkRecords(chunk, selectors, flow) {
     const t = tiles[plot];
     level = levels[plot];
     const u = (plot%8)*8, v = Math.floor(plot/8)*8;
+    floodedCells = 0;
     resampleWater = flow && (flow.mask & (1n << BigInt(plot)));
     if (resampleWater) {
       for (let z=0; z<8; z+=2) for (let x=0; x<8; x+=2)
         liquid(chunk.x*64+u+x,chunk.z*64+v+z);
     }
     if (t.shore) {
-      const { kind, water, heights } = t.shore;
-      const tint = [16,8,0].map(bit => linear((water >> bit) & 255) * waterTint[kind]);
+      const { kind, heights } = t.shore;
       // Water keeps its 2×2 depth samples even when one brick spans several cells.
-      for (let j = 0; j < heights.length; j++) {
-        const h = heights[j];
-        if (h < 0) instance(0,0,0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
+      if (!resampleWater) {
+        const tint = shoreTint(t.shore);
+        for (let j = 0; j < heights.length; j++) {
+          const h = heights[j];
+          if (h < 0) instance(0,0,0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
+        }
       }
       if (t.faces) {
         terrainFaces(t,u,v);
@@ -461,7 +484,7 @@ function chunkRecords(chunk, selectors, flow) {
     if (t.basin) {
       const color = topColor(t);
       const kind = waterMaterial[t.water];
-      instance(0,0,0,color,u,floor/3,v,8,-floor/3,8,kind);
+      if (!resampleWater) instance(0,0,0,color,u,floor/3,v,8,-floor/3,8,kind);
       // A bank outside this window may have edits we haven't received.
       if (level & springVisible) {
         const [dx, height, dz] = t.basin.spring;
