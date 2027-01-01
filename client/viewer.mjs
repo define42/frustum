@@ -118,8 +118,9 @@ function openWorld(seed, changes) {
   $('seed').value = current.seed;
   updateInput();
   reset();
-  if (current.edits.length || current.buildings?.length || current.mined?.length) {
+  if (current.edits.length || current.buildings?.length || current.mined?.length || current.removed?.length) {
     const edits = [...current.edits,...(current.buildings ?? [])];
+    for (const {x,z} of current.removed ?? []) edits.push({plot:[Math.floor(x/8),Math.floor(z/8)]});
     for (const {chunk} of current.mined ?? []) edits.push({plot: chunk.map(n => n*8+4)});
     const midpoint = [0,1].map(axis => {
       const positions = edits.map(e => e.plot[axis]);

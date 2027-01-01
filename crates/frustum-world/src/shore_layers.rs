@@ -3,7 +3,44 @@
 use crate::{chunk_of, Shore, World, PLOTS, PLOT_STUDS, STUDS};
 use frustum_brick::{id::BrickId, Height};
 use frustum_content::{join_cells, pack_cells, sweep_cells};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+// Collision and aiming need the same packed courses many times per tick.
+// Keep immutable lists local to one world, bounded even during long walks.
+#[derive(Debug, Default)]
+pub(super) struct ContactCache(Mutex<BTreeMap<[i32; 2], Arc<[crate::WorldBrickId]>>>);
+
+impl Clone for ContactCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl World {
+    pub(super) fn shore_contacts(&self, chunk: [i32; 2]) -> Arc<[crate::WorldBrickId]> {
+        let mut cache = self.shore_cache.0.lock().unwrap();
+        if let Some(ids) = cache.get(&chunk) {
+            return ids.clone();
+        }
+        if cache.len() >= 64 {
+            cache.pop_first();
+        }
+        let ids: Arc<[_]> = self
+            .shore_layers(chunk)
+            .expect("validated shoreline")
+            .bricks()
+            .collect();
+        cache.insert(chunk, ids.clone());
+        ids
+    }
+
+    pub(super) fn invalidate_shore(&mut self, chunk: [i32; 2]) {
+        self.shore_cache.0.get_mut().unwrap().remove(&chunk);
+    }
+}
 
 /// One physical brick above a detailed shore's shared foundation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +62,31 @@ pub struct ShoreLayers {
 }
 
 impl ShoreLayers {
+    pub(super) fn apply_removals(&mut self, world: &World) {
+        if !world.removed_in(self.chunk, STUDS) {
+            return;
+        }
+        let origin = self.chunk.map(|v| v * PLOTS);
+        for (i, pieces) in self.plots.iter_mut().enumerate() {
+            let plot = [origin[0] + i as i32 % PLOTS, origin[1] + i as i32 / PLOTS];
+            pieces.retain(|b| !world.is_removed(crate::WorldBrickId::at(plot, b.at, b.brick_id)));
+            for piece in pieces {
+                piece.hidden_studs = 0;
+                piece.exposed = true;
+            }
+        }
+    }
+
+    pub(super) fn bricks(&self) -> impl Iterator<Item = crate::WorldBrickId> + '_ {
+        let origin = self.chunk.map(|v| v * PLOTS);
+        self.plots.iter().enumerate().flat_map(move |(i, pieces)| {
+            let plot = [origin[0] + i as i32 % PLOTS, origin[1] + i as i32 / PLOTS];
+            pieces
+                .iter()
+                .map(move |b| crate::WorldBrickId::at(plot, b.at, b.brick_id))
+        })
+    }
+
     /// Physical courses in increasing Y, excluding the 8×8 support.
     /// The argument is an absolute plot coordinate.
     pub fn owned(&self, plot: [i32; 2]) -> &[ShoreBrick] {

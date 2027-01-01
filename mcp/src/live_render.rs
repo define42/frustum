@@ -407,6 +407,8 @@ impl Scene {
                     ChunkView::mark(&mut self.buildings, plot, [x, z]);
                 }
                 self.feature_parts(
+                    world,
+                    plot,
                     feature,
                     &coverage.parts,
                     [
@@ -530,7 +532,7 @@ impl Scene {
                 }
             }
         }
-        self.feature_parts(feature, &coverage.parts, [x, y, z], None)
+        self.feature_parts(world, plot, feature, &coverage.parts, [x, y, z], None)
     }
 
     fn building_edges(&mut self, world: &World) -> Result<(), String> {
@@ -559,6 +561,8 @@ impl Scene {
                 let x = view.offset[0] + u * PLOT_STUDS;
                 let z = view.offset[1] + v * PLOT_STUDS;
                 self.feature_parts(
+                    world,
+                    plot,
                     feature,
                     &coverage.parts,
                     [x, tile.surface.elevation, z],
@@ -571,6 +575,8 @@ impl Scene {
 
     fn feature_parts(
         &mut self,
+        world: &World,
+        plot: [i32; 2],
         feature: Feature<'_>,
         masks: &[u64],
         [x, y, z]: [i32; 3],
@@ -578,6 +584,9 @@ impl Scene {
     ) -> Result<(), String> {
         let [ox, oz] = feature.offset;
         for (p, &hidden) in feature.parts.iter().zip(masks) {
+            if world.missing_part(plot, y, feature.offset, p) {
+                continue;
+            }
             let [dx, dy, dz] = p.at;
             if let Some(view) = fringe {
                 // Ownership follows the mounted footprint, including for

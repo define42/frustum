@@ -73,3 +73,21 @@ test('a held touch waits for confirmation and a fresh aim between cuts',()=>{
   mining.step(1500);
   assert.equal(cuts.length,2);
 });
+
+test('two bricks in one terrain cell require separate holds and retain the full design',()=>{
+  const {mining,cell,cuts,scope}=harness(true);
+  cell.brick={x:1,y:32766,z:-4,brickId:'0xFFEEDDCCABCD1234'};
+  cell.point=[1,6,-3];
+  scope.current={};
+  mining.aim(camera,0,0);
+  mining.press(9);
+  mining.step(0);
+  cell.brick={...cell.brick,x:3};
+  scope.current={};
+  mining.aim(camera,0,0);
+  mining.step(250);
+  assert.equal(cuts.length,0);
+  mining.step(500);
+  assert.equal(cuts.length,1);
+  assert.deepEqual(cuts[0].slice(4),[cell.brick,cell.point]);
+});

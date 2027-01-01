@@ -268,6 +268,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
         let world = s.world.as_ref().ok_or("Missing world")?;
         let layout = world.chunk_columns([cx, cz])?;
         let profiles = layout.profiles(world)?;
+        let changed_chunk = world.removed_in([cx, cz], crate::STUDS);
         let walls = walking.then(|| layout.cached_wall_bases(&profiles));
         let mut tiles = Vec::with_capacity(layout.columns.len());
         let mut seen = std::collections::BTreeSet::new();
@@ -276,17 +277,20 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
             let mut parts = Vec::new();
             let mut ground_mask = None;
             let mut tiers = None;
-            let multi_plot = col.building.is_some()
-                && col.feature.is_some_and(|f| !f.id.starts_with("building."));
+            let modified = world.removed_in(plot, PLOT_STUDS);
+            let mut count = col.count(layout.layers.owned(plot));
+            let multi_plot = modified
+                || col.building.is_some()
+                    && col.feature.is_some_and(|f| !f.id.starts_with("building."));
             if let Some(feature) = col
                 .feature
-                .filter(|f| !compact || col.building.is_some() || seen.insert(f.id))
+                .filter(|f| !compact || modified || col.building.is_some() || seen.insert(f.id))
             {
                 if compact && !multi_plot && feature.id.starts_with("tall-") {
                     tiers = Some(world.tree_tiers(feature));
                 }
                 let [ox, oz] = feature.offset;
-                let coverage = compact.then(|| match col.building {
+                let coverage = (compact && !modified).then(|| match col.building {
                     Some(g) => std::borrow::Cow::Borrowed(&g.coverage),
                     None => world.stud_coverage(&feature),
                 });
@@ -299,6 +303,10 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                     [dx * PLOT_STUDS, col.floor(), dz * PLOT_STUDS]
                 };
                 for (i, p) in feature.parts.iter().enumerate() {
+                    if modified && world.missing_part(plot, col.floor(), feature.offset, p) {
+                        count -= 1;
+                        continue;
+                    }
                     let (id, [dx, dz]) = p.posed();
                     let hex = format!("0x{id:016X}");
                     let [x, h, z] = [u + ox + p.at[0], y + p.at[1], v + oz + p.at[2]];
@@ -334,7 +342,13 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                 pieces
             });
             tiles.push(Tile {
-                faces: profiles.faces(i),
+                // A neighbouring tunnel normally replaces the shore with
+                // terrain faces. Preserve holes through its physical courses.
+                faces: if col.shore.is_some() && changed_chunk {
+                    None
+                } else {
+                    profiles.faces(i)
+                },
                 surface: col.surface,
                 wall_base: walls.as_ref().and_then(|bases| bases[i]),
                 base: compact.then(|| {
@@ -359,7 +373,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                 multi_plot: (compact && multi_plot).then_some(true),
                 ground_mask,
                 tiers,
-                count: col.count(owned),
+                count,
                 layers,
                 parts,
                 column: col.profile.as_deref().map(std::borrow::Cow::Borrowed),
@@ -704,10 +718,10 @@ fn camera_for(
         let door = nearby.as_ref().map(|b| b.door_open(crate::DoorLeaf::Both));
         let mut reply = serde_json::json!({"frame":frame,"door":door});
         if let Some(b) = nearby.filter(|b| b.plan.entrance_layout() == crate::DoorLayout::Double) {
-            reply["leaves"] = serde_json::json!([
-                b.door_open(crate::DoorLeaf::Left),
-                b.door_open(crate::DoorLeaf::Right)
-            ]);
+            let leaves = [crate::DoorLeaf::Left, crate::DoorLeaf::Right]
+                .map(|leaf| world.has_leaf(&b, leaf).then(|| b.door_open(leaf)));
+            reply["door"] = leaves.iter().flatten().all(|open| *open).into();
+            reply["leaves"] = serde_json::json!(leaves);
         }
         if follow.is_some() {
             reply["settling"] = (pivot[1] != position[1] || (!first && s.chase.settling())).into();
@@ -776,6 +790,22 @@ pub extern "C" fn mine_local(x: i64, y: u32, z: i64) -> *const u8 {
         let world = s.world.as_mut().ok_or("Missing world")?;
         let player = s.player.as_ref().ok_or("Missing local player")?;
         world.mine_for_player(player, x, y, z, |candidate| {
+            Player::spawn(candidate, player.respawn_position())
+                .map(|_| ())
+                .map_err(|_| "Mining would remove your respawn point".to_string())
+        })?;
+        s.landscape = None;
+        serde_json::to_vec(world.changes()).map_err(|e| e.to_string())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn mine_brick_local(x: f64, y: f64, z: f64) -> *const u8 {
+    output(|s| {
+        let id = serde_json::from_slice(&s.input).map_err(|e| e.to_string())?;
+        let world = s.world.as_mut().ok_or("Missing world")?;
+        let player = s.player.as_ref().ok_or("Missing local player")?;
+        world.mine_brick_for_player(player, id, [x, y, z], |candidate, _, _| {
             Player::spawn(candidate, player.respawn_position())
                 .map(|_| ())
                 .map_err(|_| "Mining would remove your respawn point".to_string())

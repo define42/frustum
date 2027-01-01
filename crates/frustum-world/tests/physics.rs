@@ -407,3 +407,121 @@ fn check_shorelines(w: World, plots: [[i32; 2]; 3]) {
         }
     }
 }
+
+fn aim(w: &World, p: &Player, dir: [f64; 3]) -> frustum_world::MiningTarget {
+    let feet = p.state().position;
+    w.mining_target(
+        feet,
+        [
+            feet[0],
+            feet[1] + frustum_world::camera::EYE_HEIGHT,
+            feet[2],
+        ],
+        dir,
+        p.respawn_position(),
+    )
+    .expect("visible target")
+}
+
+#[test]
+fn one_tree_brick_disappears_from_collision_exports_and_saves() {
+    let mut w = world(201);
+    for plot in [[0, 0], [-1, 0], [-2, 0]] {
+        w.edit_terrain(plot, 12).unwrap();
+    }
+    for plot in [[-1, 0], [-2, 0]] {
+        w.place_structure(plot, "tall-pine").unwrap();
+    }
+    let p = Player::spawn(&w, [4., 4., 4.]).unwrap();
+    let t = aim(&w, &p, [-8., -3., 0.]);
+    let id = t.brick.unwrap();
+    let point = t.point.unwrap();
+    let before = w.chunk([-1, 0]).unwrap();
+    assert!(before.brick_ids().any(|b| b == id));
+    let neighbor = w.plot([-2, 0]).unwrap().parts.len();
+    let count = at(&w, -3.5, 4.).len();
+    let mut forged = id;
+    forged.brick_id ^= 1;
+    for (wrong, hit) in [(forged, point), (id, [100., 0., 4.]), (id, [4., 4., 8.])] {
+        assert!(w
+            .mine_brick_for_player(&p, wrong, hit, |_, _, _| panic!())
+            .is_err());
+    }
+    assert!(w
+        .mine_brick_for_player(&p, id, point, |_, _, _| Err("disk full".into()))
+        .is_err());
+    assert!(!w.is_removed(id));
+    w.mine_brick_for_player(&p, id, point, |_, _, _| Ok(()))
+        .unwrap();
+    assert!(w
+        .mine_brick_for_player(&p, id, point, |_, _, _| panic!())
+        .is_err());
+    assert_eq!(at(&w, -3.5, 4.).len(), count - 1);
+    let save = serde_json::to_string(w.changes()).unwrap();
+    let mut restored = World::restore(serde_json::from_str(&save).unwrap(), pack()).unwrap();
+    assert_eq!(restored.plot([-2, 0]).unwrap().parts.len(), neighbor);
+    assert_eq!(
+        restored
+            .chunk([-1, 0])
+            .unwrap()
+            .brick_ids()
+            .collect::<Vec<_>>(),
+        before.brick_ids().filter(|b| *b != id).collect::<Vec<_>>()
+    );
+    restored.regenerate_chunk([-1, 0]).unwrap();
+    assert!(restored.changes().removed.is_empty());
+}
+
+#[test]
+fn mine_door_then_wall_without_a_ghost_entrance() {
+    let mut w = world(42);
+    w.place_building(Structure {
+        id: "home".into(),
+        plot: [0, 0],
+        elevation: 3,
+        plan: Plan::default(),
+    })
+    .unwrap();
+    w.set_door("home", false).unwrap();
+    let p = Player::spawn(&w, [12., 7. / 3., 17.5]).unwrap();
+    let t = aim(&w, &p, [0., 0., 1.]);
+    let id = t.brick.unwrap();
+    assert!(w.nearby_door(p.state().position).is_some());
+    w.mine_brick_for_player(&p, id, t.point.unwrap(), |_, _, _| Ok(()))
+        .unwrap();
+    assert!(w.nearby_door(p.state().position).is_none());
+    assert!(w.use_door(&p).is_err());
+    let wall = aim(&w, &p, [4., 0., 5.]);
+    w.mine_brick_for_player(&p, wall.brick.unwrap(), wall.point.unwrap(), |_, _, _| {
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(w.changes().removed.len(), 2);
+}
+
+#[test]
+fn excavating_packed_shore_preserves_adjacent_courses() {
+    let mut w = world(201);
+    let p = Player::spawn(&w, [71., 1. / 3., -41.]).unwrap();
+    let t = aim(&w, &p, [0., -1., 0.]);
+    let id = t.brick.unwrap();
+    assert_eq!(id.anchor(), (70, 32748, -42));
+    assert_eq!(t.max[0] - t.min[0], 8.);
+    let feet = p.state().position;
+    let above = at(&w, 76.5, -41.)
+        .into_iter()
+        .map(|c| c.max[1])
+        .reduce(f64::max)
+        .unwrap();
+    w.mine_brick_for_player(&p, id, t.point.unwrap(), |_, _, _| Ok(()))
+        .unwrap();
+    assert!(Player::spawn(&w, feet).is_err());
+    assert_eq!(
+        at(&w, 76.5, -41.)
+            .into_iter()
+            .map(|c| c.max[1])
+            .reduce(f64::max),
+        Some(above)
+    );
+    assert!(!w.chunk([1, -1]).unwrap().brick_ids().any(|b| b == id));
+}

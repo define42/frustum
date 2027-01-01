@@ -227,6 +227,7 @@ impl World {
         else {
             return false;
         };
+        self.shore_cache = Default::default();
         self.changes.buildings.remove(i);
         self.lots.retain(|_, lot| lot.id() != id);
         true
@@ -267,6 +268,9 @@ impl World {
             .cloned()
             .or_else(|| self.home_by_id(id))
             .ok_or_else(|| format!("Unknown building {id}"))?;
+        if !self.has_leaf(&building, leaf) {
+            return Err("Door has been removed".into());
+        }
         building.set_leaf(leaf, open, outward)?;
         if self.initial_home(id).as_ref() == Some(&building) {
             self.drop_plan(id);
@@ -287,6 +291,16 @@ impl World {
         let (b, [dx, dz]) = self
             .nearest_entrance(position)
             .ok_or("Move closer to a door")?;
+        let leaf = if leaf == DoorLeaf::Both && !self.has_leaf(&b, DoorLeaf::Left) {
+            DoorLeaf::Right
+        } else if leaf == DoorLeaf::Both && !self.has_leaf(&b, DoorLeaf::Right) {
+            DoorLeaf::Left
+        } else {
+            leaf
+        };
+        if !self.has_leaf(&b, leaf) {
+            return Err("Door has been removed".into());
+        }
         let open = !b.door_open(leaf);
         // When the pair is half open, only operate the closed leaf. Its
         // neighbour may already be open in the opposite direction.
@@ -368,7 +382,7 @@ impl World {
             }
             let distance = (x - f64::from(b.plot[0]) * side - f64::from(dx)).powi(2)
                 + (z - f64::from(b.plot[1]) * side - f64::from(dz)).powi(2);
-            if distance < closest {
+            if distance < closest && self.has_leaf(b, DoorLeaf::Both) {
                 closest = distance;
                 found = Some((b, [dx, dz]));
             }

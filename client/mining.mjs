@@ -56,7 +56,7 @@ function createMining() {
     lastAim = inputs;
     const view = miningView(camera,cx,cz);
     target = read(api.mining_target(...player.position,...view.origin,...view.ray));
-    const next = target && [Math.floor(target.x/8),Math.floor(target.y/4),Math.floor(target.z/8)].join();
+    const next = target?.brick ? JSON.stringify(target.brick) : target && [Math.floor(target.x/8),Math.floor(target.y/4),Math.floor(target.z/8)].join();
     if (next !== key) reset();
     key = next;
     const path = target ? view.outline(target) : '';
@@ -77,19 +77,25 @@ function createMining() {
     progress.style.strokeDashoffset = String(1-fraction);
     if (fraction < 1) return;
     reset();
-    const {x,y,z} = target;
+    const {x,y,z,brick,point} = target;
     if (online) {
       pending = online.mine(x,y,z,ok=>{
         pending = false;
         lastAim = undefined;
         if (!ok) stop();
         dirty = true;
-      });
+      },brick,point);
       if (pending) hud.dataset.state = 'pending';
       else stop();
     } else {
       try {
-        const next = read(api.mine_local(BigInt(x),y,BigInt(z)));
+        let next;
+        if (brick) {
+          const bytes = new TextEncoder().encode(JSON.stringify(brick));
+          const ptr = api.reserve_input(bytes.length);
+          new Uint8Array(api.memory.buffer,ptr,bytes.length).set(bytes);
+          next = read(api.mine_brick_local(...point));
+        } else next = read(api.mine_local(BigInt(x),y,BigInt(z)));
         refreshRegion(next,pack,new TextEncoder().encode(JSON.stringify(next)));
         target = null;
         lastAim = undefined;

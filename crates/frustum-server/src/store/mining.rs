@@ -18,7 +18,11 @@ pub(super) const SCHEMA: &str = "
         mask BLOB NOT NULL CHECK(length(mask)=192),
         PRIMARY KEY(chunk_x,chunk_z,section_y)
     ) STRICT, WITHOUT ROWID;
-    PRAGMA user_version=2;";
+    CREATE TABLE removed_bricks (
+        chunk_x INTEGER NOT NULL, chunk_z INTEGER NOT NULL, section_y INTEGER NOT NULL,
+        x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL, design INTEGER NOT NULL,
+        PRIMARY KEY(chunk_x,chunk_z,section_y,x,y,z,design)
+    ) STRICT, WITHOUT ROWID;";
 
 /// Inclusive chunk bounds. The primary key also gives the order expected
 /// by World and permits an indexed lookup for a single chunk or strip.

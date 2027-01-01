@@ -82,6 +82,14 @@ Terrain edits, paving and building foundations use the same sea-relative range. 
 
 Use `World::terrain_at` to resolve the column at an X/Z stud coordinate. Use `World::edit_column` or the live `column` action to replace a plot and store the profile in the save. `World::terrain_section` samples a single vertical section and returns its occupancy and exposed faces. For example, a completely buried section has zero faces. A land biome can opt into seeded `cave`, `dry-basin` and [`lake`](../frustum-content/README.md#independent-lakes) formations in JSON. All use the same sparse terrain as column edits. Regenerating a chunk restores the profiles selected by its seed and pack.
 
+### Individual brick removal
+
+On foot, `World::mining_target` selects the first solid along the camera ray and checks visibility from the player’s eyes. A target with a `brick` contains the exact mounted `WorldBrickId` and an aim point in world studs, with Y relative to sea level. The outline uses the posed bounds, so swinging a door moves the outline while its identity stays fixed. Slopes use inclined faces for picking. Small details such as studs and curved edges use the collision body.
+
+`mine_brick_for_player` checks the reach and first hit again and commits one removal. A failed commit restores the piece. Save files store the sorted IDs in `removed`. A removal matches the anchor and full design, including rotation. It remains effective if the same design returns at that anchor. Regenerating the owning chunk clears its removals.
+
+Trees, building parts, paving, slopes, doors and individual packed shore courses can be mined. Adjacent pieces stay in place, even if they lose support. Ordinary ground uses mining cells. Shared shoreline foundations and terrain supporting structures remain protected. Water levels and coarse distant terrain keep their generated profiles.
+
 ### Mining cells
 
 `World::mine_cell(x, y, z)` removes the solid terrain in one 8 × 8 stud cell, up to 4 Quads deep. X and Z are signed world studs. Y is an absolute Quad layer above bedrock, from 0 through 65,534. All three axes round down from the world origin. For example, X = −1 selects studs −8 through −1. Y = 95 selects layers 92 through 95, even when the adjacent surface has a different height.

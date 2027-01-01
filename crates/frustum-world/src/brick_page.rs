@@ -353,6 +353,13 @@ impl World {
                 page.bricks += 1; // shared support
             } else {
                 page.bricks += col.count(&[]) as u32;
+                if let Some(f) = col.feature.filter(|_| self.removed_in(plot, PLOT_STUDS)) {
+                    page.bricks -= f
+                        .parts
+                        .iter()
+                        .filter(|p| self.missing_part(plot, col.floor(), f.offset, p))
+                        .count() as u32;
+                }
             }
             let [u, v] = [x - ox, z - oz].map(|a| a * PLOT_STUDS);
             let y = col.surface.elevation;
@@ -473,7 +480,11 @@ impl World {
                 continue;
             }
             let Some(f) = col.feature else { continue };
-            if f.id.starts_with("tall-") && col.building.is_none() && self.edit(plot).is_none() {
+            if !self.removed_in(plot, PLOT_STUDS)
+                && f.id.starts_with("tall-")
+                && col.building.is_none()
+                && self.edit(plot).is_none()
+            {
                 for t in self.tree_tiers(f) {
                     let extent = std::array::from_fn(|i| t.max[i] - t.min[i]);
                     let [x, h, z] = t.min;
@@ -492,11 +503,27 @@ impl World {
                 // Sparse seeded plants are cheaper as shared instances.
                 let merge = compact && (f.id.starts_with("building.") || self.edit(plot).is_some());
                 for part in f.parts {
+                    if self.missing_part(plot, col.floor(), f.offset, part) {
+                        continue;
+                    }
                     page.part(at(part.at), part, merge)?;
                 }
             }
         }
-        page.bricks += shores.into_iter().map(|s| s.count()).sum::<u32>();
+        for (i, s) in shores.into_iter().enumerate() {
+            let owner = [
+                chunk[0] + i as i32 % PAGE_CHUNKS,
+                chunk[1] + i as i32 / PAGE_CHUNKS,
+            ];
+            page.bricks += if self.removed_in(owner, crate::STUDS) {
+                s.finish(owner)
+                    .bricks()
+                    .filter(|id| !self.is_removed(*id))
+                    .count() as u32
+            } else {
+                s.count()
+            };
+        }
         page.finish(compact)
     }
 }

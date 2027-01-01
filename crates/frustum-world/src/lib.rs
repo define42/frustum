@@ -174,6 +174,8 @@ pub struct Changes {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mined: Vec<MiningSection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<WorldBrickId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = MAX_BUILDINGS))]
     pub buildings: Vec<Structure>,
 }
@@ -260,6 +262,7 @@ pub struct World {
     pack: Arc<Pack>,
     templates: Arc<BTreeMap<String, CachedTemplate>>,
     changes: Changes,
+    shore_cache: shore_layers::ContactCache,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
     // Plot to northwest anchor for explicitly placed large scenery.
     placed: BTreeMap<[i32; 2], [i32; 2]>,
@@ -318,6 +321,7 @@ impl World {
             skip_minas_tirith: false,
             edits: Vec::new(),
             mined: Vec::new(),
+            removed: Vec::new(),
             buildings: Vec::new(),
         };
         let mut templates: BTreeMap<_, _> = pack
@@ -353,6 +357,7 @@ impl World {
             pack: Arc::new(pack),
             templates: Arc::new(templates),
             changes,
+            shore_cache: Default::default(),
             lots: BTreeMap::new(),
             placed: BTreeMap::new(),
             sites: Arc::default(),
@@ -431,6 +436,15 @@ impl World {
         }
         world.restore_landmark(site, changes.skip_minas_tirith);
         world.load_mining(changes.mined)?;
+        let mut removed = changes.removed;
+        removed.sort_unstable();
+        for id in &removed {
+            MiningSection::containing(id.x, id.y, id.z)?;
+        }
+        if removed.windows(2).any(|p| p[0] == p[1]) {
+            return Err("Duplicate removed brick".into());
+        }
+        world.changes.removed = removed;
         Ok(world)
     }
 
@@ -644,6 +658,9 @@ impl World {
         self.change_site(false, |world| {
             world.clear_sites(chunk);
             world.changes.mined.retain(|s| s.chunk != chunk);
+            world.changes.removed.retain(|p| {
+                [p.x, p.z].map(|n| n.div_euclid(i64::from(STUDS))) != chunk.map(i64::from)
+            });
             let anchors: std::collections::BTreeSet<_> = world
                 .placed
                 .iter()
@@ -888,6 +905,7 @@ impl World {
         let owned = layers.as_ref().map_or(&[][..], |l| l.owned(coord));
         column.check_anchors(coord, owned)?;
         column.append(
+            self,
             column.ground_tone(self.seed(), coord)?,
             coord,
             [0; 2],
@@ -922,7 +940,8 @@ impl World {
                 columns.push((plot, col, tone));
             }
         }
-        let layers = builder.finish(chunk);
+        let mut layers = builder.finish(chunk);
+        layers.apply_removals(self);
         // Validate the same physical layout for native and Wasm exports,
         // before any render-only instancing, culling or door animation.
         for (plot, column, _) in &columns {
@@ -939,6 +958,7 @@ impl World {
         for (coord, column, tone) in layout.columns {
             let start = parts.len();
             column.append(
+                self,
                 tone,
                 coord,
                 coord.map(|p| p.rem_euclid(PLOTS) * PLOT_STUDS),
@@ -1030,6 +1050,7 @@ impl Column<'_> {
 
     fn append(
         &self,
+        world: &World,
         tone: u64,
         [x, z]: [i32; 2],
         [u, v]: [i32; 2],
@@ -1061,6 +1082,9 @@ impl Column<'_> {
         {
             let id = self.feature_id([x, z]).unwrap();
             for part in parts {
+                if world.missing_part([x, z], top, [ox, oz], part) {
+                    continue;
+                }
                 let [px, py, pz] = part.at;
                 out.push(Placement {
                     swing: part.swing,

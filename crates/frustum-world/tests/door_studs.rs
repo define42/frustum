@@ -178,3 +178,30 @@ fn players_can_walk_both_ways_under_a_lintel_beside_a_ramp() {
         }
     }
 }
+
+#[test]
+fn slope_pick_tracks_rotation_and_reveals_the_ground_after_removal() {
+    for name in ["ramp-away", "ramp-toward", "east-studs", "west-studs"] {
+        let mut w = house(DoorLayout::Left, 11, name);
+        w.edit_terrain([1, 4], 11).unwrap();
+        let p = Player::spawn(&w, [12., 11. / 3., 34.]).unwrap();
+        let pos = p.state().position;
+        let eye = [12., pos[1] + frustum_world::camera::EYE_HEIGHT, 34.];
+        let t = w.mining_target(pos, eye, [0., -4., -6.], pos).unwrap();
+        let id = t.brick.unwrap();
+        let part = w.plot(APPROACH).unwrap().parts.pop().unwrap();
+        assert_eq!(
+            Some(id),
+            frustum_world::WorldBrickId::from_plot(APPROACH, &part)
+        );
+        let point = t.point.unwrap();
+        assert!(point[1] > t.min[1] && point[1] < t.max[1]);
+        w.mine_brick_for_player(&p, id, point, |_, _, _| Ok(()))
+            .unwrap();
+        assert!(w
+            .mining_target(pos, eye, [0., -4., -6.], pos)
+            .unwrap()
+            .brick
+            .is_none());
+    }
+}

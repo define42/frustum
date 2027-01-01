@@ -125,3 +125,16 @@ test('mining sends only the target and waits for the terrain snapshot', () => {
   snapshot();
   assert.equal(online.mine(4,32763,9),false);
 });
+
+test('brick requests share the terrain acknowledgement and cooldown gate',()=>{
+  const {sent,online,receive,snapshot}=client({miningReach:12,miningCooldownTicks:15});
+  snapshot({seq:0,held:0});
+  const brick={x:-1,y:32768,z:9,brickId:'0xFFEEDDCCABCD1234'},point=[-1,7,9];
+  assert.ok(online.mine(-1,32768,9,undefined,brick,point));
+  assert.deepEqual(sent,[{type:'mineBrick',brick,point}]);
+  assert.equal(online.mine(2,32760,9),false);
+  receive({type:'mineAck',brick,revision:2});
+  assert.equal(online.mine(2,32760,9),false);
+  receive({type:'snapshot',players:[online.self],revision:2,online:1,prediction:{seq:0,held:0}});
+  assert.ok(online.mine(2,32760,9));
+});

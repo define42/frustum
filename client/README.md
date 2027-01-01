@@ -44,7 +44,7 @@ The [camera](../crates/frustum-camera/README.md) moves closer when a wall blocks
 
 In chase or first person, **double-click the scene** to capture your mouse. Move it to look around without holding a button. Press **Esc** to release the cursor and stay in the same camera view. A second press returns to the explorer. If your browser blocks mouse capture, drag the scene to look around.
 
-Mining is always available on foot. Aim down at nearby terrain. A green outline shows the cell you can mine, red marks known protection such as your spawn, and amber means the server is confirming a cut. Hold still with the mouse unlocked, or capture it to aim while holding. The ring fills once per cut. Changing cells restarts progress. Release to stop. In multiplayer, each cut waits for the server to update the terrain. Explorer stays read-only for mining.
+Mining is always available on foot. Aim at a nearby brick or the ground. A green outline shows the piece or terrain cell you can mine, red marks known protection such as your spawn, and amber means the server is confirming a cut. Hold still with the mouse unlocked, or capture it to aim while holding. The ring fills once per cut. Moving to another brick or cell restarts progress. Release to stop. In multiplayer, each cut waits for the server to update the terrain. Explorer stays read-only for mining.
 
 Move with the joystick or keyboard. In both walking views, pushing sideways strafes and pulling back walks backward. Hold forward while turning to follow the new view. Sliding along a wall leaves the camera pointed where you aimed it.
 
@@ -64,7 +64,7 @@ On touchscreens you can drag with a second finger or tap Jump while holding the 
 | Shift + E, [ or ] | Pull the door toward you when opening. Otherwise it swings away from you. |
 | WASD or arrows | Walk relative to the camera or pan in explore mode |
 | Shift, Space, R | Sprint, jump and return to spawn while walking |
-| Hold left mouse button or the touch pickaxe | Mine the terrain cell under the crosshair in either walking view |
+| Hold left mouse button or the touch pickaxe | Mine the brick or terrain cell under the crosshair in either walking view |
 | Touch joystick and jump button | Walk, sprint at the rim or jump |
 | Shift or down button in deep water | Dive |
 | Space or up button in deep water | Swim up or climb a bank |

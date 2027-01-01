@@ -41,11 +41,11 @@ function connectMultiplayer() {
     onMined = minedRevision = undefined;
     done?.(ok);
   }
-  function mine(x,y,z,done = ()=>{}) {
+  function mine(x,y,z,done = ()=>{},brick,point) {
     if (onMined || !supportsMining || !prediction || !player || !connected || socket.readyState !== WebSocket.OPEN) return false;
     if (![x,y,z].every(Number.isSafeInteger) || y < 0 || y >= 65535) return false;
     onMined = done;
-    send({type:'mine',x,y,z});
+    send(brick ? {type:'mineBrick',brick,point} : {type:'mine',x,y,z});
     return true;
   }
 

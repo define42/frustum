@@ -9,7 +9,8 @@ use frustum_content::Pack;
 use frustum_mcp::live_render::{Figure, Snapshot};
 use frustum_world::live::{ControllerId, Edit, Inspect, Operation, Walk};
 use frustum_world::{
-    chunk_of, origin, Changes, Input, Player, State, World, WorldAction, LOCAL_REACH, STUDS,
+    chunk_of, origin, Changes, Input, Player, State, World, WorldAction, WorldBrickId, LOCAL_REACH,
+    STUDS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -88,6 +89,10 @@ pub enum Command {
     Look {
         yaw: f64,
         pitch: f64,
+    },
+    MineBrick {
+        brick: WorldBrickId,
+        point: [f64; 3],
     },
     Mine {
         x: i64,
@@ -285,6 +290,21 @@ impl Region {
         let max = self.center[0].saturating_add(self.radius);
         let start = all.mined.partition_point(|s| s.chunk[0] < min);
         Changes {
+            removed: {
+                let left = i64::from(min) * i64::from(STUDS);
+                let right = (i64::from(max) + 1) * i64::from(STUDS);
+                let start = all.removed.partition_point(|p| p.x < left);
+                all.removed[start..]
+                    .iter()
+                    .take_while(|p| p.x < right)
+                    .filter(|p| {
+                        p.z.div_euclid(i64::from(STUDS))
+                            .abs_diff(i64::from(self.center[1]))
+                            <= self.radius as u64
+                    })
+                    .copied()
+                    .collect()
+            },
             mined: all.mined[start..]
                 .iter()
                 .take_while(|s| s.chunk[0] <= max)
@@ -595,7 +615,7 @@ impl Game {
                 checkpoint.position = checkpoint.spawn;
                 guest.dirty = true;
             }
-            Command::Mine { x, y, z } => {
+            Command::Mine { .. } | Command::MineBrick { .. } => {
                 if guest.view.is_some() {
                     return Err("Return to player view before mining".into());
                 }
@@ -604,7 +624,7 @@ impl Game {
                 }
                 // Throttle invalid attempts too, before sampling any terrain.
                 guest.mine_ready = self.tick + MINE_TICKS;
-                return self.mine(id, x, y, z).map(Some);
+                return self.mine(id, cmd).map(Some);
             }
             Command::Door {
                 revision,
@@ -624,26 +644,32 @@ impl Game {
         Ok(None)
     }
 
-    // A player cut can only remove terrain
-    // in one plot. No door moves or new obstacles are introduced. Recheck
-    // support for nearby respawns and checkpoints before committing.
-    fn mine(&mut self, id: u32, x: i64, y: u32, z: i64) -> Result<Value, String> {
+    fn mine(&mut self, id: u32, command: Command) -> Result<Value, String> {
         let next = self.next_revision(self.revision)?;
         let mut batch = EditBatch::default();
-        batch.record(&WorldAction::MineCell { x, y, z }, self.world.changes())?;
+        match command {
+            Command::Mine { x, y, z } => {
+                batch.record(&WorldAction::MineCell { x, y, z }, self.world.changes())?;
+            }
+            Command::MineBrick { brick, .. } => {
+                batch.removed = Some(brick);
+            }
+            _ => unreachable!(),
+        };
+
         let guest = &self.guests[&id];
         let mut affected = Vec::new();
         let mut players = Vec::new();
         let world = Arc::make_mut(&mut self.world);
-        let removed = world.mine_for_player(&guest.player, x, y, z, |candidate| {
+        let commit = |candidate: &World, min: [f64; 3], max: [f64; 3]| {
             candidate.spawn_player(self.spawn)?;
-            let side = i64::from(frustum_world::PLOT_STUDS);
-            let [xs, zs] = [x, z].map(|p| {
-                let start = (p.div_euclid(side) * side) as f64;
-                let radius = frustum_world::PLAYER_RADIUS;
-                start - radius..=start + side as f64 + radius
-            });
-            let near = |[px, _, pz]: [f64; 3]| xs.contains(&px) && zs.contains(&pz);
+            // Use the physical footprint even when the owner plot is elsewhere.
+            let radius = frustum_world::PLAYER_RADIUS;
+            let near = |p: [f64; 3]| {
+                [0, 2]
+                    .into_iter()
+                    .all(|i| (min[i] - radius..=max[i] + radius).contains(&p[i]))
+            };
             for (&other, g) in &self.guests {
                 let spawn = g.owner.spawn();
                 if near(spawn) && Player::spawn(candidate, spawn).is_err() {
@@ -664,10 +690,29 @@ impl Game {
                     eprintln!("Saving mining edit failed. {e}");
                     "Could not save mining edit".to_string()
                 })
-        })?;
+        };
+        let reply = match command {
+            Command::Mine { x, y, z } => {
+                let side = i64::from(frustum_world::PLOT_STUDS);
+                let [u, v] = [x, z].map(|p| (p.div_euclid(side) * side) as f64);
+                let removed = world.mine_for_player(&guest.player, x, y, z, |candidate| {
+                    commit(
+                        candidate,
+                        [u, 0., v],
+                        [u + side as f64, 0., v + side as f64],
+                    )
+                })?;
+                json!({"type":"mineAck","x":x,"y":y,"z":z,"removedQuads":removed,"revision":next})
+            }
+            Command::MineBrick { brick, point } => {
+                world.mine_brick_for_player(&guest.player, brick, point, commit)?;
+                json!({"type":"mineAck","brick":brick,"revision":next})
+            }
+            _ => unreachable!(),
+        };
         self.finish_checkpoints(affected, players);
         self.revision = next;
-        Ok(json!({"type":"mineAck","x":x,"y":y,"z":z,"removedQuads":removed,"revision":next}))
+        Ok(reply)
     }
 
     fn finish_checkpoints(&mut self, affected: Vec<u32>, players: Vec<Checkpoint>) {
@@ -1504,6 +1549,62 @@ mod tests {
 
     fn mine(x: i64, y: u32, z: i64) -> Command {
         Command::Mine { x, y, z }
+    }
+
+    #[test]
+    fn racing_brick_requests_preserve_the_design_and_share_the_terrain_cooldown() {
+        let mut game = game();
+        let (a, _) = game.join(None, false).unwrap();
+        let (b, _) = game.join(None, false).unwrap();
+        let previous = game.snapshot(b, None).1;
+        let feet = game.guests[&a].player.state().position;
+        let t = game
+            .world
+            .mining_target(
+                feet,
+                [
+                    feet[0],
+                    feet[1] + frustum_world::camera::EYE_HEIGHT,
+                    feet[2],
+                ],
+                [-7., -4.65, 0.2],
+                feet,
+            )
+            .unwrap();
+        let brick = t.brick.unwrap();
+        let point = t.point.unwrap();
+        let cmd = || {
+            serde_json::from_value::<Command>(
+                json!({"type":"mineBrick","brick":brick,"point":point}),
+            )
+            .unwrap()
+        };
+        let reply = game.play(a, cmd()).unwrap().unwrap();
+        assert_eq!(reply, json!({"type":"mineAck","brick":brick,"revision":2}));
+        assert!(game.play(b, cmd()).is_err());
+        assert!(game
+            .play(a, mine(7, 32766, 9))
+            .unwrap_err()
+            .contains("wait"));
+        assert_eq!(game.revision, 2);
+        assert_eq!(game.store.reload().unwrap(), *game.world.changes());
+        let snapshot: Value = serde_json::from_str(&game.snapshot(b, Some(previous)).0).unwrap();
+        assert_eq!(snapshot["changes"]["removed"], json!([brick]));
+        assert!(Region {
+            center: [40, 40],
+            radius: 2
+        }
+        .changes(&game.world)
+        .removed
+        .is_empty());
+        game.edit(
+            2,
+            vec![WorldAction::Regenerate {
+                chunk: chunk_of([brick.x.div_euclid(8) as i32, brick.z.div_euclid(8) as i32]),
+            }],
+        )
+        .unwrap();
+        assert!(game.store.reload().unwrap().removed.is_empty());
     }
 
     #[test]

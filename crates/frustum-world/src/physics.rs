@@ -19,6 +19,9 @@ const OVERHANG: f64 = 1.125; // Seated feet past the front of a 2 × 1 mounting 
 #[derive(Clone, Copy)]
 pub(super) enum Query<'a> {
     Solids,
+    // Preserve ownership through the same query used for walking, including
+    // swung doors and fragments whose mounting plot is outside the ray.
+    Pick(&'a dyn Fn(Collider, crate::WorldBrickId)),
     Player,
     Door { id: &'a str, sill: i32 },
 }
@@ -114,7 +117,11 @@ fn studded_deck(id: BrickId, brick: &Brick) -> bool {
 // Split the upper surface into the same inclined faces and level rear
 // rows as the mesh. The controller takes the highest point reached by
 // the circular footprint, so two overlapping ramps form an inner valley.
-fn player_ramp(brick: &Brick, bounds: Collider, emit: &mut impl FnMut(Collider, Option<Uphill>)) {
+pub(super) fn player_ramp(
+    brick: &Brick,
+    bounds: Collider,
+    emit: &mut impl FnMut(Collider, Option<Uphill>),
+) {
     let slope = brick.slope_profile().expect("inclined surface");
     let d = brick.dimensions;
     let gap = d.clearance / (2. * d.pitch);
@@ -267,7 +274,15 @@ impl World {
             bounds.sole_lift = DEFAULT_STUD_HEIGHT;
             let uphill = [Uphill::North, Uphill::East, Uphill::South, Uphill::West]
                 [usize::from(f.direction)];
-            *slot = Some((bounds, uphill));
+            // Do not bridge a missing stair with the smooth ramp collider.
+            if !self.changes.removed.iter().any(|id| {
+                let y = f64::from(crate::elevation(id.y as u16)) / 3.;
+                (bounds.min[1]..bounds.max[1]).contains(&y)
+                    && (bounds.min[0]..bounds.max[0]).contains(&(id.x as f64))
+                    && (bounds.min[2]..bounds.max[2]).contains(&(id.z as f64))
+            }) {
+                *slot = Some((bounds, uphill));
+            }
         }
         flights
     }
@@ -301,6 +316,7 @@ impl World {
                 emit(c, uphill);
             }
         };
+        let mut packed_shores = std::collections::BTreeSet::new();
         for j in z0..=z1 {
             for i in x0..=x1 {
                 let [x, z] = [i, j].map(|n| n as f64 * SIDE);
@@ -349,8 +365,50 @@ impl World {
                 };
                 let base = crate::elevation(crate::BEDROCK);
                 if let Some(shore) = &column.shore {
+                    let chunk = crate::chunk_of([px, pz]);
+                    if !matches!(query, Query::Pick(_)) && !self.removed_in(chunk, crate::STUDS) {
+                        for [dx, top, dz] in shore.cells() {
+                            ground(x + f64::from(dx), z + f64::from(dz), 2, base, top, true);
+                        }
+                        continue;
+                    }
+                    // Packed courses may extend across plot boundaries. Emit
+                    // them once, even when only their far end touches the query.
+                    ground(x, z, 8, base, shore.base(), false);
                     for [dx, top, dz] in shore.cells() {
-                        ground(x + f64::from(dx), z + f64::from(dz), 2, base, top, true);
+                        if top < 0 {
+                            let (u, v) = (x + f64::from(dx), z + f64::from(dz));
+                            visible(
+                                Collider::water([u, f64::from(top) / 3., v], [u + 2., 0., v + 2.]),
+                                None,
+                            );
+                        }
+                    }
+                    if packed_shores.insert(chunk) {
+                        for &id in self.shore_contacts(chunk).iter() {
+                            let brick = BrickId::try_from(id.brick_id).unwrap().brick().unwrap();
+                            let [w, d] = Piece::new([0; 3], brick).footprint().map(f64::from);
+                            let h = crate::elevation(id.y as u16);
+                            let (u, v) = (id.x as f64, id.z as f64);
+                            let mut c = Collider::solid(
+                                [u, f64::from(h) / 3., v],
+                                [u + w, f64::from(h + brick.height_layers()) / 3., v + d],
+                            );
+                            if !overlaps(c) {
+                                continue;
+                            }
+                            if let Query::Pick(pick) = query {
+                                pick(c, id);
+                                continue;
+                            }
+                            if matches!(query, Query::Player) {
+                                c.sole_lift = DEFAULT_STUD_HEIGHT;
+                            }
+                            if query.check_studs(h + brick.height_layers()) {
+                                studs(&brick, u, c.max[1], v, &mut visible);
+                            }
+                            visible(c, None);
+                        }
                     }
                     continue;
                 }
@@ -385,12 +443,13 @@ impl World {
                 } else {
                     ground(x, z, PLOT_STUDS as u8, base, top, column.basin.is_some());
                 }
+                let modified = self.removed_in([px, pz], PLOT_STUDS);
                 // The pack guarantees a complete, level Quad deck. Use one
                 // continuous contact for movement, including across tile seams.
                 if let Some(id) = column
                     .surface
                     .surface_id
-                    .filter(|_| matches!(query, Query::Player))
+                    .filter(|_| !modified && matches!(query, Query::Player))
                 {
                     let mut deck = Collider::solid(
                         [x, f64::from(top) / 3., z],
@@ -421,6 +480,9 @@ impl World {
                     let incoming = column.building.map_or(&[][..], |g| g.incoming.as_slice());
                     let scenery = column.building.is_some() && self.is_large_template(feature.id);
                     for p in feature.parts.iter().chain(incoming) {
+                        if self.missing_part([px, pz], top, feature.offset, p) {
+                            continue;
+                        }
                         let [dx, dy, dz] = p.at;
                         let id = BrickId::try_from(p.brick_id).expect("validated pack ID");
                         let brick = id.brick().expect("validated pack shape");
@@ -440,6 +502,15 @@ impl World {
                             if skip(0, x, min[0]) || skip(2, z, min[1]) {
                                 continue;
                             }
+                        }
+                        if let Query::Pick(pick) = query {
+                            if overlaps(c) {
+                                pick(
+                                    c,
+                                    crate::WorldBrickId::mounted([px, pz], top, feature.offset, p),
+                                );
+                            }
+                            continue;
                         }
                         if query.check_studs(top + dy + brick.height_layers()) {
                             studs(&brick, u, c.max[1], v, &mut visible);
@@ -472,6 +543,14 @@ impl World {
                             ) {
                                 player_ramp(&brick, c, &mut visible);
                                 continue;
+                            }
+                            if let Some(surface) = column
+                                .surface
+                                .surface_id
+                                .and_then(|id| self.pack.surface(id))
+                            {
+                                c.damage_per_second = surface.damage_per_second;
+                                c.blocks_spawn = !surface.allow_spawn;
                             }
                             if studded_deck(id, &brick) {
                                 c.sole_lift = DEFAULT_STUD_HEIGHT;

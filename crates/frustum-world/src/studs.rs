@@ -26,6 +26,12 @@ impl World {
     /// Use the plot index when available, including for buildings with
     /// individual parts and their caps owned by different plots.
     pub fn stud_coverage_at(&self, plot: [i32; 2], feature: &Feature<'_>) -> Cow<'_, StudCoverage> {
+        if self.removed_in(plot, PLOT_STUDS) {
+            return Cow::Owned(StudCoverage {
+                ground: 0,
+                parts: vec![0; feature.parts.len()],
+            });
+        }
         if self.is_large_template(feature.id) {
             if let Some(site) = self.scenery_at(plot) {
                 let g = self.scenery_geometry(site, plot);

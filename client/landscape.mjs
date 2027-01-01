@@ -80,7 +80,10 @@ function pageEdits(changes, width, border = 0) {
   border = Math.max(border, 3);
   const edits = new Map();
   const floor = p => Math.floor(p/(8*width))*width;
-  for (const item of [...changes.edits, ...(changes.buildings ?? []), ...(changes.mined ?? [])]) {
+  // A packed shore course can span plots anywhere in its owning chunk.
+  const removed = (changes.removed ?? []).map(brick =>
+    ({...brick,chunk:[Math.floor(brick.x/64),Math.floor(brick.z/64)]}));
+  for (const item of [...changes.edits, ...(changes.buildings ?? []), ...(changes.mined ?? []), ...removed]) {
     const [x,z] = item.chunk ? item.chunk.map(n => n*8) : item.plot;
     const extent = item.chunk ? 7 : item.plan ? 2 : item.template ? 3 : 0;
     for (let v=floor(z-border); v<=floor(z+extent+border); v+=width) {

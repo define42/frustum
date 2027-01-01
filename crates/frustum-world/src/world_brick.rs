@@ -17,13 +17,26 @@ pub(super) fn local_anchor(part: &Placement) -> Option<[i32; 3]> {
 /// Minimum mounting corner in world studs (X/Z) and Quads above bedrock (Y).
 /// The final design includes rotation. A door's swing leaves its mount unchanged.
 /// Compare only the anchor for occupancy, and all four fields for an exact match.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    Hash,
+    Ord,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorldBrickId {
     pub x: i64,
     pub y: u32,
     pub z: i64,
     #[serde(with = "design")]
+    #[schemars(with = "String")]
     pub brick_id: u64,
 }
 
@@ -145,5 +158,62 @@ impl Column<'_> {
             }
         }
         Ok(())
+    }
+}
+
+impl WorldBrickId {
+    // Also accepts incoming fragments with a negative local anchor.
+    pub(super) fn mounted(plot: [i32; 2], floor: i32, offset: [i32; 2], part: &Placement) -> Self {
+        Self::try_mounted(plot, floor, offset, part).expect("validated placement")
+    }
+
+    fn try_mounted(plot: [i32; 2], floor: i32, offset: [i32; 2], part: &Placement) -> Option<Self> {
+        let [x, y, z] = local_anchor(part)?;
+        let [u, v] = plot.map(|p| i64::from(p) * i64::from(PLOT_STUDS));
+        Some(Self {
+            x: u + i64::from(offset[0]) + i64::from(x),
+            y: absolute_y(y.checked_add(floor)?)?.into(),
+            z: v + i64::from(offset[1]) + i64::from(z),
+            brick_id: part.brick_id,
+        })
+    }
+
+    pub(super) fn at(plot: [i32; 2], [x, y, z]: [i32; 3], brick_id: u64) -> Self {
+        Self {
+            x: i64::from(plot[0]) * i64::from(PLOT_STUDS) + i64::from(x),
+            y: absolute_y(y).expect("valid layer").into(),
+            z: i64::from(plot[1]) * i64::from(PLOT_STUDS) + i64::from(z),
+            brick_id,
+        }
+    }
+}
+
+impl crate::World {
+    pub fn is_removed(&self, id: WorldBrickId) -> bool {
+        self.changes.removed.binary_search(&id).is_ok()
+    }
+
+    pub(super) fn removed_in(&self, coord: [i32; 2], size: i32) -> bool {
+        let [x, z] = coord.map(|n| i64::from(n) * i64::from(size));
+        let list = &self.changes.removed;
+        let start = list.partition_point(|p| p.x < x);
+        list[start..]
+            .iter()
+            .take_while(|p| p.x < x + i64::from(size))
+            .any(|p| (z..z + i64::from(size)).contains(&p.z))
+    }
+
+    /// Test a generated feature placement using its plot origin, mounting
+    /// height in sea-relative Quads and feature offset in studs.
+    pub fn missing_part(
+        &self,
+        plot: [i32; 2],
+        floor: i32,
+        offset: [i32; 2],
+        part: &Placement,
+    ) -> bool {
+        !self.changes.removed.is_empty()
+            && WorldBrickId::try_mounted(plot, floor, offset, part)
+                .is_some_and(|id| self.is_removed(id))
     }
 }

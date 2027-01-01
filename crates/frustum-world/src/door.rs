@@ -9,6 +9,7 @@ const REACH: f64 = 4. - DOOR_INSET;
 
 #[derive(Debug)]
 pub(super) struct StreetDoor {
+    mount: crate::WorldBrickId,
     leaf: DoorLeaf,
     open_outward: bool,
     sill: i32,
@@ -57,6 +58,7 @@ impl StreetDoor {
             (b.min[i] + b.max[i]) / 2.
         });
         Some(Self {
+            mount: crate::WorldBrickId::mounted(plot, elevation, [0; 2], part),
             leaf,
             open_outward: part.swing == outward,
             sill: elevation + y + 1, // The bottom Quad is reserved for the threshold.
@@ -65,6 +67,16 @@ impl StreetDoor {
             room: bounds(-outward),
             pivot,
         })
+    }
+
+    fn relative_mount(&self, plot: [i32; 2], elevation: i32) -> crate::WorldBrickId {
+        let mut id = self.mount;
+        id.x += i64::from(plot[0]) * 8;
+        id.z += i64::from(plot[1]) * 8;
+        id.y =
+            id.y.checked_add_signed(elevation)
+                .expect("valid door elevation");
+        id
     }
 
     fn sweep(&self, panel: Collider) -> Collider {
@@ -124,11 +136,31 @@ impl StreetDoor {
 }
 
 impl World {
+    pub(super) fn has_leaf(&self, b: &Structure, leaf: DoorLeaf) -> bool {
+        if self.changes.removed.is_empty() {
+            return true;
+        }
+        let matches =
+            |d: &StreetDoor| leaf == DoorLeaf::Both || d.leaf == leaf || d.leaf == DoorLeaf::Both;
+        if let Some(lot) = self.lots.get(&b.plot) {
+            lot.doors
+                .iter()
+                .any(|d| matches(d) && !self.is_removed(d.mount))
+        } else {
+            self.home_at(b.plot).is_some_and(|h| {
+                h.leaves()
+                    .iter()
+                    .any(|d| matches(d) && !self.is_removed(d.relative_mount(h.plot, h.elevation)))
+            })
+        }
+    }
+
     fn street_doors(&self) -> impl Iterator<Item = (&str, &StreetDoor)> {
         self.changes.buildings.iter().flat_map(|b| {
             self.lots[&b.plot]
                 .doors
                 .iter()
+                .filter(|d| !self.is_removed(d.mount))
                 .map(move |d| (b.id.as_str(), d))
         })
     }
@@ -150,7 +182,9 @@ impl World {
         };
         let [u, v] = home.plot.map(|p| f64::from(p) * f64::from(PLOT_STUDS));
         let local = [x - u, y - f64::from(home.elevation) / 3., z - v];
-        home.leaves().iter().any(|d| blocks(d, local))
+        home.leaves().iter().any(|d| {
+            !self.is_removed(d.relative_mount(home.plot, home.elevation)) && blocks(d, local)
+        })
     }
 
     /// Screen permanent spawn points against all three door positions,
@@ -214,6 +248,9 @@ impl World {
                 continue;
             }
             for door in &lot.doors {
+                if world.is_removed(door.mount) {
+                    continue;
+                }
                 let sides = [door.open_panel(building), door.open_panel(&peer)];
                 if sides[0] == sides[1] {
                     continue;
@@ -260,6 +297,7 @@ impl World {
         opening_outward: bool,
         change: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.shore_cache = Default::default();
         // A changed site can also displace generated scenery on neighbouring
         // plots. Check that the excavation masks still match the resulting base.
         if self.changes.mined.is_empty() {
