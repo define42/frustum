@@ -152,7 +152,7 @@ Add this fragment to a land biome’s `world` object to turn elevation changes i
 - `minPlateSize` sets the smallest plate edge in studs. Choose 2 (default) for four steps per axis, 4 for two, or 8 to retain whole plots.
 - `mergeFlatPlates` defaults to true. Equal-height cells share rectangular plates. Set it to false to keep separate cells on slopes. Level plots always keep one 8×8 top.
 
-The generator interpolates nearby plot heights on open land above sea level. Shores, water, caves, occupied plots and explicit edits keep their existing surfaces. A cliff steeper than the available steps can span, or a boundary with an unsmoothed plot, can still have a larger jump at the plot edge. Use `World::terrain_at` for the height under a particular stud. `World::sample` retains the coarse plot elevation.
+The generator keeps an 8×8 plate when the surrounding 3×3 plots fit within one step. On steeper land above sea level it interpolates nearby heights, using 4×4 quadrants on gentle open slopes and finer plates where needed. Trees and small plants keep level ground beneath their bases while the surrounding land slopes. Shores, water, caves, buildings, multi-plot scenery and explicit edits keep their existing surfaces. A cliff steeper than the available steps can span, or a boundary with an unsmoothed plot, can still have a larger jump at the plot edge. Use `World::terrain_at` for the height under a particular stud. `World::sample` retains the coarse plot elevation.
 
 ### Formations and surfaces
 

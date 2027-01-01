@@ -745,7 +745,12 @@ fn check_shore_chunk(world: &World, coord: [i32; 2]) -> Chunk {
         };
         let plot = world.plot(info.coord).unwrap();
         assert_eq!(plot.shore, Some(shore));
-        assert_eq!(plot.parts.len(), owned.len() + 1);
+        let vegetation = world
+            .visible_plot(info.coord)
+            .unwrap()
+            .feature
+            .map_or(0, |f| f.parts.len());
+        assert_eq!(plot.parts.len(), owned.len() + 1 + vegetation);
         assert_eq!(info.part_count, plot.parts.len());
         let [ox, oz] = info.coord.map(|p| p.rem_euclid(PLOTS) * PLOT_STUDS);
         for (local, global) in plot.parts.iter().zip(export) {
@@ -955,4 +960,60 @@ fn bedrock_preserves_id_alignment_and_allows_placements_at_zero() {
     }
     let restored = World::restore(world.changes().clone(), pack()).unwrap();
     assert_eq!(restored.chunk([0, 0]).unwrap(), chunk);
+}
+
+#[test]
+fn grassland_slopes_keep_plants_grounded_without_flattening_the_plot() {
+    use frustum_physics::Scene;
+    let world = World::new(42, pack()).unwrap();
+    // Gentle relief fits a single step and does not need any extra courses.
+    let flat = world.visible_plot([16, 1]).unwrap();
+    assert_eq!(flat.plates.len(), 1);
+    assert!(flat.shore.is_none());
+
+    for (coord, name) in [
+        ([20, 9], "flowers"),
+        ([21, 9], "tall-pine"),
+        ([20, 10], "tall-oak"),
+    ] {
+        let tile = world.visible_plot(coord).unwrap();
+        let slope = tile.shore.unwrap();
+        assert_eq!(slope.kind, "terrain");
+        assert!(tile.plates.len() > 1);
+        let feature = tile.feature.unwrap();
+        assert_eq!(feature.id, name);
+        let plot = world.plot(coord).unwrap();
+        let prefix = format!("tile/{}/{}/{name}/", coord[0], coord[1]);
+        let parts: Vec<_> = plot
+            .parts
+            .iter()
+            .filter(|p| p.key.starts_with(&prefix))
+            .collect();
+        assert_eq!(parts.len(), feature.parts.len());
+        let [ox, oz] = coord.map(|p| p * PLOT_STUDS);
+        let mut contacts = Vec::new();
+        world.visit(
+            [ox as f64, oz as f64],
+            [(ox + 8) as f64, (oz + 8) as f64],
+            &mut |c| contacts.push(c),
+        );
+        for p in parts {
+            let [x, y, z] = p.at;
+            let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
+            let [w, d] = Piece::new(p.at, brick).footprint();
+            for u in x..x + w {
+                for v in z..z + d {
+                    let top = slope.height_at([u as f64, v as f64]);
+                    assert!(top <= y);
+                    if y == tile.feature_y {
+                        assert_eq!(top, y);
+                    }
+                }
+            }
+            if y == tile.feature_y {
+                let min = [f64::from(ox + x), f64::from(y) / 3., f64::from(oz + z)];
+                assert!(contacts.iter().any(|c| c.min == min && c.max[1] > min[1]));
+            }
+        }
+    }
 }

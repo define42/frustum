@@ -395,6 +395,59 @@ function chunkRecords(chunk, selectors, flow) {
       lo = gaps[i]?.top;
     }
   }
+  function drawLayers(t,u,v) {
+    const { kind, heights } = t.shore;
+    // Water keeps its 2×2 depth samples even when one brick spans several cells.
+    if (kind !== 'terrain' && !resampleWater) {
+      const tint = shoreTint(t.shore);
+      for (let j = 0; j < heights.length; j++) {
+        const h = heights[j];
+        if (h < 0) instance(0,0,0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
+      }
+    }
+    if (t.faces) {
+      terrainFaces(t,u,v);
+      return;
+    }
+    if (t.shoreSolids) {
+      // Preserve holes in the picking and water-depth bounds even when
+      // the surviving brick belongs to another plot.
+      const sea = api.sea_level(), paint = design(t.plates[0][0]);
+      for (const [i,lo,hi] of t.shoreSolids)
+        instance(0,0,0,paint.color,u+i%4*2,(lo-sea)/3,v+(i>>2)*2,2,(hi-lo)/3,2,8);
+    } else for (const [hex, ox, oz] of t.plates) {
+      const top = heights[oz*2 + ox/2], sample = design(hex);
+      // The dry column supplies picking bounds and water depth even when
+      // hidden by physical layers. Static views use bounds-only material 8.
+      const boundsOnly = (!selectors && (level & layers)) || sample.material <= -128;
+      support(0,boundsOnly ? 0 : layers,0,sample.color,u+ox,top,v+oz,
+        sample.size[0],sample.size[2],boundsOnly ? 8 : 1);
+      if (sample.material <= -128 && sample.opacity !== 0)
+        instance(0,layers,0,sample.color,u+ox,bottom/3,v+oz,sample.size[0],(top-bottom)/3,sample.size[2],sample.material);
+    }
+    if (!selectors && !(level & layers)) return;
+    const foundation = t.layers[0];
+    let first = 0;
+    if (t.shoreFoundation || foundation[4] || t.shoreFloor != null && t.shoreFloor <= foundation[2]) {
+      shoreFoundation(t,u,v);
+      if (t.shoreFoundation?.top !== 0) first = 1;
+    } else {
+      const base = design(foundation[0]);
+      if (foundation[2] > bottom && base.opacity !== 0)
+        support(layers,0,0,base.color,u,foundation[2],v,8,8,base.material <= -128 ? base.material : 0);
+    }
+    for (let i=first; i<t.layers.length; i++) {
+      const [hex, ox, y, oz, exposed, hidden] = t.layers[i];
+      const brick = design(hex);
+      if (brick.opacity === 0) continue;
+      const exact = exposed ? full : 0;
+      const relief = exposed && y/3 + brick.size[1] > 0 ? studs : 0;
+      if (exact) instance(layers|full,0,brick,brick.color,u+ox,y/3,v+oz,1,1,1,brick.material,0,hidden);
+      if (relief) instance(layers|studs,full,0,brick.color,u+ox,y/3,v+oz,...brick.size,
+        brick.material <= -128 ? brick.material - (1<<17) : 3);
+      instance(layers,exact|relief,0,brick.color,u+ox,y/3,v+oz,...brick.size,brick.material);
+    }
+  }
   const sea = flow && api.sea_level();
   const liquid = flow && flowFaces(flow,sea,(face,x,y,z,w,h,d) => {
     const meshId = -BigInt(face+1);
@@ -425,63 +478,9 @@ function chunkRecords(chunk, selectors, flow) {
       for (let z=0; z<8; z+=2) for (let x=0; x<8; x+=2)
         liquid(chunk.x*64+u+x,chunk.z*64+v+z);
     }
-    if (t.shore) {
-      const { kind, heights } = t.shore;
-      // Water keeps its 2×2 depth samples even when one brick spans several cells.
-      if (!resampleWater) {
-        const tint = shoreTint(t.shore);
-        for (let j = 0; j < heights.length; j++) {
-          const h = heights[j];
-          if (h < 0) instance(0,0,0,tint,u+(j%4)*2,h/3,v+Math.floor(j/4)*2,2,-h/3,2,waterMaterial[kind]);
-        }
-      }
-      if (t.faces) {
-        terrainFaces(t,u,v);
-        continue;
-      }
-      if (t.shoreSolids) {
-        // Preserve holes in the picking and water-depth bounds even when
-        // the surviving brick belongs to another plot.
-        const sea = api.sea_level(), paint = design(t.plates[0][0]);
-        for (const [i,lo,hi] of t.shoreSolids)
-          instance(0,0,0,paint.color,u+i%4*2,(lo-sea)/3,v+(i>>2)*2,2,(hi-lo)/3,2,8);
-      } else for (const [hex, ox, oz] of t.plates) {
-        const top = heights[oz*2 + ox/2], sample = design(hex);
-        // The dry column supplies picking bounds and water depth even when
-        // hidden by physical layers. Static views use bounds-only material 8.
-        const boundsOnly = (!selectors && (level & layers)) || sample.material <= -128;
-        support(0,boundsOnly ? 0 : layers,0,sample.color,u+ox,top,v+oz,
-          sample.size[0],sample.size[2],boundsOnly ? 8 : 1);
-        if (sample.material <= -128 && sample.opacity !== 0)
-          instance(0,layers,0,sample.color,u+ox,bottom/3,v+oz,sample.size[0],(top-bottom)/3,sample.size[2],sample.material);
-      }
-      if (!selectors && !(level & layers)) continue;
-      const foundation = t.layers[0];
-      let first = 0;
-      if (t.shoreFoundation || foundation[4] || t.shoreFloor != null && t.shoreFloor <= foundation[2]) {
-        shoreFoundation(t,u,v);
-        if (t.shoreFoundation?.top !== 0) first = 1;
-      } else {
-        const base = design(foundation[0]);
-        if (foundation[2] > bottom && base.opacity !== 0)
-          support(layers,0,0,base.color,u,foundation[2],v,8,8,base.material <= -128 ? base.material : 0);
-      }
-      for (let i=first; i<t.layers.length; i++) {
-        const [hex, ox, y, oz, exposed, hidden] = t.layers[i];
-        const brick = design(hex);
-        if (brick.opacity === 0) continue;
-        const exact = exposed ? full : 0;
-        const relief = exposed && y/3 + brick.size[1] > 0 ? studs : 0;
-        if (exact) instance(layers|full,0,brick,brick.color,u+ox,y/3,v+oz,1,1,1,brick.material,0,hidden);
-        if (relief) instance(layers|studs,full,0,brick.color,u+ox,y/3,v+oz,...brick.size,
-          brick.material <= -128 ? brick.material - (1<<17) : 3);
-        instance(layers,exact|relief,0,brick.color,u+ox,y/3,v+oz,...brick.size,brick.material);
-      }
-      continue;
-    }
     const covered = t.feature?.startsWith('building.') || t.feature?.startsWith('paving.');
     const floor = t.basin ? -t.basin.depth : t.elevation;
-    if (t.basin) {
+    if (!t.shore && t.basin) {
       const color = topColor(t);
       const kind = waterMaterial[t.water];
       if (!resampleWater) instance(0,0,0,color,u,floor/3,v,8,-floor/3,8,kind);
@@ -494,7 +493,8 @@ function chunkRecords(chunk, selectors, flow) {
         instance(0,0,0,color,x+(dx-1)*1.5,h-.2,z+(dz-1)*1.5,3,.2,3,6);
       }
     }
-    if (t.faces) terrainFaces(t,u,v);
+    if (t.shore) drawLayers(t,u,v);
+    else if (t.faces) terrainFaces(t,u,v);
     else terrain(t.plates[0],u,v,floor,t.base,t.water ? full : studs,t.groundMask);
     const mount = t.featureY ?? floor;
     if (t.distant) {

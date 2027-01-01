@@ -740,9 +740,10 @@ impl World {
                 }
             }
         }
-        // Preserve the level supports of buildings, paving, natural features,
-        // reefs and existing saves. A waterfall also needs its entire pool.
-        if column.feature.is_none()
+        // Only single-plot vegetation may share dry terraces. Buildings,
+        // authored decks, edits, reefs and springs keep their level supports.
+        if column.building.is_none()
+            && column.surface.surface_id.is_none()
             && self.edit(coord).is_none()
             && column.profile.is_none()
             && !self.landmark_reserved(coord)
@@ -751,14 +752,14 @@ impl World {
             if let Some((kind, heights)) =
                 terrain::shoreline(self.generator, coord, column.surface, &self.pack)
             {
-                column.shore = Some(Shore {
+                column.shore = column.feature.is_none().then_some(Shore {
                     kind,
                     heights,
                     water: self.water_color,
                     smoothing: None,
                 });
             } else if !column.beach && column.basin.is_none() {
-                column.shore = self.terraces(coord, column.surface);
+                column.shore = self.terraces(coord, column.surface, column.feature);
             }
         }
         Ok(column)
@@ -1087,12 +1088,12 @@ impl Column<'_> {
     }
 
     fn count(&self, layers: &[ShoreBrick]) -> usize {
-        if self.shore.is_some() {
-            return usize::from(self.profile.as_ref().is_none_or(|p| p.top > BEDROCK))
-                + layers.len();
-        }
-        // Flat water has one bed piece and a surface elevation of zero.
-        usize::from(self.cap_bottom().is_some()) + self.feature.map_or(0, |f| f.parts.len())
+        let ground = if self.shore.is_some() {
+            usize::from(self.profile.as_ref().is_none_or(|p| p.top > BEDROCK)) + layers.len()
+        } else {
+            usize::from(self.cap_bottom().is_some())
+        };
+        ground + self.feature.map_or(0, |f| f.parts.len())
     }
 
     fn append(
@@ -1110,10 +1111,7 @@ impl Column<'_> {
         let prefix = format!("tile/{x}/{z}");
         if let Some(shore) = self.shore {
             shore.append(&prefix, [u, v], self.shore_top(shore), layers, out);
-            return Ok(());
-        }
-        let top = self.feature_y;
-        if let Some(start) = self.cap_bottom() {
+        } else if let Some(start) = self.cap_bottom() {
             out.push(Placement {
                 swing: 0,
                 key: format!("{prefix}/ground"),
@@ -1127,6 +1125,7 @@ impl Column<'_> {
             offset: [ox, oz],
         }) = self.feature
         {
+            let top = self.feature_y;
             let id = self.feature_id([x, z]).unwrap();
             for part in parts {
                 if world.missing_part([x, z], top, [ox, oz], part) {

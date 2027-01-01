@@ -406,66 +406,67 @@ impl World {
                         for [dx, top, dz] in shore.cells() {
                             ground(x + f64::from(dx), z + f64::from(dz), 2, base, top, true);
                         }
-                        continue;
-                    }
-                    // Packed courses may extend across plot boundaries. Emit
-                    // them once, even when only their far end touches the query.
-                    if let Some(foundation) = column.profile.as_deref() {
-                        if !foundation.is_solid(crate::BEDROCK) {
-                            ground(x, z, 8, base - 1, base, false);
-                        }
-                        for s in foundation.solids() {
-                            ground(
-                                x,
-                                z,
-                                8,
-                                crate::elevation(s.bottom),
-                                crate::elevation(s.top),
-                                false,
-                            );
-                        }
                     } else {
-                        ground(x, z, 8, base, shore.base(), false);
-                    }
-                    for [dx, top, dz] in shore.cells() {
-                        if flow.is_none() && top < 0 {
-                            let (u, v) = (x + f64::from(dx), z + f64::from(dz));
-                            visible(
-                                Collider::water([u, f64::from(top) / 3., v], [u + 2., 0., v + 2.]),
-                                None,
-                            );
+                        // Packed courses may extend across plot boundaries. Emit
+                        // them once, even when only their far end touches the query.
+                        if let Some(foundation) = column.profile.as_deref() {
+                            if !foundation.is_solid(crate::BEDROCK) {
+                                ground(x, z, 8, base - 1, base, false);
+                            }
+                            for s in foundation.solids() {
+                                ground(
+                                    x,
+                                    z,
+                                    8,
+                                    crate::elevation(s.bottom),
+                                    crate::elevation(s.top),
+                                    false,
+                                );
+                            }
+                        } else {
+                            ground(x, z, 8, base, shore.base(), false);
+                        }
+                        for [dx, top, dz] in shore.cells() {
+                            if flow.is_none() && top < 0 {
+                                let (u, v) = (x + f64::from(dx), z + f64::from(dz));
+                                visible(
+                                    Collider::water(
+                                        [u, f64::from(top) / 3., v],
+                                        [u + 2., 0., v + 2.],
+                                    ),
+                                    None,
+                                );
+                            }
+                        }
+                        if packed_shores.insert(chunk) {
+                            for id in self.shore_contacts(chunk).layers.bricks() {
+                                let brick =
+                                    BrickId::try_from(id.brick_id).unwrap().brick().unwrap();
+                                let [w, d] = Piece::new([0; 3], brick).footprint().map(f64::from);
+                                let h = crate::elevation(id.y as u16);
+                                let (u, v) = (id.x as f64, id.z as f64);
+                                let mut c = Collider::solid(
+                                    [u, f64::from(h) / 3., v],
+                                    [u + w, f64::from(h + brick.height_layers()) / 3., v + d],
+                                );
+                                if !overlaps(c) {
+                                    continue;
+                                }
+                                if let Query::Pick(pick) = query {
+                                    pick(c, id);
+                                    continue;
+                                }
+                                if matches!(query, Query::Player) {
+                                    c.sole_lift = DEFAULT_STUD_HEIGHT;
+                                }
+                                if query.check_studs(h + brick.height_layers()) {
+                                    studs(&brick, u, c.max[1], v, &mut visible);
+                                }
+                                visible(c, None);
+                            }
                         }
                     }
-                    if packed_shores.insert(chunk) {
-                        for id in self.shore_contacts(chunk).layers.bricks() {
-                            let brick = BrickId::try_from(id.brick_id).unwrap().brick().unwrap();
-                            let [w, d] = Piece::new([0; 3], brick).footprint().map(f64::from);
-                            let h = crate::elevation(id.y as u16);
-                            let (u, v) = (id.x as f64, id.z as f64);
-                            let mut c = Collider::solid(
-                                [u, f64::from(h) / 3., v],
-                                [u + w, f64::from(h + brick.height_layers()) / 3., v + d],
-                            );
-                            if !overlaps(c) {
-                                continue;
-                            }
-                            if let Query::Pick(pick) = query {
-                                pick(c, id);
-                                continue;
-                            }
-                            if matches!(query, Query::Player) {
-                                c.sole_lift = DEFAULT_STUD_HEIGHT;
-                            }
-                            if query.check_studs(h + brick.height_layers()) {
-                                studs(&brick, u, c.max[1], v, &mut visible);
-                            }
-                            visible(c, None);
-                        }
-                    }
-                    continue;
-                }
-                let top = column.feature_y;
-                if let Some(profile) = column.profile.as_deref() {
+                } else if let Some(profile) = column.profile.as_deref() {
                     if !profile.is_solid(crate::BEDROCK) {
                         ground(x, z, PLOT_STUDS as u8, base - 1, base, false);
                     }
@@ -502,6 +503,7 @@ impl World {
                         column.basin.is_some(),
                     );
                 }
+                let top = column.feature_y;
                 let modified = self.removed_in([px, pz], PLOT_STUDS);
                 // The pack guarantees a complete, level Quad deck. Use one
                 // continuous contact for movement, including across tile seams.

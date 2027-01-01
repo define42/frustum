@@ -839,3 +839,18 @@ test('a mined shoreline exposes masked studs, keeps deep cavities open and ends 
   assert.equal(overhang.length,2);
   assert.equal(overhang[1][2],Math.fround(-2/3));
 });
+
+test('vegetation on a dry slope survives both layered and coarse terrain rendering', () => {
+  const v = viewer();
+  const tile = {...grass, feature:'oak', parts:[['trunk',3,0,3]],
+    shore:{kind:'terrain',water:0,heights:Array.from({length:16},(_,i)=>i%4<2 ? 18 : 19)},
+    plates:[['sand',0,0],['sand',4,0]],
+    layers:[['grass',0,16,0,false],['grass',0,17,0,true],['sand',4,18,0,true]]};
+  for (const level of [0,32,33]) {
+    const rows = v.chunkRecords({tiles:[tile],levels:[level]});
+    const trunks = [];
+    for (let i=0; i<rows.length; i+=11)
+      if (rows[i+1]===3 && rows[i+3]===3) trunks.push(rows[i+2]);
+    assert.deepEqual(trunks,[6]);
+  }
+});

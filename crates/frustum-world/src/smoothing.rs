@@ -1,10 +1,16 @@
 //! Dry terraces share the shoreline grid so picking, collisions, mining and
 //! brick generation all see the same surface.
 use crate::{Shore, Surface, World};
-use frustum_content::TerrainSmoothing;
+use frustum_brick::{architecture::Piece, id::BrickId};
+use frustum_content::{Feature, TerrainSmoothing};
 
 impl World {
-    pub(super) fn terraces(&self, [x, z]: [i32; 2], surface: Surface<&str>) -> Option<Shore> {
+    pub(super) fn terraces(
+        &self,
+        [x, z]: [i32; 2],
+        surface: Surface<&str>,
+        feature: Option<Feature<'_>>,
+    ) -> Option<Shore> {
         let settings = self.pack.biome(surface.biome)?.terrain_smoothing;
         if !settings.enabled
             || settings.min_plate_size == 8
@@ -26,17 +32,80 @@ impl World {
                 z.saturating_add(i as i32 / 3 - 1),
             ];
             let other = self.generated_surface(p);
+            // A waterfall needs a level landing at its bank lip.
+            if other.water == Some("river")
+                && crate::terrain::waterfall(self.generator, p, &self.pack)
+                    == Some([x - p[0], z - p[1]])
+            {
+                return None;
+            }
             if other.water.is_none() && !other.sparse() && other.elevation > 0 {
                 *h = other.elevation;
             }
         }
-        let heights = interpolate(samples, settings);
+        let step = i32::from(settings.max_step_height);
+        let low = *samples.iter().min().unwrap();
+        let high = *samples.iter().max().unwrap();
+        // Keep one large cap where the entire neighbourhood fits one step.
+        // On gentle slopes try four quadrants before using the finest grid.
+        if high - low <= step {
+            return None;
+        }
+        let reach = (high - surface.elevation).max(surface.elevation - low);
+        let mut grid = settings;
+        if feature.is_none() && reach <= 2 * step {
+            grid.min_plate_size = 4;
+        }
+        let mut heights = interpolate(samples, grid);
+        if let Some(feature) = feature {
+            fit_base(&mut heights, settings, feature, surface.elevation);
+        }
         (heights.iter().any(|&h| h != heights[0])).then_some(Shore {
             kind: "terrain",
             heights,
             water: 0,
             smoothing: Some(settings),
         })
+    }
+}
+
+// Keep the original mounting height (and saved brick identities). Only level
+// cells under the roots, and leave room below low overhanging branches.
+fn fit_base(heights: &mut [i32; 16], settings: TerrainSmoothing, feature: Feature<'_>, mount: i32) {
+    let size = i32::from(settings.min_plate_size);
+    let step = i32::from(settings.max_step_height);
+    let mut clearance = [i32::MAX; 16];
+    let highest = *heights.iter().max().unwrap();
+    let [ox, oz] = feature.offset;
+    for part in feature.parts {
+        let [x, y, z] = part.at;
+        if y > 0 && mount + y >= highest {
+            continue;
+        }
+        let brick = BrickId::try_from(part.brick_id).unwrap().brick().unwrap();
+        let [w, d] = Piece::new(part.at, brick).footprint();
+        for row in (oz + z) / size..=(oz + z + d - 1) / size {
+            for col in (ox + x) / size..=(ox + x + w - 1) / size {
+                let cell = &mut clearance[(row * 4 + col) as usize];
+                *cell = (*cell).min(y);
+            }
+        }
+    }
+    // A bound at one cell relaxes by one step per grid edge. Applying
+    // these bounds to the whole slope preserves the step limit in both axes.
+    for (i, bottom) in clearance.into_iter().enumerate() {
+        if bottom == i32::MAX {
+            continue;
+        }
+        for (j, h) in heights.iter_mut().enumerate() {
+            let dx = (j as i32 % 4 * 2 / size - i as i32 % 4).abs();
+            let dz = (j as i32 / 4 * 2 / size - i as i32 / 4).abs();
+            let rise = step * (dx + dz);
+            *h = (*h).min(mount + bottom + rise);
+            if bottom == 0 {
+                *h = (*h).max(mount - rise);
+            }
+        }
     }
 }
 

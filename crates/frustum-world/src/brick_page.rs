@@ -426,7 +426,8 @@ impl World {
             if let Some(shore) = col.shore {
                 let i = (z - oz) / PLOTS * PAGE_CHUNKS + (x - ox) / PLOTS;
                 shores[i as usize].add(plot, shore, col.surface.water.is_none().then_some(tone))?;
-            } else if let Some(f) = col.feature.filter(|_| self.removed_in(plot, PLOT_STUDS)) {
+            }
+            if let Some(f) = col.feature.filter(|_| self.removed_in(plot, PLOT_STUDS)) {
                 page.bricks -= f
                     .parts
                     .iter()
