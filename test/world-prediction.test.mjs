@@ -79,9 +79,13 @@ test('predict exactly what was sent, including a one-frame press, turns and hear
   assert.deepEqual(sent[1],{type:'input',seq:2,movement:[1,0],jump:false,sprint:false});
   move(0,1);
   heartbeat();
+  assert.equal(sent.length,5);
+  assert.deepEqual(sent[4],sent[3]);
   move(0,1);
+  assert.equal(sent.at(-1).seq,4);
+  assert.equal(steps.at(-1)[0],4);
+  move(0,0);
   assert.equal(sent.at(-1).seq,5);
-  assert.equal(steps.at(-1)[0],5);
 });
 
 test('opening the frame report resets pending prediction before walking resumes', () => {

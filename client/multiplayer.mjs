@@ -106,8 +106,7 @@ function connectMultiplayer() {
   function stop() { steer(0,0,false,false); }
   setInterval(() => {
     if (!input || !(input.movement[0] || input.movement[1] || input.jump || input.sprint)) return;
-    // Give a long hold a fresh timing reference after a slow browser frame.
-    if (prediction) input.seq = ++inputSeq;
+    // Refresh the server timeout without restarting the held-tick counter.
     send(input);
   },200);
 
