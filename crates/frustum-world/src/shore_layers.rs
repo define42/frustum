@@ -254,7 +254,7 @@ struct Rect {
     buried: u16,
 }
 
-fn hidden_studs(mut cells: u16) -> u64 {
+pub(super) fn hidden_studs(mut cells: u16) -> u64 {
     let mut hidden = 0;
     while cells != 0 {
         let i = cells.trailing_zeros();

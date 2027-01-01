@@ -642,7 +642,19 @@ fn mining_keeps_features_and_shores_intact() {
     assert_eq!(&after.parts[1..], &original.parts[1..]);
     let shore = w.plot([53, 41]).unwrap();
     assert!(shore.shore.is_some());
-    assert!(w.mine_cell(53 * 8, 100, 41 * 8).is_err());
+    assert_eq!(w.mine_cell(53 * 8, 100, 41 * 8).unwrap(), 4);
+    let after = w.plot([53, 41]).unwrap();
+    assert_eq!(shore.parts, after.parts);
+    assert_eq!(shore.shore, after.shore);
+    for dx in 0..8 {
+        for dz in 0..8 {
+            assert!(!w
+                .terrain_at([53 * 8 + dx, 41 * 8 + dz])
+                .unwrap()
+                .is_solid(100));
+        }
+    }
+    assert!(w.restore_cell(53 * 8, 100, 41 * 8).unwrap());
     assert_eq!(shore, w.plot([53, 41]).unwrap());
 }
 

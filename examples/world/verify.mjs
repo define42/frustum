@@ -22,7 +22,7 @@ for (const [name, save] of Object.entries({trail, harbor, cave, riverbank:villag
 
 function output(ptr) {
   const data = JSON.parse(Buffer.from(wasm.memory.buffer, ptr, wasm.output_len()).toString());
-  assert.ifError(data.error);
+  assert.ifError(data?.error);
   return data;
 }
 
@@ -314,6 +314,46 @@ try {
       assert.deepEqual(spans,[[cell,0,32744],[cell,32745,32746]]);
       assert.ok(bank[i-7].faces.some(f=>f.normal[0]===-1 && f.min[1]===32744 && f.max[1]===32745));
     }
+  }
+
+  // The lake bank at (29, 0, -31) has a plate spanning two plots.
+  // Removing it exposes six studs across each of the first two rows.
+  {
+    const bank = {...init(),seed:201,removed:[{x:26,y:32745,z:-32,brickId:'0x17300003ACE48427'}]};
+    const inspect = (save,y) => {
+      init(save);
+      const tile = output(wasm.read_scene_chunk(0,-1,false))[35];
+      assert.deepEqual(output(wasm.read_scene_patch(0,-1,false,1n<<35n)),[tile]);
+      output(wasm.spawn_player(4,36));
+      const hit = output(wasm.mining_target(29,0,-31,29,4.65,-31,0,-1,0));
+      assert.deepEqual([hit.x,hit.y,hit.z,hit.protected],[29,y,-31,false]);
+      return tile;
+    };
+    const exposed = inspect(bank,32744);
+    assert.deepEqual(exposed.layers[0].slice(1),[0,-4,0,true,'0xffffffffffff0303']);
+    const words = Array(27).fill(0n);
+    words[24] = words[(32740%96)/4] = 1n<<35n; // One plate and the Full beneath it.
+    const mask = words.map(v=>v.toString(16).padStart(16,'0')).join('');
+    const cut = inspect({...bank,mined:[{chunk:[0,-1],section:341,mask}]},32739);
+    assert.deepEqual(cut.shoreFoundation,{top:32740});
+    assert.deepEqual(cut.layers[0].slice(1),[0,-9,0,true]);
+    assert.deepEqual(cut.layers.slice(1),exposed.layers.slice(1));
+  }
+
+  // A flow-only update changes buoyancy without resetting the player.
+  {
+    init({...init(),edits:[{plot:[0,0],column:{top:32748}}]});
+    assert.deepEqual(output(wasm.spawn_player(4,4)).position,[4,0,4]);
+    const replace = rows => {
+      const bytes = Buffer.from(JSON.stringify(rows));
+      const ptr = wasm.reserve_input(bytes.length);
+      new Uint8Array(wasm.memory.buffer,ptr,bytes.length).set(bytes);
+      assert.equal(output(wasm.set_flow()),null);
+      return output(wasm.step_player(0,0,false,false,200)).position[1];
+    };
+    const pool = Array.from({length:16},(_,i)=>[i%4*2,32748,(i>>2)*2,32766]);
+    assert.ok(Math.abs(replace(pool)-2)<1e-6);
+    assert.equal(replace([]),0);
   }
 
   // A cut on one side of a chunk seam must not switch the other bank

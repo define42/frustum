@@ -20,7 +20,7 @@ function fixture() {
   tiles[0] = {...grass,feature:'building.tower',groundMask:'all',parts:[[brick,0,0,0,'all'],[brick,0,4,0,'0x8000000000000001']]};
   const bytes = new TextEncoder().encode(JSON.stringify(tiles));
   const wasm = {
-    memory:bytes, output_len:()=>bytes.length, coast_base:()=>-55,
+    memory:bytes, output_len:()=>bytes.length, coast_base:()=>-55, sea_level:()=>32748,
     read_scene_chunk:(x,z)=>{ calls.reads.push([x,z]); return 0; },
   };
   const gpu = {
@@ -85,7 +85,7 @@ function fixture() {
     preload=createPreload({},'');
     const reset=changed=>preload.reset(42,new Uint8Array(),new Uint8Array(),changed);
     reset();
-    ({cache,reset,radarOffset,anchor:()=>anchor,
+    ({cache,reset,radarOffset,updateFlow,inWater,anchor:()=>anchor,
       record(x,z) {
         trace=createFrameLog();
         trace.begin(clock.time);
@@ -147,6 +147,25 @@ test('a missing prepared buffer counts as a repack without a second tile read', 
   assert.equal(shift.repacked,1);
   assert.equal(shift.loaded,0);
   assert.equal(v.calls.reads.length,0);
+});
+
+test('flow reaches staged and returning chunks without regenerating the strip', () => {
+  const v=fixture();
+  v.pump(32,60);
+  const key = '0,3';
+  assert.ok(v.staged.has(key));
+  const hasWater = () => v.cache.get(key).packed.records.some((n,i)=>i%11 === 10 && n < -128);
+  v.updateFlow([[2,32766,194,32772]]);
+  v.move(32,80);
+  assert.ok(hasWater());
+  assert.ok(v.inWater([2,7,194]));
+  v.move(32,47);
+  assert.ok(v.staged.has(key));
+  v.updateFlow([]);
+  v.move(32,80);
+  assert.ok(!hasWater());
+  assert.ok(!v.inWater([2,7,194]));
+  assert.deepEqual(v.calls.reads,[]);
 });
 
 test('diagonal prediction keeps hidden buffers separate and supports either first crossing', () => {

@@ -186,6 +186,17 @@ function connectMultiplayer() {
         lastRegion = region;
       }
     }
+    // Flow is a separate, replaceable region snapshot. It can advance
+    // without an edit, or be resent after init_region rebuilt the world.
+    // Apply it before replaying local movement against server collision.
+    if (data.flow !== undefined) {
+      const bytes = encoder.encode(JSON.stringify(data.flow));
+      const ptr = api.reserve_input(bytes.length);
+      if (!ptr) throw Error('Water region is too large');
+      new Uint8Array(api.memory.buffer,ptr,bytes.length).set(bytes);
+      read(api.set_flow());
+      updateFlow(data.flow);
+    }
     if (refresh) {
       // Do not interpolate a respawn from positions in the previous world.
       crowd.clear();

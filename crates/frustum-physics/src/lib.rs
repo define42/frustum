@@ -311,6 +311,13 @@ impl Player {
         self.start
     }
 
+    /// Adopt another validated dry start without moving the player, healing
+    /// damage, or disturbing a jump or swim in progress.
+    pub fn set_respawn(&mut self, spawn: &Self) {
+        self.start = spawn.start;
+        self.start_lift = spawn.start_lift;
+    }
+
     pub fn controller_state(&self) -> ControllerState {
         ControllerState {
             damage_remainder: self.damage_remainder,

@@ -134,12 +134,7 @@ impl World {
             return None;
         }
         let y = y as u32;
-        let (cell, solid) = self.visible_mining_cell(position, x, y, z).ok()?;
-        let base = self.base_column(cell.plot).ok()?;
-        if base.shore.is_some() {
-            return None;
-        }
-        let range = cell.range;
+        let (_, solid) = self.visible_mining_cell(position, x, y, z).ok()?;
         let supports_spawn = [0, 2]
             .into_iter()
             .all(|i| (solid.min[i]..solid.max[i]).contains(&spawn[i]))
@@ -152,7 +147,7 @@ impl World {
             point: None,
             min: solid.min,
             max: solid.max,
-            protected: supports_spawn || super::mineable(&base, range).is_err(),
+            protected: supports_spawn,
         })
     }
 

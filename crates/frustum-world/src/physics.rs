@@ -19,11 +19,17 @@ const OVERHANG: f64 = 1.125; // Seated feet past the front of a 2 × 1 mounting 
 #[derive(Clone, Copy)]
 pub(super) enum Query<'a> {
     Solids,
+    // Source volumes and solid geometry only. Flow must not feed itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    Sources,
     // Preserve ownership through the same query used for walking, including
     // swung doors and fragments whose mounting plot is outside the ray.
     Pick(&'a dyn Fn(Collider, crate::WorldBrickId)),
     Player,
-    Door { id: &'a str, sill: i32 },
+    Door {
+        id: &'a str,
+        sill: i32,
+    },
 }
 
 impl Query<'_> {
@@ -341,6 +347,32 @@ impl World {
                 let column = self
                     .unpacked_column([px, pz])
                     .expect("validated world biome and feature");
+                let flow = match query {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Query::Sources => None,
+                    _ => self.flow.get(&[px, pz]),
+                };
+                if let Some(spans) = flow {
+                    for dz in (0..8).step_by(2) {
+                        for dx in (0..8).step_by(2) {
+                            let (u, v) = (x + f64::from(dx), z + f64::from(dz));
+                            if u + 2. < min[0] || u > max[0] || v + 2. < min[1] || v > max[1] {
+                                continue;
+                            }
+                            let mut profile = column.terrain_at([dx, dz]).into_owned();
+                            profile.add_flow(spans, [u as i64, v as i64]);
+                            for s in profile.water {
+                                visible(
+                                    Collider::water(
+                                        [u, f64::from(crate::elevation(s.bottom)) / 3., v],
+                                        [u + 2., f64::from(crate::elevation(s.top)) / 3., v + 2.],
+                                    ),
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                }
                 let mut ground = |x: f64, z: f64, cells: u8, bottom: i32, top: i32, wet: bool| {
                     let side = f64::from(cells);
                     let floor = f64::from(top) / 3.;
@@ -357,7 +389,7 @@ impl World {
                         // Ground and shoreline cells have full stud grids.
                         studs(&Brick::new(cells, cells), x, floor, z, &mut visible);
                     }
-                    if wet && top < 0 {
+                    if flow.is_none() && wet && top < 0 {
                         visible(
                             Collider::water([x, floor, z], [x + side, 0., z + side]),
                             None,
@@ -367,7 +399,10 @@ impl World {
                 let base = crate::elevation(crate::BEDROCK);
                 if let Some(shore) = &column.shore {
                     let chunk = crate::chunk_of([px, pz]);
-                    if !matches!(query, Query::Pick(_)) && !self.removed_in(chunk, crate::STUDS) {
+                    if column.profile.is_none()
+                        && !matches!(query, Query::Pick(_))
+                        && !self.removed_in(chunk, crate::STUDS)
+                    {
                         for [dx, top, dz] in shore.cells() {
                             ground(x + f64::from(dx), z + f64::from(dz), 2, base, top, true);
                         }
@@ -375,9 +410,25 @@ impl World {
                     }
                     // Packed courses may extend across plot boundaries. Emit
                     // them once, even when only their far end touches the query.
-                    ground(x, z, 8, base, shore.base(), false);
+                    if let Some(foundation) = column.profile.as_deref() {
+                        if !foundation.is_solid(crate::BEDROCK) {
+                            ground(x, z, 8, base - 1, base, false);
+                        }
+                        for s in foundation.solids() {
+                            ground(
+                                x,
+                                z,
+                                8,
+                                crate::elevation(s.bottom),
+                                crate::elevation(s.top),
+                                false,
+                            );
+                        }
+                    } else {
+                        ground(x, z, 8, base, shore.base(), false);
+                    }
                     for [dx, top, dz] in shore.cells() {
-                        if top < 0 {
+                        if flow.is_none() && top < 0 {
                             let (u, v) = (x + f64::from(dx), z + f64::from(dz));
                             visible(
                                 Collider::water([u, f64::from(top) / 3., v], [u + 2., 0., v + 2.]),
@@ -428,7 +479,7 @@ impl World {
                             false,
                         );
                     }
-                    for water in &profile.water {
+                    for water in profile.water.iter().filter(|_| flow.is_none()) {
                         visible(
                             Collider::water(
                                 [x, f64::from(crate::elevation(water.bottom)) / 3., z],

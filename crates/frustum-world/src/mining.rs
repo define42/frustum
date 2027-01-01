@@ -99,6 +99,30 @@ impl MiningSection {
         Ok((chunk_of(plot), section))
     }
 
+    /// Consume one plot/course on a private copy during water recovery.
+    /// The three plate masks share a band. Their height is relative to the
+    /// original cap, so resolve that plot only when we reach these masks.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn take_excavation(&mut self, world: &World) -> Option<(i64, u32, i64)> {
+        let layer = self.mask.iter().position(|&bits| bits != 0)?;
+        let i = self.mask[layer].trailing_zeros() as i32;
+        let [x, z] = origin(self.chunk).expect("validated mining section");
+        let plot = [x + i % PLOTS, z + i / PLOTS];
+        let y = if layer < CELLS {
+            self.mask[layer] &= self.mask[layer] - 1;
+            self.section * SECTION_HEIGHT + layer as u16 * FULL
+        } else {
+            for mask in &mut self.mask[CELLS..] {
+                *mask &= !(1 << i);
+            }
+            let col = world.base_column(plot).expect("validated mining plot");
+            let top = col.mining_base().top;
+            top / FULL * FULL
+        };
+        let [x, z] = plot.map(|p| i64::from(p) * i64::from(PLOT_STUDS));
+        Some((x, u32::from(y), z))
+    }
+
     /// Compact storage format, one little-endian word per layer, bottom first.
     pub fn to_bytes(&self) -> [u8; LAYERS * 8] {
         let mut bytes = [0; LAYERS * 8];
@@ -148,7 +172,7 @@ impl World {
 
     fn cell(&self, x: i64, y: u32, z: i64) -> Result<Option<Cell>, String> {
         let (plot, section, mut layer) = address(x, y, z)?;
-        let top = self.base_column(plot)?.terrain_at([0, 0]).top;
+        let top = self.base_column(plot)?.mining_base().top;
         if y >= u32::from(top) {
             return Ok(None);
         }
@@ -204,13 +228,13 @@ impl World {
                 let i = used.trailing_zeros() as i32;
                 let plot = [x + i % PLOTS, z + i / PLOTS];
                 let col = self.base_column(plot)?;
-                let top = col.terrain_at([0, 0]).top;
+                let top = col.mining_base().top;
                 for (j, w) in s.mask.iter().enumerate() {
                     if w & bit(plot) == 0 {
                         continue;
                     }
                     let range = cut(s.section, j, top).ok_or("Invalid mining layer for surface")?;
-                    if mineable(&col, range)? == 0 {
+                    if mineable(&col, range) == 0 {
                         return Err("Mining mask targets empty terrain".into());
                     }
                 }
@@ -260,7 +284,7 @@ impl World {
         if index.is_ok_and(|i| self.changes.mined[i].mask[layer] & bit(plot) != 0) {
             return Ok(0);
         }
-        let count = mineable(&self.base_column(plot)?, range)?;
+        let count = mineable(&self.base_column(plot)?, range);
         if count == 0 {
             return Ok(0);
         }
@@ -277,6 +301,7 @@ impl World {
             i
         });
         sections[i].mask[layer] |= bit(plot);
+        self.invalidate_shore(chunk);
         // A cut changes one previously clear bit. Undo it directly if the
         // new surface blocks a door or the authoritative commit fails.
         if let Err(e) = self.check_doors().and_then(|_| commit(self)) {
@@ -311,6 +336,7 @@ impl World {
     }
 
     fn clear_mining_bit(&mut self, i: usize, plot: [i32; 2], layer: usize) {
+        self.invalidate_shore(chunk_of(plot));
         let sections = &mut self.changes.mined;
         sections[i].mask[layer] &= !bit(plot);
         if sections[i].mask == [0; LAYERS] {
@@ -323,13 +349,30 @@ impl World {
         if cuts.peek().is_none() {
             return;
         }
-        let mut profile = col.terrain_at([0, 0]).into_owned();
+        let mut profile = col.mining_base().into_owned();
         let top = profile.top;
         profile
             .cavities
             .extend(cuts.filter_map(|(section, layer)| cut(section, layer, top)));
         profile.merge_cuts();
-        if profile.top != top {
+        if col.shore.is_some() {
+            // Packed pieces remain mounted above the original foundation.
+            // Combine the same lower cut with each individual shore stack
+            // before applying any per-brick removals from the upper courses.
+            col.shore_profiles = Some(std::sync::Arc::new(std::array::from_fn(|i| {
+                let mut cell = col
+                    .terrain_at([(i % 4) as i32 * 2, (i / 4) as i32 * 2])
+                    .into_owned();
+                cell.cavities.clone_from(&profile.cavities);
+                if profile.top < top {
+                    cell.cavities.push(Span {
+                        bottom: profile.top,
+                        top,
+                    });
+                }
+                cell
+            })));
+        } else if profile.top != top && col.basin.is_none() {
             col.surface.elevation = elevation(profile.top);
         }
         col.profile = Some(Cow::Owned(profile));
@@ -356,18 +399,23 @@ impl crate::TerrainColumn {
     }
 }
 
-fn mineable(col: &Column<'_>, range: Span) -> Result<u16, String> {
-    if col.shore.is_some() {
-        return Err("Cannot mine a subdivided shoreline".into());
-    }
-    let profile = col.terrain_at([0, 0]);
-    if range.bottom < profile.top
-        && range.bottom / FULL == (profile.top - 1) / FULL
-        && col.surface.water.is_some()
-    {
-        return Err("Mining would remove a water bed".into());
-    }
-    Ok((range.bottom..range.top)
+fn mineable(col: &Column<'_>, range: Span) -> u16 {
+    let profile = col.mining_base();
+    (range.bottom..range.top)
         .filter(|&y| profile.is_solid(y))
-        .count() as u16)
+        .count() as u16
+}
+
+impl Column<'_> {
+    // The foundation ends where the packed courses begin, independent
+    // of which 2×2 sample the player is standing on or targeting.
+    fn mining_base(&self) -> Cow<'_, crate::TerrainColumn> {
+        if let Some(shore) = self.shore {
+            Cow::Owned(crate::TerrainColumn::flat(
+                crate::absolute_y(shore.base()).unwrap(),
+            ))
+        } else {
+            self.terrain_at([0, 0])
+        }
+    }
 }

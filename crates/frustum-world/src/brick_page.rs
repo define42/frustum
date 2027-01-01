@@ -36,6 +36,14 @@ fn design(id: u64) -> Parameters {
         .decode()
 }
 
+fn water_material(kind: &str) -> u8 {
+    match kind {
+        "ocean" => 2,
+        "river" => 4,
+        _ => 3,
+    }
+}
+
 // Ordinary paint can use the coarse diffuse shader and merged faces.
 // Other finishes need a full instance, even when the mesh is a box.
 fn finish(p: &Parameters) -> f32 {
@@ -174,6 +182,46 @@ impl Page {
         let owner = b.at[0] / STUDS + PAGE_CHUNKS * (b.at[2] / STUDS);
         self.blocks[owner as usize].push(b);
         self.pending += 1;
+        Ok(())
+    }
+
+    // On excavated banks the coarse 8×8 height field would bridge holes
+    // or drop surviving courses. Clip the composite profiles at the original
+    // foundation and emit the shared ground beneath them only once.
+    fn cut_shore(
+        &mut self,
+        [u, v]: [i32; 2],
+        shore: crate::Shore,
+        cells: &[crate::TerrainColumn; 16],
+        land: Option<u64>,
+        compact: bool,
+    ) -> Result<(), String> {
+        let dry = crate::Shore::dry_design(land)?;
+        let base = crate::absolute_y(shore.base()).unwrap();
+        for (cell, [x, h, z]) in cells.iter().zip(shore.cells()) {
+            let paint = crate::Shore::cell_design(dry, h);
+            for span in cell.solids().chain(cell.water.iter().copied()) {
+                let bottom = span.bottom.max(base);
+                let water = cell.water.contains(&span);
+                if bottom >= span.top || (!water && paint.opacity == 0) {
+                    continue;
+                }
+                self.block(
+                    Block {
+                        at: [u + x, crate::elevation(bottom), v + z],
+                        size: [2, i32::from(span.top - bottom), 2],
+                        color: if water { shore.water } else { paint.color },
+                        material: if water { water_material(shore.kind) } else { 1 },
+                    },
+                    compact,
+                    if water {
+                        0.
+                    } else {
+                        exposed_finish(&paint, bottom)
+                    },
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -366,34 +414,39 @@ impl World {
                 columns.push(([x, z], self.column([x, z])?));
             }
         }
-        let profiles =
-            crate::section::Profiles::new(self, [sx, sz], width, columns.iter().map(|(_, c)| c))?;
+        let profiles = crate::section::Profiles::new(
+            |p| self.column(p),
+            [sx, sz],
+            width,
+            columns.iter().map(|(_, c)| c),
+        )?;
         for (index, &(plot @ [x, z], ref col)) in columns.iter().enumerate() {
             let tone = col.ground_tone(self.seed(), plot)?;
+            page.bricks += col.count(&[]) as u32;
             if let Some(shore) = col.shore {
                 let i = (z - oz) / PLOTS * PAGE_CHUNKS + (x - ox) / PLOTS;
                 shores[i as usize].add(plot, shore, col.surface.water.is_none().then_some(tone))?;
-                page.bricks += 1; // shared support
-            } else {
-                page.bricks += col.count(&[]) as u32;
-                if let Some(f) = col.feature.filter(|_| self.removed_in(plot, PLOT_STUDS)) {
-                    page.bricks -= f
-                        .parts
-                        .iter()
-                        .filter(|p| self.missing_part(plot, col.feature_y, f.offset, p))
-                        .count() as u32;
-                }
+            } else if let Some(f) = col.feature.filter(|_| self.removed_in(plot, PLOT_STUDS)) {
+                page.bricks -= f
+                    .parts
+                    .iter()
+                    .filter(|p| self.missing_part(plot, col.feature_y, f.offset, p))
+                    .count() as u32;
             }
             let [u, v] = [x - ox, z - oz].map(|a| a * PLOT_STUDS);
             let y = col.surface.elevation;
-            let material = match col.surface.water {
-                Some("ocean") => 2,
-                Some("lake") => 3,
-                Some("river") => 4,
-                _ => 1,
-            };
+            let material = col.surface.water.map_or(1, water_material);
             let ground = design(tone);
             let water = col.surface.water.is_some();
+            let foundation = if let (Some(shore), Some(cells)) = (col.shore, &col.shore_profiles) {
+                page.cut_shore([u, v], shore, cells, (!water).then_some(tone), compact)?;
+                Some(crate::TerrainColumn::flat(
+                    crate::absolute_y(shore.base()).unwrap(),
+                ))
+            } else {
+                None
+            };
+            let profile = col.profile.as_deref().or(foundation.as_ref());
             // A page needs a lower bound for each block, never a list of
             // detailed faces. The first opening on any side exposes the
             // support, even when that opening is a cave under a high deck.
@@ -409,14 +462,23 @@ impl World {
                                 .first()
                                 .map_or(profile.top, |gap| gap.bottom),
                         ))
-                    } else if col.profile.is_some() {
+                    } else if other.shore_profiles.is_some() {
+                        other.shore.map(|s| s.base())
+                    } else if profile.is_some() {
                         Some(other.floor())
                     } else {
                         None
                     }
                 })
                 .min();
-            if let Some(profile) = col.profile.as_deref() {
+            if let Some(profile) = profile {
+                let rock = if let Some(shore) = col.shore {
+                    design(shore.support())
+                } else if let Some(basin) = col.basin {
+                    design(basin.bed())
+                } else {
+                    ground
+                };
                 // Keep the underside of an isolated chamber even when all
                 // four neighbours are solid up to the surface.
                 let first_open = profile
@@ -428,7 +490,7 @@ impl World {
                     .map_or(first_open, |y| y.min(first_open));
                 for s in profile.solids().chain(profile.water.iter().copied()) {
                     let liquid = profile.water.contains(&s);
-                    if !liquid && ground.opacity == 0 {
+                    if !liquid && rock.opacity == 0 {
                         continue;
                     }
                     let bottom = s.bottom.max(base.min(s.top - 1));
@@ -436,14 +498,24 @@ impl World {
                         Block {
                             at: [u, crate::elevation(bottom), v],
                             size: [PLOT_STUDS, i32::from(s.top - bottom), PLOT_STUDS],
-                            color: if liquid { 0x409dc8 } else { ground.color },
-                            material: if liquid { 3 } else { 1 },
+                            color: if !liquid {
+                                rock.color
+                            } else if water {
+                                ground.color
+                            } else {
+                                0x409dc8
+                            },
+                            material: if liquid {
+                                col.surface.water.map_or(3, water_material)
+                            } else {
+                                1
+                            },
                         },
                         compact,
                         if liquid {
                             0.
                         } else {
-                            exposed_finish(&ground, bottom)
+                            exposed_finish(&rock, bottom)
                         },
                     )?;
                 }
@@ -452,11 +524,11 @@ impl World {
                         Block {
                             at: [u, crate::elevation(crate::BEDROCK) - 1, v],
                             size: [PLOT_STUDS, 1, PLOT_STUDS],
-                            color: ground.color,
+                            color: rock.color,
                             material: 1,
                         },
                         compact,
-                        exposed_finish(&ground, crate::BEDROCK),
+                        exposed_finish(&rock, crate::BEDROCK),
                     )?;
                 }
             } else if water || ground.opacity != 0 {
@@ -836,6 +908,52 @@ mod tests {
             && r[3] == 0.
             && r[2] == crate::elevation(30060) as f32 / 3.
             && r[5] == (crate::STREET_LEVEL - 30060) as f32 / 3.));
+    }
+
+    #[test]
+    fn distant_shore_keeps_packed_layers_over_an_excavated_foundation() {
+        let mut world = sample_world(201, crate::GENERATOR_VERSION);
+        let chunk = [1, -4];
+        let shore = world.column([15, -30]).unwrap().shore.unwrap();
+        let foundation = crate::absolute_y(shore.base()).unwrap();
+        let plate = world
+            .chunk(chunk)
+            .unwrap()
+            .brick_ids()
+            .find(|b| b.anchor() == (126, 32744, -238))
+            .unwrap();
+        world.changes.removed.push(plate);
+        assert!(
+            world
+                .mine_cell(126, u32::from(foundation - 1), -238)
+                .unwrap()
+                > 0
+        );
+
+        let (_, _, rows) = decode(&world, chunk);
+        // The buried 2×8 plate spans two plots with another plate above.
+        // Only the first plot's 8×8 support has been lowered.
+        let filled = |z: f32, layer: u16| {
+            let y = (crate::elevation(layer) as f32 + 0.5) / 3.;
+            rows.iter().any(|r| {
+                r[0] == 0.
+                    && (r[1]..r[1] + r[4]).contains(&63.)
+                    && (r[2]..r[2] + r[5]).contains(&y)
+                    && (r[3]..r[3] + r[6]).contains(&z)
+            })
+        };
+        assert!(!filled(19., foundation - 1));
+        for z in [19., 25.] {
+            assert!(!filled(z, 32744));
+            assert!(filled(z, 32745));
+            assert!(filled(z, 32746)); // natural water
+        }
+        let patch = world.meshed_brick_cell(chunk, 0).unwrap();
+        let count = u32::from_le_bytes(patch[4..8].try_into().unwrap());
+        assert_eq!(
+            count as usize,
+            world.chunk(chunk).unwrap().brick_ids().len()
+        );
     }
 
     #[test]

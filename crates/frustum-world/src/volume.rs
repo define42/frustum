@@ -155,26 +155,12 @@ impl World {
     /// Water at a sea-relative position in studs. Include both contact planes,
     /// matching the movement controller at the surface and on the bed.
     pub fn water_at(&self, [x, y, z]: [f64; 3]) -> Option<Span> {
-        let plot = [x, z].map(|v| (v / f64::from(PLOT_STUDS)).floor() as i32);
-        let col = self.column(plot).ok()?;
         let height = y * 3. + f64::from(SEA_LEVEL);
-        if let Some(profile) = col.profile {
-            return profile
-                .water
-                .iter()
-                .copied()
-                .find(|s| height >= f64::from(s.bottom) && height <= f64::from(s.top));
-        }
-        let bed = col
-            .shore
-            .map_or_else(|| col.floor(), |shore| shore.height_at([x, z]));
-        (bed < 0
-            && (col.shore.is_some() || col.basin.is_some())
-            && (f64::from(bed) / 3. ..=0.).contains(&y))
-        .then(|| Span {
-            bottom: absolute_y(bed).unwrap(),
-            top: SEA_LEVEL,
-        })
+        self.terrain_at([x.floor() as i64, z.floor() as i64])
+            .ok()?
+            .water
+            .into_iter()
+            .find(|s| height >= f64::from(s.bottom) && height <= f64::from(s.top))
     }
 
     /// Resolve a stud in world coordinates, including shore subcells.
@@ -183,10 +169,14 @@ impl World {
         let [Ok(x), Ok(z)] = studs.map(|p| i32::try_from(p.div_euclid(side))) else {
             return Err("Terrain query is outside the signed plot grid".into());
         };
-        Ok(self
+        let mut profile = self
             .column([x, z])?
             .terrain_at(studs.map(|p| p.rem_euclid(side) as i32))
-            .into_owned())
+            .into_owned();
+        if let Some(spans) = self.flow.get(&[x, z]) {
+            profile.add_flow(spans, studs.map(|v| v.div_euclid(2) * 2));
+        }
+        Ok(profile)
     }
 
     pub fn edit_column(&mut self, plot: [i32; 2], column: TerrainColumn) -> Result<(), String> {

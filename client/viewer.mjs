@@ -220,17 +220,64 @@ function tile(x, z) {
   return cache.get(cx + ',' + cz)?.tiles[(z - cz*8)*8 + (x - cx*8)];
 }
 
+// Runtime water is independent of the saved terrain sent to workers.
+// Each 2×2 stud sample can have several disjoint vertical spans.
+let flowCells = new Map(), flowMasks = new Map();
+function updateFlow(rows) {
+  const cells = new Map(), masks = new Map(), changed = new Map();
+  for (const [x,bottom,z,top] of rows) {
+    const key = x+','+z;
+    if (!cells.has(key)) cells.set(key,[]);
+    cells.get(key).push({x,z,bottom,top});
+  }
+  // An edge cell also controls the visible water face in the next plot.
+  function mark(map,{x,z}) {
+    const add = (i,j) => {
+      const key = Math.floor(i/8)+','+Math.floor(j/8);
+      const flag = 1n << BigInt((j&7)*8+(i&7));
+      map.set(key,(map.get(key) ?? 0n) | flag);
+    };
+    const i = Math.floor(x/8), j = Math.floor(z/8);
+    add(i,j);
+    if ((x&7) === 0) add(i-1,j);
+    if ((x&7) === 6) add(i+1,j);
+    if ((z&7) === 0) add(i,j-1);
+    if ((z&7) === 6) add(i,j+1);
+  }
+  for (const [key,list] of cells) {
+    const old = flowCells.get(key);
+    mark(masks,list[0]);
+    if (old?.length !== list.length ||
+        list.some((s,i)=>s.bottom !== old[i].bottom || s.top !== old[i].top))
+      mark(changed,list[0]);
+  }
+  for (const [key,list] of flowCells) if (!cells.has(key)) mark(changed,list[0]);
+  flowCells = cells;
+  flowMasks = masks;
+  for (const [key,mask] of changed) {
+    const chunk = cache.get(key);
+    if (!chunk) continue;
+    chunk.repack = (chunk.repack ?? 0n) | mask;
+    if (anchor) anchor.flowChanged = true;
+    dirty = true;
+  }
+}
+
 // The same half-open two-stud cells as Shore::height_at, including west
 // and north of the origin. Normal plots retain their original height.
-function poolAt(column,y) {
-  const height = y*3 + api.sea_level();
-  return column.water?.find(w => w.bottom <= height && height < w.top);
+function poolAt(t,x,y,z) {
+  const spans = flowCells.size ? flowCells.get(Math.floor(x/2)*2+','+Math.floor(z/2)*2) : null;
+  if (!spans && !t?.column) return;
+  const sea = api.sea_level(), height = y*3 + sea;
+  // A cut below a lake connects two intervals. Use their total depth for
+  // the swimming controls and camera even when the eye passes the old bed.
+  const water = spans ? waterSpans(t,(Math.floor(z/2)&3)*4 + (Math.floor(x/2)&3),sea,spans) : t.column.water;
+  return water?.find(w => w.bottom <= height && height < w.top);
 }
 
 function inWater([x,y,z]) {
   const t = tile(Math.floor(x/8),Math.floor(z/8));
-  if (t?.column) return !!poolAt(t.column,y);
-  return y < 0 && (!t || bedAt(t,x,z) <= y*3);
+  return !!poolAt(t,x,y,z) || (!t?.column && y < 0 && (!t || bedAt(t,x,z) <= y*3));
 }
 
 function bedAt(tile, x, z) {
@@ -256,7 +303,7 @@ function windowAxis(value, previous) {
 function stream(cx, cz, radius, lod, eye) {
   const moved = !anchor || anchor.stale || cx !== anchor.cx || cz !== anchor.cz ||
     radius !== anchor.radius || lod !== anchor.lod;
-  if (!moved && Math.hypot(eye[0]-anchor.x,eye[2]-anchor.z) < 2) return;
+  if (!moved && !anchor.flowChanged && Math.hypot(eye[0]-anchor.x,eye[2]-anchor.z) < 2) return;
   const start = performance.now();
   if (moved) {
     if (trace && anchor) trace.sample.shifted = cx !== anchor.cx || cz !== anchor.cz;
@@ -283,14 +330,18 @@ function stream(cx, cz, radius, lod, eye) {
               cached.bricks += tile.count - cached.tiles[i].count;
               cached.tiles[i] = tile;
             }
-            cached.cutShore = cached.tiles.some(t => t.shoreSolids || t.shoreFloor != null);
+            cached.cutShore = cached.tiles.some(t => t.shoreSolids || t.shoreFoundation || t.shoreFloor != null);
             cached.emitters = undefined;
-            cached.repack = cached.patch;
+            cached.repack = (cached.repack ?? 0n) | cached.patch;
             cached.patch = 0n;
           }
           continue;
         }
         const prepared = walking ? preload?.take(key,cx,cz,eye) : null;
+        // A worker knows the saved terrain only. A retained chunk returning
+        // from the outer ring can also contain water which has since drained.
+        if (prepared?.packed) prepared.repack =
+          (prepared.packed.flowMask ?? 0n) | (flowMasks.get(key) ?? 0n);
         if (trace) {
           if (!prepared) trace.sample.loaded++;
           else if (prepared.levels) trace.sample.reused++;
@@ -307,12 +358,14 @@ function stream(cx, cz, radius, lod, eye) {
   }
   anchor.x = eye[0];
   anchor.z = eye[2];
+  anchor.flowChanged = false;
   let bricks = 0, instances = 0, upload = moved;
   for (const chunk of cache.values()) {
     if (updateDetail(chunk,cx,cz,radius,lod,eye) || chunk.repack) {
       if (chunk.rebuild || chunk.repack) {
         const selectors = lod === 3 ? [] : null;
-        const records = chunkRecords(chunk,selectors);
+        const mask = flowMasks.get(chunk.x+','+chunk.z);
+        const records = chunkRecords(chunk,selectors,mask && {mask,cells:flowCells,tile});
         chunk.repack = 0n;
         trace?.phase('uploadsMs');
         renderer.sceneChunk(chunk.x,chunk.z,records,lod === 3,chunk.packed?.selectors ?? new Uint32Array(),chunk.levels);
@@ -352,7 +405,7 @@ function location(x, z, yaw) {
   // Use world studs even when the renderer rebases at a chunk boundary.
   const bed = bedAt(plot,view.x,view.z);
   const y = player ? player.position[1] : (plot.lakeLevel ?? (plot.column ? bed : Math.max(0,bed)))/3;
-  const pool = plot.column && poolAt(plot.column,y);
+  const pool = poolAt(plot,view.x,y,view.z);
   const naturalWater = !plot.column && bed < 0;
   const position = [view.x,y,view.z].map(Math.round).join(', ');
   if ($('position').textContent !== position) $('position').textContent = position;
@@ -503,7 +556,7 @@ function draw(cx,cz) {
     renderer.walk(eye,target,fov,aspect,shift,foot);
     const cameraTile = tile(Math.floor(eye[0]/8)+cx*8,Math.floor(eye[2]/8)+cz*8);
     const column = cameraTile?.column;
-    const pool = column && poolAt(column,eye[1]);
+    const pool = poolAt(cameraTile,eye[0]+cx*64,eye[1],eye[2]+cz*64);
     if (pool) renderer.waterVolume(2,(pool.top-api.sea_level())/3,(pool.bottom-api.sea_level())/3);
     else {
       // Match the near-plane allowance in visibility.rs. Use the camera's

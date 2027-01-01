@@ -12,7 +12,7 @@ impl ChunkColumns<'_> {
         world: &'a World,
     ) -> Result<crate::section::Profiles<'a>, String> {
         crate::section::Profiles::new(
-            world,
+            |p| world.column(p),
             self.columns[0].0,
             PLOTS as usize,
             self.columns.iter().map(|(_, c, _)| c),

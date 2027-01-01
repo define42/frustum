@@ -133,8 +133,8 @@ function viewer(plot = () => grass) {
     finishes = Array.from({length:8},()=>Array(16).fill(-1));
     const decode = design;
     design = id => fixtures[id] ?? decode(id);
-    geometry = (info,level=0,hidden) => hidden ? 999 : 17 + 3*info.shape + level;
-    ({cache, windowAxis, stream, expandChunk, updateDetail, chunkRecords, anchor:()=>anchor})
+    geometry = (info,level=0,hidden) => info.meshId < 0n ? Number(-info.meshId) : hidden ? 999 : 17 + 3*info.shape + level;
+    ({cache, windowAxis, stream, expandChunk, updateDetail, chunkRecords, updateFlow, inWater, poolAt, anchor:()=>anchor})
   `, {document, TextDecoder, performance, gpu, pages, generate, fixtures:designs, online:null});
   function walk(x,z) {
     const cx = state.windowAxis(x,state.anchor()?.cx);
@@ -367,6 +367,51 @@ test('special ground uses the ID on both support and cap and keeps its picking b
   }
 });
 
+test('flow-only updates repack changed plots while the camera stands still', () => {
+  const v = viewer();
+  v.walk(2,2);
+  const owner = v.cache.get('-1,0');
+  const records = owner.packed.records;
+  const flow = [[-6,32766,2,32772],[-6,32775,2,32778]];
+  v.reads.length = v.uploads.length = 0;
+  v.updateFlow(flow);
+  assert.equal(owner.repack,1n<<7n);
+  assert.equal(v.inWater([-5,7,3]),true);
+  assert.equal(v.inWater([-5,8,3]),false);
+  assert.equal(v.inWater([-5,9,3]),true);
+  assert.equal(v.inWater([-4,7,3]),false);
+  v.walk(2,2);
+  assert.ok(owner.packed.records.length > records.length);
+  v.updateFlow(flow);
+  v.walk(2,2);
+  assert.deepEqual(v.uploads,['-1,0']);
+  v.updateFlow([]);
+  v.walk(2,2);
+  assert.deepEqual(v.uploads,['-1,0','-1,0']);
+  assert.deepEqual(owner.packed.records,records);
+  assert.deepEqual(v.reads,[]);
+  assert.deepEqual(v.moves,[[0,0,true]]);
+});
+
+test('a water front clips against a pool and a ledge across a signed chunk boundary', () => {
+  const flowFaces = runInNewContext(script('chunks')+'\nflowFaces');
+  const faces = [];
+  const flow = {
+    cells:new Map([['-2,2',[{bottom:32734,top:32745}]],['0,2',[{bottom:32738,top:32739}]]]),
+    tile:x=>x < 0 ? {column:{top:32734}} :
+      {column:{top:32741,cavities:[{bottom:32736,top:32740}],water:[{bottom:32742,top:32747}]}},
+  };
+  const draw = flowFaces(flow,32748,(...face)=>faces.push(face));
+  draw(-2,2);
+  assert.deepEqual(faces.filter(f=>f[0]===1),[
+    [1,0,32736,2,0,2,2], [1,0,32739,2,0,1,2], [1,0,32741,2,0,1,2],
+  ]);
+  assert.equal(faces.filter(f=>f[0]===2).length,0);
+  faces.length = 0;
+  draw(0,2);
+  assert.deepEqual(faces.filter(f=>f[0]===0),[[0,0,32745,2,0,2,2]]);
+});
+
 test('a natural river beside a dry cut keeps its exposed side and one wave sheet', () => {
   const v = viewer();
   const faces = [
@@ -385,6 +430,16 @@ test('a natural river beside a dry cut keeps its exposed side and one wave sheet
   assert.equal(rows[35],-200);
   assert.equal(rows[38],199);
   assert.ok(rows[43] < -(1<<19)); // rock below the bed
+  const lowered = {...tile,column:{top:32742,water:[{bottom:32745,top:32748}]}};
+  const mined = v.chunkRecords({tiles:[lowered],levels:[7]},[]);
+  assert.equal(mined.length,rows.length);
+  assert.equal(mined[10],6);
+  v.updateFlow([[0,32742,0,32745]]);
+  for (const y of [-1.5,-.5]) {
+    const pool = v.poolAt(lowered,1,y,1);
+    assert.deepEqual([pool.bottom,pool.top],[32742,32748]);
+  }
+  assert.equal(v.poolAt(lowered,3,-1.5,1),undefined);
 });
 
 test('only opaque rock spans block water and the cave stays open', () => {
@@ -670,11 +725,47 @@ test('an excavated bank retains a gap under a plate at every local detail level'
     v.updateDetail(chunk,0,0,2,lod,[4,5,4]);
     assert.ok(chunk.levels[0] & 32);
     const rows = v.chunkRecords(chunk);
-    assert.equal(rows.length,5*11);
+    assert.equal(rows.length,8*11); // two bounds, four walls, covered top and surviving plate
     assert.equal(rows[10],8);
     assert.equal(rows[21],8);
     assert.equal(rows[2]+rows[5],0);
     assert.equal(rows[13],Math.fround(1/3));
     assert.equal(rows[24],Math.fround(-80/3));
+    assert.equal(rows[27],Math.fround(80/3));
+    assert.ok((-128-rows[32]) & (1<<20));
+    assert.equal((-128-rows[32])>>21,0);
   }
+});
+
+test('a mined shoreline exposes masked studs, keeps deep cavities open and ends at bedrock', () => {
+  const v = viewer();
+  const support = encodeBrickId(8,8,'quad',0x415642);
+  const tile = {...grass,shore:{kind:'lake',water:0x4267a4,heights:Array(16).fill(1)},
+    layers:[[support,0,-1,0,true,'0x303']],shoreSolids:[[0,0,32748]]};
+  function draw(t,level=33,selectors) {
+    const records = v.chunkRecords({tiles:[t],levels:[level]},selectors);
+    return Array.from({length:records.length/11},(_,i)=>Array.from(records.slice(i*11,i*11+11)));
+  }
+  const exposed = draw(tile);
+  assert.equal(exposed.at(-1)[0],999); // 8×8 support deck uses the mask
+  assert.equal(exposed.at(-1)[2],0);
+  const cut = {...tile, layers:[[support,0,-7,0,true]],
+    shoreSolids:[[0,0,32648],[0,32652,32742]],shoreFloor:-110,
+    shoreFoundation:{top:32742,cavities:[{bottom:32648,top:32652}]}};
+  const records = draw(cut);
+  const walls = records.filter(r=>r[0]===1);
+  assert.deepEqual(walls.map(r=>[Math.round(r[2]*3),Math.round((r[2]+r[5])*3)]),[[-110,-100],[-96,-6]]);
+  assert.deepEqual(walls.map(r=>(-128-r[10])>>21),[0,2]);
+  assert.deepEqual(records.filter(r=>r[0]===20).map(r=>Math.round(r[2]*3)),[-100,-6]);
+  assert.equal(records.find(r=>r[0]===3)[2],-32); // underside of the roof
+  const selectors = [];
+  draw(cut,33,selectors);
+  assert.equal(selectors.filter(n=>(n>>8&255)===33).length,2);
+  const bed = {...tile,layers:[],shoreSolids:[],shoreFoundation:{top:0}};
+  const atBed = draw(bed);
+  assert.equal(atBed.length,1);
+  assert.deepEqual(atBed[0].slice(0,7),[4,0,-10916,0,8,1,8]);
+  const overhang = draw({...bed,layers:[['sand',0,-2,0,true]]});
+  assert.equal(overhang.length,2);
+  assert.equal(overhang[1][2],Math.fround(-2/3));
 });

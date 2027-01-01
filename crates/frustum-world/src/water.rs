@@ -206,15 +206,18 @@ impl Shore {
         &self,
         prefix: &str,
         [u, v]: [i32; 2],
+        top: i32,
         layers: &[crate::ShoreBrick],
         out: &mut Vec<Placement>,
     ) {
-        out.push(Placement {
-            swing: 0,
-            key: format!("{prefix}/ground"),
-            at: [u, self.base() - 1, v],
-            brick_id: self.support(),
-        });
+        if top > crate::MIN_ELEVATION {
+            out.push(Placement {
+                swing: 0,
+                key: format!("{prefix}/ground"),
+                at: [u, top - 1, v],
+                brick_id: self.support(),
+            });
+        }
         for brick in layers {
             let [dx, y, dz] = brick.at;
             let cell = 4 * (dz / 2) + dx / 2;
@@ -320,7 +323,7 @@ mod tests {
         builder.add([1, 2], bank, None).unwrap();
         let layers = builder.finish([0, 0]);
         let mut parts = Vec::new();
-        bank.append("p", [8, 16], layers.owned([1, 2]), &mut parts);
+        bank.append("p", [8, 16], bank.base(), layers.owned([1, 2]), &mut parts);
         let mut courses: Vec<_> = parts
             .iter()
             .map(|part| {

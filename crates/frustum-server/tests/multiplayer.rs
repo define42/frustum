@@ -240,8 +240,13 @@ async fn mining_is_private_to_the_sender_and_published_in_both_snapshots() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/harbor.json");
     let mut save: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     save["buildings"] = json!([]);
-    save["edits"] = json!([{"plot":[0,4],"elevation":19},{"plot":[1,4],"elevation":19},
-        {"plot":[0,5],"elevation":19}]);
+    save["edits"] = json!([
+        {"plot":[0,4],"elevation":19},{"plot":[1,4],"elevation":19},
+        {"plot":[0,5],"elevation":19},{"plot":[-1,5],"elevation":19},
+        {"plot":[0,6],"elevation":19},{"plot":[1,6],"elevation":19},
+        {"plot":[2,5],"elevation":19},
+        {"plot":[1,5],"column":{"top":32760,"water":[{"bottom":32760,"top":32767}]}}
+    ]);
     fs::write(dir.path().join("mine.json"), save.to_string()).unwrap();
     command.args(["--world", "mine.json"]);
     let (_server, url) = start_server(command).await;
@@ -264,6 +269,17 @@ async fn mining_is_private_to_the_sender_and_published_in_both_snapshots() {
         let snapshot = until(socket, |s| s["revision"] == 2).await;
         assert_eq!(snapshot["type"], "snapshot");
         assert_eq!(snapshot["changes"]["mined"][0]["section"], 341);
+        // A slow socket might see both the cut and first water step at once.
+        let flooded = |s: &Value| {
+            s["flow"]
+                .as_array()
+                .is_some_and(|spans| spans.contains(&json!([6, 32766, 40, 32767])))
+        };
+        if !flooded(&snapshot) {
+            let water = until(socket, flooded).await;
+            assert_eq!(water["revision"], 2);
+            assert!(water.get("changes").is_none());
+        }
     }
     send(&mut b, request).await;
     let rejected = until(&mut b, |s| s["type"] == "error").await;

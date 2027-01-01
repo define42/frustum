@@ -46,6 +46,74 @@ function design(hex) {
 
 const waterMaterial = { ocean:4, lake:5, river:6 };
 const waterTint = { ocean:.86, lake:1.16, river:1.35 };
+// Arbitrary liquid volumes use the transparent pass. Sea-level refraction
+// assumes one shared horizontal plane.
+const liquidColor = [.055,.37,.57], liquidFinish = -128-(3 | 2<<4 | 5<<11 | 4<<14);
+
+function waterSpans(t,index,sea,flow) {
+  const water = [...(flow ?? []), ...(t?.column?.water ?? [])];
+  const bed = t?.shore?.heights[index] ?? (t?.basin ? -t.basin.depth : 0);
+  if (bed < 0 && !t.column) water.push({bottom:sea+bed,top:sea});
+  const wet = [];
+  for (const span of water.sort((a,b)=>a.bottom-b.bottom)) {
+    const last = wet.at(-1);
+    if (last && last.top >= span.bottom) last.top = Math.max(last.top,span.top);
+    else wet.push({bottom:span.bottom,top:span.top});
+  }
+  return wet;
+}
+
+// Combine fixed water and the moving water front for rendering only.
+// Adjacent cells can have different floors, roofs and multiple wet layers.
+// Clip against the neighbouring solids as well as the water so a buried
+// passage never draws through a wall or tints the same view twice.
+function flowFaces(flow,sea,emit) {
+  const samples = new Map();
+  function sample(x,z) {
+    const key = x+','+z;
+    if (samples.has(key)) return samples.get(key);
+    const t = flow.tile(Math.floor(x/8),Math.floor(z/8));
+    const index = ((z&7)>>1)*4 + ((x&7)>>1);
+    const rock = [];
+    if (t?.shoreSolids) {
+      for (const [i,bottom,top] of t.shoreSolids) if (index === i) rock.push({bottom,top});
+    } else if (t) {
+      let bottom = 0;
+      for (const gap of t.column?.cavities ?? []) {
+        rock.push({bottom,top:gap.bottom});
+        bottom = gap.top;
+      }
+      const top = t.column?.top ?? sea + (t.shore ? t.shore.heights[index] :
+        t.basin ? -t.basin.depth : t.elevation);
+      rock.push({bottom,top});
+    }
+    const wet = waterSpans(t,index,sea,flow.cells.get(key));
+    const seaSurface = t?.basin || t?.shore?.heights[index] < 0;
+    const cell = {rock,wet,seaSurface,blocked:[...rock,...wet].sort((a,b)=>a.bottom-b.bottom)};
+    samples.set(key,cell);
+    return cell;
+  }
+  return (x,z) => {
+    const {rock,wet,seaSurface} = sample(x,z);
+    const solid = y => rock.some(s => s.bottom <= y && y < s.top);
+    for (const {bottom,top} of wet) {
+      if (!(seaSurface && top === sea) && !solid(top)) emit(3,x,top,z,2,0,2);
+      if (bottom > 0 && !solid(bottom-1)) emit(2,x,bottom,z,2,0,2);
+      for (const [face,dx,dz] of [[0,-2,0],[1,2,0],[4,0,-2],[5,0,2]]) {
+        let low = bottom;
+        const side = high => emit(face,x+Math.max(0,dx),low,z+Math.max(0,dz),
+          Math.abs(dz),high-low,Math.abs(dx));
+        for (const s of sample(x+dx,z+dz).blocked) {
+          if (s.bottom >= top) break;
+          if (s.bottom > low) side(s.bottom);
+          low = Math.max(low,s.top);
+          if (low >= top) break;
+        }
+        if (low < top) side(top);
+      }
+    }
+  };
+}
 
 function topColor(tile) {
   const color = design(tile.tone).color;
@@ -90,7 +158,7 @@ function updateDetail(chunk, cx, cz, radius, lod, eye) {
     chunk.levels = new Uint8Array(tiles.length);
     chunk.bricks = tiles.reduce((count, t) => count + t.count, 0);
     chunk.shore = tiles.some(t => t.shore);
-    chunk.cutShore = tiles.some(t => t.shoreSolids || t.shoreFloor != null);
+    chunk.cutShore = tiles.some(t => t.shoreSolids || t.shoreFoundation || t.shoreFloor != null);
   }
   // Shore bricks can span plots. Keep their supporting layers together.
   const layered = chunk.cutShore || chunk.shore && lod > 0 &&
@@ -123,7 +191,7 @@ function updateDetail(chunk, cx, cz, radius, lod, eye) {
 // Walking keeps all detail levels resident. Each selector identifies a plot
 // and the flags it needs on and off. Explorer can cover 225 chunks, so only
 // pack its selected geometry. Both paths use the same placement rules.
-function chunkRecords(chunk, selectors) {
+function chunkRecords(chunk, selectors, flow) {
   const {tiles, levels} = chunk;
   // Walking stores every detail variant. Reuse unchanged runs on edits,
   // except when a window shift has also changed a waterfall selector.
@@ -134,7 +202,7 @@ function chunkRecords(chunk, selectors) {
   let records = new Float32Array(11 * tiles.length * (selectors ? 16 : 4));
   let used = 0;
   const bottom = api.coast_base();
-  let plot, level;
+  let plot, level, resampleWater;
   function reserve(length) {
     if (length <= records.length) return;
     const larger = new Float32Array(Math.max(length, records.length*2));
@@ -235,7 +303,7 @@ function chunkRecords(chunk, selectors) {
     for (const {min:[x,y,z],max:[a,b,c],normal,water,ignoreSeaTint} of t.faces) {
       // The shared wave pass draws only the top of natural water. An
       // exposed vertical edge beside a dry cut still needs a liquid face.
-      if (water && !t.column && normal[1] > 0) continue;
+      if (water && (resampleWater || (t.basin || !t.column) && normal[1] > 0 && y === sea)) continue;
       const axis = normal.findIndex(n => n !== 0);
       const meshId = -BigInt(1 + 2*axis + (normal[axis]>0));
       const size = [a-x || 1, (b-y)/3 || 1, c-z || 1];
@@ -249,14 +317,12 @@ function chunkRecords(chunk, selectors) {
         if (plate) brick = design(plate[0]);
       }
       if (!water && !brick.opacity) continue;
-      // Arbitrary liquid volumes use the transparent pass. Sea-level
-      // refraction assumes one shared horizontal plane.
       const surface = normal[1] > 0 && (y !== top || t.featureY != null || t.groundMask !== 'all');
       // The dry flag is per face so the entrance stays dry even when the
       // camera is outside and a different part of the frame contains water.
       const plateFinish = 8 | (3<<4) | (7<<14); // Ordinary studded plate.
       const finish = surface && brick.material > -128 ? plateFinish : brick.finish;
-      const material = water ? -128-(3 | 2<<4 | 5<<11 | 4<<14)
+      const material = water ? liquidFinish
         : ignoreSeaTint ? -128-(finish | dryTerrainFinish | (surface ? 1<<17 : 0))
         : !surface ? brick.material : brick.material <= -128 ? brick.material-(1<<17) : 3;
       // Keep the original deck and its stud mask up close. The sparse
@@ -271,11 +337,55 @@ function chunkRecords(chunk, selectors) {
       // Bits 21–22 count exposed Quad plates above the last aligned Full.
       // A face clipped below the cap must keep its original Full joints.
       const cap = wall ? Math.max(0, b - Math.max(y, top - top%4)) : 0;
-      const color = water ? [.055,.37,.57] : brick.color;
+      const color = water ? liquidColor : brick.color;
       instance(0,deck ? full : 0,{meshId},color,u+x,(y-sea)/3,v+z,...size,
         wall ? -128-(brick.finish | terrainWallFinish | (cap<<21) | (ignoreSeaTint ? dryTerrainFinish : 0)) : material);
     }
   }
+  // The shoreline has a shared 8×8 support below its rectangular courses.
+  // Keep the support's top as a deck only. Drawing a separate one-Quad
+  // body here would split the top Full at a height divisible by four.
+  function shoreFoundation(t,u,v) {
+    const sea = api.sea_level(), profile = t.shoreFoundation;
+    const top = profile?.top ?? sea + t.layers[0][2] + 1;
+    const cap = top ? t.layers[0] : null;
+    const brick = design((cap ?? t.plates[0])[0]);
+    if (brick.opacity === 0) return;
+    const {color,material} = brick;
+    const gaps = profile?.cavities ?? [];
+    // The skirt normally ends at the local coast cutoff. A neighbouring
+    // tunnel or shaft may expose a deeper part of this wall.
+    const floor = sea + Math.min(t.wallBase ?? bottom,t.shoreFloor ?? bottom);
+    const face = (meshId,x,y,z,w,h,d,finish=material,excluded=0) =>
+      instance(layers,excluded,{meshId},color,u+x,(y-sea)/3,v+z,w,h,d,finish);
+    let lo = 0;
+    for (let i=0; i<=gaps.length; i++) {
+      const hi = gaps[i]?.bottom ?? top;
+      const base = Math.max(lo,floor);
+      if (hi > base) {
+        const height = (hi-base)/3;
+        const plates = Math.max(0,hi-Math.max(base,top-top%4));
+        const wall = -128-(brick.finish | terrainWallFinish | (plates<<21));
+        face(-1n,0,base,0,1,height,8,wall);
+        face(-2n,8,base,0,1,height,8,wall);
+        face(-5n,0,base,0,8,height,1,wall);
+        face(-6n,0,base,8,8,height,1,wall);
+      }
+      if (lo > 0) face(-3n,0,lo,0,8,1,8);
+      // Only the uppermost deck can still touch packed pieces. Bedrock
+      // has no brick body or studs, even at the bottom of a cavity.
+      const exposed = hi > 0 && (hi !== top || cap[4]);
+      if (exposed) instance(layers|full,0,brick,color,u,(hi-sea)/3,v,1,1,1,
+        material,terrainDeck,hi === top ? cap[5] : undefined);
+      face(-4n,0,hi,0,8,1,8,material,exposed ? full : 0);
+      lo = gaps[i]?.top;
+    }
+  }
+  const sea = flow && api.sea_level();
+  const liquid = flow && flowFaces(flow,sea,(face,x,y,z,w,h,d) => {
+    const meshId = -BigInt(face+1);
+    instance(0,0,{meshId},liquidColor,x-chunk.x*64,(y-sea)/3,z-chunk.z*64,w||1,h/3||1,d||1,liquidFinish);
+  });
   for (plot=0; plot<tiles.length; plot++) {
     if (starts) starts[plot] = used/11;
     if (prior && !(chunk.repack & (1n << BigInt(plot)))) {
@@ -289,6 +399,11 @@ function chunkRecords(chunk, selectors) {
     const t = tiles[plot];
     level = levels[plot];
     const u = (plot%8)*8, v = Math.floor(plot/8)*8;
+    resampleWater = flow && (flow.mask & (1n << BigInt(plot)));
+    if (resampleWater) {
+      for (let z=0; z<8; z+=2) for (let x=0; x<8; x+=2)
+        liquid(chunk.x*64+u+x,chunk.z*64+v+z);
+    }
     if (t.shore) {
       const { kind, water, heights } = t.shore;
       const tint = [16,8,0].map(bit => linear((water >> bit) & 255) * waterTint[kind]);
@@ -319,14 +434,17 @@ function chunkRecords(chunk, selectors) {
       }
       if (!selectors && !(level & layers)) continue;
       const foundation = t.layers[0];
-      const base = design(foundation[0]);
-      const floor = t.shoreFloor;
-      const finish = base.material <= -128 ? base.material : 0;
-      if (floor != null && floor < foundation[2] && base.opacity !== 0)
-        instance(layers,0,0,base.color,u,floor/3,v,8,(foundation[2]-floor)/3,8,finish);
-      else if (foundation[2] > bottom && base.opacity !== 0)
-        support(layers,0,0,base.color,u,foundation[2],v,8,8,finish);
-      for (const [hex, ox, y, oz, exposed, hidden] of t.layers) {
+      let first = 0;
+      if (t.shoreFoundation || foundation[4] || t.shoreFloor != null && t.shoreFloor <= foundation[2]) {
+        shoreFoundation(t,u,v);
+        if (t.shoreFoundation?.top !== 0) first = 1;
+      } else {
+        const base = design(foundation[0]);
+        if (foundation[2] > bottom && base.opacity !== 0)
+          support(layers,0,0,base.color,u,foundation[2],v,8,8,base.material <= -128 ? base.material : 0);
+      }
+      for (let i=first; i<t.layers.length; i++) {
+        const [hex, ox, y, oz, exposed, hidden] = t.layers[i];
         const brick = design(hex);
         if (brick.opacity === 0) continue;
         const exact = exposed ? full : 0;
@@ -400,7 +518,7 @@ function chunkRecords(chunk, selectors) {
   if (used !== records.length) records = records.slice(0,used);
   if (starts) {
     starts[tiles.length] = used/11;
-    chunk.packed = {starts,records,selectors:new Uint32Array(selectors)};
+    chunk.packed = {starts,records,selectors:new Uint32Array(selectors),flowMask:flow?.mask};
   } else chunk.packed = null;
   return records;
 }

@@ -9,6 +9,7 @@ mod building_parts;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod controls;
 mod door;
+mod flow;
 mod grid;
 mod homestead;
 mod landmark;
@@ -32,6 +33,8 @@ mod volume;
 mod wasm;
 mod water;
 mod world_brick;
+#[cfg(not(target_arch = "wasm32"))]
+pub use flow::WaterSimulation;
 pub use mining::{MiningSection, MiningTarget, MINING_REACH};
 pub use section::{SectionKind, TerrainFace, TerrainSampler, TerrainSection};
 pub use section_edit::{SectionEdit, TerrainFill};
@@ -265,6 +268,7 @@ pub struct World {
     templates: Arc<BTreeMap<String, CachedTemplate>>,
     changes: Changes,
     shore_cache: shore_layers::ContactCache,
+    flow: flow::Flow,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
     // Plot to northwest anchor for explicitly placed large scenery.
     placed: BTreeMap<[i32; 2], [i32; 2]>,
@@ -360,6 +364,7 @@ impl World {
             templates: Arc::new(templates),
             changes,
             shore_cache: Default::default(),
+            flow: Default::default(),
             lots: BTreeMap::new(),
             placed: BTreeMap::new(),
             sites: Arc::default(),
@@ -684,7 +689,8 @@ impl World {
                 .shore_contacts(chunk_of(coord))
                 .profiles
                 .get(&coord)
-                .cloned();
+                .cloned()
+                .or(col.shore_profiles);
         }
         Ok(col)
     }
@@ -1038,7 +1044,10 @@ struct Column<'a> {
 
 impl Column<'_> {
     fn floor(&self) -> i32 {
-        self.basin.map_or(self.surface.elevation, |b| -b.depth)
+        self.profile.as_ref().map_or_else(
+            || self.basin.map_or(self.surface.elevation, |b| -b.depth),
+            |c| elevation(c.top),
+        )
     }
 
     // Generate the name only for exported data. Collision queries borrow
@@ -1067,9 +1076,16 @@ impl Column<'_> {
         (self.floor() > MIN_ELEVATION).then(|| self.floor() - self.cap_height())
     }
 
+    fn shore_top(&self, shore: Shore) -> i32 {
+        self.profile
+            .as_ref()
+            .map_or_else(|| shore.base(), |p| elevation(p.top))
+    }
+
     fn count(&self, layers: &[ShoreBrick]) -> usize {
         if self.shore.is_some() {
-            return 1 + layers.len();
+            return usize::from(self.profile.as_ref().is_none_or(|p| p.top > BEDROCK))
+                + layers.len();
         }
         // Flat water has one bed piece and a surface elevation of zero.
         usize::from(self.cap_bottom().is_some()) + self.feature.map_or(0, |f| f.parts.len())
@@ -1088,8 +1104,8 @@ impl Column<'_> {
             return Err(format!("Chunk exceeds {MAX_PARTS} parts"));
         }
         let prefix = format!("tile/{x}/{z}");
-        if let Some(shore) = &self.shore {
-            shore.append(&prefix, [u, v], layers, out);
+        if let Some(shore) = self.shore {
+            shore.append(&prefix, [u, v], self.shore_top(shore), layers, out);
             return Ok(());
         }
         let top = self.feature_y;

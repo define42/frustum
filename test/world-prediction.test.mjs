@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../client/multiplayer.mjs',import.meta.url)
 
 function client(welcome = {}) {
   let socket, heartbeat, now = 0, size;
-  const sent = [], steps = [], sync = [];
+  const sent = [], steps = [], sync = [], order = [];
   class Socket {
     static OPEN = 1;
     readyState = 1;
@@ -18,7 +18,11 @@ function client(welcome = {}) {
   const api = {
     memory,
     reserve_input(n) { size = n; return 8; },
+    set_flow() {
+      order.push(['physics',JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer,8,size)))]);
+    },
     reconcile_player(reset,edited) {
+      order.push('predict');
       const frame = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer,8,size)));
       sync.push({reset,edited,frame});
       return true;
@@ -28,6 +32,7 @@ function client(welcome = {}) {
   const report = {open:false};
   const page = {
     api, read:result=>result, pack:{}, TextEncoder, URL, WebSocket:Socket,
+    loadRegion:()=>order.push('world'), updateFlow:rows=>order.push(['render',structuredClone(rows)]),
     window:{location:{href:'https://example.test/'}}, history:{},
     document:{addEventListener(){},querySelector:()=>({})},
     $:id=>id==='frameReport'?report:{classList:{add(){}},querySelector:()=>({})},
@@ -42,8 +47,21 @@ function client(welcome = {}) {
   const state = {id:1,position:[0,0,0],distance:0,respawns:0};
   const snapshot = prediction => receive({type:'snapshot',players:[state],revision:1,online:1,prediction});
   const move = (x,z,ticks=1) => online.move(x,z,false,false,now+=17,ticks);
-  return {sent,steps,sync,move,snapshot,heartbeat,report,state,online,receive};
+  return {sent,steps,sync,move,snapshot,heartbeat,report,state,online,receive,order};
 }
+
+test('flow arrives after terrain and before prediction, including flow-only frames and drainage', () => {
+  const {order,state,receive,online,sent} = client();
+  const frame = {type:'snapshot',players:[state],revision:7,online:1,prediction:{seq:0,held:0}};
+  const flow = [[-2,32740,2,32748]];
+  receive({...frame,changes:{seed:201,edits:[]},flow});
+  receive(frame);
+  receive({...frame,flow:[]});
+  assert.deepEqual(order,['world',['physics',flow],['render',flow],'predict','predict',
+    ['physics',[]],['render',[]],'predict']);
+  assert.equal(online.revision,7);
+  assert.deepEqual(sent,[]);
+});
 
 test('predict exactly what was sent, including a one-frame press, turns and heartbeats', () => {
   const {sent,steps,sync,move,snapshot,heartbeat} = client();

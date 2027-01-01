@@ -59,7 +59,7 @@ pub(super) struct Profiles<'a> {
 
 impl<'a> Profiles<'a> {
     pub fn new(
-        world: &'a World,
+        column: impl Fn([i32; 2]) -> Result<Column<'a>, String>,
         origin: [i32; 2],
         width: usize,
         columns: impl Iterator<Item = &'a Column<'a>>,
@@ -68,7 +68,7 @@ impl<'a> Profiles<'a> {
         let height = columns.len() / width;
         let mut border = Vec::with_capacity(2 * (width + height));
         let mut push = |d| -> Result<(), String> {
-            border.push(neighbour(origin, d).map(|p| world.column(p)).transpose()?);
+            border.push(neighbour(origin, d).map(&column).transpose()?);
             Ok(())
         };
         for z in 0..height as i32 {
@@ -136,7 +136,7 @@ impl<'a> TerrainSampler<'a> {
         let neighbours = DIRECTIONS.map(|d| neighbour(plot, d));
         for p in std::iter::once(plot).chain(neighbours.into_iter().flatten()) {
             if let std::collections::hash_map::Entry::Vacant(slot) = self.columns.entry(p) {
-                slot.insert(self.world.column(p)?);
+                slot.insert(self.world.render_column(p)?);
             }
         }
         let col = &self.columns[&plot];
@@ -149,6 +149,23 @@ impl<'a> TerrainSampler<'a> {
 }
 
 impl World {
+    // Native renderers and section inspection see the same water as physics.
+    // Keep authoritative sources separate in the underlying column. The
+    // browser overlays water in JS to avoid resending the terrain to workers.
+    fn render_column(&self, plot: [i32; 2]) -> Result<Column<'_>, String> {
+        let mut col = self.column(plot)?;
+        if let Some(spans) = self.flow.get(&plot) {
+            let [x, z] = plot.map(|n| i64::from(n) * i64::from(PLOT_STUDS));
+            col.shore_profiles = Some(std::sync::Arc::new(std::array::from_fn(|i| {
+                let [u, v] = [(i % 4) as i32 * 2, (i / 4) as i32 * 2];
+                let mut profile = col.terrain_at([u, v]).into_owned();
+                profile.add_flow(spans, [x + i64::from(u), z + i64::from(v)]);
+                profile
+            })));
+        }
+        Ok(col)
+    }
+
     pub fn terrain_sampler(&self) -> TerrainSampler<'_> {
         TerrainSampler {
             world: self,
@@ -222,9 +239,14 @@ impl World {
         let bounds = bounds(section)?;
         let [x, z] = origin(chunk)?;
         let columns = (0..PLOTS * PLOTS)
-            .map(|i| self.column([x + i % PLOTS, z + i / PLOTS]))
+            .map(|i| self.render_column([x + i % PLOTS, z + i / PLOTS]))
             .collect::<Result<Vec<_>, _>>()?;
-        let profiles = Profiles::new(self, [x, z], PLOTS as usize, columns.iter())?;
+        let profiles = Profiles::new(
+            |p| self.render_column(p),
+            [x, z],
+            PLOTS as usize,
+            columns.iter(),
+        )?;
         let mut faces = Vec::new();
         let mut full = true;
         let mut occupied = false;
@@ -282,8 +304,8 @@ impl World {
     /// Rebuild sparse plots and their four neighbours using the same span
     /// subtraction as the section query. Never iterate over vertical slices.
     pub fn terrain_faces(&self, plot: [i32; 2]) -> Result<Option<Vec<TerrainFace>>, String> {
-        let col = self.column(plot)?;
-        let profiles = Profiles::new(self, plot, 1, std::iter::once(&col))?;
+        let col = self.render_column(plot)?;
+        let profiles = Profiles::new(|p| self.render_column(p), plot, 1, std::iter::once(&col))?;
         Ok(Self::faces_for(&col, profiles.adjacent(0)))
     }
 
@@ -295,7 +317,11 @@ impl World {
         faces: &mut Vec<TerrainFace>,
         mut visit: impl FnMut(&TerrainColumn),
     ) {
-        let size = if col.shore.is_some() { 2 } else { PLOT_STUDS };
+        let size = if col.shore.is_some() || col.shore_profiles.is_some() {
+            2
+        } else {
+            PLOT_STUDS
+        };
         for z in (0..PLOT_STUDS).step_by(size as usize) {
             for x in (0..PLOT_STUDS).step_by(size as usize) {
                 let profile = col.terrain_at([x, z]);
@@ -344,7 +370,11 @@ impl World {
                         };
                         other
                     };
-                    let step = if other.shore.is_some() { 2 } else { size };
+                    let step = if other.shore.is_some() || other.shore_profiles.is_some() {
+                        2
+                    } else {
+                        size
+                    };
                     for j in (0..size).step_by(step as usize) {
                         let along = if dx == 0 { x } else { z } + j;
                         let across =

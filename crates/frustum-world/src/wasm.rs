@@ -97,6 +97,18 @@ fn initialize(
     })
 }
 
+/// Replace the server's transient water without replacing the predictor,
+/// controls, pack or durable edits. The input is a complete region.
+#[no_mangle]
+pub extern "C" fn set_flow() -> *const u8 {
+    output(|s| {
+        let world = s.world.as_mut().ok_or("Missing world")?;
+        let spans = serde_json::from_slice(&s.input).map_err(|e| e.to_string())?;
+        world.replace_flow(spans)?;
+        Ok(b"null".to_vec())
+    })
+}
+
 /// Read once per pack change, independently of streamed chunk data.
 #[no_mangle]
 pub extern "C" fn read_map_colors() -> *const u8 {
@@ -204,7 +216,7 @@ pub extern "C" fn read_meshed_brick_cell(cx: i32, cz: i32, cell: usize) -> *cons
     })
 }
 
-// Design ID, local X, absolute Y, local Z, any studs exposed, and an
+// Design ID, local X, sea-relative Y, local Z, any studs exposed, and an
 // optional coverage mask. Hex strings survive the JS 53-bit integer limit.
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -250,6 +262,8 @@ struct Tile<'a> {
     shore_solids: Option<Vec<[u16; 3]>>,
     #[serde(rename = "shoreFloor", skip_serializing_if = "Option::is_none")]
     shore_floor: Option<i32>,
+    #[serde(rename = "shoreFoundation", skip_serializing_if = "Option::is_none")]
+    shore_foundation: Option<&'a crate::TerrainColumn>,
     beach: bool,
     ground: String,
     tone: String,
@@ -270,7 +284,7 @@ struct Tile<'a> {
 }
 
 /// Send chunk-local features and terrain samples. Shore tiles also carry
-/// the physical bricks they own, using plot-local X/Z and absolute Y.
+/// the physical bricks they own, using plot-local X/Z and sea-relative Y.
 #[no_mangle]
 pub extern "C" fn read_chunk(cx: i32, cz: i32) -> *const u8 {
     chunk_tiles(cx, cz, false, false, None)
@@ -381,13 +395,22 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
             }
             let layers = col.shore.map(|shore| {
                 let mut pieces = Vec::with_capacity(1 + owned.len());
-                pieces.push(Layer::Uniform(
-                    format!("0x{:016X}", shore.support()),
-                    0,
-                    shore.base() - 1,
-                    0,
-                    false,
-                ));
+                let top = col.shore_top(shore);
+                if let Some(y) = crate::absolute_y(top).filter(|&y| y > 0) {
+                    let hidden = col.shore_profiles.as_ref().map_or(u64::MAX, |cells| {
+                        let covered = cells
+                            .iter()
+                            .enumerate()
+                            .fold(0u16, |bits, (i, p)| bits | (u16::from(p.is_solid(y)) << i));
+                        crate::shore_layers::hidden_studs(covered)
+                    });
+                    let id = format!("0x{:016X}", shore.support());
+                    pieces.push(if compact && hidden != 0 && hidden != u64::MAX {
+                        Layer::Partial(id, 0, top - 1, 0, true, mask(hidden))
+                    } else {
+                        Layer::Uniform(id, 0, top - 1, 0, hidden != u64::MAX)
+                    });
+                }
                 for brick in owned {
                     let [x, y, z] = brick.at;
                     let id = format!("0x{:016X}", brick.brick_id);
@@ -414,11 +437,12 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                     None
                 },
                 base: compact.then(|| {
-                    if col.profile.is_some() {
+                    if let Some(shore) = col.shore {
+                        shore.base()
+                    } else if col.profile.is_some() {
                         col.cap_bottom().unwrap_or(crate::MIN_ELEVATION)
                     } else {
-                        col.shore
-                            .map_or_else(|| col.basin.map_or(-1, |b| -b.depth - 1), |s| s.base())
+                        col.basin.map_or(-1, |b| -b.depth - 1)
                     }
                 }),
                 basin: col.basin,
@@ -461,7 +485,12 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                 count,
                 layers,
                 parts,
-                column: col.profile.as_deref().map(std::borrow::Cow::Borrowed),
+                shore_foundation: col.shore.and(col.profile.as_deref()),
+                column: if col.shore.is_some() {
+                    None
+                } else {
+                    col.profile.as_deref().map(std::borrow::Cow::Borrowed)
+                },
             });
         }
         serde_json::to_vec(&tiles).map_err(|e| e.to_string())

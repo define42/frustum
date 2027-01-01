@@ -141,7 +141,10 @@ impl Column<'_> {
             Ok(())
         };
         if let Some(shore) = self.shore {
-            check([0, shore.base() - 1, 0])?;
+            let top = self.shore_top(shore);
+            if top > crate::MIN_ELEVATION {
+                check([0, top - 1, 0])?;
+            }
             for layer in layers {
                 check(layer.at)?;
             }

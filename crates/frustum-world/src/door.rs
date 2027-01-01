@@ -137,22 +137,27 @@ impl StreetDoor {
 
 impl World {
     pub(super) fn has_leaf(&self, b: &Structure, leaf: DoorLeaf) -> bool {
-        if self.changes.removed.is_empty() {
-            return true;
-        }
-        let matches =
-            |d: &StreetDoor| leaf == DoorLeaf::Both || d.leaf == leaf || d.leaf == DoorLeaf::Both;
-        if let Some(lot) = self.lots.get(&b.plot) {
-            lot.doors
-                .iter()
-                .any(|d| matches(d) && !self.is_removed(d.mount))
+        self.changes.removed.is_empty() || self.door_mounts(b, leaf).next().is_some()
+    }
+
+    /// Resolve installed leaves at their fixed mounts after a door action.
+    /// A restored natural house can lose its explicit lot when it closes.
+    pub fn door_mounts(
+        &self,
+        b: &Structure,
+        leaf: DoorLeaf,
+    ) -> impl Iterator<Item = crate::WorldBrickId> + '_ {
+        let (doors, home) = if let Some(lot) = self.lots.get(&b.plot) {
+            (lot.doors.as_slice(), None)
         } else {
-            self.home_at(b.plot).is_some_and(|h| {
-                h.leaves()
-                    .iter()
-                    .any(|d| matches(d) && !self.is_removed(d.relative_mount(h.plot, h.elevation)))
-            })
-        }
+            let home = self.home_at(b.plot);
+            (home.map(|h| h.leaves()).unwrap_or_default(), home)
+        };
+        doors
+            .iter()
+            .filter(move |d| leaf == DoorLeaf::Both || d.leaf == leaf || d.leaf == DoorLeaf::Both)
+            .map(move |d| home.map_or(d.mount, |h| d.relative_mount(h.plot, h.elevation)))
+            .filter(|id| !self.is_removed(*id))
     }
 
     fn street_doors(&self) -> impl Iterator<Item = (&str, &StreetDoor)> {

@@ -9,8 +9,8 @@ use frustum_content::Pack;
 use frustum_mcp::live_render::{Figure, Snapshot};
 use frustum_world::live::{ControllerId, Edit, Inspect, Operation, Walk};
 use frustum_world::{
-    chunk_of, origin, Changes, Input, Player, State, World, WorldAction, WorldBrickId, LOCAL_REACH,
-    STUDS,
+    chunk_of, origin, Changes, Input, Player, State, WaterSimulation, World, WorldAction,
+    WorldBrickId, LOCAL_REACH, STUDS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,6 +19,9 @@ use tokio::sync::oneshot;
 
 const CAPACITY: usize = 32;
 pub const MINE_TICKS: u64 = 15;
+// Ten water steps per second, with a shared work limit across all miners.
+const WATER_TICKS: u64 = 6;
+const WATER_BUDGET: usize = 256;
 const MCP_IDLE_TICKS: u64 = 5 * 60 * 60;
 // Cover the walking brick scene plus room for the chase camera and the
 // previous worker window during a chunk crossing.
@@ -187,6 +190,34 @@ impl Guest {
         [x, z].map(|n| (n / f64::from(STUDS)).floor() as i32)
     }
 
+    fn repair_flooded_starts(&mut self, world: &World, fallback: [f64; 2]) {
+        let flooded =
+            |position| world.flow_touches(position) && Player::spawn(world, position).is_err();
+        let start = self.owner.spawn();
+        if flooded(start) {
+            let Ok(dry) = world
+                .spawn_player([start[0], start[2]])
+                .or_else(|_| world.spawn_player(fallback))
+            else {
+                return;
+            };
+            self.player.set_respawn(&dry);
+            match &mut self.owner {
+                Owner::Browser(c) => {
+                    c.spawn = dry.respawn_position();
+                    self.dirty = true;
+                }
+                Owner::Mcp { spawn, .. } => *spawn = dry.respawn_position(),
+            }
+        }
+        if let Owner::Browser(c) = &mut self.owner {
+            if flooded(c.position) {
+                c.position = c.spawn;
+                self.dirty = true;
+            }
+        }
+    }
+
     fn step(&mut self, world: &World, tick: u64) -> Option<oneshot::Sender<Value>> {
         let input = match &mut self.owner {
             Owner::Browser(_) => {
@@ -241,8 +272,16 @@ impl Guest {
     }
 }
 
+// Kept by one socket so a slow reader can skip any number of water steps.
+pub struct SnapshotKey {
+    revision: u64,
+    edits: Region,
+    flow_tick: u64,
+    flow: Vec<(i64, u16, i64, u16)>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
-pub struct Region {
+struct Region {
     center: [i32; 2],
     radius: i32,
 }
@@ -337,6 +376,8 @@ enum WorldSource {
 pub struct Game {
     // A render can keep an immutable revision alive while edits commit a new one.
     world: Arc<World>,
+    water: WaterSimulation,
+    flow_tick: u64,
     bundled_pack: Vec<u8>,
     // Sent once per connection or world change. None selects the bundled pack.
     content_pack: Option<String>,
@@ -377,6 +418,8 @@ impl Game {
             store.save(revision, Some(world.changes()), &[])?;
         }
         Ok(Self {
+            water: WaterSimulation::new(&world),
+            flow_tick: 0,
             world: Arc::new(world),
             bundled_pack: bundled_pack.to_vec(),
             content_pack: saved_pack.map(|bytes| STANDARD.encode(bytes)),
@@ -540,6 +583,19 @@ impl Game {
             }
         }
         self.tick += 1;
+        if self.tick.is_multiple_of(WATER_TICKS)
+            && !self.water.is_idle()
+            && self
+                .water
+                .step(Arc::make_mut(&mut self.world), WATER_BUDGET)
+        {
+            // Flow is derived from committed excavations. It does not change
+            // SQLite, invalidate door actions or advance the edit revision.
+            self.flow_tick = self.tick;
+            for guest in self.guests.values_mut() {
+                guest.repair_flooded_starts(&self.world, self.spawn);
+            }
+        }
         self.guests.retain(|&id, g| {
             if matches!(g.owner, Owner::Mcp { .. }) && self.tick - g.last_input >= MCP_IDLE_TICKS {
                 return false;
@@ -702,10 +758,13 @@ impl Game {
                         [u + side as f64, 0., v + side as f64],
                     )
                 })?;
+                self.water.excavate(world, x, y, z, None);
                 json!({"type":"mineAck","x":x,"y":y,"z":z,"removedQuads":removed,"revision":next})
             }
             Command::MineBrick { brick, point } => {
                 world.mine_brick_for_player(&guest.player, brick, point, commit)?;
+                self.water
+                    .excavate(world, brick.x, brick.y, brick.z, Some(brick));
                 json!({"type":"mineAck","brick":brick,"revision":next})
             }
             _ => unreachable!(),
@@ -738,10 +797,33 @@ impl Game {
             return Err("Expected 1 to 64 edits".into());
         }
         let mut candidate = (*self.world).clone();
+        // A new obstruction or source can disconnect any downstream cells.
+        // Stage the reset on the candidate so rejected edits preserve flow.
+        let reset_water = edits
+            .iter()
+            .any(|e| !matches!(e, WorldAction::MineCell { .. } | WorldAction::Door(_)));
+        if reset_water {
+            candidate.clear_flow();
+        }
+        let mut openings = Vec::new();
         let mut batch = EditBatch::default();
         for edit in edits {
             batch.record(&edit, self.world.changes())?;
-            edit.apply(&mut candidate)?;
+            match edit {
+                WorldAction::MineCell { x, y, z } if !reset_water => {
+                    if candidate.mine_cell(x, y, z)? != 0 {
+                        openings.push((x, y, z, None));
+                    }
+                }
+                WorldAction::Door(action) if !reset_water => {
+                    let leaf = action.leaf;
+                    let building = action.apply(&mut candidate)?;
+                    for id in candidate.door_mounts(&building, leaf) {
+                        openings.push((id.x, id.y, id.z, Some(id)));
+                    }
+                }
+                _ => edit.apply(&mut candidate)?,
+            }
         }
         self.world.check_door_swings(
             &candidate,
@@ -773,6 +855,13 @@ impl Game {
         }
         self.store
             .save_edits(next, candidate.changes(), &players, batch)?;
+        if reset_water {
+            self.water = WaterSimulation::new(&candidate);
+        } else {
+            for (x, y, z, brick) in openings {
+                self.water.excavate(&candidate, x, y, z, brick);
+            }
+        }
         self.finish_checkpoints(affected, players);
         self.world = Arc::new(candidate);
         self.revision = next;
@@ -855,6 +944,7 @@ impl Game {
         )?;
         self.pending.clear();
         self.guests = guests;
+        self.water = WaterSimulation::new(&world);
         self.world = Arc::new(world);
         self.content_pack = override_bytes.map(|bytes| STANDARD.encode(bytes));
         self.revision = next;
@@ -1046,7 +1136,7 @@ impl Game {
         Ok(AdminReply::Ready(result))
     }
 
-    pub fn snapshot(&self, id: u32, previous: Option<(u64, Region)>) -> (String, (u64, Region)) {
+    pub fn snapshot(&self, id: u32, previous: Option<SnapshotKey>) -> (String, SnapshotKey) {
         let g = &self.guests[&id];
         let region = g.view.unwrap_or(Region {
             center: g.chunk(),
@@ -1058,7 +1148,9 @@ impl Game {
             radius: WALK_EDIT_RADIUS,
             ..region
         });
-        let key = (self.revision, edits);
+        let refresh = previous
+            .as_ref()
+            .is_none_or(|key| key.revision != self.revision || key.edits != edits);
         let players: Vec<_> = self
             .guests
             .iter()
@@ -1078,13 +1170,39 @@ impl Game {
                 "seq":g.applied_seq, "held":g.held_ticks, "controller":g.player.controller_state(),
             });
         }
-        if previous != Some(key) {
+        if refresh {
             result["changes"] = json!(edits.changes(&self.world));
             // A slow socket can skip the switch frame and see a later edit.
-            if previous.is_none_or(|(revision, _)| revision < self.last_switch) {
+            if previous
+                .as_ref()
+                .is_none_or(|key| key.revision < self.last_switch)
+            {
                 result["contentPack"] = json!(self.content_pack);
             }
         }
+        let spans = || self.world.flow_in_region(edits.center, edits.radius);
+        let flow = match previous {
+            // Skip updates caused only by water outside this player's region.
+            Some(key)
+                if !refresh
+                    && (key.flow_tick == self.flow_tick
+                        || spans().eq(key.flow.iter().copied())) =>
+            {
+                key.flow
+            }
+            _ => {
+                // Send an explicit empty array when the last local flow drains.
+                let spans: Vec<_> = spans().collect();
+                result["flow"] = json!(spans);
+                spans
+            }
+        };
+        let key = SnapshotKey {
+            revision: self.revision,
+            edits,
+            flow_tick: self.flow_tick,
+            flow,
+        };
         (result.to_string(), key)
     }
 }
@@ -1527,6 +1645,7 @@ mod tests {
         // The neighbor's saved start in the arc is safe in every resting pose.
         game.play(other, pull()).unwrap();
         assert!(game.world.building_at([0, 1]).unwrap().plan.outward);
+        assert!(game.water.is_idle(), "a dry door must not seed new water");
         game.play(id, Command::Respawn {}).unwrap();
         assert_eq!(game.guests[&id].player.state().position, saved.spawn);
     }
@@ -1549,6 +1668,201 @@ mod tests {
 
     fn mine(x: i64, y: u32, z: i64) -> Command {
         Command::Mine { x, y, z }
+    }
+
+    // The target plot [0,1] separates a standing pool in the east from
+    // the spawn to the north. Keep other routes closed with dry ground.
+    fn riverside_game() -> Game {
+        let mut game = mining_game();
+        let mut edits: Vec<_> = [[-1, 1], [0, 2], [1, 2], [2, 1], [0, -1]]
+            .into_iter()
+            .map(|plot| WorldAction::Terrain {
+                plot,
+                elevation: 19,
+            })
+            .collect();
+        let mut column = frustum_world::TerrainColumn::flat(32760);
+        column.water.push(frustum_world::Span {
+            bottom: 32760,
+            top: 32767,
+        });
+        edits.push(WorldAction::Column {
+            plot: [1, 1],
+            column,
+        });
+        game.edit(game.revision, edits).unwrap();
+        game
+    }
+
+    fn settle_water(game: &mut Game) {
+        for _ in 0..120 * WATER_TICKS {
+            if game.water.is_idle() {
+                return;
+            }
+            game.step();
+        }
+        panic!("small enclosed pool did not settle");
+    }
+
+    #[test]
+    fn mining_flow_is_regional_and_survives_skipped_frames_without_a_new_edit_revision() {
+        let mut game = riverside_game();
+        let (miner, _) = game.join(None, false).unwrap();
+        let (observer, _) = game.join(None, false).unwrap();
+        game.play(
+            observer,
+            Command::View {
+                chunk: Some([10, 10]),
+                radius: 2,
+            },
+        )
+        .unwrap();
+        assert!(serde_json::from_value::<Command>(json!({
+            "type":"mine","x":7,"y":32766,"z":9,"flow":[[6,32766,8,32767]]
+        }))
+        .is_err());
+        game.play(miner, mine(7, 32766, 9)).unwrap();
+        let revision = game.revision;
+        let (initial, key) = game.snapshot(miner, None);
+        let initial: Value = serde_json::from_str(&initial).unwrap();
+        assert_eq!(initial["flow"], json!([]));
+        let (_, far_key) = game.snapshot(observer, None);
+        for _ in 1..WATER_TICKS {
+            game.step();
+        }
+        assert!(game.world.flow_in_region([0, 0], 2).next().is_none());
+        settle_water(&mut game);
+        let (wet, key) = game.snapshot(miner, Some(key));
+        let wet: Value = serde_json::from_str(&wet).unwrap();
+        assert!(wet["flow"]
+            .as_array()
+            .unwrap()
+            .contains(&json!([6, 32766, 8, 32767])));
+        assert_eq!(wet["revision"], revision);
+        assert!(wet.get("changes").is_none());
+        assert_eq!(game.store.reload().unwrap(), *game.world.changes());
+        let (stable, _) = game.snapshot(miner, Some(key));
+        assert!(serde_json::from_str::<Value>(&stable)
+            .unwrap()
+            .get("flow")
+            .is_none());
+        let (far, far_key) = game.snapshot(observer, Some(far_key));
+        assert!(serde_json::from_str::<Value>(&far)
+            .unwrap()
+            .get("flow")
+            .is_none());
+        game.play(
+            observer,
+            Command::View {
+                chunk: None,
+                radius: 2,
+            },
+        )
+        .unwrap();
+        let (near, _) = game.snapshot(observer, Some(far_key));
+        assert_eq!(
+            serde_json::from_str::<Value>(&near).unwrap()["flow"],
+            wet["flow"]
+        );
+    }
+
+    #[test]
+    fn committed_cuts_rebuild_flow_on_restart_and_restored_ground_drains_it() {
+        let seed = riverside_game();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("river.db");
+        let open = || {
+            Game::open(
+                &path,
+                &seed.bundled_pack,
+                || Ok(seed.world.changes().clone()),
+                [4., 4.],
+            )
+            .unwrap()
+        };
+        let mut game = open();
+        let cuts = [32766, 32765, 32764, 32763];
+        game.edit(
+            1,
+            cuts.into_iter()
+                .map(|y| WorldAction::MineCell { x: 7, y, z: 9 })
+                .collect(),
+        )
+        .unwrap();
+        settle_water(&mut game);
+        let flow = |game: &Game| game.world.flow_in_region([0, 0], 2).collect::<Vec<_>>();
+        let wet = flow(&game);
+        assert!(wet.iter().any(|&(_, bottom, _, _)| bottom == 32760));
+        drop(game);
+        let mut game = open();
+        settle_water(&mut game);
+        assert_eq!(flow(&game), wet);
+        assert_eq!(game.revision, 2);
+        let (id, _) = game.join(None, false).unwrap();
+        let (_, key) = game.snapshot(id, None);
+        // A rejected edit must preserve the live flow and its queue.
+        assert!(game
+            .edit(
+                2,
+                vec![WorldAction::Terrain {
+                    plot: [0, 1],
+                    elevation: 19
+                }]
+            )
+            .is_err());
+        assert_eq!(flow(&game), wet);
+        game.edit(
+            2,
+            cuts.into_iter()
+                .map(|y| WorldAction::RestoreCell { x: 7, y, z: 9 })
+                .collect(),
+        )
+        .unwrap();
+        settle_water(&mut game);
+        let (dry, _) = game.snapshot(id, Some(key));
+        let dry: Value = serde_json::from_str(&dry).unwrap();
+        assert_eq!(dry["revision"], 3);
+        assert_eq!(dry["flow"], json!([]));
+        assert!(game.store.reload().unwrap().mined.is_empty());
+    }
+
+    #[test]
+    fn rising_water_rehomes_a_flooded_checkpoint_without_respawning_the_walker() {
+        let mut game = riverside_game();
+        game.edit(
+            game.revision,
+            vec![WorldAction::Terrain {
+                plot: [0, 0],
+                elevation: 18,
+            }],
+        )
+        .unwrap();
+        let (id, token) = game.join(None, false).unwrap();
+        let original = game.guests[&id].owner.spawn();
+        game.edit(
+            game.revision,
+            vec![WorldAction::MineCell {
+                x: 7,
+                y: 32766,
+                z: 9,
+            }],
+        )
+        .unwrap();
+        settle_water(&mut game);
+        assert!(game.world.flow_touches(original));
+        let guest = &game.guests[&id];
+        let dry = guest.owner.spawn();
+        assert_ne!(dry, original);
+        assert_eq!(guest.player.respawn_position(), dry);
+        assert_eq!(guest.player.state().respawns, 0);
+        assert_eq!(guest.player.state().position, original);
+        Player::spawn(&*game.world, dry).unwrap();
+        game.flush().unwrap();
+        let saved = game.store.load(&token).unwrap().unwrap();
+        assert_eq!(saved.spawn, dry);
+        assert_eq!(saved.position, dry);
+        game.play(id, Command::Respawn {}).unwrap();
+        assert_eq!(game.guests[&id].player.state().position, dry);
     }
 
     #[test]
@@ -2180,7 +2494,7 @@ mod tests {
         )
         .unwrap();
         let (start, region) = game.snapshot(id, None);
-        assert_eq!(region.1.center, [0, 0]);
+        assert_eq!(region.edits.center, [0, 0]);
         assert!(!start.contains(&i32::MIN.to_string()));
         game.play(
             id,
@@ -2196,7 +2510,7 @@ mod tests {
             game.step();
         }
         let (moved, next) = game.snapshot(id, Some(region));
-        assert_eq!(next.1.center, [-1, 0]);
+        assert_eq!(next.edits.center, [-1, 0]);
         assert!(moved.contains("changes"));
         game.play(
             id,
