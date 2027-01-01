@@ -226,6 +226,10 @@ A [background worker](landscape.mjs) builds the landscape first, then streams gr
 
 The worker [removes hidden faces](../crates/frustum-world/README.md#brick-pages) between touching boxes inside a chunk and combines matching surfaces into larger rectangles. The renderer expands each rectangle into two triangles. This preserves openings and colors while reducing geometry for buildings and terrain. Editing a door or structure refreshes the affected pages.
 
+Mining updates the plot containing the removed brick. A terrain cut also updates the four plots sharing its sides. The walking client reuses packed records for unchanged plots and uploads the affected chunk. Shared shoreline courses require the whole chunk layout when a changed plot touches the shore.
+
+The 5 × 5 walking window hides the corresponding distant geometry. The client batches mining edits there until the affected chunks leave the window. For a visible distant edit the worker rebuilds one 64 × 64 stud chunk at a time in its original page coordinates. Each old buffer remains visible until its replacement is ready. A replacement takes over the original chunk’s draw ranges and keeps the surrounding page intact.
+
 To inspect the horizon, open [the riverside trail](http://127.0.0.1:4173/web/world.html#walk), jump to plot **[-7, -6]**, enter Walk and press **V** for first person.
 
 The browser selects a [brick mesh level](../rust/README.md#levels-of-detail) for each plot using horizontal distance from the plot centre to the camera in Walk mode or to the focus point in Explorer. The viewer checks after two studs of movement. A four-stud margin on either side of each threshold keeps small reversals from repeatedly switching detail. Walking and close explorer views use full detail within 84 studs. Medium detail extends to 135 studs when walking, 205 when exploring and 145 at map scale. Beyond that, low detail keeps the shape of roofs, arches, round parts and placed figures. Plain bricks and tiles can share a scaled box. Terrain bricks and groups of distant trees use the separate optimizations described above.

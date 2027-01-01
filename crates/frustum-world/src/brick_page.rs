@@ -315,17 +315,31 @@ impl World {
     /// carry the cell of their mount, even when crossing a page boundary.
     /// Returns an error for an invalid origin or output above 4 MiB.
     pub fn brick_page(&self, chunk: [i32; 2]) -> Result<Vec<u8>, String> {
-        self.build_page(chunk, false)
+        self.build_page(chunk, false, None)
     }
 
     /// The walking worker's compact version of [Self::brick_page]. Add u32
     /// instance and face counts after the two original counts. The design
     /// table and instances are followed by 16-byte, chunk-ordered rectangles.
     pub fn meshed_brick_page(&self, chunk: [i32; 2]) -> Result<Vec<u8>, String> {
-        self.build_page(chunk, true)
+        self.build_page(chunk, true, None)
     }
 
-    fn build_page(&self, chunk: [i32; 2], compact: bool) -> Result<Vec<u8>, String> {
+    /// Rebuild one independently meshed chunk in the original page coordinate
+    /// system. Keep the owner index for greedy faces and swinging doors.
+    pub fn meshed_brick_cell(&self, chunk: [i32; 2], cell: usize) -> Result<Vec<u8>, String> {
+        if cell >= (PAGE_CHUNKS * PAGE_CHUNKS) as usize {
+            return Err("Invalid brick page cell".into());
+        }
+        self.build_page(chunk, true, Some(cell))
+    }
+
+    fn build_page(
+        &self,
+        chunk: [i32; 2],
+        compact: bool,
+        cell: Option<usize>,
+    ) -> Result<Vec<u8>, String> {
         let [ox, oz] = origin(chunk)?;
         let mut page = Page {
             records: Vec::with_capacity(64 * 1024),
@@ -335,16 +349,25 @@ impl World {
         // as a close view while drawing only the coarse height field.
         let mut shores: [crate::shore_layers::Builder; (PAGE_CHUNKS * PAGE_CHUNKS) as usize] =
             std::array::from_fn(|_| Default::default());
-        let last = PAGE_CHUNKS * PLOTS - 1;
-        let width = (ox.saturating_add(last) - ox + 1) as usize;
+        let index = cell.unwrap_or(0) as i32;
+        let [sx, sz] = origin([
+            chunk[0] + index % PAGE_CHUNKS,
+            chunk[1] + index / PAGE_CHUNKS,
+        ])?;
+        let last = if cell.is_some() {
+            PLOTS
+        } else {
+            PAGE_CHUNKS * PLOTS
+        } - 1;
+        let width = (sx.saturating_add(last) - sx + 1) as usize;
         let mut columns = Vec::with_capacity(width * (last + 1) as usize);
-        for z in oz..=oz.saturating_add(last) {
-            for x in ox..=ox.saturating_add(last) {
+        for z in sz..=sz.saturating_add(last) {
+            for x in sx..=sx.saturating_add(last) {
                 columns.push(([x, z], self.column([x, z])?));
             }
         }
         let profiles =
-            crate::section::Profiles::new(self, [ox, oz], width, columns.iter().map(|(_, c)| c))?;
+            crate::section::Profiles::new(self, [sx, sz], width, columns.iter().map(|(_, c)| c))?;
         for (index, &(plot @ [x, z], ref col)) in columns.iter().enumerate() {
             let tone = col.ground_tone(self.seed(), plot)?;
             if let Some(shore) = col.shore {
@@ -512,6 +535,9 @@ impl World {
             }
         }
         for (i, s) in shores.into_iter().enumerate() {
+            if cell.is_some_and(|c| c != i) {
+                continue;
+            }
             let owner = [
                 chunk[0] + i as i32 % PAGE_CHUNKS,
                 chunk[1] + i as i32 / PAGE_CHUNKS,
@@ -567,6 +593,30 @@ mod tests {
             })
             .collect();
         (count, ids, rows)
+    }
+
+    #[test]
+    fn individual_cells_reproduce_the_whole_page_in_page_coordinates() {
+        let world = sample_world(42, 2);
+        let origin = [-4, -4];
+        let whole = world.meshed_brick_page(origin).unwrap();
+        let count = |bytes: &[u8], i: usize| {
+            u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize
+        };
+        let split = |bytes: &[u8]| 16 + count(bytes, 0) * 8 + count(bytes, 8) * 44;
+        let mut faces = Vec::new();
+        let mut bricks = 0;
+        let mut records = 0;
+        for i in 0..16 {
+            let patch = world.meshed_brick_cell(origin, i).unwrap();
+            faces.extend_from_slice(&patch[split(&patch)..]);
+            bricks += count(&patch, 4);
+            records += count(&patch, 8);
+        }
+        assert_eq!(bricks, count(&whole, 4));
+        assert_eq!(records, count(&whole, 8));
+        assert_eq!(faces, whole[split(&whole)..]);
+        assert!(world.meshed_brick_cell(origin, 16).is_err());
     }
 
     #[test]
@@ -795,7 +845,7 @@ mod tests {
         let depth = world.column(river).unwrap().basin.unwrap().depth;
         world.edit_terrain([1, 56], -600).unwrap();
         for compact in [false, true] {
-            let bytes = world.build_page([0, 4], compact).unwrap();
+            let bytes = world.build_page([0, 4], compact, None).unwrap();
             let start = (if compact { 16 } else { 8 })
                 + 8 * u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
             let count = if compact {

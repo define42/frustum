@@ -135,13 +135,35 @@ test('browser assets and multiplayer content packs decode every byte with or wit
   }
 });
 
-test('mining and restoration refresh bordering chunks across zero', () => {
+test('mining only refreshes chunks sharing changed faces, including across zero', () => {
   const v = viewer();
   const section = {chunk:[-1,0], section:300, mask:'0'.repeat(383)+'1'};
-  for (const mined of [[section], [{...section, mask:'0'.repeat(383)+'3'}], []]) {
+  for (const [mined,keys] of [
+    [[section], ['-2,0','-1,0','-1,-1']],
+    [[{...section,mask:'0'.repeat(383)+'3'}], ['-1,0','-1,-1']],
+    [[], ['-2,0','-1,0','-1,-1']],
+  ]) {
     v.populate();
     v.load({...initial, mined});
-    for (const key of ['-2,0','-1,0','0,0','-1,-1','-1,1']) assert.ok(!v.cache.has(key));
-    assert.ok(v.cache.has('1,0'));
+    assert.equal(v.cache.size,25-keys.length);
+    for (const key of keys) assert.ok(!v.cache.has(key));
   }
+});
+
+test('one removal touches one plot and terrain changes merge before a draw', () => {
+  const v = viewer();
+  v.populate();
+  const tiles = Array.from({length:64},()=>({}));
+  const chunk = {tiles};
+  v.cache.set('-1,-1',chunk);
+  const removed = [{x:-10,z:-16,y:32773}];
+  v.load({...initial,removed});
+  assert.equal(chunk.patch,1n<<54n);
+  const mined = [{chunk:[-1,-1],section:300,mask:'0'.repeat(368)+'0000000008000000'}];
+  v.load({...initial,removed,mined});
+  assert.equal(chunk.patch,[19n,26n,27n,28n,35n,54n].reduce((m,i)=>m|(1n<<i),0n));
+  assert.equal(v.cache.size,25);
+  tiles[54].shore = {};
+  v.load(initial);
+  assert.equal(v.cache.size,24);
 });

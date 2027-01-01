@@ -26,16 +26,17 @@ function worldWorker(script) {
 
 function landscapeWorker() {
   let world;
-  self.onmessage = ({data: {init, generation, sky, pages}}) => {
+  self.onmessage = ({data: {init, generation, sky, skyVersion, pages}}) => {
     if (init) world = workerWorld(init);
     const copy = ptr => new Uint8Array(world.memory.buffer, ptr, world.output_len()).slice();
     if (sky) {
       const bytes = copy(world.read_landscape(sky.cx, sky.cz));
-      self.postMessage({generation, sky, bytes}, [bytes.buffer]);
+      self.postMessage({generation, sky, skyVersion, bytes}, [bytes.buffer]);
     } else {
       const buffers = [];
       for (const page of pages) {
-        const bytes = copy(world.read_meshed_brick_page(page.cx, page.cz));
+        const bytes = copy(page.cell == null ? world.read_meshed_brick_page(page.cx, page.cz)
+          : world.read_meshed_brick_cell(page.cx, page.cz, page.cell));
         const header = new DataView(bytes.buffer);
         const count = offset => bytes.length >= 16 ? header.getUint32(offset, true) : 0;
         const records = count(8), faces = count(12);
@@ -80,12 +81,9 @@ function pageEdits(changes, width, border = 0) {
   border = Math.max(border, 3);
   const edits = new Map();
   const floor = p => Math.floor(p/(8*width))*width;
-  // A packed shore course can span plots anywhere in its owning chunk.
-  const removed = (changes.removed ?? []).map(brick =>
-    ({...brick,chunk:[Math.floor(brick.x/64),Math.floor(brick.z/64)]}));
-  for (const item of [...changes.edits, ...(changes.buildings ?? []), ...(changes.mined ?? []), ...removed]) {
-    const [x,z] = item.chunk ? item.chunk.map(n => n*8) : item.plot;
-    const extent = item.chunk ? 7 : item.plan ? 2 : item.template ? 3 : 0;
+  for (const item of [...changes.edits, ...(changes.buildings ?? [])]) {
+    const [x,z] = item.plot;
+    const extent = item.plan ? 2 : item.template ? 3 : 0;
     for (let v=floor(z-border); v<=floor(z+extent+border); v+=width) {
       for (let u=floor(x-border); u<=floor(x+extent+border); u+=width) {
         const key = u+','+v;
@@ -98,10 +96,53 @@ function pageEdits(changes, width, border = 0) {
   return edits;
 }
 
+// Save masks contain 24 consecutive 64-bit words, X fastest. Only
+// changed bits can expose a neighbour. Compare both ways for restores.
+function miningDelta(before, after) {
+  const plots = new Map(), terrain = new Set();
+  function mark(x,z) {
+    const cx = Math.floor(x/8), cz = Math.floor(z/8);
+    const key = cx+','+cz;
+    const bit = BigInt((x-cx*8) + 8*(z-cz*8));
+    plots.set(key,(plots.get(key) ?? 0n) | (1n << bit));
+  }
+  const removed = new Map();
+  for (const b of before?.removed ?? []) removed.set(JSON.stringify(b),b);
+  const piece = b => mark(Math.floor(b.x/8),Math.floor(b.z/8));
+  for (const b of after.removed ?? []) if (!removed.delete(JSON.stringify(b))) piece(b);
+  for (const b of removed.values()) piece(b);
+  const prior = new Map();
+  const id = s => s.chunk+':'+s.section;
+  for (const s of before?.mined ?? []) prior.set(id(s),s);
+  function compare({chunk:[cx,cz],mask}, old) {
+    if (mask === old) return;
+    let bits = 0n;
+    for (let i=0; i<mask.length; i+=16) {
+      const word = mask.slice(i,i+16), prev = old?.slice(i,i+16);
+      if (word !== prev) bits |= BigInt('0x'+word) ^ (prev ? BigInt('0x'+prev) : 0n);
+    }
+    if (bits) terrain.add(cx+','+cz);
+    for (let i=0; bits; i++,bits >>= 1n) if (bits & 1n) {
+      const x = cx*8+i%8, z = cz*8+Math.floor(i/8);
+      mark(x,z); mark(x-1,z); mark(x+1,z); mark(x,z-1); mark(x,z+1);
+    }
+  }
+  for (const s of after.mined ?? []) {
+    compare(s,prior.get(id(s))?.mask);
+    prior.delete(id(s));
+  }
+  for (const s of prior.values()) compare(s);
+  return {plots, terrain};
+}
+
 function createLandscape(module) {
   const width = api.page_chunks(), reach = api.local_reach(), drift = api.landscape_drift();
   const resident = new Map(), missing = new Map();
-  let worker, init, shown, center, edits, identity, reply;
+  // Keep old buffers live until each replacement is ready. Mining can
+  // supersede one cell without invalidating unrelated worker responses.
+  const terrain = new Set(), invalid = new Map();
+  let worker, init, shown, center, edits, identity, reply, previous;
+  let skyVersion = 0, lastWasSky = false;
   let generation = 0, busy = false, failed = false;
 
   function clearSky() {
@@ -117,6 +158,7 @@ function createLandscape(module) {
 
   function clear() {
     clearSky();
+    terrain.clear();
     for (const page of resident.values()) evict(page);
     missing.clear();
     delete canvas.dataset.brickReach;
@@ -139,29 +181,47 @@ function createLandscape(module) {
 
   const offset = sky => Math.max(Math.abs(sky.cx-center.cx), Math.abs(sky.cz-center.cz));
 
+  const covered = (x,z) => Math.max(Math.abs(x-center.cx),Math.abs(z-center.cz)) <= 2;
+  const hidden = ({cx,cz},cell) => covered(cx+cell%width,cz+Math.floor(cell/width));
+  const incomplete = page => page.error || page.replace ||
+    [...page.dirty].some(cell => !hidden(page,cell));
+
   // One bounded request at a time. Recompute priorities after a move so a
   // jump never queues an entire abandoned window ahead of the current view.
   function request() {
     if (!center || busy || failed) return;
     // Keep the previous mesh visible while rebuilding edited silhouettes,
     // even if the player is standing still outside the edited brick range.
-    const sky = !shown || shown.generation !== generation || offset(shown) > drift/2 ? center : null;
+    // Alternate when both queues stay busy. Repeated remote cuts must
+    // not starve visible chunk replacements behind skyline generation.
+    const refresh = !shown || shown.version !== skyVersion || offset(shown) > drift/2;
+    const sky = refresh && (!shown || !lastWasSky || !missing.size) ? center : null;
     if (!sky && !missing.size) {
-      if (![...resident.values()].some(p => p.error)) canvas.dataset.brickReach = reach;
+      if ([...resident.values()].some(incomplete)) delete canvas.dataset.brickReach;
+      else canvas.dataset.brickReach = reach;
       dirty = true;
       return;
     }
     try {
       if (!worker) start();
       const pages = sky ? null : [...missing.values()].slice(0,6);
-      worker.postMessage({init, generation, sky, pages});
+      lastWasSky = !!sky;
+      invalid.clear();
+      worker.postMessage({init, generation, sky, skyVersion, pages});
       init = null;
       busy = true;
     } catch (e) { fallback(e); }
   }
 
-  function install({key, cx, cz, bytes, error}) {
-    if (!missing.delete(key)) return;
+  function install(page) {
+    const {key, cx, cz, cell, bytes, error} = page;
+    const job = cell == null ? key : key+'/'+cell;
+    const changed = invalid.get(key);
+    // A close edit during a page load cannot affect the visible part of
+    // the page. Install it and carry those hidden cells forward for repair.
+    if (changed && (cell == null ? [...changed].some(i => !hidden(page,i)) : changed.has(cell))) return;
+    if (!missing.delete(job)) return;
+    const old = resident.get(key);
     if (error) {
       // A dense custom template may exceed the page budget. Keep its
       // lower-detail background and continue loading surrounding pages.
@@ -172,23 +232,50 @@ function createLandscape(module) {
       const designs = Uint32Array.from(ids, id => geometry({id},2));
       const start = 16 + ids.byteLength;
       const records = new Float32Array(bytes.buffer, start, 11*header.getUint32(8,true));
-      renderer.meshedBrickPage(cx, cz, records, designs, bytes.subarray(start+records.byteLength));
+      renderer.meshedBrickPage(cx, cz, records, designs, bytes.subarray(start+records.byteLength), cell);
     }
-    resident.set(key, {key, cx, cz, error});
+    if (cell != null) {
+      if (!error) old.dirty.delete(cell);
+    } else if (error && old && !old.error) {
+      old.replace = true;
+    } else {
+      resident.set(key, {key, cx, cz, error, dirty:changed ?? new Set()});
+    }
+    dirty = true;
   }
 
   return {
-    reset(seed, content, save) {
-      ++generation;
+    reset(seed, content, save, delta = miningDelta(previous,current)) {
       const next = [seed, current.generatorVersion, current.contentChecksum, current.skipMinasTirith,
         current.biomeScale, current.waterScale, current.formationScale].join(',');
       const updated = pageEdits(current, width);
+      const structural = identity !== next || edits.size !== updated.size ||
+        [...updated].some(([key,value]) => edits.get(key) !== value);
+      if (structural) {
+        ++generation;
+        ++skyVersion;
+        terrain.clear();
+      }
       if (identity !== next) clear();
       else {
         for (const page of resident.values()) {
-          if (edits.get(page.key) !== updated.get(page.key)) evict(page);
+          if (edits.get(page.key) !== updated.get(page.key)) page.replace = true;
+        }
+        for (const key of delta.terrain) terrain.add(key);
+        for (const chunk of delta.plots.keys()) {
+          const [x,z] = chunk.split(',').map(Number);
+          const cx = Math.floor(x/width)*width, cz = Math.floor(z/width)*width;
+          const key = cx+','+cz, cell = x-cx + width*(z-cz);
+          const page = resident.get(key);
+          if (page?.error) page.replace = true;
+          page?.dirty.add(cell);
+          if (busy) {
+            if (!invalid.has(key)) invalid.set(key,new Set());
+            invalid.get(key).add(cell);
+          }
         }
       }
+      previous = {removed:current.removed, mined:current.mined};
       identity = next;
       edits = updated;
       init = {module, seed, content, save};
@@ -203,7 +290,23 @@ function createLandscape(module) {
       const keep = new Set(pages.map(page => page.key));
       for (const page of resident.values()) if (!keep.has(page.key)) evict(page);
       missing.clear();
-      for (const page of pages) if (!resident.has(page.key)) missing.set(page.key, page);
+      // The skyline samples mined elevation but never individual parts.
+      // Coalesce local elevation changes until they leave the near window.
+      for (const key of terrain) {
+        if (!covered(...key.split(',').map(Number))) {
+          ++skyVersion;
+          terrain.clear();
+          break;
+        }
+      }
+      for (const page of pages) {
+        const old = resident.get(page.key);
+        if (!old || old.replace) missing.set(page.key, page);
+        else for (const cell of old.dirty) {
+          if (!hidden(page,cell))
+            missing.set(page.key+'/'+cell, {...page,cell});
+        }
+      }
       if (missing.size) delete canvas.dataset.brickReach;
       request();
     },
@@ -214,7 +317,7 @@ function createLandscape(module) {
           if (reply.sky) {
             if (offset(reply.sky) <= drift) {
               renderer.landscape(reply.bytes);
-              shown = {...reply.sky, generation};
+              shown = {...reply.sky, version:reply.skyVersion};
               renderer.landscapeOffset(shown.cx-center.cx, shown.cz-center.cz);
               canvas.dataset.landscape = api.landscape_reach();
               dirty = true;

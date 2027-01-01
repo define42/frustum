@@ -32,10 +32,10 @@ self.onmessage = ({data:{init, generation, jobs}}) => {
     for (const table of byDetail) table.clear();
     const masks = [];
     const records = chunkRecords(chunk,masks);
-    const selectors = new Uint32Array(masks);
+    const {selectors,starts} = chunk.packed;
     const {levels} = chunk;
     const workerMs = performance.now()-start;
-    self.postMessage({generation,x,z,bytes,meshes,records,selectors,levels,workerMs},
-      [bytes.buffer,records.buffer,selectors.buffer,levels.buffer]);
+    self.postMessage({generation,x,z,bytes,meshes,records,selectors,starts,levels,workerMs},
+      [bytes.buffer,records.buffer,selectors.buffer,starts.buffer,levels.buffer]);
   }
 };

@@ -15,6 +15,7 @@ pub(crate) mod grid;
 const STUDS: f32 = grid::STUDS as f32;
 pub const REACH: f32 = grid::LOCAL_REACH as f32;
 const SIDE: usize = grid::PAGE_CHUNKS as usize;
+pub const CELL_COUNT: usize = SIDE * SIDE;
 // Include the chunk ending exactly at the negative edge of the radius.
 const RADIUS: i32 = grid::LOCAL_REACH / grid::STUDS + 1;
 const WIDTH: usize = (2 * RADIUS + 1) as usize;
@@ -373,7 +374,7 @@ impl Stream {
 }
 
 pub struct Page {
-    bounds: [Bounds; SIDE * SIDE],
+    bounds: [Bounds; CELL_COUNT],
     opaque: Stream,
     glass: Stream,
     faces: Stream,
@@ -507,6 +508,13 @@ impl Page {
             },
             data,
         ))
+    }
+
+    // A replacement buffer takes over this cell. A hidden batch also
+    // breaks draw coalescing, so ranges cannot bridge into stale geometry.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn supersede(&mut self, cell: usize) {
+        self.bounds[cell] = Bounds::EMPTY;
     }
 
     /// Claim whole chunks for the landscape. Only inspect the groups inside
@@ -710,6 +718,25 @@ mod tests {
         ] {
             page.cull(anchor, &mut page_window(0., 12., low, high));
             assert!(page.faces().eq(std::iter::once(range)));
+        }
+    }
+
+    #[test]
+    fn patched_cell_replaces_only_its_original_draw_and_keeps_coverage() {
+        let anchor = IVec2::new(4, -4);
+        let mesh = Bounds::from_vertices(&cube());
+        let rows = [4., 68., 132.].map(|z| [0., 24., 0., z, 1., 1., 1., 1., 0., 0., 0.]);
+        let (mut base, _) = Page::build(anchor, rows.as_flattened(), &[], &[mesh], &[]).unwrap();
+        let (mut patch, _) = Page::build(anchor, &rows[1], &[], &[mesh], &[]).unwrap();
+        let mut clip = page_window(276., 286., -1., 2.);
+        base.supersede(SIDE);
+        base.cull(anchor, &mut clip);
+        assert!(base.bricks(false).eq([(0, 0..1), (0, 2..3)]));
+        assert!(!clip.covered(anchor + IVec2::Y));
+        patch.cull(anchor, &mut clip);
+        assert!(patch.bricks(false).eq([(0, 0..1)]));
+        for z in 0..3 {
+            assert!(clip.covered(anchor + IVec2::Y * z));
         }
     }
 

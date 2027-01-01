@@ -86,7 +86,7 @@ function createPreload(module, source) {
         if (records[i] > 0) records[i] = ids[records[i]];
       }
       const chunk = expandChunk(x,z,JSON.parse(decoder.decode(bytes)));
-      job.chunk = {...chunk,levels,instances:records.length/11};
+      job.chunk = {...chunk,levels,instances:records.length/11,packed:{records,selectors,starts:job.starts}};
       if (performance.now() >= end) return false;
     }
     trace?.phase('uploadsMs');
@@ -183,8 +183,11 @@ function createPreload(module, source) {
   }
 
   return {
-    reset(seed,content,save) {
-      clear();
+    reset(seed,content,save,changed) {
+      // Keep predictions for unedited chunks, including jobs in flight.
+      // A touched prediction invalidates its shared water halo as well.
+      if (!changed || [...changed].some(k => ready.has(k) || pending.has(k) || replies.has(k))) clear();
+      else if (changed.size) preparedFor = undefined;
       init = {module,seed,content,save,finishes};
     },
     clear,
@@ -197,7 +200,7 @@ function createPreload(module, source) {
       const distance = c => Math.max(Math.abs(c.x-cx),Math.abs(c.z-cz));
       for (const [key,chunk] of ready) if (distance(chunk) > 3) ready.delete(key);
       for (const [key,chunk] of cache) {
-        if (distance(chunk) === 3 && chunk.lod === 3) ready.set(key,chunk);
+        if (distance(chunk) === 3 && chunk.lod === 3 && !chunk.patch) ready.set(key,chunk);
       }
     },
     take(key,cx,cz,eye) {
@@ -206,7 +209,7 @@ function createPreload(module, source) {
       ready.delete(key);
       // A predicted eye must never seed the camera's detail hysteresis.
       const {x,z,tiles,instances} = saved;
-      const chunk = {x,z,tiles,instances};
+      const chunk = {x,z,tiles,instances,packed:saved.packed};
       updateDetail(chunk,cx,cz,2,3,eye);
       // Waterfalls depend on which banks are inside the actual window.
       const springChanged = chunk.levels.some((level,i) => (level^saved.levels[i]) & springVisible);

@@ -21,51 +21,44 @@ impl ChunkColumns<'_> {
 
     #[cfg(test)]
     fn wall_bases(&self, world: &World) -> [Option<i32>; (PLOTS * PLOTS) as usize] {
-        self.cached_wall_bases(&self.profiles(world).unwrap())
+        let profiles = self.profiles(world).unwrap();
+        std::array::from_fn(|i| wall_base(&self.columns[i].1, profiles.adjacent(i)))
     }
+}
 
-    /// One absolute bottom in Quads for the plot's detailed and coarse
-    /// supports. Water surfaces never count as solid ground.
-    pub(super) fn cached_wall_bases(
-        &self,
-        profiles: &crate::section::Profiles<'_>,
-    ) -> [Option<i32>; (PLOTS * PLOTS) as usize] {
-        const OVERLAP: i32 = 6; // Quads
-        fn floor(col: &Column<'_>) -> Option<i32> {
-            // Wet beds use solid stone regardless of the water tint. A dry
-            // shore may use the pack's finish on some of its cells.
-            if col.surface.water.is_none() {
-                let id = BrickId::try_from(col.ground).ok()?.decode();
-                if id.opacity != 7 || id.transmission != 0 || id.metalness != 0 || id.emission != 0
-                {
-                    return None;
-                }
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) fn wall_base(col: &Column<'_>, adjacent: [Option<&Column<'_>>; 4]) -> Option<i32> {
+    const OVERLAP: i32 = 6; // Quads
+    fn floor(col: &Column<'_>) -> Option<i32> {
+        // Wet beds use solid stone regardless of the water tint. A dry
+        // shore may use the pack's finish on some of its cells.
+        if col.surface.water.is_none() {
+            let id = BrickId::try_from(col.ground).ok()?.decode();
+            if id.opacity != 7 || id.transmission != 0 || id.metalness != 0 || id.emission != 0 {
+                return None;
             }
-            // A shore overrides even a basin. Its shared foundation starts
-            // two Quads below this level, including on all-dry terraces.
-            Some(
-                col.shore
-                    .map_or_else(|| col.floor(), |shore| shore.base() + 1),
-            )
         }
-
-        std::array::from_fn(|i| {
-            let col = &self.columns[i].1;
-            let height = floor(col)?;
-            let mut low = height;
-            for other in profiles.adjacent(i) {
-                let adjacent = floor(other?)?;
-                // Leave tall cliff faces unchanged. Rescaling those triangles
-                // can shift the shading of their visible horizontal joints.
-                if col.shore.is_none() && col.basin.is_none() && height - adjacent > OVERLAP {
-                    return None;
-                }
-                low = low.min(adjacent);
-            }
-            let base = low - OVERLAP;
-            (base > COAST_BASE).then_some(base)
-        })
+        // A shore overrides even a basin. Its shared foundation starts
+        // two Quads below this level, including on all-dry terraces.
+        Some(
+            col.shore
+                .map_or_else(|| col.floor(), |shore| shore.base() + 1),
+        )
     }
+
+    let height = floor(col)?;
+    let mut low = height;
+    for other in adjacent {
+        let adjacent = floor(other?)?;
+        // Leave tall cliff faces unchanged. Rescaling those triangles
+        // can shift the shading of their visible horizontal joints.
+        if col.shore.is_none() && col.basin.is_none() && height - adjacent > OVERLAP {
+            return None;
+        }
+        low = low.min(adjacent);
+    }
+    let base = low - OVERLAP;
+    (base > COAST_BASE).then_some(base)
 }
 
 // One RGB666 increment is about four sRGB units. Shift greens a little

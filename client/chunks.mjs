@@ -122,13 +122,24 @@ function updateDetail(chunk, cx, cz, radius, lod, eye) {
 // Walking keeps all detail levels resident. Each selector identifies a plot
 // and the flags it needs on and off. Explorer can cover 225 chunks, so only
 // pack its selected geometry. Both paths use the same placement rules.
-function chunkRecords({tiles, levels}, selectors) {
+function chunkRecords(chunk, selectors) {
+  const {tiles, levels} = chunk;
+  // Walking stores every detail variant. Reuse unchanged runs on edits,
+  // except when a window shift has also changed a waterfall selector.
+  const prior = selectors && chunk.repack && !chunk.rebuild ? chunk.packed : null;
+  const starts = selectors && new Uint32Array(tiles.length+1);
   // Reserve more rows per plot for walking variants. Dense buildings and
   // shores grow the buffer geometrically without counting every part first.
   let records = new Float32Array(11 * tiles.length * (selectors ? 16 : 4));
   let used = 0;
   const bottom = api.coast_base();
   let plot, level;
+  function reserve(length) {
+    if (length <= records.length) return;
+    const larger = new Float32Array(Math.max(length, records.length*2));
+    larger.set(records);
+    records = larger;
+  }
   // Mesh 0 is the reusable unit cube. Other designs resolve lazily so map
   // views do not have to build every detailed mesh.
   function instance(required, excluded, mesh, color, x, y, z, w, h, d, material = 0, detail = 0, hidden, body = 0) {
@@ -146,11 +157,7 @@ function chunkRecords({tiles, levels}, selectors) {
       hidden = undefined;
     }
     const id = typeof mesh === 'number' ? mesh : geometry(mesh,detail,hidden);
-    if (used === records.length) {
-      const larger = new Float32Array(records.length * 2);
-      larger.set(records);
-      records = larger;
-    }
+    reserve(used+11);
     records[used++] = id;
     records[used++] = x;
     records[used++] = y;
@@ -266,6 +273,15 @@ function chunkRecords({tiles, levels}, selectors) {
     }
   }
   for (plot=0; plot<tiles.length; plot++) {
+    if (starts) starts[plot] = used/11;
+    if (prior && !(chunk.repack & (1n << BigInt(plot)))) {
+      const first = prior.starts[plot], last = prior.starts[plot+1];
+      reserve(used + 11*(last-first));
+      records.set(prior.records.subarray(11*first,11*last),used);
+      used += 11*(last-first);
+      for (let i=first; i<last; i++) selectors.push(prior.selectors[i]);
+      continue;
+    }
     const t = tiles[plot];
     level = levels[plot];
     const u = (plot%8)*8, v = Math.floor(plot/8)*8;
@@ -367,5 +383,10 @@ function chunkRecords({tiles, levels}, selectors) {
     }
   }
   // The worker transfers the entire backing buffer, including unused space.
-  return used === records.length ? records : records.slice(0,used);
+  if (used !== records.length) records = records.slice(0,used);
+  if (starts) {
+    starts[tiles.length] = used/11;
+    chunk.packed = {starts,records,selectors:new Uint32Array(selectors)};
+  } else chunk.packed = null;
+  return records;
 }

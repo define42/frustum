@@ -46,7 +46,7 @@ pub(super) fn bounds(section: u16) -> Result<Span, String> {
     })
 }
 
-const DIRECTIONS: [[i32; 2]; 4] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+pub(super) const DIRECTIONS: [[i32; 2]; 4] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 
 /// Borrow every interior column from this batch. The four edge strips
 /// supply its only missing neighbours, including across chunk/page seams.
@@ -115,10 +115,6 @@ impl<'a> Profiles<'a> {
             },
         ]
     }
-
-    pub fn faces(&self, i: usize) -> Option<Vec<TerrainFace>> {
-        World::faces_for(self.columns[i], self.adjacent(i))
-    }
 }
 
 /// A single render's irregular selection of plots, such as a first-person
@@ -160,7 +156,10 @@ impl World {
         }
     }
 
-    fn faces_for(col: &Column<'_>, adjacent: [Option<&Column<'_>>; 4]) -> Option<Vec<TerrainFace>> {
+    pub(super) fn faces_for(
+        col: &Column<'_>,
+        adjacent: [Option<&Column<'_>>; 4],
+    ) -> Option<Vec<TerrainFace>> {
         if col.profile.is_none() && !adjacent.iter().flatten().any(|c| c.profile.is_some()) {
             return None;
         }
@@ -238,7 +237,8 @@ impl World {
     /// subtraction as the section query. Never iterate over vertical slices.
     pub fn terrain_faces(&self, plot: [i32; 2]) -> Result<Option<Vec<TerrainFace>>, String> {
         let col = self.column(plot)?;
-        Ok(Profiles::new(self, plot, 1, std::iter::once(&col))?.faces(0))
+        let profiles = Profiles::new(self, plot, 1, std::iter::once(&col))?;
+        Ok(Self::faces_for(&col, profiles.adjacent(0)))
     }
 
     fn emit_terrain(
@@ -342,7 +342,7 @@ impl World {
     }
 }
 
-fn neighbour(p: [i32; 2], d: [i32; 2]) -> Option<[i32; 2]> {
+pub(super) fn neighbour(p: [i32; 2], d: [i32; 2]) -> Option<[i32; 2]> {
     Some([p[0].checked_add(d[0])?, p[1].checked_add(d[1])?])
 }
 

@@ -623,3 +623,20 @@ test('mining preserves the near deck, masks and aligned wall joints across sea l
   draw(tile,7,selectors);
   assert.deepEqual(selectors,[0,1<<8,1<<16,0]); // no solid body on the deck
 });
+
+test('patched walking records reuse untouched plots and match a fresh pack', () => {
+  const v = viewer();
+  const tiles = [grass,stack,grass,stack];
+  const chunk = {tiles,levels:[7,7,7,7]};
+  v.chunkRecords(chunk,[]);
+  for (const tile of [grass,stack]) {
+    const expected = {tiles:[grass,tile,grass,stack],levels:chunk.levels};
+    const fresh = v.chunkRecords(expected,[]);
+    chunk.tiles[1] = tile;
+    chunk.repack = 2n;
+    chunk.tiles[3] = {get parts() { throw Error('repacked unrelated plot'); }};
+    assert.deepEqual(v.chunkRecords(chunk,[]),fresh);
+    assert.deepEqual(chunk.packed.selectors,expected.packed.selectors);
+    assert.deepEqual(chunk.packed.starts,expected.packed.starts);
+  }
+});

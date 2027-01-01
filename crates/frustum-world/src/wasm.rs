@@ -191,6 +191,16 @@ pub extern "C" fn read_meshed_brick_page(cx: i32, cz: i32) -> *const u8 {
     })
 }
 
+#[no_mangle]
+pub extern "C" fn read_meshed_brick_cell(cx: i32, cz: i32, cell: usize) -> *const u8 {
+    output(|s| {
+        s.world
+            .as_ref()
+            .ok_or("Missing world")?
+            .meshed_brick_cell([cx, cz], cell)
+    })
+}
+
 // Design ID, local X, absolute Y, local Z, any studs exposed, and an
 // optional coverage mask. Hex strings survive the JS 53-bit integer limit.
 #[derive(Serialize)]
@@ -255,32 +265,72 @@ struct Tile<'a> {
 /// the physical bricks they own, using plot-local X/Z and absolute Y.
 #[no_mangle]
 pub extern "C" fn read_chunk(cx: i32, cz: i32) -> *const u8 {
-    chunk_tiles(cx, cz, false, false)
+    chunk_tiles(cx, cz, false, false, None)
 }
 
 /// Scene tiles use offsets from the plot surface and send each repeating
 /// template once per chunk. Building fragments are unique to each plot.
 #[no_mangle]
 pub extern "C" fn read_scene_chunk(cx: i32, cz: i32, overview: bool) -> *const u8 {
-    chunk_tiles(cx, cz, true, !overview)
+    chunk_tiles(cx, cz, true, !overview, None)
 }
 
-fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
+// A mask selects changed plots, X fastest. Shore pieces share a packing
+// layout across their chunk, so the caller uses read_scene_chunk for shores.
+#[no_mangle]
+pub extern "C" fn read_scene_patch(cx: i32, cz: i32, overview: bool, mask: u64) -> *const u8 {
+    chunk_tiles(cx, cz, true, !overview, Some(mask))
+}
+
+fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64>) -> *const u8 {
     output(|s| {
         let world = s.world.as_ref().ok_or("Missing world")?;
-        let layout = world.chunk_columns([cx, cz])?;
-        let profiles = layout.profiles(world)?;
-        let changed_chunk = world.removed_in([cx, cz], crate::STUDS);
-        let walls = walking.then(|| layout.cached_wall_bases(&profiles));
-        let mut tiles = Vec::with_capacity(layout.columns.len());
+        let [ox, oz] = crate::origin([cx, cz])?;
+        let layout = patch
+            .is_none()
+            .then(|| world.chunk_columns([cx, cz]))
+            .transpose()?;
+        let profiles = layout.as_ref().map(|l| l.profiles(world)).transpose()?;
+        let mut sparse = std::collections::BTreeMap::new();
+        let indices = (0..64usize).filter(|i| patch.is_none_or(|m| m & (1u64 << i) != 0));
+        let coord = |i: usize| [ox + i as i32 % PLOTS, oz + i as i32 / PLOTS];
+        let neighbours = |p| crate::section::DIRECTIONS.map(|d| crate::section::neighbour(p, d));
+        if patch.is_some() {
+            for plot in indices.clone().map(coord) {
+                for p in std::iter::once(plot).chain(neighbours(plot).into_iter().flatten()) {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = sparse.entry(p) {
+                        slot.insert(world.column(p)?);
+                    }
+                }
+            }
+        }
+        let changed_shore = layout.as_ref().is_some_and(|l| l.layers.modified);
+        let mut tiles = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        for (i, &(plot, ref col, tone)) in layout.columns.iter().enumerate() {
+        for i in indices {
+            let plot = coord(i);
+            let (col, tone, owned, adjacent) =
+                if let (Some(layout), Some(profiles)) = (&layout, &profiles) {
+                    let (_, ref col, tone) = layout.columns[i];
+                    (col, tone, layout.layers.owned(plot), profiles.adjacent(i))
+                } else {
+                    let col = &sparse[&plot];
+                    if col.shore.is_some() {
+                        return Err("Shore requires chunk layout".into());
+                    }
+                    (
+                        col,
+                        col.ground_tone(world.seed(), plot)?,
+                        &[][..],
+                        neighbours(plot).map(|p| p.map(|p| &sparse[&p])),
+                    )
+                };
             let [dx, dz] = plot.map(|p| p.rem_euclid(PLOTS));
             let mut parts = Vec::new();
             let mut ground_mask = None;
             let mut tiers = None;
             let modified = world.removed_in(plot, PLOT_STUDS);
-            let mut count = col.count(layout.layers.owned(plot));
+            let mut count = col.count(owned);
             let multi_plot = modified
                 || col.building.is_some()
                     && col.feature.is_some_and(|f| !f.id.starts_with("building."));
@@ -322,7 +372,6 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                     });
                 }
             }
-            let owned = layout.layers.owned(plot);
             let layers = col.shore.map(|shore| {
                 let mut pieces = Vec::with_capacity(1 + owned.len());
                 pieces.push(Layer::Uniform(
@@ -346,13 +395,17 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
             tiles.push(Tile {
                 // A neighbouring tunnel normally replaces the shore with
                 // terrain faces. Preserve holes through its physical courses.
-                faces: if col.shore.is_some() && changed_chunk {
+                faces: if col.shore.is_some() && changed_shore {
                     None
                 } else {
-                    profiles.faces(i)
+                    World::faces_for(col, adjacent)
                 },
                 surface: col.surface,
-                wall_base: walls.as_ref().and_then(|bases| bases[i]),
+                wall_base: if walking {
+                    crate::plates::wall_base(col, adjacent)
+                } else {
+                    None
+                },
                 base: compact.then(|| {
                     if col.profile.is_some() {
                         col.cap_bottom().unwrap_or(crate::MIN_ELEVATION)

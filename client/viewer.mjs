@@ -84,6 +84,8 @@ function refreshRegion(next, content, save) {
   // An edited spring source can reshape the next plot's bed. A support
   // bordering that plot also depends on the new bed height.
   const edits = pageEdits(next, 1, 2);
+  const delta = miningDelta(current,next);
+  let changed;
   if (!current || current.seed !== next.seed || current.generatorVersion !== next.generatorVersion ||
       current.biomeScale !== next.biomeScale || current.waterScale !== next.waterScale ||
       current.formationScale !== next.formationScale ||
@@ -92,9 +94,18 @@ function refreshRegion(next, content, save) {
     templates.clear();
     anchor = null;
   } else {
-    for (const key of cache.keys()) {
-      if (chunkEdits.get(key) === edits.get(key)) continue;
-      cache.delete(key);
+    changed = new Set(delta.plots.keys());
+    for (const [key,value] of edits) if (chunkEdits.get(key) !== value) changed.add(key);
+    for (const key of chunkEdits.keys()) if (!edits.has(key)) changed.add(key);
+    for (const [key,chunk] of cache) {
+      if (!changed.has(key)) continue;
+      const mask = delta.plots.get(key);
+      const same = chunkEdits.get(key) === edits.get(key);
+      const sharedShore = mask && chunk.tiles?.some((t,i) => t.shore && (mask & (1n << BigInt(i))));
+      if (same && chunk.tiles && !sharedShore) {
+        // Merge multiple snapshots before the next draw.
+        chunk.patch = (chunk.patch ?? 0n) | mask;
+      } else cache.delete(key);
       // A local edit should refill the affected chunks without moving the
       // window when the walker is inside its boundary margin.
       if (anchor) anchor.stale = true;
@@ -104,8 +115,8 @@ function refreshRegion(next, content, save) {
   current = next;
   $('generator').textContent = current.generatorVersion;
   $('worldScales').textContent = `Biomes ${current.biomeScale ?? 1}× · Water ${current.waterScale ?? 1}× · Formations ${current.formationScale ?? 1}×`;
-  preload?.reset(current.seed, content, save);
-  landscape.reset(current.seed, content, save);
+  preload?.reset(current.seed, content, save, changed);
+  landscape.reset(current.seed, content, save, delta);
   // A distant edit can require new pages even when stream() won't run.
   if (anchor && !anchor.stale) landscape.move(anchor.cx, anchor.cz, anchor.lod === 3);
   dirty = true;
@@ -263,7 +274,22 @@ function stream(cx, cz, radius, lod, eye) {
         // Explorer skips support depths. Upgrade such chunks once on entry
         // to Walk, and keep walking chunks reusable in both modes.
         const cached = cache.get(key);
-        if (cached && !(walking && cached.overview)) continue;
+        if (cached && !(walking && cached.overview)) {
+          if (cached.patch) {
+            const patch = read(api.read_scene_patch(x,z,!!cached.overview,cached.patch));
+            expandChunk(x,z,patch);
+            let j = 0;
+            for (let i=0; i<64; i++) if (cached.patch & (1n << BigInt(i))) {
+              const tile = patch[j++];
+              cached.bricks += tile.count - cached.tiles[i].count;
+              cached.tiles[i] = tile;
+            }
+            cached.emitters = undefined;
+            cached.repack = cached.patch;
+            cached.patch = 0n;
+          }
+          continue;
+        }
         const prepared = walking ? preload?.take(key,cx,cz,eye) : null;
         if (trace) {
           if (!prepared) trace.sample.loaded++;
@@ -283,12 +309,13 @@ function stream(cx, cz, radius, lod, eye) {
   anchor.z = eye[2];
   let bricks = 0, instances = 0, upload = moved;
   for (const chunk of cache.values()) {
-    if (updateDetail(chunk,cx,cz,radius,lod,eye)) {
-      if (chunk.rebuild) {
+    if (updateDetail(chunk,cx,cz,radius,lod,eye) || chunk.repack) {
+      if (chunk.rebuild || chunk.repack) {
         const selectors = lod === 3 ? [] : null;
         const records = chunkRecords(chunk,selectors);
+        chunk.repack = 0n;
         trace?.phase('uploadsMs');
-        renderer.sceneChunk(chunk.x,chunk.z,records,lod === 3,new Uint32Array(selectors),chunk.levels);
+        renderer.sceneChunk(chunk.x,chunk.z,records,lod === 3,chunk.packed?.selectors ?? new Uint32Array(),chunk.levels);
         trace?.phase('chunksMs');
         chunk.instances = records.length/11;
         upload = true;

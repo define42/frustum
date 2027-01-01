@@ -83,7 +83,7 @@ function fixture() {
     landscape={move(){}};
     worldWorker=()=>worker;
     preload=createPreload({},'');
-    const reset=()=>preload.reset(42,new Uint8Array(),new Uint8Array());
+    const reset=changed=>preload.reset(42,new Uint8Array(),new Uint8Array(),changed);
     reset();
     ({cache,reset,radarOffset,anchor:()=>anchor,
       record(x,z) {
@@ -272,4 +272,15 @@ test('unavailable or stalled workers and teleports still load complete scenes', 
     assert.equal(v.calls.warn.length,+(fault==='blocked'));
     assert.equal(v.calls.reads.length,fault==='jump' ? 25 : 5);
   }
+});
+
+test('mining inside the active window keeps an unrelated predicted strip ready', () => {
+  const v=fixture();
+  v.move(32,32);
+  v.pump(32,61);
+  assert.equal(v.staged.size,5);
+  v.reset(new Set(['0,0']));
+  assert.equal(v.staged.size,5);
+  v.move(32,81);
+  assert.equal(v.calls.used.length,5);
 });

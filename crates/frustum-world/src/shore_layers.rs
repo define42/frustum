@@ -57,6 +57,7 @@ pub struct ShoreBrick {
 /// Independent layout for a chunk. A spanning brick belongs to the plot
 /// containing its minimum corner. No placement extends into another chunk.
 pub struct ShoreLayers {
+    pub(super) modified: bool,
     chunk: [i32; 2],
     plots: [Vec<ShoreBrick>; (PLOTS * PLOTS) as usize],
 }
@@ -69,8 +70,13 @@ impl ShoreLayers {
         let origin = self.chunk.map(|v| v * PLOTS);
         for (i, pieces) in self.plots.iter_mut().enumerate() {
             let plot = [origin[0] + i as i32 % PLOTS, origin[1] + i as i32 / PLOTS];
+            let count = pieces.len();
             pieces.retain(|b| !world.is_removed(crate::WorldBrickId::at(plot, b.at, b.brick_id)));
-            for piece in pieces {
+            self.modified |= count != pieces.len();
+        }
+        // Removing a feature on dry land must not alter neighbouring banks.
+        if self.modified {
+            for piece in self.plots.iter_mut().flatten() {
                 piece.hidden_studs = 0;
                 piece.exposed = true;
             }
@@ -278,7 +284,11 @@ impl Builder {
                 });
             }
         }
-        ShoreLayers { chunk, plots }
+        ShoreLayers {
+            chunk,
+            plots,
+            modified: false,
+        }
     }
 }
 

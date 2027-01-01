@@ -395,7 +395,7 @@ pub struct Renderer {
     brick_center: IVec2,
     // Iterate pages in signed coordinate order for both glass passes,
     // regardless of the order in which the streaming jobs completed.
-    pages: BTreeMap<[i32; 2], (w::Buffer, page::Page)>,
+    pages: BTreeMap<([i32; 2], Option<usize>), (w::Buffer, page::Page)>,
     shadow_center: Option<Vec3>,
     shadow_extent: f32,
     solar_tick: u32,
@@ -793,7 +793,7 @@ impl Renderer {
         records: &[f32],
         designs: &[u32],
     ) -> Result<(), JsValue> {
-        self.meshed_brick_page(cx, cz, records, designs, &[])
+        self.meshed_brick_page(cx, cz, records, designs, &[], None)
     }
 
     /// Cache remaining brick instances and pre-merged opaque faces together.
@@ -806,12 +806,13 @@ impl Renderer {
         records: &[f32],
         designs: &[u32],
         faces: &[u8],
+        cell: Option<usize>,
     ) -> Result<(), JsValue> {
         self.scenery.invalidate();
         self.visibility.invalidate_distant();
         let chunk = IVec2::new(cx, cz);
         if records.is_empty() && faces.is_empty() {
-            self.pages.remove(&chunk.to_array());
+            self.pages.retain(|(key, _), _| *key != chunk.to_array());
             return Ok(());
         }
         let bytes = size_of_val(records) as u64 + faces.len() as u64;
@@ -821,7 +822,20 @@ impl Renderer {
         let (page, data) =
             page::Page::build(chunk, records, designs, &self.bounds, faces).map_err(error)?;
         let buffer = vertex_buffer(&self.device, "Brick page", &data);
-        self.pages.insert(chunk.to_array(), (buffer, page));
+        let key = chunk.to_array();
+        if let Some(i) = cell {
+            if i >= page::CELL_COUNT {
+                return Err(error("Invalid brick cell"));
+            }
+            let (_, base) = self
+                .pages
+                .get_mut(&(key, None))
+                .ok_or_else(|| error("Missing brick page"))?;
+            base.supersede(i);
+        } else {
+            self.pages.retain(|(k, _), _| *k != key);
+        }
+        self.pages.insert((key, cell), (buffer, page));
         Ok(())
     }
 
@@ -1737,7 +1751,7 @@ impl Renderer {
         self.visibility.update_distant(
             self.pages
                 .iter_mut()
-                .map(|(&key, (_, page))| (IVec2::from_array(key) - self.brick_center, page)),
+                .map(|(&(key, _), (_, page))| (IVec2::from_array(key) - self.brick_center, page)),
             self.landscape
                 .as_ref()
                 .map(|(_, land)| (land, IVec2::new(x as i32, z as i32))),
