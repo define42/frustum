@@ -6,6 +6,7 @@ use frustum_content::{BiomeSettings, Habitat, Hydrology, Pack, WaterSettings};
 mod caves;
 mod contours;
 mod formations;
+mod lakes;
 mod regions;
 pub(super) use caves::CaveSites;
 pub(super) use regions::transition;
@@ -82,7 +83,12 @@ pub struct Surface<B = String> {
     pub biome: B,
     /// Top of the ground before studs, in signed sea-relative Quad layers.
     pub elevation: i32,
-    /// Water at level zero: river, lake or ocean.
+    /// Surface water kind. An independent lake has its own waterline.
+    #[serde(rename = "lakeLevel", skip_serializing_if = "Option::is_none")]
+    pub lake_level: Option<i32>,
+    #[serde(skip)]
+    pub(crate) cave_water: Option<crate::Span>,
+    /// Regional water uses sea level when lakeLevel is absent.
     pub water: Option<&'static str>,
     /// Named, full-plot surface one Quad above the supporting terrain.
     #[serde(rename = "surfaceId", skip_serializing_if = "Option::is_none")]
@@ -106,8 +112,8 @@ impl<B> Surface<B> {
     }
 
     pub(super) fn sparse(&self) -> bool {
-        use frustum_content::FormationKind::{Cave, DryBasin};
-        matches!(self.formation, Some(Cave | DryBasin))
+        use frustum_content::FormationKind::{Cave, DryBasin, Lake};
+        matches!(self.formation, Some(Cave | DryBasin | Lake))
     }
 }
 
@@ -122,6 +128,8 @@ impl Surface<&str> {
             formation_id: self.formation_id.map(str::to_owned),
             cave_entrance: self.cave_entrance,
             cavity: self.cavity,
+            cave_water: self.cave_water,
+            lake_level: self.lake_level,
         }
     }
 }
@@ -501,6 +509,8 @@ pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -
                 formation_id: None,
                 cave_entrance: None,
                 cavity: None,
+                cave_water: None,
+                lake_level: None,
             };
         }
     }
@@ -521,6 +531,8 @@ pub(crate) fn sample<'a>(generator: Generator, plot: [i32; 2], pack: &'a Pack) -
             formation_id: None,
             cave_entrance: None,
             cavity: None,
+            cave_water: None,
+            lake_level: None,
         };
         if !settings.formations.is_empty() {
             let shore = 1 + (coast / 6).min(lake / 7).min(bank / 5);

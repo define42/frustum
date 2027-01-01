@@ -235,11 +235,11 @@ async function compare(chunk, changes) {
   verifyTerrain(tiles, scene);
   const templates = new Map();
   for (const [i, tile] of scene.entries()) {
-    const {feature, parts, elevation, water} = tile;
+    const {feature, parts, elevation} = tile;
     const building = feature?.startsWith('building.');
     if (feature && !tile.multiPlot && !building && !templates.has(feature)) templates.set(feature, parts);
     const local = templates.get(feature) ?? parts;
-    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(water ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
+    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(tile.basin ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
       tiles[i].parts);
   }
   assert.deepEqual(native.changes, changes);
@@ -637,6 +637,44 @@ try {
   init(landforms);
   const catalog = await call('create_world',{changes:landforms});
   assert.equal(wasm.max_elevation(),32787);
+  for (const [x,z,level,flooded] of [[-72,42,29,true],[-137,43,43,false]]) {
+    const route = tours.find(t => t.id === (flooded ? 'lake-dive' : 'lake-cave'));
+    assert.deepEqual(route.save,landforms);
+    const start = samePlayer(output(wasm.spawn_player(...route.position)),await call('spawn_player',{near:route.position}));
+    assert.deepEqual([start.position[0],start.position[2]],route.position);
+    const found = await call('find_location',{near:[x,z],radius:0,formation:'lake',water:'lake'});
+    assert.equal(found.surface.lakeLevel,level);
+    const tiles = await compare(found.chunk,landforms);
+    const tile = tiles[(z & 7)*8+(x & 7)];
+    assert.equal(tile.lakeLevel,level);
+    assert.equal(tile.column.water.at(-1).top,wasm.sea_level()+level);
+    assert.equal(tile.column.water.length,flooded ? 2 : 1);
+    assert.equal(tile.column.top-tile.column.cavities[0].top,6);
+    const stepLake = async (movement,steps,sprint=false) => {
+      const state = samePlayer(output(wasm.step_player(...movement,false,sprint,steps)),
+        await call('step_player',{movement,sprint,steps}));
+      assert.equal(state.respawns,0);
+      return state.position;
+    };
+    const floor = (level-48)/3;
+    if (flooded) {
+      await stepLake([0,-1],230);
+      await stepLake([0,0],220,true);
+      const below = await stepLake([0,-1],160,true);
+      assert.equal(below[1],floor);
+      assert.equal(Math.floor(below[2]/8),z);
+      await stepLake([0,1],160,true);
+      assert.ok((await stepLake([0,0],260))[1] > level/3-4.1);
+    } else {
+      await stepLake([-1,0],510);
+      const below = await stepLake([-1,0],510);
+      assert.equal(Math.floor(below[0]/8),x);
+      assert.equal(below[1],floor);
+      await stepLake([-1,0],120);
+      assert.ok(Math.abs((await stepLake([0,0],40))[1]-(floor-4)) < .01);
+    }
+  }
+  console.log('Sealed and flooded lake caves match in MCP and Wasm.');
   const summit = await call('find_location',{near:[266,-108],radius:0,minElevation:200});
   assert.equal(summit.surface.elevation,228);
   await compare(summit.chunk,landforms);

@@ -50,6 +50,28 @@
     "firstPerson": true
   },
   {
+    "id": "lake-cave",
+    "label": "Walk beneath a lake",
+    "biome": "forest",
+    "seed": 201,
+    "generatorVersion": 2,
+    "position": [-948, 348],
+    "yaw": 90,
+    "pitch": 14,
+    "firstPerson": true
+  },
+  {
+    "id": "lake-dive",
+    "label": "Dive into a flooded cave",
+    "biome": "forest",
+    "seed": 201,
+    "generatorVersion": 2,
+    "position": [-572, 380],
+    "yaw": 0,
+    "pitch": 24,
+    "firstPerson": true
+  },
+  {
     "id": "karst-caves",
     "label": "Walk into a seeded cave",
     "biome": "karst",

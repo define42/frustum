@@ -17,20 +17,27 @@ struct Survey {
 #[derive(Debug)]
 pub(crate) struct CaveSites {
     surveys: [Mutex<Option<Survey>>; 64],
+    lakes: Option<Box<super::lakes::LakeSites>>,
     // Keep the seed's reserved footprint while restoring edits and even
     // when an imported world skips the landmark.
     landmark: Option<crate::landmark::Site>,
 }
 
 impl CaveSites {
-    pub(crate) fn new(landmark: Option<crate::landmark::Site>) -> Self {
+    pub(crate) fn new(landmark: Option<crate::landmark::Site>, lakes: bool) -> Self {
         Self {
             surveys: std::array::from_fn(|_| Mutex::new(None)),
             landmark,
+            lakes: lakes.then(|| Box::new(super::lakes::LakeSites::new())),
         }
     }
 
-    fn apply<'a>(&self, world: &'a World, plot: [i32; 2], surface: &mut Surface<&'a str>) {
+    pub(super) fn apply<'a>(
+        &self,
+        world: &'a World,
+        plot: [i32; 2],
+        surface: &mut Surface<&'a str>,
+    ) {
         if surface.water.is_some() || surface.formation.is_some() {
             return;
         }
@@ -145,6 +152,9 @@ impl World {
         let mut surface = sample(self.generator, plot, &self.pack);
         if let Some(sites) = &self.caves {
             sites.apply(self, plot, &mut surface);
+            if let Some(lakes) = &sites.lakes {
+                lakes.apply(self, sites, sites.landmark, plot, &mut surface);
+            }
         }
         surface
     }

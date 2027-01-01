@@ -23,6 +23,7 @@ pub enum FormationKind {
     Cave,
     #[serde(rename = "dry-basin")]
     DryBasin,
+    Lake,
 }
 
 impl FormationKind {
@@ -41,6 +42,7 @@ impl FormationKind {
             Self::Arch => "arch",
             Self::Cave => "cave",
             Self::DryBasin => "dry-basin",
+            Self::Lake => "lake",
         }
     }
 }
@@ -84,6 +86,30 @@ pub struct Formation {
     pub steps: Option<u8>,
     /// Multi-plot template providing the piers and span of an arch.
     pub template: Option<String>,
+    /// Inclusive lake surface bounds, in Quads relative to the ocean.
+    pub min_elevation: Option<i32>,
+    pub max_elevation: Option<i32>,
+    /// Lake depth at the centre, excluding an optional dive entrance.
+    #[schemars(range(min = 1))]
+    pub max_depth: Option<u16>,
+    pub cave: Option<LakeCave>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LakeCave {
+    /// Passage clearance in Quads.
+    #[schemars(range(min = 22))]
+    pub height: u16,
+    /// Intact rock between the ceiling and the deepest lakebed.
+    #[schemars(range(min = 1))]
+    pub min_rock_thickness: u16,
+    /// Percentage of sites with a submerged entrance instead of a dry staircase.
+    #[schemars(range(max = 100))]
+    pub flooded_percent: u8,
+    /// Extra depth of a side pool on dry routes. Zero keeps the chamber dry.
+    #[serde(default)]
+    pub underground_lake_depth: u16,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -154,7 +180,7 @@ fn dimensions(f: &Formation) -> Result<(), &'static str> {
         return Err("independent formations need spacing of at least 12 plots");
     }
     // Require exactly the parameters consumed by the selected profile.
-    let radial = matches!(kind, Crater | Basin | DryBasin | Mesa | Terrace);
+    let radial = matches!(kind, Crater | Basin | DryBasin | Lake | Mesa | Terrace);
     let linear = matches!(kind, Canyon | Ravine | Dune | Cliff | Ridge | Cave);
     let has_height = matches!(kind, Mesa | Cliff | Dune | Ridge | Terrace | Cave);
     if radial != f.radius.is_some()
@@ -165,7 +191,11 @@ fn dimensions(f: &Formation) -> Result<(), &'static str> {
         || (linear || kind == Channel) != f.width.is_some()
         || kind != Channel && linear != f.length.is_some()
         || f.source.is_some() && !matches!(kind, Channel | Basin)
-        || (matches!(kind, Arch | Cave | DryBasin) && f.surface.is_some())
+        || (matches!(kind, Arch | Cave | DryBasin | Lake) && f.surface.is_some())
+        || (kind == Lake) != f.min_elevation.is_some()
+        || (kind == Lake) != f.max_elevation.is_some()
+        || (kind == Lake) != f.max_depth.is_some()
+        || (kind != Lake && f.cave.is_some())
     {
         return Err("missing or unsupported formation parameter");
     }
@@ -185,6 +215,26 @@ fn dimensions(f: &Formation) -> Result<(), &'static str> {
                 && matches!(f.height, Some(22..))
                 && matches!(f.width, Some(1..=4))
                 && matches!(f.length, Some(5..=24))
+        }
+        Lake => {
+            let lo = f.min_elevation.unwrap();
+            let hi = f.max_elevation.unwrap();
+            let depth = i32::from(f.max_depth.unwrap());
+            lo >= MIN_ELEVATION
+                && lo <= hi
+                && hi <= MAX_ELEVATION - 3
+                && depth > 0
+                && lo - depth >= MIN_ELEVATION
+                && matches!(f.radius, Some(4..=12))
+                && f.cave.as_ref().is_none_or(|c| {
+                    let floor = lo - depth - i32::from(c.min_rock_thickness) - i32::from(c.height);
+                    c.min_rock_thickness > 0
+                        && c.height >= 22
+                        && c.flooded_percent <= 100
+                        && floor - i32::from(c.underground_lake_depth) >= MIN_ELEVATION
+                        && (c.flooded_percent != 100 || c.underground_lake_depth == 0)
+                        && f.lake_steps() <= 32
+                })
         }
         DryBasin => {
             f.depth
@@ -226,6 +276,9 @@ pub(super) fn validate(
         return Err("at most 32 formations per biome");
     }
     let mut ids = BTreeMap::new();
+    if forms.iter().filter(|f| f.kind == Lake).count() > 1 {
+        return Err("a biome can define one lake profile");
+    }
     if forms.iter().filter(|f| f.kind == Cave).count() > 1 {
         return Err("a biome can define one cave profile");
     }
@@ -322,6 +375,7 @@ impl FormationGroup {
         let (channel, outlet) = (self.channel, self.outlet);
         let mut extent = match root.kind {
             Basin => scale(root.radius.unwrap()) + 2,
+            Lake => scale(root.radius.unwrap()).max(4) + 2 + root.lake_steps(),
             Crater | Mesa | Terrace | DryBasin => {
                 scale(root.radius.unwrap()).max(i64::from(root.steps.unwrap_or(1)))
             }
@@ -344,6 +398,20 @@ impl FormationGroup {
 }
 
 impl Formation {
+    /// Allow a three-Quad bank and no more than five Quads per dry step.
+    pub fn lake_steps(&self) -> i64 {
+        self.cave
+            .as_ref()
+            .filter(|c| c.flooded_percent < 100)
+            .map_or(0, |c| {
+                (3 + i64::from(self.max_depth.unwrap())
+                    + i64::from(c.min_rock_thickness)
+                    + i64::from(c.height)
+                    + 4)
+                    / 5
+            })
+    }
+
     /// Number of entrance steps at no more than five Quad layers per step.
     pub fn cave_steps(&self) -> i64 {
         i64::from(self.depth.unwrap().div_ceil(5))

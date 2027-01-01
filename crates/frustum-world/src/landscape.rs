@@ -287,6 +287,9 @@ fn representative<'a>(
 // Keep the emission of a representative tile on the horizon. Codes 0–2
 // identify water, 3–9 carry emission levels 1–7 and 255 is ordinary land.
 fn paint_top(col: &crate::Column<'_>, tone: u64) -> Result<(u32, u8), String> {
+    if col.surface.lake_level.is_some() {
+        return Ok((0x409dc8, 1));
+    }
     if col.surface.surface_id.is_some() {
         let tiles = col.feature.expect("validated surface deck").parts;
         let p = BrickId::try_from(tiles[tiles.len() / 2].brick_id)
@@ -341,7 +344,8 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
         // four chunks by one terrain sample and its dominant tree crown.
         let (p, surface, scenery) = representative(world, &mut mesh, [ox, oz], size);
         let col = world.ground(p, surface)?;
-        let y = surface.elevation + i32::from(surface.surface_id.is_some());
+        let y = surface.lake_level.unwrap_or(surface.elevation)
+            + i32::from(surface.surface_id.is_some());
         let edge = PLOT_STUDS * size;
         let (rgb, material) = paint_top(&col, col.ground)?;
         let corners = [[0, y, 0], [0, y, edge], [edge, y, edge], [edge, y, 0]];
@@ -374,7 +378,8 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
             }
             let (p, surface, scenery) = representative(world, &mut mesh, plot, size);
             let col = world.ground(p, surface)?;
-            let y = surface.elevation + i32::from(surface.surface_id.is_some());
+            let y = surface.lake_level.unwrap_or(surface.elevation)
+                + i32::from(surface.surface_id.is_some());
             let tone = if world.lots.contains_key(&p) || world.home_at(p).is_some() {
                 col.ground
             } else {

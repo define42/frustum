@@ -73,7 +73,7 @@ pub(super) fn sculpt<'a>(
     for group in groups {
         let root = &forms[group.root];
         // The entire cave footprint is surveyed before altering any column.
-        if root.kind == FormationKind::Cave {
+        if matches!(root.kind, FormationKind::Cave | FormationKind::Lake) {
             continue;
         }
         let Some(Cell {

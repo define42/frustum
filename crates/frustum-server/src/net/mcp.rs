@@ -60,7 +60,7 @@ impl PreparedMcp {
         // contain edited drafts and published packs in the older format.
         Ok(Some(Self {
             auth: Auth { token, oauth },
-            content: Store::prepare(root.join("content-v10"), source)?,
+            content: Store::prepare(root.join("content-v11"), source)?,
             exports: root.join("exports"),
         }))
     }

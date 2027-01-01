@@ -174,7 +174,7 @@ For example, the following list defines two sizes of dune and a linked pair of f
 
 Set `spacing` to 12–65,535 plots on independent entries. Allow room for the complete shape, banks, center variation and any outlet. Links inherit their source's grid and orientation. The first matching terrain profile takes priority where footprints overlap. Set `surface` to apply a named deck to the sculpted ground. Arches use the Brick IDs of a [large scenery template](#large-scenery-templates) for materials and leave the opening clear.
 
-The [Karst example pack](../../examples/world/karst) puts `cave` formations in a cool limestone biome and `dry-basin` formations in a warmer salt-pan biome. A seed chooses the location and orientation. Each cave has a surface landing, a stepped descent and a covered passage. Its entire footprint must fit in the same dry biome, clear of shores, landmarks and other formations. A dry basin cuts dry land down below sea level. The usual hydrology rules still decide where rivers, lakes and oceans begin.
+The [Karst example pack](../../examples/world/karst) puts `lake` and `cave` formations in a cool limestone biome and `dry-basin` formations in a warmer salt-pan biome. A seed chooses the location and orientation. Each cave has a surface landing, a stepped descent and a covered passage. Its entire footprint must fit in the same dry biome, clear of shores, landmarks and other formations. A dry basin cuts dry land down below sea level. The usual hydrology rules still decide where rivers, lakes and oceans begin.
 
 The standalone [salt flats pack](../../examples/world/salt-flats) uses an ice basin to feed a channel of damaging brine. Run `npm run world -- examples/world/salt-flats` from the repository root to build this example, then open `target/world/index.html`. Run `npm run world` to rebuild the bundled game.
 
@@ -190,6 +190,7 @@ The standalone [salt flats pack](../../examples/world/salt-flats) uses an ice ba
 | `dune` | Curved crest with a steep slip face. Set `length`, `width` and `height`. |
 | `mesa` | Flat summit with steep sides. Set `radius` and `height`. |
 | `cave` | One profile per biome. Set `length` to 5–24 plots of covered passage, `width` to 1–4 plots, `depth` to 6–65,535 Quads of descent, and `height` to 22–65,532 Quads of clearance. Allow one entrance step per five Quads of descent in `spacing`. Generation skips sites where the floor would cross bedrock or the three-Quad roof would cross the sky. |
+| `lake` | One [independent lake profile](#independent-lakes) per land biome. A profile can generate many lakes. |
 | `dry-basin` | Set `radius` to 6–64 plots and `depth` to 1–32,748 Quads below sea level. |
 | `terrace` | Concentric level shelves. Set `radius`, `height` and `steps` (2–16, at most the radius and height). |
 | `arch` | Specify a multi-plot `template` such as [sandstone-arch](../../examples/world/content/templates/sandstone-arch.json). The engine checks the entire site, levels it and uses the template's actual collision geometry. |
@@ -205,6 +206,30 @@ Each surface needs an RGB `mapColor` and 1–16 template choices. Each template 
 `damagePerSecond` is an integer from 0 to 6000, default 0. `allowSpawn` defaults to false and may only be enabled when damage is zero. Surfaces are solid. Use water settings for swimming and currents.
 
 The [Glacier biome](../../examples/world/content/biomes/glacier.json) starts with an independent `basin` and sets `source` to `"basin"` on its channel. Both shapes use the `ice` surface. Its three tile patterns allow spawning and use the default of zero damage. Translucent ice appears in separate scenery templates such as the [ice pinnacle](../../examples/world/content/templates/glacier-pinnacle.json).
+
+### Independent lakes
+
+Add a `lake` entry to a land biome’s `world.formations` array. The [Forest](../../examples/world/content/biomes/forest.json) and [Karst](../../examples/world/karst/biomes/karst.json) examples both include lake caves.
+
+```json
+{
+  "type": "lake", "id": "sinkhole", "spacing": 52, "radius": 5,
+  "minElevation": -36, "maxElevation": 30, "maxDepth": 18,
+  "cave": {
+    "height": 24, "minRockThickness": 6,
+    "floodedPercent": 50, "undergroundLakeDepth": 15
+  }
+}
+```
+
+The seed selects a waterline from the inclusive elevation range, in Quads relative to the ocean. Set both limits equal for a fixed level. The regional `water.terrain.lakeLevel` still controls the footprint of sea-level lakes. Independent lakes use the land biome’s formation grid. Each site needs room for its entire bank and entrance in one biome, clear of regional water, landmarks, and other formations.
+
+- `radius` is 4–12 plots before scaling. The generator keeps at least four plots after scaling, adds a two-plot bank and places its lip three Quads above the waterline. `maxDepth` is the positive centre depth in Quads. A dive shaft extends below the bed.
+- Omit `cave` for a simple lake. Otherwise set `height` to at least 22 Quads and `minRockThickness` to at least one Quad. The ceiling stays that far below the deepest part of the bed except at a dive entrance.
+- `floodedPercent` ranges from 0 (always dry access) to 100 (always flooded). Flooded sites have a vertical shaft from the lake into a water-filled passage. Dry sites have a stepped entrance outside the bank. Optional `undergroundLakeDepth` deepens the far chamber below the dry floor and fills just that depression. It defaults to zero and must be zero for an always-flooded profile.
+- For dry access, allow one plot per five Quads of descent, rounding up, up to 32 steps. Descent equals 3 + `maxDepth` + `minRockThickness` + `height`. Use `spacing` of at least twice (radius + 2 + step count) plus 5. All solid and water boundaries must fit between bedrock and sky.
+
+Water volumes are fixed during generation. Editing a wall does not simulate drainage or flooding.
 
 ### Particle rules
 
@@ -293,7 +318,7 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v10 uses 16-bit formation spacing, heights, depths and peak boosts. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v11 uses 16-bit formation spacing, heights, depths and peak boosts. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
@@ -303,9 +328,9 @@ The bundled libraries are already converted. Loading or seeding a library fails 
 2. In each biome, replace the ground name with the corresponding hexadecimal ID. Keep the weighted template names. Only `templates/` and `biomes/` belong in the new source directory.
 3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
 4. Replace legacy `type` entries for smoke and steam with [particle rules](#particle-rules) using the `mist` shape. Convert any RGB arrays for particles to hex colors.
-5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v10.
+5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v11.
 
-Remote MCP starts a new workspace in `mcp/content-v10` beside the database and preserves older workspaces including `mcp/content-v9`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
+Remote MCP starts a new workspace in `mcp/content-v11` beside the database and preserves older workspaces including `mcp/content-v10`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
 
 ## Run checks
 

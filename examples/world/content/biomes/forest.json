@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "forest",
-  "version": 3,
+  "version": 4,
   "ground": "0x1730000159D3B4E7",
   "world": {
     "particles": [
@@ -9,7 +9,10 @@
     ],
     "formations": [
       {"id": "cleft", "type": "ravine", "spacing": 54, "length": 32, "width": 5, "depth": 14},
-      {"id": "green-steps", "type": "terrace", "spacing": 40, "radius": 9, "height": 12, "steps": 4}
+      {"id": "green-steps", "type": "terrace", "spacing": 40, "radius": 9, "height": 12, "steps": 4},
+      {"id": "woodland-lake", "type": "lake", "spacing": 64, "radius": 5,
+       "minElevation": -12, "maxElevation": 48, "maxDepth": 18,
+       "cave": {"height": 24, "minRockThickness": 6, "floodedPercent": 50, "undergroundLakeDepth": 15}}
     ],
     "mapColor": [50, 116, 91],
     "regionSize": 100,

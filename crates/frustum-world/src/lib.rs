@@ -326,13 +326,15 @@ impl World {
             }
         }
         let generator = terrain::Generator::scaled(seed, version, water.terrain, scales);
-        use frustum_content::FormationKind::{Cave, DryBasin};
+        use frustum_content::FormationKind::{Cave, DryBasin, Lake};
         let has_formation = |kind| {
             pack.biomes()
                 .any(|(_, b)| b.formations.iter().any(|f| f.kind == kind))
         };
         let landmark = landmark::select(generator, &pack);
-        let caves = has_formation(Cave).then(|| Arc::new(terrain::CaveSites::new(landmark)));
+        let lakes = has_formation(Lake);
+        let caves = (has_formation(Cave) || lakes)
+            .then(|| Arc::new(terrain::CaveSites::new(landmark, lakes)));
         let has_sparse_formations = caves.is_some() || has_formation(DryBasin);
         let world = Self {
             generator,
@@ -496,7 +498,7 @@ impl World {
             .or_else(|| home.map(|h| h.elevation))
         {
             surface.elevation = y;
-            if surface.water.take().is_some() {
+            if surface.water.take().is_some() && surface.lake_level.is_none() {
                 surface.biome = &self.water_rules().reclaimed_land;
             }
         }
@@ -511,6 +513,8 @@ impl World {
                 surface.formation_id = None;
                 surface.cave_entrance = None;
                 surface.cavity = None;
+                surface.cave_water = None;
+                surface.lake_level = None;
             }
         } else if surface.formation.is_some()
             && (self.lots.contains_key(&plot) || home.is_some() || self.landmark_reserved(plot))
@@ -520,6 +524,8 @@ impl World {
             surface.formation_id = None;
             surface.cave_entrance = None;
             surface.cavity = None;
+            surface.cave_water = None;
+            surface.lake_level = None;
         }
         (surface, scenery)
     }
@@ -548,10 +554,7 @@ impl World {
             }
         } else if edit.template.is_none() {
             return Err("Empty plot edit".into());
-        } else if terrain::sample(self.generator, edit.plot, &self.pack)
-            .water
-            .is_some()
-        {
+        } else if self.generated_surface(edit.plot).water.is_some() {
             return Err("Raise the terrain before placing a structure on water".into());
         }
         let base = || {
@@ -637,7 +640,7 @@ impl World {
         let home = self.home_at(coord);
         let (surface, scenery) = self.surface_at(coord, home);
         let mut column = self.ground(coord, surface)?;
-        if let Some(kind) = column.surface.water {
+        if let Some(kind) = column.surface.water.filter(|_| column.profile.is_none()) {
             let basin = self.basin(coord, kind);
             column.basin = Some(basin);
             column.feature = self.reef(coord, kind, basin.depth);
@@ -797,7 +800,14 @@ impl World {
                         Cow::Owned(TerrainColumn {
                             top: absolute_y(surface.elevation).expect("generated terrain in range"),
                             cavities: surface.cavity.into_iter().collect(),
-                            water: Vec::new(),
+                            water: surface
+                                .cave_water
+                                .into_iter()
+                                .chain(surface.lake_level.map(|level| Span {
+                                    bottom: absolute_y(surface.elevation).unwrap(),
+                                    top: absolute_y(level).unwrap(),
+                                }))
+                                .collect(),
                         })
                     })
                 }),

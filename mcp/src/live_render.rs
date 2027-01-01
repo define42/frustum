@@ -352,7 +352,8 @@ impl Scene {
                     }
                     let color = tile.shore.map_or_else(
                         || {
-                            if let Some(kind) = tile.surface.water {
+                            if let Some(kind) = tile.surface.water.filter(|_| tile.column.is_none())
+                            {
                                 let rgb = BrickId::try_from(tile.tone).unwrap().decode().color;
                                 water_color(rgb, kind)
                             } else {

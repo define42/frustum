@@ -252,7 +252,7 @@ To reapply a previous release, repeat step 4 with its number and the current liv
 
 Remote MCP starts with a private copy of the game’s source library. For stdio, add `--content-dir /absolute/path/to/content` to enable these tools. The directory holds editable JSON definitions in `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
 
-If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v10` beside the game database and leaves earlier workspaces intact.
+If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v11` beside the game database and leaves earlier workspaces intact.
 
 In a template, give each part a unique `key`, its grid position `at` and either a `brickId` for one brick or an `asset` naming another template. Optional `direction` adds clockwise quarter turns. A biome’s `ground` holds the Brick ID of a studded 8 × 8 Quad brick. Write [Brick IDs](../docs/brick-id.md) as hex strings so all 64 bits survive JSON round trips.
 
@@ -323,6 +323,8 @@ On seed `80`, call `find_location` with `{"surface":"ice","formation":"channel",
 Generated water uses sea-relative layer 0. Use `inspect_chunk` with `details: true` to read `basin.depth` in Quad layers and `basin.spring` on wet plots. Generated land and terrain edits span −32,748 to 32,787 sea-relative Quads. Absolute column heights range from bedrock at 0 to the sky at 65,535. Buildings and templates must fit inside these boundaries. On seed 201, use `find_location` with `{"near":[-160,-50],"radius":0,"minElevation":200}` to inspect an 80-stud summit. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
 
 To create a column with a flooded passage, call `edit_terrain` with `{"plot":[-1,0],"column":{"top":32768,"cavities":[{"bottom":32640,"top":32670}],"water":[{"bottom":32640,"top":32644}]}}`. Column boundaries use absolute Quad layers measured from bedrock. Use `inspect_chunk` with `{"chunk":[-1,0],"section":340}` to inspect the passage and its exposed faces. On a running server, send the same `plot` and `column` in a `kind: "column"` action through `edit_live_world`, then use `inspect_live_world` with the chunk and section.
+
+To find an independent lake in the bundled pack, use `create_world` with `{"seed":201}` and `find_location` with `{"formation":"lake","water":"lake","near":[249,-84],"radius":0}`. Read `surface.lakeLevel` for the waterline and `surface.elevation` for the bed, both relative to sea level in Quads. The shaft is at `surface.caveEntrance`. Try `[185,-151]` for a sealed cave with a dry entrance. Detailed chunk plots include absolute `column.cavities` and `column.water` intervals.
 
 In packs with seeded caves, `find_location` accepts `{"formation":"cave"}` and reports the landing as `surface.caveEntrance` in world plots. Use `{"formation":"dry-basin","maxElevation":-1}` to find exposed dry ground below sea level.
 

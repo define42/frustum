@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "karst",
-  "version": 1,
+  "version": 2,
   "ground": "0x173000033D3094E7",
   "temperature": [-50, 16],
   "moisture": [0, 100],
@@ -9,7 +9,10 @@
   "world": {
     "roughness": 20,
     "formations": [
-      {"type": "cave", "id": "limestone-passage", "spacing": 48, "length": 10, "width": 2, "depth": 40, "height": 24}
+      {"type": "cave", "id": "limestone-passage", "spacing": 48, "length": 10, "width": 2, "depth": 40, "height": 24},
+      {"type": "lake", "id": "sinkhole", "spacing": 52, "radius": 5,
+       "minElevation": -36, "maxElevation": 30, "maxDepth": 18,
+       "cave": {"height": 24, "minRockThickness": 6, "floodedPercent": 50, "undergroundLakeDepth": 15}}
     ]
   }
 }

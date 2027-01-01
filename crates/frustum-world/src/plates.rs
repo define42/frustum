@@ -218,6 +218,8 @@ mod tests {
                 formation_id: None,
                 cave_entrance: None,
                 cavity: None,
+                cave_water: None,
+                lake_level: None,
                 elevation: crate::MAX_ELEVATION - 2,
                 water: None,
             },

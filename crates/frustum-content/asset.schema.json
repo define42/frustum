@@ -316,6 +316,16 @@
     "Formation": {
       "type": "object",
       "properties": {
+        "cave": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LakeCave"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "depth": {
           "description": "Descent in Quads for a crater, canyon, ravine or cave. A dry basin\nmeasures its depth below sea level.",
           "type": [
@@ -352,6 +362,31 @@
           "format": "uint8",
           "maximum": 64,
           "minimum": 5
+        },
+        "maxDepth": {
+          "description": "Lake depth at the centre, excluding an optional dive entrance.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1
+        },
+        "maxElevation": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "minElevation": {
+          "description": "Inclusive lake surface bounds, in Quads relative to the ocean.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
         },
         "radius": {
           "description": "Radius in plots of a crater, basin, dry basin, mesa or terrace.",
@@ -448,7 +483,8 @@
         "terrace",
         "arch",
         "cave",
-        "dry-basin"
+        "dry-basin",
+        "lake"
       ]
     },
     "Habitat": {
@@ -589,6 +625,46 @@
         }
       },
       "additionalProperties": false
+    },
+    "LakeCave": {
+      "type": "object",
+      "properties": {
+        "floodedPercent": {
+          "description": "Percentage of sites with a submerged entrance instead of a dry staircase.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0
+        },
+        "height": {
+          "description": "Passage clearance in Quads.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 22
+        },
+        "minRockThickness": {
+          "description": "Intact rock between the ceiling and the deepest lakebed.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1
+        },
+        "undergroundLakeDepth": {
+          "description": "Extra depth of a side pool on dry routes. Zero keeps the chamber dry.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "height",
+        "minRockThickness",
+        "floodedPercent"
+      ]
     },
     "Particle": {
       "type": "object",

@@ -366,7 +366,18 @@ fn expanding_one_region_increases_its_footprint_and_disabling_transitions_keeps_
             let at = [x * 11, z * 11];
             let before = small.sample(at);
             let after = large.sample(at);
-            assert_eq!(before.water, after.water);
+            // Regional hydrology is independent of biome size. A larger
+            // forest can also contain new inland lake sites.
+            for s in [before, after] {
+                if s.lake_level.is_some() {
+                    assert_eq!((s.biome, s.water), ("forest", Some("lake")));
+                    assert_eq!(s.formation, Some(frustum_content::FormationKind::Lake));
+                }
+            }
+            assert_eq!(
+                before.water.filter(|_| before.lake_level.is_none()),
+                after.water.filter(|_| after.lake_level.is_none())
+            );
             if before.biome == "forest" {
                 assert_eq!(after.biome, "forest");
             } else if after.biome == "forest" {
@@ -923,4 +934,181 @@ fn full_range_landforms_use_wide_dimensions_and_stay_inside_the_world() {
         .unwrap();
     assert_eq!(frustum_world::elevation(void.bottom), 26 - 400);
     assert_eq!(void.top - void.bottom, 32);
+}
+
+fn lake_assets(flooded: u8, pool: u16) -> Vec<Value> {
+    let mut assets = custom();
+    assets[0]["world"]["formations"] = json!([{
+        "type":"lake", "spacing":52, "radius":5, "minElevation":-72, "maxElevation":-30,
+        "maxDepth":18, "cave":{"height":24,"minRockThickness":6,"floodedPercent":flooded,
+        "undergroundLakeDepth":pool}
+    }]);
+    assets
+}
+
+#[test]
+fn lake_validation_protects_the_seal_and_vertical_limits() {
+    for (field, value) in [
+        ("minElevation", json!(-32748)),
+        ("maxElevation", json!(-73)),
+        ("maxElevation", json!(32787)),
+        ("maxDepth", json!(0)),
+        ("spacing", json!(16)),
+        ("radius", json!(2)),
+    ] {
+        let mut a = lake_assets(50, 15);
+        a[0]["world"]["formations"][0][field] = value;
+        assert!(compile(&a).is_err(), "{field}");
+    }
+    for (field, value) in [
+        ("minRockThickness", 0),
+        ("height", 21),
+        ("floodedPercent", 101),
+        ("undergroundLakeDepth", 65535),
+    ] {
+        let mut a = lake_assets(50, 15);
+        a[0]["world"]["formations"][0]["cave"][field] = json!(value);
+        assert!(compile(&a).is_err(), "{field}");
+    }
+    let mut a = lake_assets(50, 15);
+    let form = &mut a[0]["world"]["formations"][0];
+    form.as_object_mut().unwrap().remove("cave");
+    form["minElevation"] = json!(45);
+    form["maxElevation"] = json!(45);
+    let world = World::new(201, compile(&a).unwrap()).unwrap();
+    let s = (-32..=32)
+        .flat_map(|x| (-32..=32).map(move |z| [x, z]))
+        .map(|p| world.sample(p))
+        .find(|s| s.lake_level.is_some())
+        .unwrap();
+    assert_eq!(s.lake_level, Some(45));
+    assert_eq!(s.cave_entrance, None);
+}
+
+#[test]
+fn walk_and_dive_beneath_seeded_lakes() {
+    use frustum_world::{absolute_y, Input, Player, Span};
+    let studs = |p: [i32; 2]| p.map(|x| i64::from(x) * 8 + 4);
+    for (flooded, pool) in [(0, 0), (0, 15), (100, 0)] {
+        let assets = lake_assets(flooded, pool);
+        let world = World::new(201, compile(&assets).unwrap()).unwrap();
+        let center = (-32..=32)
+            .flat_map(|z| (-32..=32).map(move |x| [x, z]))
+            .find(|&p| {
+                let s = world.sample(p);
+                s.lake_level == Some(s.elevation + 18)
+            })
+            .unwrap();
+        let s = world.sample(center);
+        let level = s.lake_level.unwrap();
+        assert!((-72..=-30).contains(&level));
+        let floor = level - 48;
+        let y = |v| absolute_y(v).unwrap();
+        let entry = s.cave_entrance.unwrap();
+        let dir: [i32; 2] = std::array::from_fn(|i| (center[i] - entry[i]).signum());
+        let at = |n: i32| std::array::from_fn(|i| center[i] + dir[i] * n);
+        let column = |n| world.terrain_at(studs(at(n))).unwrap();
+        for n in -7..=7 {
+            let c = column(n);
+            c.validate().unwrap();
+            assert_eq!(
+                world.sample(at(n)).lake_level,
+                (n.abs() < 5).then_some(level)
+            );
+            if let Some(gap) = c.cavities.first() {
+                assert!(c.top - gap.top >= 6);
+            }
+        }
+        let c = column(0);
+        assert_eq!(c.top - c.cavities[0].top, 6);
+        assert_eq!(c.water.last().unwrap().top, y(level));
+        assert_eq!(
+            c.cavities[0],
+            Span {
+                bottom: y(floor),
+                top: y(floor + 24)
+            }
+        );
+        assert_eq!(c.water_at(y(floor)).is_some(), flooded == 100);
+        assert!(world.visible_plot(center).unwrap().basin.is_none());
+        let restored = World::restore(world.changes().clone(), compile(&assets).unwrap()).unwrap();
+        assert_eq!(restored.terrain_at(studs(center)).unwrap(), c);
+        let axis = usize::from(dir[0] == 0);
+        let sign = f64::from(dir[axis]);
+        let start = if flooded == 100 { -5 } else { -18 };
+        let mut player = world
+            .spawn_player(studs(at(start)).map(|n| n as f64))
+            .unwrap();
+        let travel = |p: &mut Player, n, forward: f64, dive| {
+            let target = studs(at(n))[axis] as f64;
+            for _ in 0..1800 {
+                p.step(
+                    &world,
+                    Input {
+                        movement: dir.map(|v| f64::from(v) * forward),
+                        sprint: dive,
+                        ..Default::default()
+                    },
+                );
+                if (p.state().position[2 * axis] - target) * sign * forward >= 0. {
+                    break;
+                }
+            }
+            assert!(
+                (p.state().position[2 * axis] - target).abs() < 0.3,
+                "{flooded} {n} {:?}",
+                p.state()
+            );
+        };
+        if flooded == 100 {
+            assert_eq!(entry, at(-2));
+            assert_eq!(
+                column(-2).water,
+                vec![Span {
+                    bottom: y(floor),
+                    top: y(level)
+                }]
+            );
+            travel(&mut player, -2, 1., false);
+            for _ in 0..300 {
+                player.step(
+                    &world,
+                    Input {
+                        sprint: true,
+                        ..Default::default()
+                    },
+                );
+            }
+        } else {
+            assert_eq!(entry, at(start));
+        }
+        travel(&mut player, 0, 1., flooded == 100);
+        assert!((player.state().position[1] - f64::from(floor) / 3.).abs() < 0.001);
+        assert_eq!(
+            world.water_at(player.state().position).is_some(),
+            flooded == 100
+        );
+        if flooded == 100 {
+            travel(&mut player, -2, -1., true);
+            for _ in 0..300 {
+                player.step(&world, Input::default());
+            }
+            assert!(player.state().position[1] > f64::from(level - 15) / 3.);
+        } else if pool > 0 {
+            assert_eq!(
+                column(1).water[0],
+                Span {
+                    bottom: y(floor - 15),
+                    top: y(floor)
+                }
+            );
+            travel(&mut player, 2, 1., false);
+            assert_eq!(
+                world.water_at(player.state().position).unwrap().top,
+                y(floor)
+            );
+        }
+        travel(&mut player, start, -1., false);
+        assert!(world.water_at(player.state().position).is_none());
+    }
 }

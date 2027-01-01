@@ -321,16 +321,18 @@ function location(x, z, yaw) {
   }
   // Use world studs even when the renderer rebases at a chunk boundary.
   const bed = bedAt(plot,view.x,view.z);
-  const y = player ? player.position[1] : (plot.column ? bed : Math.max(0,bed))/3;
+  const y = player ? player.position[1] : (plot.lakeLevel ?? (plot.column ? bed : Math.max(0,bed)))/3;
   const pool = plot.column && poolAt(plot.column,y);
   const naturalWater = !plot.column && bed < 0;
   const position = [view.x,y,view.z].map(Math.round).join(', ');
   if ($('position').textContent !== position) $('position').textContent = position;
-  const water = pool ? 'water' : plot.shore?.kind ?? plot.water;
+  const lake = plot.lakeLevel != null && (!player || y*3 >= bed);
+  const water = lake ? 'lake' : pool ? 'water' : plot.shore?.kind ?? plot.water;
   const name = plot.surfaceId ? [plot.surfaceId.replaceAll(/[-_]/g,' '),plot.formation].filter(Boolean).join(' ')
-    : plot.basin?.spring ? 'waterfall' : pool || naturalWater
+    : plot.basin?.spring ? 'waterfall' : lake || pool || naturalWater
     ? (water === 'ocean' && bed >= -3 ? 'shallows' : water)
-    : (plot.beach || plot.water ? 'beach' : [plot.biome,plot.formation].filter(Boolean).join(' '));
+    : (plot.caveEntrance && y*3 < bed ? 'cave' :
+      plot.beach || plot.water ? 'beach' : [plot.biome,plot.formation].filter(Boolean).join(' '));
   const site = /^building\.home--?\d+x-?\d+$/.test(plot.feature) ? name + ' house'
     : plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
@@ -343,7 +345,7 @@ function location(x, z, yaw) {
   const motion = wet ? (y < surfaceY-4.65 ? 'Diving' : swim ? 'Swimming' : 'Wading')
     : player?.grounded ? 'Grounded' : 'Airborne';
   $('height').textContent = player ? y.toFixed(1) + ' studs · ' + motion
-    : pool || naturalWater ? 'Depth ' + depth + ' quads' : 'Height ' + bed + ' quads';
+    : lake || pool || naturalWater ? 'Depth ' + depth + ' quads' : 'Height ' + bed + ' quads';
   if (swim !== document.body.classList.contains('swimming')) {
     document.body.classList.toggle('swimming',swim);
     $('sprintHint').textContent = swim ? 'Dive' : 'Sprint';
@@ -486,7 +488,7 @@ function draw(cx,cz) {
   } else {
     const focus = tile(x,z);
     renderer.waterVolume(focus.column && focus.elevation < 0 ? 1 : 0,0,0);
-    const bed = bedAt(focus,view.x,view.z);
+    const bed = focus.lakeLevel ?? bedAt(focus,view.x,view.z);
     renderer.explore([view.x - cx*64, (focus.column ? bed : Math.max(0,bed))/3, view.z - cz*64],yaw,pitch,width,height);
   }
   drawAvatars();

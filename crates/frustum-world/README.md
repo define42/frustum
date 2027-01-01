@@ -72,7 +72,7 @@ Each single-plot template, including a tree, merges within its own plot so it ca
 
 Terrain edits, paving and building foundations use the same sea-relative range. All parts must fit between bedrock and the sky. Generation skips scenery that would exceed either boundary. The renderer uses the exposed faces of sparse columns for dry terrain outside the compact range of 1–240 Quads and for adjacent walls.
 
-Use `World::terrain_at` to resolve the column at an X/Z stud coordinate. Use `World::edit_column` or the live `column` action to replace a plot and store the profile in the save. `World::terrain_section` samples a single vertical section and returns its occupancy and exposed faces. For example, a completely buried section has zero faces. A land biome can opt into seeded `cave` and `dry-basin` formations in JSON. Both use the same sparse terrain as column edits. Regenerating a chunk restores the profiles selected by its seed and pack.
+Use `World::terrain_at` to resolve the column at an X/Z stud coordinate. Use `World::edit_column` or the live `column` action to replace a plot and store the profile in the save. `World::terrain_section` samples a single vertical section and returns its occupancy and exposed faces. For example, a completely buried section has zero faces. A land biome can opt into seeded `cave`, `dry-basin` and [`lake`](../frustum-content/README.md#independent-lakes) formations in JSON. All use the same sparse terrain as column edits. Regenerating a chunk restores the profiles selected by its seed and pack.
 
 ## Large scenery
 
