@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "grassland",
-  "version": 3,
+  "version": 4,
   "ground": "0x173000026C95B4E7",
   "world": {
     "particles": [
@@ -12,6 +12,12 @@
     "transitionWidth": 22,
     "elevationOffset": 0,
     "roughness": 100,
+    "terrainSmoothing": {
+      "enabled": true,
+      "maxStepHeight": 3,
+      "minPlateSize": 2,
+      "mergeFlatPlates": true
+    },
     "greenTint": true,
     "houseStyles": ["classic", "coastal", "orchard"],
     "doorDesigns": [0, 1, 2, 3, 4]

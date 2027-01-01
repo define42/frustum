@@ -165,7 +165,19 @@ fn extreme_elevations_have_constant_cost_and_invalid_edits_are_atomic() {
         assert_eq!(tile.parts.len(), usize::from(top > BEDROCK));
         assert_eq!(tile.surface.elevation, elevation(top));
         let faces = w.terrain_faces([0, 0]).unwrap().unwrap();
-        assert!(faces.len() <= 5);
+        // Each side needs one face per contiguous exposed height along
+        // the adjacent slope, independent of the height of the edit.
+        let mut expected = 1; // top
+        for edge in 0..4 {
+            let mut previous = top;
+            for t in (0..8).step_by(2) {
+                let at = [[-1, t], [8, t], [t, -1], [t, 8]][edge];
+                let bottom = w.terrain_at(at).unwrap().top.min(top);
+                expected += usize::from(bottom < top && bottom != previous);
+                previous = bottom;
+            }
+        }
+        assert_eq!(faces.len(), expected);
         assert!(faces
             .iter()
             .any(|f| f.normal == [0, 1, 0] && f.min[1] == top));

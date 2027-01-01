@@ -196,10 +196,9 @@ impl World {
         // The bank is sampled every two studs, but the opposite wall is
         // one plot wide. Avoid bevels between matching strips of that wall.
         if col.shore.is_none()
-            && adjacent
-                .iter()
-                .flatten()
-                .any(|c| c.shore_profiles.is_some())
+            && adjacent.iter().flatten().any(|c| {
+                c.shore_profiles.is_some() || c.shore.is_some_and(|s| s.smoothing.is_some())
+            })
         {
             faces.sort_unstable_by_key(|f| {
                 (
@@ -317,11 +316,15 @@ impl World {
         faces: &mut Vec<TerrainFace>,
         mut visit: impl FnMut(&TerrainColumn),
     ) {
-        let size = if col.shore.is_some() || col.shore_profiles.is_some() {
-            2
-        } else {
-            PLOT_STUDS
+        // Below an intact slope the shared foundation has one solid profile.
+        // Keep deep walls whole even where the surface has multiple steps.
+        let detailed = |c: &Column<'_>| {
+            c.shore_profiles.is_some()
+                || c.shore.is_some_and(|s| {
+                    s.smoothing.is_none() || crate::elevation(range.top) > s.base()
+                })
         };
+        let size = if detailed(col) { 2 } else { PLOT_STUDS };
         for z in (0..PLOT_STUDS).step_by(size as usize) {
             for x in (0..PLOT_STUDS).step_by(size as usize) {
                 let profile = col.terrain_at([x, z]);
@@ -370,11 +373,7 @@ impl World {
                         };
                         other
                     };
-                    let step = if other.shore.is_some() || other.shore_profiles.is_some() {
-                        2
-                    } else {
-                        size
-                    };
+                    let step = if detailed(other) { 2 } else { size };
                     for j in (0..size).step_by(step as usize) {
                         let along = if dx == 0 { x } else { z } + j;
                         let across =
