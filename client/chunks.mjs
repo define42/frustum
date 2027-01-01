@@ -267,9 +267,12 @@ function chunkRecords(chunk, selectors) {
           ignoreSeaTint ? -128-(brick.finish | dryTerrainFinish) : brick.material,terrainDeck,hidden);
       }
       const wall = !water && !t.shore && !t.basin && normal[1] === 0;
+      // Bits 21–22 count exposed Quad plates above the last aligned Full.
+      // A face clipped below the cap must keep its original Full joints.
+      const cap = wall ? Math.max(0, b - Math.max(y, top - top%4)) : 0;
       const color = water ? [.055,.37,.57] : brick.color;
       instance(0,deck ? full : 0,{meshId},color,u+x,(y-sea)/3,v+z,...size,
-        wall ? -128-(brick.finish | terrainWallFinish | (ignoreSeaTint ? dryTerrainFinish : 0)) : material);
+        wall ? -128-(brick.finish | terrainWallFinish | (cap<<21) | (ignoreSeaTint ? dryTerrainFinish : 0)) : material);
     }
   }
   for (plot=0; plot<tiles.length; plot++) {

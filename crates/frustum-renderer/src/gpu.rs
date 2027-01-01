@@ -158,16 +158,27 @@ fn vertex_buffer(device: &w::Device, label: &str, data: &[u8]) -> w::Buffer {
 }
 
 // Reuse chunk, avatar and label buffers as players move.
-struct Stream(w::Buffer);
+struct Stream(w::Buffer, Option<Vec<u8>>);
 
 impl Stream {
     fn new(device: &w::Device, size: u64) -> Self {
-        Self(device.create_buffer(&w::BufferDescriptor {
-            label: Some("Dynamic vertices"),
-            size,
-            usage: w::BufferUsages::VERTEX | w::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }))
+        Self(
+            device.create_buffer(&w::BufferDescriptor {
+                label: Some("Dynamic vertices"),
+                size,
+                usage: w::BufferUsages::VERTEX | w::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            None,
+        )
+    }
+
+    // Only shared terrain and sprite streams frequently regenerate identical
+    // data. Keep chunk buffers free of persistent CPU copies.
+    fn cached(device: &w::Device, size: u64) -> Self {
+        let mut stream = Self::new(device, size);
+        stream.1 = Some(Vec::new());
+        stream
     }
 
     fn upload(&mut self, device: &w::Device, queue: &w::Queue, bytes: &[u8]) {
@@ -175,7 +186,14 @@ impl Stream {
             return;
         }
         if bytes.len() as u64 > self.0.size() {
-            *self = Self::new(device, bytes.len().next_power_of_two() as u64);
+            self.0 = Self::new(device, bytes.len().next_power_of_two() as u64).0;
+        }
+        if let Some(previous) = &mut self.1 {
+            if previous == bytes {
+                return;
+            }
+            previous.clear();
+            previous.extend_from_slice(bytes);
         }
         queue.write_buffer(&self.0, 0, bytes);
     }
@@ -193,7 +211,7 @@ impl Terrain {
     fn new(device: &w::Device) -> Self {
         Self {
             window: terrain::Window::default(),
-            buffer: Stream::new(device, 4),
+            buffer: Stream::cached(device, 4),
             dirty: false,
         }
     }
@@ -549,7 +567,7 @@ impl Renderer {
             names: Stream::new(&device, 4),
             visible_labels: Vec::new(),
             particles: Default::default(),
-            sprites: Stream::new(&device, 80),
+            sprites: Stream::cached(&device, 80),
             device,
             queue,
         };

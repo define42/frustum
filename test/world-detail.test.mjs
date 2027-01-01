@@ -640,3 +640,22 @@ test('patched walking records reuse untouched plots and match a fresh pack', () 
     assert.deepEqual(chunk.packed.starts,expected.packed.starts);
   }
 });
+
+test('mined walls split only the exposed surface remainder into Quad plates', () => {
+  const v = viewer();
+  const plates = [[encodeBrickId(8,8,'quad',0x4488ee),0,0]];
+  function cap(elevation, bottom=-12, end=elevation) {
+    const faces = [{min:[8,32748+bottom,0],max:[8,32748+end,8],normal:[1,0,0]}];
+    const records = v.chunkRecords({tiles:[{...grass,elevation,plates,faces}],levels:[7]});
+    assert.equal(records.length,22); // bounds and a single merged wall
+    const bits = -128-records.at(-1);
+    assert.ok(bits & (1<<20));
+    return (bits>>21)&3;
+  }
+  for (const base of [-8,0,16]) {
+    for (let n=0; n<4; n++) assert.equal(cap(base+n),n);
+  }
+  assert.equal(cap(19,17),2);
+  assert.equal(cap(19,8,18),2);
+  assert.equal(cap(19,8,15),0);
+});

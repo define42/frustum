@@ -184,9 +184,12 @@ fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
     if excavation {
         // Sea level is a multiple of four Quads. Use world height so
         // partial cuts and negative elevations share the same joint grid.
-        let within = fract(v.point.y * 0.75) * (4.0 / 3.0);
+        // The surface remainder consists of individual Quad plates.
+        let cap = f32((u32(v.material.w) >> 21u) & 3u);
+        let pitch = select(4.0, 1.0, v.rims.w * 3.0 < cap);
+        let within = fract(v.point.y * 3.0 / pitch) * pitch / 3.0;
         d.z = min(d.z, within);
-        d.w = min(d.w, 4.0 / 3.0 - within);
+        d.w = min(d.w, pitch / 3.0 - within);
     } else if wall {
         // Measure up from the base so all thin courses sit above the Full bricks.
         // Fold the distances *after* taking derivatives so both sides of
