@@ -278,7 +278,7 @@ async function verifyFreshWorld() {
   await verifyPrediction(a,b);
   // Restore the original generated house at its historical coordinates.
   const legacy = await remoteCall('replace_live_world',{revision:a.snapshot.revision,
-    changes:{seed:26289,generatorVersion:1,contentChecksum:a.changes.contentChecksum,edits:[]}});
+    changes:{seed:29836,generatorVersion:1,contentChecksum:a.changes.contentChecksum,edits:[]}});
   assert.equal(legacy.generatorVersion,1);
   const id = 'home--1x0';
   const west = await remoteCall('inspect_live_world',{chunk:[-1,0]});

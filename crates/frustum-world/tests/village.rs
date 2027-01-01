@@ -63,7 +63,7 @@ fn walk_and_stop(world: &World, player: &mut Player, movement: [f64; 2], steps: 
 
 #[test]
 fn generated_home_has_a_walkable_entrance_stairs_and_persistent_door() {
-    check_home_entrance(World::new_with_version(26_289, pack(), 1).unwrap());
+    check_home_entrance(World::new_with_version(29_836, pack(), 1).unwrap());
     check_home_entrance(World::new(201, pack()).unwrap());
 }
 
@@ -172,7 +172,7 @@ fn generated_designs_match_their_plans_and_survive_regeneration() {
 fn opening_a_saved_v1_door_restores_the_original_generated_house() {
     // Save an override with the active pack, then reopen the door. This
     // should remove the override and reveal the original generated house.
-    let mut original = World::new_with_version(26289, pack(), 1).unwrap();
+    let mut original = World::new_with_version(29836, pack(), 1).unwrap();
     original.set_door("home--1x0", false).unwrap();
     let saved = original.changes();
     let mut world = World::restore(saved.clone(), pack()).unwrap();
@@ -197,10 +197,10 @@ fn entrance_point(direction: u8, across: f64, toward_street: f64) -> [f64; 2] {
 
 #[test]
 fn generated_door_clearance_matches_saved_houses_in_every_rotation() {
-    for (seed, version) in [(26_289, 1), (201, 2)] {
+    for (seed, version) in [(29_836, 1), (201, 2)] {
         let world = World::new_with_version(seed, pack(), version).unwrap();
         let mut seen = [false; 4];
-        for chunk in (-8..=8).flat_map(|z| (-8..=8).map(move |x| [x, z])) {
+        for chunk in (-16..=16).flat_map(|z| (-16..=16).map(move |x| [x, z])) {
             let Some(home) = world.building_at(origin(chunk).unwrap().map(|n| n + 3)) else {
                 continue;
             };
@@ -698,7 +698,7 @@ fn street_spawns_clear_single_doors_in_both_hinge_layouts() {
 
 #[test]
 fn editing_one_plot_suppresses_the_whole_generated_home_until_regeneration() {
-    check_home_regeneration(World::new_with_version(26_289, pack(), 1).unwrap());
+    check_home_regeneration(World::new_with_version(29_836, pack(), 1).unwrap());
     check_home_regeneration(World::new(201, pack()).unwrap());
 }
 
@@ -1043,7 +1043,7 @@ fn grassland_house_has_one_four_by_four_stair_support_across_the_plot_seam() {
     let house = world.building_at([-12, 4]).unwrap();
     assert_eq!(
         (house.plot, house.plan.direction, house.elevation),
-        ([-13, 2], 1, 18)
+        ([-13, 2], 1, 12)
     );
     let plot = [-12, 2];
     let feature = world.visible_plot(plot).unwrap().feature.unwrap();
@@ -1061,7 +1061,7 @@ fn grassland_house_has_one_four_by_four_stair_support_across_the_plot_seam() {
     assert_eq!(masks.parts[i], 0x0e0e0e0e);
     assert_eq!(world.stud_coverage(&feature).parts, masks.parts);
 
-    let support = Collider::solid([-89., 34. / 3., 18.], [-85., 38. / 3., 22.]);
+    let support = Collider::solid([-89., 28. / 3., 18.], [-85., 32. / 3., 22.]);
     for (x0, x1) in [(-88.5, -88.5), (-88., -88.), (-85.5, -85.5), (-94., -83.)] {
         let mut hits = 0;
         world.visit([x0, 20.], [x1, 20.], &mut |c| {
@@ -1075,7 +1075,7 @@ fn grassland_house_has_one_four_by_four_stair_support_across_the_plot_seam() {
         .iter()
         .filter(|p| {
             p.key.contains("/building.home--2x0/")
-                && p.at[1] == 34
+                && p.at[1] == 28
                 && p.at[2] == 18
                 && (39..43).contains(&p.at[0])
         })

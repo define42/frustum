@@ -90,16 +90,16 @@ fn coarser_tiles_keep_summit_and_reduce_geometry() {
 
 #[test]
 fn trees_and_seeded_houses_have_distinct_silhouettes() {
-    let world = world(26_289, 1);
+    let world = world(32_423, 1);
     let mesh = tile(&world, [-1, 0], 1).unwrap();
     // Oak crown and the pitched roof of home--1x0.
-    assert!(mesh.vertices.iter().any(|v| v.point == [60, 106, 20]));
+    assert!(mesh.vertices.iter().any(|v| v.point == [60, 69, 36]));
     let house = world.home_in([-1, 0], None).unwrap().structure();
     let color = house.plan.colors()[2].to_be_bytes();
     let peaks = mesh
         .vertices
         .iter()
-        .filter(|v| v.point[1] == 115 && v.attributes[4..7] == color[1..])
+        .filter(|v| v.point[1] == house.elevation + 76 && v.attributes[4..7] == color[1..])
         .count();
     assert_eq!(house.plan.palette, Palette::Coastal);
     assert_eq!(peaks, 4); // One peak vertex per hip face.

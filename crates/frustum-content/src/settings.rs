@@ -57,7 +57,7 @@ pub struct BiomeSettings {
     /// Signed Quad offset from the regional baseline (street level).
     pub elevation_offset: i16,
     /// Percent of natural relief, including mountain ridges.
-    #[schemars(range(max = 300))]
+    #[schemars(range(max = 400))]
     pub roughness: u16,
     pub terrain_smoothing: TerrainSmoothing,
     /// Extra Quad layers on high ground, ramping from zero at layer 80
@@ -221,7 +221,7 @@ impl BiomeSettings {
         }
         if !(50..=150).contains(&self.region_size)
             || self.transition_width > 60
-            || self.roughness > 300
+            || self.roughness > 400
             || self.peak_boost > (MAX_ELEVATION - 144) as u16
         {
             return Err(

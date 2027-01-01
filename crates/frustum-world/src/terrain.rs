@@ -742,7 +742,7 @@ mod tests {
         let summit = sample(17_427, [-7, -6]);
         assert_eq!((summit.biome, summit.elevation), ("alpine", 170));
         assert_eq!(summit.formation_id, Some("high-spine"));
-        assert_eq!(sample(17_427, [0, 0]).elevation, 3);
+        assert_eq!(sample(17_427, [0, 0]).elevation, 1);
         assert_eq!(sample(62_346, [0, 0]).water, Some("lake"));
         assert_eq!(sample(42, [0, 0]).water, Some("ocean"));
         for x in -16..16 {
@@ -826,9 +826,9 @@ mod tests {
         assert!(bar.current[1] > 0. && bend.current[1] > 0.);
         assert!(water_profile(legacy(17_427), [0, 1], "river").current[0] < 0.);
         assert_eq!(sample(42, [19, -15]).water, Some("river"));
-        assert_eq!(waterfall(legacy(42), [19, -15], pack()), Some([-1, 0]));
-        let bank = sample(42, [18, -15]);
-        assert_eq!((bank.water, bank.elevation), (None, 11));
+        assert_eq!(waterfall(legacy(42), [-44, 30], pack()), Some([-1, 0]));
+        let bank = sample(42, [-45, 30]);
+        assert_eq!((bank.water, bank.elevation), (None, 12));
     }
 
     #[test]
@@ -863,7 +863,7 @@ mod tests {
         assert!(shelf[0] > 0 && shelf[5] < 0 && shelf[15] < -12);
 
         // Deep ocean, a river mouth and the bank supporting a waterfall.
-        for plot in [[0, 0], [-30, -43], [18, -15]] {
+        for plot in [[0, 0], [-30, -43], [-45, 30]] {
             assert_eq!(shoreline(legacy(42), plot, sample(42, plot), pack()), None);
         }
     }

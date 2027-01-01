@@ -127,7 +127,7 @@ All land settings in `world` are optional. Generator 2 samples regional centers 
 | `mapColor` | Three RGB bytes for the radar and MCP overview before shading. Defaults to the ground color. |
 | `regionSize` | Relative influence on neighboring regions in generator 2, from 50 to 150. Default 100. Increasing every region equally leaves their relative sizes unchanged. |
 | `transitionWidth` | Half-width of the generator 2 ground and vegetation blend in grid units of roughly 3.58 studs. Range 0–60, default 22. Adjacent regions average their widths. Zero on either side makes the boundary sharp. |
-| `elevationOffset`, `roughness` | Add −32,768 to 32,767 Quads to street level and scale relief by 0–300%. Defaults are 0 and 100. With zero roughness and no boost, the regional inland plateau is at absolute height `32768 + elevationOffset`. Shorelines taper to meet the water. |
+| `elevationOffset`, `roughness` | Add −32,768 to 32,767 Quads to street level and scale relief by 0–400%. Defaults are 0 and 100. With zero roughness and no boost, the regional inland plateau is at absolute height `32768 + elevationOffset`. Shorelines taper to meet the water. |
 | `peakBoost` | Add 0–32,643 Quad layers to summits, up to the sky limit. The default is 0. The lift increases linearly from zero at base layer 80 to the full amount at 144. The generator applies it after shore shaping and before formations. Alpine uses 72 (24 studs) and Glacier uses 64 (21⅓ studs). |
 | `greenTint`, `preservePeaks`, `landmark` | Enable greener ground variation, preserve peaks on the horizon, or allow the city landmark at suitable sites. Each defaults to false. |
 | `houseStyles`, `doorDesigns` | Choose from the built-in house palettes `classic`, `coastal`, `orchard` and door indices 0–4. Each list has 1–64 entries and defaults to all choices. Repeat entries for extra weight. Generator 1 uses the first door. The separate `houseChance` setting and site checks govern placement. |
@@ -138,7 +138,7 @@ Add this fragment to a land biome’s `world` object to turn elevation changes i
 
 ```json
 {
-  "roughness": 300,
+  "roughness": 400,
   "terrainSmoothing": {
     "enabled": true,
     "maxStepHeight": 3,

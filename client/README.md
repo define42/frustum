@@ -90,7 +90,7 @@ In multiplayer, the browser runs the same Rust controller immediately for your o
 
 Choose **? → Visit Riverbank village** to inspect [15 original plot edits](../examples/world/riverbank.json) made through MCP.
 
-Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for seed **26289** on version 1. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk past the open door and look to your left for the stairs.
+Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for seed **29836** on version 1. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk past the open door and look to your left for the stairs.
 
 <img src="../docs/grassland-house.png" alt="The view facing west from the clearing, with a two-storey house and trees beside a minifigure" width="720">
 

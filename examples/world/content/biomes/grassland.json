@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "grassland",
-  "version": 4,
+  "version": 5,
   "ground": "0x173000026C95B4E7",
   "world": {
     "particles": [
@@ -11,7 +11,7 @@
     "regionSize": 100,
     "transitionWidth": 22,
     "elevationOffset": 0,
-    "roughness": 100,
+    "roughness": 400,
     "terrainSmoothing": {
       "enabled": true,
       "maxStepHeight": 3,

@@ -388,7 +388,7 @@ try {
   const nativeScale = {seed, generatorVersion:2, contentChecksum:original.contentChecksum, edits:[]};
   assert.throws(() => init({...original, generatorVersion:0}), /Unsupported world generator version/);
   assert.deepEqual(reef, {...nativeScale, seed:42, generatorVersion:1});
-  assert.deepEqual(meadow, {...nativeScale, seed:26289, generatorVersion:1});
+  assert.deepEqual(meadow, {...nativeScale, seed:29836, generatorVersion:1});
   const chunk = [-1, 0];
   const origin = await compare([0, 0], original);
   for (const coord of [[3, -4], [-9, -3], chunk]) await compare(coord, original);

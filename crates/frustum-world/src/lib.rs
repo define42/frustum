@@ -758,7 +758,7 @@ impl World {
                     water: self.water_color,
                     smoothing: None,
                 });
-            } else if !column.beach && column.basin.is_none() {
+            } else if !column.beach && column.basin.is_none() && !self.house_reserves(coord) {
                 column.shore = self.terraces(coord, column.surface, column.feature);
             }
         }

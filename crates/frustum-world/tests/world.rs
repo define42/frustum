@@ -373,7 +373,7 @@ fn restoring_a_v1_save_preserves_the_original_scenery_and_edits() {
     let bank = world.plot([18, -15]).unwrap();
     assert_eq!(
         (bank.surface.biome.as_str(), bank.surface.elevation),
-        ("grassland", 11)
+        ("grassland", 1)
     );
     assert_eq!(bank.feature.as_deref(), Some("tall-oak"));
     let shore = world.plot([53, 41]).unwrap().shore.unwrap();
@@ -485,6 +485,18 @@ fn authored_climate_changes_land_biomes_without_moving_the_terrain() {
     // Change the JSON in memory, leaving the example files intact.
     let assets = registry();
     let mut definitions: Vec<_> = assets.iter().cloned().collect();
+    // Isolate climate selection from the biomes' different relief settings.
+    for asset in &mut definitions {
+        if let Asset::Biome { id, world, .. } = asset {
+            if id == "grassland" {
+                world.roughness = 100;
+            }
+        }
+    }
+    let baseline = Registry::new(definitions.clone())
+        .unwrap()
+        .compile()
+        .unwrap();
     let meadow = definitions
         .iter_mut()
         .find(|a| a.id() == "grassland")
@@ -495,7 +507,8 @@ fn authored_climate_changes_land_biomes_without_moving_the_terrain() {
     let updated = Registry::new(definitions).unwrap().compile().unwrap();
 
     for (version, alpine, river) in [(1, [-7, -6], [0, 2]), (2, [142, 0], [12, -54])] {
-        let original = World::new_with_version(17_427, pack(), version).unwrap();
+        let original =
+            World::new_with_version(17_427, Pack::from_bytes(&baseline).unwrap(), version).unwrap();
         let edited =
             World::new_with_version(17_427, Pack::from_bytes(&updated).unwrap(), version).unwrap();
         let at = if version == 1 {
@@ -545,9 +558,9 @@ fn a_spring_needs_clear_space_only_at_the_bank_lip() {
     assert_eq!(river.surface.water, Some("river"));
     assert_eq!(river.basin.unwrap().spring, None);
     // A tree farther back from the lip leaves room for the spring.
-    assert!(world.plot([18, -15]).unwrap().feature.is_some());
-    let clear = world.plot([19, -15]).unwrap();
-    assert_eq!(clear.basin.unwrap().spring, Some([-1, 11, 0]));
+    assert!(world.plot([-45, 30]).unwrap().feature.is_some());
+    let clear = world.plot([-44, 30]).unwrap();
+    assert_eq!(clear.basin.unwrap().spring, Some([-1, 12, 0]));
 }
 
 #[test]
@@ -573,19 +586,19 @@ fn reefs_rest_on_the_bed_and_springs_respect_edited_banks() {
     assert!(world.plot(shore).unwrap().beach);
     world.edit_terrain(shore, 1).unwrap();
     assert!(!world.plot(shore).unwrap().beach);
-    let falls = [19, -15];
+    let falls = [-44, 30];
     let natural = world.plot(falls).unwrap();
-    assert_eq!(natural.basin.unwrap().spring, Some([-1, 11, 0]));
-    world.edit_terrain([18, -15], 30).unwrap();
+    assert_eq!(natural.basin.unwrap().spring, Some([-1, 12, 0]));
+    world.edit_terrain([-45, 30], 30).unwrap();
     assert_eq!(world.plot(falls).unwrap().basin.unwrap().spring, None);
-    world.regenerate_chunk(chunk_of([18, -15])).unwrap();
+    world.regenerate_chunk(chunk_of([-45, 30])).unwrap();
     assert_eq!(world.plot(falls).unwrap(), natural);
 }
 
 #[test]
 fn shoreline_stacks_are_connected_and_match_the_visible_cap_heights() {
     let legacy = World::new_with_version(42, pack(), 1).unwrap();
-    for p in [[-1, -2], [19, -15], [18, -15]] {
+    for p in [[-1, -2], [-44, 30], [-45, 30]] {
         assert!(legacy.plot(p).unwrap().shore.is_none());
     }
     check_shorelines(legacy, [[4, -8], [21, -10], [53, 41]]);

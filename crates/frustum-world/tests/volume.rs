@@ -643,7 +643,15 @@ fn mining_keeps_features_and_shores_intact() {
     let tree = [18, -15];
     let original = w.plot(tree).unwrap();
     assert_eq!(w.mine_cell(144, 100, -120).unwrap(), 4);
-    assert!(w.mine_cell(144, 32758, -120).unwrap() > 0);
+    assert!(
+        w.mine_cell(
+            144,
+            u32::from(absolute_y(original.surface.elevation).unwrap() - 1),
+            -120
+        )
+        .unwrap()
+            > 0
+    );
     assert!(w.sample(tree).elevation < original.surface.elevation);
     assert_eq!(
         w.visible_plot(tree).unwrap().feature_y,
@@ -672,6 +680,20 @@ fn mining_keeps_features_and_shores_intact() {
 
 #[test]
 fn generated_grassland_uses_the_same_grid_at_different_elevations() {
+    // Unit relief produces consecutive Quad heights, including partial courses.
+    let registry =
+        Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content"))
+            .unwrap();
+    let mut assets: Vec<_> = registry.iter().cloned().collect();
+    for asset in &mut assets {
+        if let frustum_content::Asset::Biome { id, world, .. } = asset {
+            if id == "grassland" {
+                world.roughness = 100;
+            }
+        }
+    }
+    let bytes = Registry::new(assets).unwrap().compile().unwrap();
+    let pack = || Pack::from_bytes(&bytes).unwrap();
     let mut w = World::configured(201, pack()).unwrap();
     for (z, top) in [(0, 32768u16), (16, 32767), (24, 32766)] {
         assert_eq!(w.terrain_at([0, z]).unwrap().top, top);

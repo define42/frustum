@@ -308,7 +308,7 @@ fn beach_width_height_and_material_can_change_without_moving_land() {
 fn invalid_world_settings_fail_before_publication() {
     for (index, path, value) in [
         (0, "/world/regionSize", json!(0)),
-        (0, "/world/roughness", json!(301)),
+        (0, "/world/roughness", json!(401)),
         (0, "/world/transitionWidth", json!(61)),
         (0, "/world/houseStyles", json!([])),
         (0, "/world/doorDesigns", json!([5])),
