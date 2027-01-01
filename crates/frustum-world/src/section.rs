@@ -160,7 +160,8 @@ impl World {
         col: &Column<'_>,
         adjacent: [Option<&Column<'_>>; 4],
     ) -> Option<Vec<TerrainFace>> {
-        if col.profile.is_none() && !adjacent.iter().flatten().any(|c| c.profile.is_some()) {
+        let sparse = |c: &Column<'_>| c.profile.is_some() || c.shore_profiles.is_some();
+        if !sparse(col) && !adjacent.iter().flatten().any(|c| sparse(c)) {
             return None;
         }
         let mut faces = Vec::new();
@@ -175,6 +176,42 @@ impl World {
             &mut faces,
             |_| {},
         );
+        // The bank is sampled every two studs, but the opposite wall is
+        // one plot wide. Avoid bevels between matching strips of that wall.
+        if col.shore.is_none()
+            && adjacent
+                .iter()
+                .flatten()
+                .any(|c| c.shore_profiles.is_some())
+        {
+            faces.sort_unstable_by_key(|f| {
+                (
+                    f.normal,
+                    f.water,
+                    f.ignore_sea_tint,
+                    f.min[1],
+                    f.max[1],
+                    f.min,
+                )
+            });
+            faces.dedup_by(|next, prev| {
+                if prev.normal[1] != 0
+                    || prev.normal != next.normal
+                    || prev.water != next.water
+                    || prev.ignore_sea_tint != next.ignore_sea_tint
+                    || prev.min[1] != next.min[1]
+                    || prev.max[1] != next.max[1]
+                {
+                    return false;
+                }
+                let along = if prev.normal[0] == 0 { 0 } else { 2 };
+                if prev.max[along] != next.min[along] {
+                    return false;
+                }
+                prev.max[along] = next.max[along];
+                true
+            });
+        }
         Some(faces)
     }
 
@@ -197,6 +234,15 @@ impl World {
                 let p = [x + u, z + v];
                 let i = (v * PLOTS + u) as usize;
                 modified |= self.edit(p).is_some();
+                if let (Some(shore), Some(cells)) = (columns[i].shore, &columns[i].shore_profiles) {
+                    modified |= cells.iter().zip(shore.heights).any(|(cell, height)| {
+                        let top = crate::absolute_y(height).expect("valid shore height");
+                        cell.cavities
+                            .iter()
+                            .any(|gap| gap.intersect(bounds).is_some())
+                            || (cell.top < top && cell.top < bounds.top && top > bounds.bottom)
+                    });
+                }
                 Self::emit_terrain(
                     &columns[i],
                     profiles.adjacent(i),

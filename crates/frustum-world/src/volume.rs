@@ -131,6 +131,9 @@ impl TerrainColumn {
 
 impl Column<'_> {
     pub(super) fn terrain_at(&self, [x, z]: [i32; 2]) -> std::borrow::Cow<'_, TerrainColumn> {
+        if let Some(cells) = &self.shore_profiles {
+            return std::borrow::Cow::Borrowed(&cells[(z / 2 * 4 + x / 2) as usize]);
+        }
         if let Some(column) = self.profile.as_deref() {
             return std::borrow::Cow::Borrowed(column);
         }

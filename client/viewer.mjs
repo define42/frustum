@@ -84,7 +84,7 @@ function refreshRegion(next, content, save) {
   // An edited spring source can reshape the next plot's bed. A support
   // bordering that plot also depends on the new bed height.
   const edits = pageEdits(next, 1, 2);
-  const delta = miningDelta(current,next);
+  const delta = miningDelta(current,next,cache);
   let changed;
   if (!current || current.seed !== next.seed || current.generatorVersion !== next.generatorVersion ||
       current.biomeScale !== next.biomeScale || current.waterScale !== next.waterScale ||

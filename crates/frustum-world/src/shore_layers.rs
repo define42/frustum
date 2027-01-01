@@ -1,17 +1,25 @@
 //! Pack each horizontal course separately. A short stack can share a brick
 //! with a taller neighbour, including across plot edges within a chunk.
 use crate::{chunk_of, Shore, World, PLOTS, PLOT_STUDS, STUDS};
-use frustum_brick::{id::BrickId, Height};
+use frustum_brick::{architecture::Piece, id::BrickId, Height};
 use frustum_content::{join_cells, pack_cells, sweep_cells};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
+pub(super) type ShoreProfiles = Arc<[crate::TerrainColumn; 16]>;
+
+#[derive(Debug)]
+pub(super) struct Contacts {
+    pub bricks: Vec<crate::WorldBrickId>,
+    pub profiles: BTreeMap<[i32; 2], ShoreProfiles>,
+}
+
 // Collision and aiming need the same packed courses many times per tick.
 // Keep immutable lists local to one world, bounded even during long walks.
 #[derive(Debug, Default)]
-pub(super) struct ContactCache(Mutex<BTreeMap<[i32; 2], Arc<[crate::WorldBrickId]>>>);
+pub(super) struct ContactCache(Mutex<BTreeMap<[i32; 2], Arc<Contacts>>>);
 
 impl Clone for ContactCache {
     fn clone(&self) -> Self {
@@ -20,7 +28,7 @@ impl Clone for ContactCache {
 }
 
 impl World {
-    pub(super) fn shore_contacts(&self, chunk: [i32; 2]) -> Arc<[crate::WorldBrickId]> {
+    pub(super) fn shore_contacts(&self, chunk: [i32; 2]) -> Arc<Contacts> {
         let mut cache = self.shore_cache.0.lock().unwrap();
         if let Some(ids) = cache.get(&chunk) {
             return ids.clone();
@@ -28,11 +36,15 @@ impl World {
         if cache.len() >= 64 {
             cache.pop_first();
         }
-        let ids: Arc<[_]> = self
-            .shore_layers(chunk)
-            .expect("validated shoreline")
-            .bricks()
-            .collect();
+        let layout = self.chunk_columns(chunk).expect("validated shoreline");
+        let ids = Arc::new(Contacts {
+            bricks: layout.layers.bricks().collect(),
+            profiles: layout
+                .columns
+                .into_iter()
+                .filter_map(|(plot, col, _)| col.shore_profiles.map(|cells| (plot, cells)))
+                .collect(),
+        });
         cache.insert(chunk, ids.clone());
         ids
     }
@@ -63,19 +75,61 @@ pub struct ShoreLayers {
 }
 
 impl ShoreLayers {
-    pub(super) fn apply_removals(&mut self, world: &World) {
+    pub(super) fn apply_removals(
+        &mut self,
+        world: &World,
+        columns: &mut [([i32; 2], crate::Column<'_>, u64)],
+    ) {
         if !world.removed_in(self.chunk, STUDS) {
             return;
         }
         let origin = self.chunk.map(|v| v * PLOTS);
         for (i, pieces) in self.plots.iter_mut().enumerate() {
             let plot = [origin[0] + i as i32 % PLOTS, origin[1] + i as i32 / PLOTS];
-            let count = pieces.len();
-            pieces.retain(|b| !world.is_removed(crate::WorldBrickId::at(plot, b.at, b.brick_id)));
-            self.modified |= count != pieces.len();
+            pieces.retain(|b| {
+                let id = crate::WorldBrickId::at(plot, b.at, b.brick_id);
+                if !world.is_removed(id) {
+                    return true;
+                }
+                // Only exact matches in this generated layout may cut terrain.
+                // A rotated course can cross both plot axes within its chunk.
+                let brick = BrickId::try_from(id.brick_id).unwrap().brick().unwrap();
+                let [w, d] = Piece::new([0; 3], brick).footprint().map(i32::from);
+                let bottom = id.y as u16;
+                let gap = crate::Span {
+                    bottom,
+                    top: bottom + brick.height_layers() as u16,
+                };
+                let [x, z] = [id.x, id.z].map(|n| n.rem_euclid(i64::from(STUDS)) as i32);
+                for v in (z..z + d).step_by(2) {
+                    for u in (x..x + w).step_by(2) {
+                        let col =
+                            &mut columns[(v / PLOT_STUDS * PLOTS + u / PLOT_STUDS) as usize].1;
+                        if col.shore_profiles.is_none() {
+                            col.shore_profiles = Some(Arc::new(std::array::from_fn(|i| {
+                                col.terrain_at([(i % 4) as i32 * 2, (i / 4) as i32 * 2])
+                                    .into_owned()
+                            })));
+                        }
+                        let cells = Arc::make_mut(col.shore_profiles.as_mut().unwrap());
+                        cells[(v % 8 / 2 * 4 + u % 8 / 2) as usize]
+                            .cavities
+                            .push(gap);
+                    }
+                }
+                self.modified = true;
+                false
+            });
         }
         // Removing a feature on dry land must not alter neighbouring banks.
         if self.modified {
+            for (_, col, _) in columns {
+                if let Some(cells) = &mut col.shore_profiles {
+                    for cell in Arc::make_mut(cells) {
+                        cell.merge_cuts();
+                    }
+                }
+            }
             for piece in self.plots.iter_mut().flatten() {
                 piece.hidden_studs = 0;
                 piece.exposed = true;

@@ -337,8 +337,9 @@ impl World {
                         continue;
                     }
                 }
+                // Packed shore contacts below already supply the exact solids.
                 let column = self
-                    .column([px, pz])
+                    .unpacked_column([px, pz])
                     .expect("validated world biome and feature");
                 let mut ground = |x: f64, z: f64, cells: u8, bottom: i32, top: i32, wet: bool| {
                     let side = f64::from(cells);
@@ -385,7 +386,7 @@ impl World {
                         }
                     }
                     if packed_shores.insert(chunk) {
-                        for &id in self.shore_contacts(chunk).iter() {
+                        for &id in self.shore_contacts(chunk).bricks.iter() {
                             let brick = BrickId::try_from(id.brick_id).unwrap().brick().unwrap();
                             let [w, d] = Piece::new([0; 3], brick).footprint().map(f64::from);
                             let h = crate::elevation(id.y as u16);

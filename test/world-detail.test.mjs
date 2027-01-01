@@ -659,3 +659,22 @@ test('mined walls split only the exposed surface remainder into Quad plates', ()
   assert.equal(cap(19,8,18),2);
   assert.equal(cap(19,8,15),0);
 });
+
+test('an excavated bank retains a gap under a plate at every local detail level', () => {
+  const v = viewer();
+  const tile = {...grass,shore:{kind:'river',water:0x4267a4,heights:Array(16).fill(2)},
+    layers:[['grass',0,-1,0,false],['sand',0,1,0,true]],
+    shoreSolids:[[0,0,32748],[0,32749,32750]],shoreFloor:-80};
+  const chunk = {x:0,z:0,tiles:[tile]};
+  for (const lod of [3,0]) {
+    v.updateDetail(chunk,0,0,2,lod,[4,5,4]);
+    assert.ok(chunk.levels[0] & 32);
+    const rows = v.chunkRecords(chunk);
+    assert.equal(rows.length,5*11);
+    assert.equal(rows[10],8);
+    assert.equal(rows[21],8);
+    assert.equal(rows[2]+rows[5],0);
+    assert.equal(rows[13],Math.fround(1/3));
+    assert.equal(rows[24],Math.fround(-80/3));
+  }
+});

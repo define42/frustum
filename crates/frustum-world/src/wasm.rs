@@ -242,6 +242,11 @@ struct Tile<'a> {
     wall_base: Option<i32>,
     basin: Option<crate::Basin>,
     shore: Option<crate::Shore>,
+    // 2×2 sample index, bottom and exclusive top in absolute Quads.
+    #[serde(rename = "shoreSolids", skip_serializing_if = "Option::is_none")]
+    shore_solids: Option<Vec<[u16; 3]>>,
+    #[serde(rename = "shoreFloor", skip_serializing_if = "Option::is_none")]
+    shore_floor: Option<i32>,
     beach: bool,
     ground: String,
     tone: String,
@@ -416,6 +421,27 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                 }),
                 basin: col.basin,
                 shore: col.shore,
+                shore_solids: col.shore_profiles.as_ref().map(|cells| {
+                    cells
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, cell)| {
+                            cell.solids().map(move |s| [i as u16, s.bottom, s.top])
+                        })
+                        .collect()
+                }),
+                // Physical courses replace sparse faces on a cut bank. Extend
+                // its foundation down to any adjacent tunnel or deep pit.
+                shore_floor: if changed_shore && col.shore.is_some() {
+                    adjacent
+                        .iter()
+                        .flatten()
+                        .filter_map(|other| other.profile.as_ref())
+                        .map(|p| crate::elevation(p.cavities.first().map_or(p.top, |s| s.bottom)))
+                        .min()
+                } else {
+                    None
+                },
                 beach: col.beach,
                 ground: format!("0x{:016X}", col.ground),
                 tone: format!("0x{tone:016X}"),

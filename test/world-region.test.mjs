@@ -32,6 +32,7 @@ function viewer() {
   const document = {getElementById:()=>({addEventListener(){},focus(){}})};
   const state = runInNewContext(source + `
     api = wasm;
+    finishes = Array.from({length:8},()=>Array(16).fill(-1));
     player = {};
     pack = new Uint8Array();
     landscape = worker;
@@ -166,4 +167,19 @@ test('one removal touches one plot and terrain changes merge before a draw', () 
   tiles[54].shore = {};
   v.load(initial);
   assert.equal(v.cache.size,24);
+});
+
+test('a removed 2×8 shore plate refreshes both facing plots across a chunk seam', () => {
+  const v = viewer();
+  const removed = [{x:126,y:32744,z:-238,brickId:'0x17300003ACE484E1'}];
+  for (const changes of [{...initial,removed},initial]) {
+    const tiles = Array.from({length:64},()=>({}));
+    tiles[23].shore = {};
+    v.cache.set('1,-4',{tiles});
+    const neighbour = {tiles:Array.from({length:64},()=>({}))};
+    v.cache.set('2,-4',neighbour);
+    v.load(changes);
+    assert.ok(!v.cache.has('1,-4'));
+    assert.equal(neighbour.patch,(1n<<16n)|(1n<<24n));
+  }
 });

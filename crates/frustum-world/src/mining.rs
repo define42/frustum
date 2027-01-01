@@ -325,8 +325,23 @@ impl World {
         }
         let mut profile = col.terrain_at([0, 0]).into_owned();
         let top = profile.top;
-        let gaps = &mut profile.cavities;
-        gaps.extend(cuts.filter_map(|(section, layer)| cut(section, layer, top)));
+        profile
+            .cavities
+            .extend(cuts.filter_map(|(section, layer)| cut(section, layer, top)));
+        profile.merge_cuts();
+        if profile.top != top {
+            col.surface.elevation = elevation(profile.top);
+        }
+        col.profile = Some(Cow::Owned(profile));
+    }
+}
+
+impl crate::TerrainColumn {
+    // Removed courses can arrive in any anchor order. Preserve overhangs
+    // and lower the surface only for gaps open to the sky.
+    pub(super) fn merge_cuts(&mut self) {
+        let top = self.top;
+        let gaps = &mut self.cavities;
         gaps.sort_unstable_by_key(|s| s.bottom);
         gaps.dedup_by(|next, prev| {
             if next.bottom > prev.top {
@@ -336,10 +351,8 @@ impl World {
             true
         });
         if let Some(open) = gaps.pop_if(|s| s.top == top) {
-            profile.top = open.bottom;
-            col.surface.elevation = elevation(profile.top);
+            self.top = open.bottom;
         }
-        col.profile = Some(Cow::Owned(profile));
     }
 }
 

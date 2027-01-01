@@ -90,9 +90,10 @@ function updateDetail(chunk, cx, cz, radius, lod, eye) {
     chunk.levels = new Uint8Array(tiles.length);
     chunk.bricks = tiles.reduce((count, t) => count + t.count, 0);
     chunk.shore = tiles.some(t => t.shore);
+    chunk.cutShore = tiles.some(t => t.shoreSolids);
   }
   // Shore bricks can span plots. Keep their supporting layers together.
-  const layered = chunk.shore && lod > 0 &&
+  const layered = chunk.cutShore || chunk.shore && lod > 0 &&
     near(Math.hypot(x+32,z+32),155+Math.SQRT2*32,reset ? undefined : chunk.layered);
   let changed = reset || chunk.layered !== layered;
   chunk.rebuild = reset || lod !== 3;
@@ -300,7 +301,13 @@ function chunkRecords(chunk, selectors) {
         terrainFaces(t,u,v);
         continue;
       }
-      for (const [hex, ox, oz] of t.plates) {
+      if (t.shoreSolids) {
+        // Preserve holes in the picking and water-depth bounds even when
+        // the surviving brick belongs to another plot.
+        const sea = api.sea_level(), paint = design(t.plates[0][0]);
+        for (const [i,lo,hi] of t.shoreSolids)
+          instance(0,0,0,paint.color,u+i%4*2,(lo-sea)/3,v+(i>>2)*2,2,(hi-lo)/3,2,8);
+      } else for (const [hex, ox, oz] of t.plates) {
         const top = heights[oz*2 + ox/2], sample = design(hex);
         // The dry column supplies picking bounds and water depth even when
         // hidden by physical layers. Static views use bounds-only material 8.
@@ -313,8 +320,12 @@ function chunkRecords(chunk, selectors) {
       if (!selectors && !(level & layers)) continue;
       const foundation = t.layers[0];
       const base = design(foundation[0]);
-      if (foundation[2] > bottom && base.opacity !== 0)
-        support(layers,0,0,base.color,u,foundation[2],v,8,8,base.material <= -128 ? base.material : 0);
+      const floor = t.shoreFloor;
+      const finish = base.material <= -128 ? base.material : 0;
+      if (floor != null && floor < foundation[2] && base.opacity !== 0)
+        instance(layers,0,0,base.color,u,floor/3,v,8,(foundation[2]-floor)/3,8,finish);
+      else if (foundation[2] > bottom && base.opacity !== 0)
+        support(layers,0,0,base.color,u,foundation[2],v,8,8,finish);
       for (const [hex, ox, y, oz, exposed, hidden] of t.layers) {
         const brick = design(hex);
         if (brick.opacity === 0) continue;

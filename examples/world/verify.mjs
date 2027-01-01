@@ -297,6 +297,23 @@ try {
     }
   }
 
+  // A buried 2×8 shoreline plate crosses a plot seam along a chunk border.
+  // Both the full scene and the incremental patch must expose the same wall.
+  {
+    const {contentChecksum,generatorVersion} = init();
+    const removed = [{x:126,y:32744,z:-238,brickId:'0x17300003ACE484E1'}];
+    init({seed:201,contentChecksum,generatorVersion,edits:[],removed});
+    const shore = output(wasm.read_scene_chunk(1,-4,false));
+    const bank = output(wasm.read_scene_chunk(2,-4,false));
+    const patch = output(wasm.read_scene_patch(2,-4,false,(1n<<16n)|(1n<<24n)));
+    assert.deepEqual(patch.map(t=>t.faces),[bank[16].faces,bank[24].faces]);
+    for (const [i,cell] of [[23,7],[31,3]]) {
+      const spans = shore[i].shoreSolids.filter(([index])=>index===cell);
+      assert.deepEqual(spans,[[cell,0,32744],[cell,32745,32746]]);
+      assert.ok(bank[i-7].faces.some(f=>f.normal[0]===-1 && f.min[1]===32744 && f.max[1]===32745));
+    }
+  }
+
   const original = init();
   const effects = output(wasm.read_map_colors());
   assert.deepEqual(fresh.particlesByBiome,effects.particles);

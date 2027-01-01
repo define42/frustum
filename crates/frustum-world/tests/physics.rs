@@ -516,6 +516,10 @@ fn excavating_packed_shore_preserves_adjacent_courses() {
     w.mine_brick_for_player(&p, id, t.point.unwrap(), |_, _, _| Ok(()))
         .unwrap();
     assert!(Player::spawn(&w, feet).is_err());
+    // The plate spans two plots, including a buried section at its far end.
+    for x in 70..78 {
+        assert!(!w.terrain_at([x, -41]).unwrap().is_solid(id.y as u16));
+    }
     assert_eq!(
         at(&w, 76.5, -41.)
             .into_iter()
@@ -595,4 +599,41 @@ fn excavation_preserves_house_floor_door_and_paved_starts() {
     assert_eq!(w.spawn_player([4., -4.]).unwrap().state().position, road);
     assert!(Player::spawn(&w, inside.state().position).is_ok());
     assert_eq!(w.use_door(&inside).unwrap().id, "house");
+}
+
+#[test]
+fn removing_a_spanning_shore_plate_exposes_the_opposite_chunk_wall() {
+    let w = world(201);
+    let id = w
+        .chunk([1, -4])
+        .unwrap()
+        .brick_ids()
+        .find(|id| id.anchor() == (126, 32744, -238))
+        .unwrap();
+    // A buried 2×8 course borders two plots of the next chunk.
+    let mut save = w.changes().clone();
+    save.removed.push(id);
+    let cut = World::restore(save, pack()).unwrap();
+    for z in -239i64..-229 {
+        let open = (-238..-230).contains(&z);
+        let profile = cut.terrain_at([127, z]).unwrap();
+        assert_eq!(profile.is_solid(32744), !open);
+        assert!(profile.is_solid(32745));
+        let plot = [16, z.div_euclid(8) as i32];
+        let local = z.rem_euclid(8) as u16;
+        let faces = cut.terrain_faces(plot).unwrap().unwrap();
+        assert_eq!(
+            faces.iter().any(|f| f.normal == [-1, 0, 0]
+                && f.min[0] == 0
+                && (f.min[2]..f.max[2]).contains(&local)
+                && (f.min[1]..f.max[1]).contains(&32744)),
+            open
+        );
+    }
+    let faces = cut.terrain_faces([16, -30]).unwrap().unwrap();
+    assert!(faces
+        .iter()
+        .any(|f| f.min == [0, 32744, 2] && f.max == [0, 32745, 8]));
+    assert!(cut.terrain_section([1, -4], 341).unwrap().modified);
+    assert!(!cut.terrain_section([1, -4], 340).unwrap().modified);
 }

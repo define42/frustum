@@ -96,9 +96,9 @@ function pageEdits(changes, width, border = 0) {
   return edits;
 }
 
-// Save masks contain 24 consecutive 64-bit words, X fastest. Only
+// Save masks contain 27 consecutive 64-bit words, X fastest. Only
 // changed bits can expose a neighbour. Compare both ways for restores.
-function miningDelta(before, after) {
+function miningDelta(before, after, local) {
   const plots = new Map(), terrain = new Set();
   function mark(x,z) {
     const cx = Math.floor(x/8), cz = Math.floor(z/8);
@@ -108,7 +108,26 @@ function miningDelta(before, after) {
   }
   const removed = new Map();
   for (const b of before?.removed ?? []) removed.set(JSON.stringify(b),b);
-  const piece = b => mark(Math.floor(b.x/8),Math.floor(b.z/8));
+  function piece(b) {
+    const x = Math.floor(b.x/8), z = Math.floor(b.z/8);
+    mark(x,z);
+    if (!local?.size || !b.brickId) return;
+    const cx = Math.floor(x/8), cz = Math.floor(z/8);
+    const owner = local.get(cx+','+cz)?.tiles?.[(z-cz*8)*8+x-cx*8];
+    if (owner && !owner.shore) return;
+    // A shore chunk is repacked as a unit. Only the faces across its
+    // borders need extra invalidation, including the far end of a course.
+    const [w,,d] = design(b.brickId).size;
+    const right = b.x+w, back = b.z+d;
+    for (let i=z; i*8<back; i++) {
+      if (b.x === cx*64) mark(x-1,i);
+      if (right === (cx+1)*64) mark(right/8,i);
+    }
+    for (let i=x; i*8<right; i++) {
+      if (b.z === cz*64) mark(i,z-1);
+      if (back === (cz+1)*64) mark(i,back/8);
+    }
+  }
   for (const b of after.removed ?? []) if (!removed.delete(JSON.stringify(b))) piece(b);
   for (const b of removed.values()) piece(b);
   const prior = new Map();

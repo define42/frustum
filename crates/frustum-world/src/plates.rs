@@ -201,6 +201,7 @@ mod tests {
             MAX_FEATURE_PARTS
         ];
         let column = Column {
+            shore_profiles: None,
             feature_y: crate::MAX_ELEVATION - 2,
             profile: None,
             building: None,

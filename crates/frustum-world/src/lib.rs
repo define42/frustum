@@ -678,6 +678,19 @@ impl World {
     }
 
     fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
+        let mut col = self.unpacked_column(coord)?;
+        if col.shore.is_some() && self.removed_in(chunk_of(coord), STUDS) {
+            col.shore_profiles = self
+                .shore_contacts(chunk_of(coord))
+                .profiles
+                .get(&coord)
+                .cloned();
+        }
+        Ok(col)
+    }
+
+    // Chunk packing must not recursively query its own contact cache.
+    fn unpacked_column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
         let mut col = self.base_column(coord)?;
         self.apply_mining(coord, &mut col);
         Ok(col)
@@ -840,6 +853,7 @@ impl World {
                 .filter(|f| self.template_fits(f.id, surface.elevation))
         };
         Ok(Column {
+            shore_profiles: None,
             profile: edit
                 .and_then(|e| e.column.as_ref())
                 .map(Cow::Borrowed)
@@ -937,7 +951,7 @@ impl World {
         for dz in 0..PLOTS {
             for dx in 0..PLOTS {
                 let plot = [x + dx, z + dz];
-                let col = self.column(plot)?;
+                let col = self.unpacked_column(plot)?;
                 let tone = col.ground_tone(self.seed(), plot)?;
                 if let Some(shore) = col.shore {
                     builder.add(plot, shore, col.surface.water.is_none().then_some(tone))?;
@@ -946,7 +960,7 @@ impl World {
             }
         }
         let mut layers = builder.finish(chunk);
-        layers.apply_removals(self);
+        layers.apply_removals(self, &mut columns);
         // Validate the same physical layout for native and Wasm exports,
         // before any render-only instancing, culling or door animation.
         for (plot, column, _) in &columns {
@@ -1002,6 +1016,7 @@ struct Blend {
 /// One plot with an implicit solid base, or an explicit vertical profile.
 /// Detailed shores use layer placements shared across plots in the chunk.
 struct Column<'a> {
+    shore_profiles: Option<shore_layers::ShoreProfiles>,
     profile: Option<Cow<'a, TerrainColumn>>,
     building: Option<&'a building_parts::BuildingPlot>,
     blend: Option<Blend>,
