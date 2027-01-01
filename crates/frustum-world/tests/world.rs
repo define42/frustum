@@ -1030,3 +1030,44 @@ fn grassland_slopes_keep_plants_grounded_without_flattening_the_plot() {
         }
     }
 }
+
+#[test]
+fn grassland_cliffs_spread_over_plot_and_chunk_boundaries() {
+    // Four independently packed chunks around plot [30, 32].
+    let world = World::configured(201, pack()).unwrap();
+    let mut field = [[0; 64]; 64];
+    let mut raw = [[0; 16]; 16];
+    for chunk in [[4, 4], [3, 3], [4, 3], [3, 4]] {
+        for plot in world.chunk(chunk).unwrap().plots {
+            let [x, z] = plot.coord.map(|v| (v - 24) as usize);
+            assert_eq!(plot.surface.biome, "grassland");
+            raw[z][x] = plot.surface.elevation;
+            let heights = if let Some(s) = plot.shore {
+                let v = world.visible_plot(plot.coord).unwrap();
+                assert_eq!(s.support(), v.tone, "dry support at {:?}", plot.coord);
+                s.heights
+            } else {
+                [plot.surface.elevation; 16]
+            };
+            for (i, h) in heights.into_iter().enumerate() {
+                field[z * 4 + i / 4][x * 4 + i % 4] = h;
+            }
+        }
+    }
+    fn max_step<const N: usize>(field: &[[i32; N]; N]) -> i32 {
+        let mut max = 0;
+        for z in 0..N {
+            for x in 0..N {
+                if x > 0 {
+                    max = max.max((field[z][x] - field[z][x - 1]).abs());
+                }
+                if z > 0 {
+                    max = max.max((field[z][x] - field[z - 1][x]).abs());
+                }
+            }
+        }
+        max
+    }
+    assert!(max_step(&raw) > 12);
+    assert_eq!(max_step(&field), 3);
+}

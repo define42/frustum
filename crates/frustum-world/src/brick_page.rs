@@ -435,7 +435,17 @@ impl World {
                     .count() as u32;
             }
             let [u, v] = [x - ox, z - oz].map(|a| a * PLOT_STUDS);
-            let y = col.surface.elevation;
+            // A whole hillside can move below the original plot sample.
+            let y =
+                col.shore
+                    .filter(|s| s.smoothing.is_some())
+                    .map_or(col.surface.elevation, |s| {
+                        if col.feature.is_some() {
+                            col.feature_y
+                        } else {
+                            s.heights[10]
+                        }
+                    });
             let material = col.surface.water.map_or(1, water_material);
             let ground = design(tone);
             let water = col.surface.water.is_some();

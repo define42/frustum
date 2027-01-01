@@ -159,6 +159,7 @@ mod tests {
         let mut layout = world.chunk_columns([-1, -1]).unwrap();
         layout.columns[62].1.shore = Some(crate::Shore {
             smoothing: None,
+            finish: None,
             kind: "river",
             heights: [-1; 16],
             water: 0,

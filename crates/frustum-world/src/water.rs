@@ -98,6 +98,8 @@ pub struct Shore {
     /// Packed sRGB water color from the content pack before tinting.
     pub water: u32,
     #[serde(skip)]
+    pub(crate) finish: Option<u64>,
+    #[serde(skip)]
     pub(crate) smoothing: Option<frustum_content::TerrainSmoothing>,
 }
 
@@ -212,7 +214,8 @@ impl Shore {
 
     /// Brick beneath the packed shoreline stacks.
     pub fn support(&self) -> u64 {
-        brick(8, 8, bed_color(-self.base()), Height::Quad)
+        self.finish
+            .unwrap_or_else(|| brick(8, 8, bed_color(-self.base()), Height::Quad))
     }
 
     pub(super) fn append(
@@ -276,6 +279,7 @@ mod tests {
     fn shore(heights: [i32; 16]) -> Shore {
         Shore {
             smoothing: None,
+            finish: None,
             kind: "lake",
             heights,
             water: 0x318ece,

@@ -148,11 +148,13 @@ Add this fragment to a land biome’s `world` object to turn elevation changes i
 }
 ```
 
-- `maxStepHeight` limits the rise between adjacent cells within a plot in Quads (1–255, default 3). The walking controller can climb up to 6 Quads per step.
+- `maxStepHeight` limits the rise between adjacent cells across smoothed plots and chunk boundaries in Quads (1–255, default 3). The walking controller can climb up to 6 Quads per step.
 - `minPlateSize` sets the smallest plate edge in studs. Choose 2 (default) for four steps per axis, 4 for two, or 8 to retain whole plots.
 - `mergeFlatPlates` defaults to true. Equal-height cells share rectangular plates. Set it to false to keep separate cells on slopes. Level plots always keep one 8×8 top.
 
-The generator keeps an 8×8 plate when the surrounding 3×3 plots fit within one step. On steeper land above sea level it interpolates nearby heights, using 4×4 quadrants on gentle open slopes and finer plates where needed. Trees and small plants keep level ground beneath their bases while the surrounding land slopes. Shores, water, caves, buildings, multi-plot scenery and explicit edits keep their existing surfaces. A cliff steeper than the available steps can span, or a boundary with an unsmoothed plot, can still have a larger jump at the plot edge. Use `World::terrain_at` for the height under a particular stud. `World::sample` retains the coarse plot elevation.
+The generator starts with large plates on gentle ground and interpolates steeper slopes. When a rise needs more steps than one plot can hold, it lowers the uphill cells across as many plots as needed. Equal-height cells can still share a plate. Trees and plants move with their supporting cells. Adjacent smoothed biomes use the smaller step limit at their boundary.
+
+The limit applies to continuous smoothed land. Shores, water, caves, buildings and their entrances, multi-plot scenery, explicit edits and unsmoothed biomes keep their own heights, so transitions to those surfaces can be steeper. Use `World::terrain_at` for the height under a particular stud. `World::sample` retains the coarse plot elevation.
 
 ### Formations and surfaces
 

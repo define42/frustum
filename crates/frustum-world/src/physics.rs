@@ -676,9 +676,24 @@ impl World {
                     } else {
                         surface.elevation
                     };
-                    let y = f64::from(base + floor) / 3.;
+                    let slope = if floor == 0
+                        && self
+                            .pack
+                            .biome(surface.biome)
+                            .unwrap()
+                            .terrain_smoothing
+                            .enabled
+                    {
+                        self.column([px, pz])?
+                            .shore
+                            .filter(|s| s.smoothing.is_some())
+                    } else {
+                        None
+                    };
                     for x in candidates(px, near[0]) {
                         for z in candidates(pz, near[1]) {
+                            let y =
+                                f64::from(slope.map_or(base + floor, |s| s.height_at([x, z]))) / 3.;
                             let d = (x - near[0]).powi(2) + (z - near[1]).powi(2);
                             // Leave room to pull the door from the new start.
                             if d >= distance

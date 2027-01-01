@@ -269,6 +269,7 @@ pub struct World {
     templates: Arc<BTreeMap<String, CachedTemplate>>,
     changes: Changes,
     shore_cache: shore_layers::ContactCache,
+    slopes: Arc<smoothing::Cache>,
     flow: flow::Flow,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
     // Plot to northwest anchor for explicitly placed large scenery.
@@ -365,6 +366,7 @@ impl World {
             templates: Arc::new(templates),
             changes,
             shore_cache: Default::default(),
+            slopes: Arc::default(),
             flow: Default::default(),
             lots: BTreeMap::new(),
             placed: BTreeMap::new(),
@@ -757,9 +759,10 @@ impl World {
                     heights,
                     water: self.water_color,
                     smoothing: None,
+                    finish: None,
                 });
             } else if !column.beach && column.basin.is_none() && !self.house_reserves(coord) {
-                column.shore = self.terraces(coord, column.surface, column.feature);
+                self.terraces(coord, &mut column)?;
             }
         }
         Ok(column)

@@ -47,7 +47,9 @@ fn spawn_is_deterministic_clear_and_stable_including_ocean_starts() {
             let [x, y, z] = state.position;
             let surface = w.sample([x, z].map(|v| (v / 8.).floor() as i32));
             assert!(surface.water.is_none());
-            assert_eq!(y, f64::from(surface.elevation) / 3.);
+            // The coarse plot sample can be above the player's actual terrace.
+            let ground = w.terrain_at([x, z].map(|v| v.floor() as i64)).unwrap();
+            assert_eq!(y, f64::from(frustum_world::elevation(ground.top)) / 3.);
             for _ in 0..60 {
                 player.step(&w, Input::default());
             }

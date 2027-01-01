@@ -85,6 +85,7 @@ impl World {
             && a.edits == b.edits
             && a.buildings == b.buildings
         {
+            self.slopes = previous.slopes.clone();
             std::mem::swap(&mut self.shore_cache.base, &mut previous.shore_cache.base);
         }
     }
