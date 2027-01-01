@@ -597,3 +597,29 @@ test('mined ground leaves shared tree parts and distant crowns at their mount',(
     assert.equal(rows.at(-9),10);
   }
 });
+
+test('mining preserves the near deck, masks and aligned wall joints across sea level', () => {
+  const v = viewer();
+  const plates = [[encodeBrickId(8,8,'full',0x4488ee),0,0]];
+  const faces = [
+    {min:[0,32766,0],max:[8,32766,8],normal:[0,1,0]},
+    {min:[8,32741,0],max:[8,32766,8],normal:[1,0,0],ignoreSeaTint:true},
+  ];
+  const tile = {...grass,plates,faces};
+  const draw = (t,level=7,selectors) => v.chunkRecords({tiles:[t],levels:[level]},selectors);
+  const close = draw(tile);
+  assert.equal(close.length,33); // bounds, exact deck, one merged wall
+  assert.equal(close[11],20); // cached terrain deck
+  assert.equal(close[13],6);
+  assert.equal(close[21],draw({...tile,faces:null}).at(-1));
+  assert.equal(draw({...tile,groundMask:'0x10'})[11],999);
+  assert.equal(draw({...tile,groundMask:'all'})[11],999);
+  assert.equal(draw({...tile,groundMask:'all',featureY:22})[11],20);
+  assert.equal(draw(tile,2)[21],3); // procedural studs at medium distance
+  const bits = -128-close[32];
+  assert.ok(bits & (1<<20));
+  assert.ok(bits & (1<<19));
+  const selectors = [];
+  draw(tile,7,selectors);
+  assert.deepEqual(selectors,[0,1<<8,1<<16,0]); // no solid body on the deck
+});

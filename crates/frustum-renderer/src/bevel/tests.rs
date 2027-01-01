@@ -190,3 +190,30 @@ fn hardware_keeps_its_paint_without_changing_the_instance_colour() {
     assert_eq!(v[3].position[0], 3.34);
     assert_eq!(v[5].edges, [i16::MAX, 0, 0, -256]);
 }
+
+#[test]
+fn terrain_deck_keeps_studs_and_bevels_without_extending_into_a_cave() {
+    for height in [frustum_brick::Height::Full, frustum_brick::Height::Quad] {
+        let mut brick = Brick::new(8, 8);
+        brick.height = height;
+        brick.dimensions.include_bottom_pockets = false;
+        let mesh = brick.mesh().unwrap();
+        let data: Vec<_> = mesh
+            .positions
+            .into_iter()
+            .zip(mesh.normals)
+            .flat_map(|([x, y, z], [nx, ny, nz])| [x / 10. + 4., y / 10., z / 10. + 4., nx, ny, nz])
+            .collect();
+        let body = vertices(&data);
+        let deck = super::terrain_deck(&body);
+        assert!(deck.len() < body.len());
+        assert!(deck
+            .iter()
+            .all(|v| v.position[1] >= 0. && v.normal[1] >= 0.));
+        assert!(deck
+            .iter()
+            .any(|v| v.position == [0., 0., 0.] && v.edges != [i16::MAX; 4]));
+        assert!(deck.iter().any(|v| v.position == [8., 0., 8.]));
+        assert!(deck.iter().any(|v| v.position[1] > 0.2));
+    }
+}

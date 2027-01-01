@@ -1,6 +1,8 @@
 // Shared by the viewer and the walking worker. Both pack exactly the same
 // instance variants. Each supplies its own Wasm API and mesh lookup.
 const designs = new Map(), templates = new Map();
+const terrainDeck = 3; // Full-detail top and studs without the brick body.
+const terrainWallFinish = 1 << 20; // Matches TERRAIN_WALL in world.wgsl.
 const dryTerrainFinish = 1 << 19; // Matches NO_SEA_TINT in world.wgsl.
 
 // The scene uses linear RGB. Only the 2D radar needs CSS colors.
@@ -132,14 +134,14 @@ function chunkRecords({tiles, levels}, selectors) {
   function instance(required, excluded, mesh, color, x, y, z, w, h, d, material = 0, detail = 0, hidden, body = 0) {
     if (selectors) {
       // The high byte holds support depth or a brick's solid height in Quads.
-      if (typeof mesh !== 'number' && (mesh.shape === 0 || mesh.shape === 3) && !mesh.transparent) {
+      if (detail !== terrainDeck && typeof mesh !== 'number' && (mesh.shape === 0 || mesh.shape === 3) && !mesh.transparent) {
         body = mesh.size[1]*3;
       }
       selectors.push(required || excluded ? plot | required<<8 | excluded<<16 | body<<24 : 0);
     } else if ((level & required) !== required || (level & excluded)) return;
     // A fully capped flat or sloped body can share its existing bare mesh.
     // Keep the full curve resolution for masked round bricks and arches.
-    if (hidden === 'all' && mesh.shape < 9) {
+    if (hidden === 'all' && detail !== terrainDeck && mesh.shape < 9) {
       detail = 1;
       hidden = undefined;
     }
@@ -249,8 +251,18 @@ function chunkRecords({tiles, levels}, selectors) {
       const material = water ? -128-(3 | 2<<4 | 5<<11 | 4<<14)
         : ignoreSeaTint ? -128-(finish | dryTerrainFinish | (surface ? 1<<17 : 0))
         : !surface ? brick.material : brick.material <= -128 ? brick.material-(1<<17) : 3;
+      // Keep the original deck and its stud mask up close. The sparse
+      // rectangles own all walls and ceilings, even for very thin roofs.
+      const deck = !water && !t.shore && !t.basin && normal[1] > 0 && y > 0;
+      if (deck) {
+        const hidden = y === top && t.featureY == null ? t.groundMask : undefined;
+        instance(full,0,brick,brick.color,u+x,(y-sea)/3,v+z,1,1,1,
+          ignoreSeaTint ? -128-(brick.finish | dryTerrainFinish) : brick.material,terrainDeck,hidden);
+      }
+      const wall = !water && !t.shore && !t.basin && normal[1] === 0;
       const color = water ? [.055,.37,.57] : brick.color;
-      instance(0,0,{meshId},color,u+x,(y-sea)/3,v+z,...size,material);
+      instance(0,deck ? full : 0,{meshId},color,u+x,(y-sea)/3,v+z,...size,
+        wall ? -128-(brick.finish | terrainWallFinish | (ignoreSeaTint ? dryTerrainFinish : 0)) : material);
     }
   }
   for (plot=0; plot<tiles.length; plot++) {

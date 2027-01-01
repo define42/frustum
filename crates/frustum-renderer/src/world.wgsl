@@ -71,6 +71,7 @@ const PLASTIC = vec3f(0.25, 0.04, 0.0);
 const COLUMN = 1.0;
 const PLATE = 3.0;
 const STACK = 8.0;
+const TERRAIN_WALL = 1u << 20u;
 const NO_SEA_TINT = 1u << 19u;
 fn plastic(code: f32) -> vec3f {
     if code == PLATE { return vec3f(PLASTIC.xy, PLATE); }
@@ -138,7 +139,7 @@ fn camera_face(brick_in: Brick, origin: vec3f) -> Brick {
 fn brick_surface(brick_in: Brick, offset: vec3f, finish: vec4f) -> Surface {
     let v = camera_face(brick_in,offset);
     let point = v.position * v.scale + offset;
-    let rims = select(64.0 * v.edges, box_rims(v), all(v.edges == vec4f(-1.0)));
+    let rims = select(64.0 * v.edges, box_rims(v), all(v.edges == vec4f(-1.0)) || (u32(finish.w) & TERRAIN_WALL) != 0u);
     return Surface(frame.view_proj * vec4f(point, 1.0), point,
         normalize(v.normal / v.scale), brick_paint(v), finish,
         select(rims, vec4f(64.0), fixed_paint(v)));
@@ -178,8 +179,15 @@ fn rounded(v: Surface, face: vec3f, detail: f32) -> Finish {
     let sy = dpdy(v.rims);
     let recess = v.rims < vec4f(-0.5);
     var d = select(v.rims, -v.rims - 1.0, recess);
-    let wall = v.material.z >= STACK && abs(face.y) < 0.5;
-    if wall {
+    let excavation = (u32(v.material.w) & TERRAIN_WALL) != 0u;
+    let wall = excavation || (v.material.z >= STACK && abs(face.y) < 0.5);
+    if excavation {
+        // Sea level is a multiple of four Quads. Use world height so
+        // partial cuts and negative elevations share the same joint grid.
+        let within = fract(v.point.y * 0.75) * (4.0 / 3.0);
+        d.z = min(d.z, within);
+        d.w = min(d.w, 4.0 / 3.0 - within);
+    } else if wall {
         // Measure up from the base so all thin courses sit above the Full bricks.
         // Fold the distances *after* taking derivatives so both sides of
         // every joint get the same bevel and glint as a real brick edge.

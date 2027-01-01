@@ -733,6 +733,11 @@ impl Renderer {
         self.add_mesh(crate::bevel::vertices(data))
     }
 
+    #[wasm_bindgen(js_name = terrainDeck)]
+    pub fn terrain_deck(&mut self, data: &[f32]) -> u32 {
+        self.add_mesh(crate::bevel::terrain_deck(&crate::bevel::vertices(data)))
+    }
+
     #[wasm_bindgen(js_name = staticFigureMesh)]
     pub fn static_figure_mesh(&mut self, data: &[f32]) -> u32 {
         self.add_mesh(crate::bevel::painted_vertices(data))

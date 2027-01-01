@@ -215,5 +215,31 @@ pub fn vertices(data: &[f32]) -> Vec<Vertex> {
     vertices
 }
 
+// Compute bevels with the body attached, then keep just the deck and studs.
+// Flat terrain designs have no pockets. Only the body touches local Y zero.
+pub fn terrain_deck(mesh: &[Vertex]) -> Vec<Vertex> {
+    let mut deck: Vec<_> = mesh
+        .chunks_exact(3)
+        .filter(|tri| tri.iter().all(|v| v.position[1] > 0.))
+        .flatten()
+        .copied()
+        .collect();
+    let height = deck
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::INFINITY, f32::min);
+    for v in &mut deck {
+        v.position[1] -= height;
+        // Close the clearance to the sparse walls at the 8-stud boundary.
+        for axis in [0, 2] {
+            let p = &mut v.position[axis];
+            if *p < 0.02 || *p > 7.98 {
+                *p = p.round();
+            }
+        }
+    }
+    deck
+}
+
 #[cfg(test)]
 mod tests;

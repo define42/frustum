@@ -1,7 +1,7 @@
 // The walking worker gets the same chunk packer as the viewer. Only the
 // renderer owns GPU mesh IDs, so encode a short local mesh table for each job.
 let api, finishes, meshes;
-const byDetail = [new Map(), new Map(), new Map()];
+const byDetail = [new Map(), new Map(), new Map(), new Map()];
 const decoder = new TextDecoder();
 
 function geometry({meshId}, detail = 0, hidden) {
