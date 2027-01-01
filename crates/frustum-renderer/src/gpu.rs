@@ -249,6 +249,7 @@ struct Chunk {
     scene: Scene,
     instances: Stream,
     prepared: Option<Prepared>,
+    halo: Option<Vec<Bounds>>,
     levels: [u8; 64],
     dirty: bool,
     walking: bool,
@@ -261,6 +262,7 @@ impl Chunk {
             scene: Scene::default(),
             instances: Stream::new(device, 4),
             prepared: None,
+            halo: None,
             levels: [0; 64],
             dirty: false,
             walking: false,
@@ -295,7 +297,25 @@ impl Chunk {
 
     fn upload(&mut self, device: &w::Device, queue: &w::Queue, mut scene: Scene, origin: Vec3) {
         let instances = take_instances(&mut scene, origin);
-        self.instances.upload(device, queue, cast_slice(&instances));
+        let bytes: &[u8] = cast_slice(&instances);
+        // A clean retained chunk has identical solid and glass groups.
+        // Changes to neighbouring columns can only affect the water suffix.
+        if !self.dirty
+            && !scene.water.is_empty()
+            && !self.scene.water.is_empty()
+            && bytes.len() as u64 <= self.instances.0.size()
+        {
+            if scene.uploaded_water != self.scene.uploaded_water && !scene.uploaded_water.is_empty()
+            {
+                queue.write_buffer(
+                    &self.instances.0,
+                    scene.water[0].start,
+                    &scene.uploaded_water,
+                );
+            }
+        } else {
+            self.instances.upload(device, queue, bytes);
+        }
         self.install(scene);
     }
 }
@@ -305,6 +325,12 @@ fn take_instances(scene: &mut Scene, origin: Vec3) -> Vec<Instance> {
     for instance in &mut instances {
         instance.offset[0] += origin.x;
         instance.offset[2] += origin.z;
+    }
+    if let Some(first) = scene.water.first() {
+        let bytes: &[u8] = cast_slice(&instances);
+        scene
+            .uploaded_water
+            .extend_from_slice(&bytes[first.start as usize..]);
     }
     instances
 }
@@ -1107,6 +1133,7 @@ impl Renderer {
             if let Some((scene, buffer)) = prediction.as_mut().and_then(|p| p.ready.remove(&key)) {
                 let chunk = self.chunks.get_mut(&key).unwrap();
                 chunk.instances = buffer;
+                chunk.halo = None;
                 chunk.install(scene);
                 continue;
             }
@@ -1115,6 +1142,14 @@ impl Renderer {
                 water_halo(key, &mut halo, |p| self.chunks.get(&p));
             }
             let chunk = self.chunks.get_mut(&key).unwrap();
+            if !chunk.dirty && chunk.halo.as_deref() == Some(halo.as_slice()) {
+                continue;
+            }
+            if water {
+                chunk.halo.get_or_insert_with(Vec::new).clone_from(&halo);
+            } else {
+                chunk.halo = None;
+            }
             let scene = chunk.prepared.as_ref().unwrap().finish(&self.bounds, &halo);
             chunk.upload(&self.device, &self.queue, scene, page::origin(key));
             // Only water needs to be re-emitted when a neighbour changes.

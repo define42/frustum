@@ -386,7 +386,7 @@ impl World {
                         }
                     }
                     if packed_shores.insert(chunk) {
-                        for &id in self.shore_contacts(chunk).bricks.iter() {
+                        for id in self.shore_contacts(chunk).layers.bricks() {
                             let brick = BrickId::try_from(id.brick_id).unwrap().brick().unwrap();
                             let [w, d] = Piece::new([0; 3], brick).footprint().map(f64::from);
                             let h = crate::elevation(id.y as u16);

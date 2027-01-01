@@ -614,6 +614,22 @@ fn removing_a_spanning_shore_plate_exposes_the_opposite_chunk_wall() {
     let mut save = w.changes().clone();
     save.removed.push(id);
     let cut = World::restore(save, pack()).unwrap();
+    // The last two rows of the cut uncover only the first two rows of
+    // the 2×6 plate underneath, owned by the next plot.
+    let support = |world: &World| {
+        world
+            .shore_layers([1, -4])
+            .unwrap()
+            .owned([15, -29])
+            .iter()
+            .copied()
+            .find(|b| b.at == [6, -5, 0])
+            .unwrap()
+    };
+    assert!(!support(&w).exposed);
+    let exposed = support(&cut);
+    assert!(exposed.exposed);
+    assert_eq!(exposed.hidden_studs, 0x0303_0303_0000);
     for z in -239i64..-229 {
         let open = (-238..-230).contains(&z);
         let profile = cut.terrain_at([127, z]).unwrap();

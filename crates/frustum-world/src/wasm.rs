@@ -78,7 +78,7 @@ fn initialize(
     output(|s| {
         let (bytes, save) = s.input.split_at_checked(pack_len).ok_or("Missing pack")?;
         let pack = Pack::from_bytes(bytes)?;
-        let world = if save.is_empty() {
+        let mut world = if save.is_empty() {
             World::configured(seed, pack)?
         } else {
             restore(
@@ -87,6 +87,9 @@ fn initialize(
             )?
         };
         let result = serde_json::to_vec(world.changes()).map_err(|e| e.to_string())?;
+        if let Some(previous) = &mut s.world {
+            world.reuse_shores(previous);
+        }
         s.world = Some(world);
         s.landscape = None;
         s.player = None;
@@ -280,8 +283,8 @@ pub extern "C" fn read_scene_chunk(cx: i32, cz: i32, overview: bool) -> *const u
     chunk_tiles(cx, cz, true, !overview, None)
 }
 
-// A mask selects changed plots, X fastest. Shore pieces share a packing
-// layout across their chunk, so the caller uses read_scene_chunk for shores.
+// A mask selects changed plots, X fastest. Shore courses share the same
+// packed layout used for collision, even for a single-plot patch.
 #[no_mangle]
 pub extern "C" fn read_scene_patch(cx: i32, cz: i32, overview: bool, mask: u64) -> *const u8 {
     chunk_tiles(cx, cz, true, !overview, Some(mask))
@@ -309,7 +312,9 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                 }
             }
         }
-        let changed_shore = layout.as_ref().is_some_and(|l| l.layers.modified);
+        let packed = (patch.is_some()
+            && indices.clone().any(|i| sparse[&coord(i)].shore.is_some()))
+        .then(|| world.shore_contacts([cx, cz]));
         let mut tiles = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for i in indices {
@@ -320,13 +325,10 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                     (col, tone, layout.layers.owned(plot), profiles.adjacent(i))
                 } else {
                     let col = &sparse[&plot];
-                    if col.shore.is_some() {
-                        return Err("Shore requires chunk layout".into());
-                    }
                     (
                         col,
                         col.ground_tone(world.seed(), plot)?,
-                        &[][..],
+                        packed.as_ref().map_or(&[][..], |p| p.layers.owned(plot)),
                         neighbours(plot).map(|p| p.map(|p| &sparse[&p])),
                     )
                 };
@@ -398,9 +400,9 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                 pieces
             });
             tiles.push(Tile {
-                // A neighbouring tunnel normally replaces the shore with
-                // terrain faces. Preserve holes through its physical courses.
-                faces: if col.shore.is_some() && changed_shore {
+                // Never replace a single shore plot with sparse faces. Its
+                // physical bricks may extend into a plot still using layers.
+                faces: if col.shore.is_some() {
                     None
                 } else {
                     World::faces_for(col, adjacent)
@@ -432,7 +434,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                 }),
                 // Physical courses replace sparse faces on a cut bank. Extend
                 // its foundation down to any adjacent tunnel or deep pit.
-                shore_floor: if changed_shore && col.shore.is_some() {
+                shore_floor: if col.shore.is_some() {
                     adjacent
                         .iter()
                         .flatten()

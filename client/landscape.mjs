@@ -113,20 +113,29 @@ function miningDelta(before, after, local) {
     mark(x,z);
     if (!local?.size || !b.brickId) return;
     const cx = Math.floor(x/8), cz = Math.floor(z/8);
-    const owner = local.get(cx+','+cz)?.tiles?.[(z-cz*8)*8+x-cx*8];
+    const tile = (i,j) => {
+      const u = Math.floor(i/8), v = Math.floor(j/8);
+      return local.get(u+','+v)?.tiles?.[(j-v*8)*8+i-u*8];
+    };
+    const owner = tile(x,z);
     if (owner && !owner.shore) return;
-    // A shore chunk is repacked as a unit. Only the faces across its
-    // borders need extra invalidation, including the far end of a course.
+    // A course spans at most 8×8 studs and never leaves its chunk.
+    // Include each touched profile, its facing walls and possible owners
+    // of the supporting pieces below (up to six studs back on each axis).
     const [w,,d] = design(b.brickId).size;
     const right = b.x+w, back = b.z+d;
-    for (let i=z; i*8<back; i++) {
-      if (b.x === cx*64) mark(x-1,i);
-      if (right === (cx+1)*64) mark(right/8,i);
+    for (let j=z; j*8<back; j++) for (let i=x; i*8<right; i++) {
+      mark(i,j);
+      // Neighbouring packed shores already draw the whole physical brick.
+      // Only a terrain wall needs its newly exposed faces recalculated.
+      if (!tile(i-1,j)?.shore) mark(i-1,j);
+      if (!tile(i+1,j)?.shore) mark(i+1,j);
+      if (!tile(i,j-1)?.shore) mark(i,j-1);
+      if (!tile(i,j+1)?.shore) mark(i,j+1);
     }
-    for (let i=x; i*8<right; i++) {
-      if (b.z === cz*64) mark(i,z-1);
-      if (back === (cz+1)*64) mark(i,back/8);
-    }
+    for (let j=Math.max(cz*8,Math.floor((b.z-6)/8)); j*8<back; j++)
+      for (let i=Math.max(cx*8,Math.floor((b.x-6)/8)); i*8<right; i++)
+        mark(i,j);
   }
   for (const b of after.removed ?? []) if (!removed.delete(JSON.stringify(b))) piece(b);
   for (const b of removed.values()) piece(b);

@@ -101,8 +101,7 @@ function refreshRegion(next, content, save) {
       if (!changed.has(key)) continue;
       const mask = delta.plots.get(key);
       const same = chunkEdits.get(key) === edits.get(key);
-      const sharedShore = mask && chunk.tiles?.some((t,i) => t.shore && (mask & (1n << BigInt(i))));
-      if (same && chunk.tiles && !sharedShore) {
+      if (same && chunk.tiles && mask) {
         // Merge multiple snapshots before the next draw.
         chunk.patch = (chunk.patch ?? 0n) | mask;
       } else cache.delete(key);
@@ -284,6 +283,7 @@ function stream(cx, cz, radius, lod, eye) {
               cached.bricks += tile.count - cached.tiles[i].count;
               cached.tiles[i] = tile;
             }
+            cached.cutShore = cached.tiles.some(t => t.shoreSolids || t.shoreFloor != null);
             cached.emitters = undefined;
             cached.repack = cached.patch;
             cached.patch = 0n;

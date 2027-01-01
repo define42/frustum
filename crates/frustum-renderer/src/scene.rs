@@ -244,6 +244,10 @@ pub struct Scene {
     pub scaled_designs: bool,
     casters: Option<Vec<Batch>>,
     pub water: Vec<Batch>,
+    // Only the water suffix depends on other chunks. Keep its exact bytes
+    // (packed depths can contain NaNs) after moving instances to the GPU.
+    #[cfg(target_arch = "wasm32")]
+    pub uploaded_water: Vec<u8>,
     pub glass: Vec<Batch>,
     // Glass occupies a contiguous part of the upload. Retain the bounds to
     // cull individual panes and sort mixed tints after the GPU upload.

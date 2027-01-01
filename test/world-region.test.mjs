@@ -166,7 +166,8 @@ test('one removal touches one plot and terrain changes merge before a draw', () 
   assert.equal(v.cache.size,25);
   tiles[54].shore = {};
   v.load(initial);
-  assert.equal(v.cache.size,24);
+  assert.equal(v.cache.size,25);
+  assert.equal(v.cache.get('-1,-1'),chunk);
 });
 
 test('a removed 2×8 shore plate refreshes both facing plots across a chunk seam', () => {
@@ -179,7 +180,22 @@ test('a removed 2×8 shore plate refreshes both facing plots across a chunk seam
     const neighbour = {tiles:Array.from({length:64},()=>({}))};
     v.cache.set('2,-4',neighbour);
     v.load(changes);
-    assert.ok(!v.cache.has('1,-4'));
+    const owner = v.cache.get('1,-4');
+    assert.equal(owner.tiles,tiles);
+    assert.ok(owner.patch & (1n<<23n));
+    assert.ok(owner.patch & (1n<<31n));
     assert.equal(neighbour.patch,(1n<<16n)|(1n<<24n));
   }
+});
+
+test('shore masks include a diagonal support owner and keep adjacent packed chunks resident', () => {
+  const v = viewer();
+  const tiles = Array.from({length:64},()=>({shore:{}}));
+  const owner = {tiles}, neighbour = {tiles};
+  v.cache.set('0,0',owner);
+  v.cache.set('-1,0',neighbour);
+  v.load({...initial,removed:[{x:8,z:8,y:32744,brickId:'0x17300003ACE484E1'}]});
+  assert.equal(owner.patch,(1n<<9n)|(1n<<8n)|(1n<<1n)|1n);
+  v.load({...initial,removed:[{x:0,z:8,y:32744,brickId:'0x17300003ACE484E1'}]});
+  assert.equal(neighbour.patch,undefined);
 });

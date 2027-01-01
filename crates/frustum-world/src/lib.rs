@@ -960,7 +960,12 @@ impl World {
             }
         }
         let mut layers = builder.finish(chunk);
-        layers.apply_removals(self, &mut columns);
+        self.remember_shore(&layers);
+        for ([u, v], cells) in layers.apply_removals(self) {
+            columns[((v - z) * PLOTS + (u - x)) as usize]
+                .1
+                .shore_profiles = Some(cells);
+        }
         // Validate the same physical layout for native and Wasm exports,
         // before any render-only instancing, culling or door animation.
         for (plot, column, _) in &columns {

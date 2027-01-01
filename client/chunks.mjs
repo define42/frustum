@@ -90,7 +90,7 @@ function updateDetail(chunk, cx, cz, radius, lod, eye) {
     chunk.levels = new Uint8Array(tiles.length);
     chunk.bricks = tiles.reduce((count, t) => count + t.count, 0);
     chunk.shore = tiles.some(t => t.shore);
-    chunk.cutShore = tiles.some(t => t.shoreSolids);
+    chunk.cutShore = tiles.some(t => t.shoreSolids || t.shoreFloor != null);
   }
   // Shore bricks can span plots. Keep their supporting layers together.
   const layered = chunk.cutShore || chunk.shore && lod > 0 &&

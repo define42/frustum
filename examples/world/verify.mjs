@@ -305,6 +305,8 @@ try {
     init({seed:201,contentChecksum,generatorVersion,edits:[],removed});
     const shore = output(wasm.read_scene_chunk(1,-4,false));
     const bank = output(wasm.read_scene_chunk(2,-4,false));
+    const shorePatch = output(wasm.read_scene_patch(1,-4,false,(1n<<23n)|(1n<<31n)));
+    assert.deepEqual(shorePatch,[shore[23],shore[31]]);
     const patch = output(wasm.read_scene_patch(2,-4,false,(1n<<16n)|(1n<<24n)));
     assert.deepEqual(patch.map(t=>t.faces),[bank[16].faces,bank[24].faces]);
     for (const [i,cell] of [[23,7],[31,3]]) {
@@ -312,6 +314,22 @@ try {
       assert.deepEqual(spans,[[cell,0,32744],[cell,32745,32746]]);
       assert.ok(bank[i-7].faces.some(f=>f.normal[0]===-1 && f.min[1]===32744 && f.max[1]===32745));
     }
+  }
+
+  // A cut on one side of a chunk seam must not switch the other bank
+  // to sparse faces and discard the far end of an intact 4×2 plate.
+  {
+    const {contentChecksum,generatorVersion} = init();
+    const base = {seed:201,contentChecksum,generatorVersion,edits:[]};
+    init(base);
+    const before = output(wasm.read_scene_chunk(-4,-5,false));
+    assert.ok(before[0].layers.some(([,x,y,z])=>x===6 && y===-3 && z===4));
+    const removed = [{x:-264,z:-320,y:32748,brickId:'0x17300003BC9EB4A7'}];
+    init({...base,removed});
+    const after = output(wasm.read_scene_chunk(-4,-5,false));
+    assert.deepEqual(after.slice(0,2),before.slice(0,2));
+    assert.equal(after[0].faces,undefined);
+    assert.deepEqual(output(wasm.read_scene_patch(-4,-5,false,1n)),[after[0]]);
   }
 
   const original = init();

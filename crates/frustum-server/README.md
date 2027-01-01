@@ -225,6 +225,10 @@ On a host with a Vulkan adapter, run `FRUSTUM_LIVE_RENDERER=wgpu FRUSTUM_EXPECT_
 
 With Python Playwright and Chromium installed, run `python3 examples/world/verify-live-world.py` to check a reset, biome change and draft replacement on one browser connection. Run `python3 examples/world/verify-updates.py` to check a live tab across server restarts, an upgrade, a rollback and a stale page response. Both scripts use temporary databases.
 
+### Concurrent mining
+
+Run `cargo test --release --locked -p frustum-server --test multiplayer concurrent_mining -- --ignored --nocapture` to connect 32 local WebSocket players to a temporary SQLite world. Three rounds target distinct ground plates. In the last round, pairs compete for the same plate. The test checks acknowledgements, rejection of duplicate cuts, snapshot revisions and the stored revision. Timings include local protocol processing and exclude browser rendering and WAN latency.
+
 ## Live render benchmark
 
 Run [the benchmark](../../examples/world/benchmark-live-render.py) from the repository root on Linux with Python 3.10+ and `taskset`. The examples add seven WebSocket players to a walking MCP guest. This requires Python `websockets` 15 or newer. Omit `--observers 7` for a single guest using only the standard library.

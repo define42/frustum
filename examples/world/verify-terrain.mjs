@@ -55,11 +55,12 @@ function verifyPlot(tile, i, expected) {
     assert.equal(height, layers % 4 === 0 ? 'full' : 'quad');
     if (!shore) {
       if (!basin) assert.deepEqual(cap, {...design, height});
-      assert.equal(tile.count, parts.length + 1);
+      // A flat plot at bedrock supplies paint but has no physical cap.
+      assert.equal(tile.count, parts.length + Number(floor > -32748));
     }
   }
   assert.ok(covered.every(n => n === 1), 'terrain leaves a gap');
-  return base;
+  return Math.max(-32748, base);
 }
 
 export function verifyTerrain(tiles, scene) {

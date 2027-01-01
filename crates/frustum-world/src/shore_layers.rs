@@ -12,14 +12,19 @@ pub(super) type ShoreProfiles = Arc<[crate::TerrainColumn; 16]>;
 
 #[derive(Debug)]
 pub(super) struct Contacts {
-    pub bricks: Vec<crate::WorldBrickId>,
+    pub layers: ShoreLayers,
     pub profiles: BTreeMap<[i32; 2], ShoreProfiles>,
 }
 
 // Collision and aiming need the same packed courses many times per tick.
 // Keep immutable lists local to one world, bounded even during long walks.
 #[derive(Debug, Default)]
-pub(super) struct ContactCache(Mutex<BTreeMap<[i32; 2], Arc<Contacts>>>);
+pub(super) struct ContactCache {
+    current: Mutex<BTreeMap<[i32; 2], Arc<Contacts>>>,
+    // Keep generated ownership separate from the current excavation state.
+    // Repeated snapshots need only replay the holes, not repack 64 plots.
+    base: Mutex<BTreeMap<[i32; 2], ShoreLayers>>,
+}
 
 impl Clone for ContactCache {
     fn clone(&self) -> Self {
@@ -29,28 +34,63 @@ impl Clone for ContactCache {
 
 impl World {
     pub(super) fn shore_contacts(&self, chunk: [i32; 2]) -> Arc<Contacts> {
-        let mut cache = self.shore_cache.0.lock().unwrap();
+        let mut cache = self.shore_cache.current.lock().unwrap();
         if let Some(ids) = cache.get(&chunk) {
             return ids.clone();
         }
         if cache.len() >= 64 {
             cache.pop_first();
         }
-        let layout = self.chunk_columns(chunk).expect("validated shoreline");
-        let ids = Arc::new(Contacts {
-            bricks: layout.layers.bricks().collect(),
-            profiles: layout
-                .columns
-                .into_iter()
-                .filter_map(|(plot, col, _)| col.shore_profiles.map(|cells| (plot, cells)))
-                .collect(),
+        let base = self.shore_cache.base.lock().unwrap().get(&chunk).cloned();
+        let ids = Arc::new(if let Some(mut layers) = base {
+            let profiles = layers.apply_removals(self);
+            Contacts { layers, profiles }
+        } else {
+            let layout = self.chunk_columns(chunk).expect("validated shoreline");
+            Contacts {
+                layers: layout.layers,
+                profiles: layout
+                    .columns
+                    .into_iter()
+                    .filter_map(|(plot, col, _)| col.shore_profiles.map(|cells| (plot, cells)))
+                    .collect(),
+            }
         });
         cache.insert(chunk, ids.clone());
         ids
     }
 
+    pub(super) fn remember_shore(&self, layers: &ShoreLayers) {
+        if layers.plots.iter().all(Vec::is_empty) {
+            return;
+        }
+        let mut base = self.shore_cache.base.lock().unwrap();
+        if base.len() >= 64 && !base.contains_key(&layers.chunk) {
+            base.pop_first();
+        }
+        base.entry(layers.chunk).or_insert_with(|| layers.clone());
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn reuse_shores(&mut self, previous: &mut World) {
+        let a = self.changes();
+        let b = previous.changes();
+        // Mining masks cannot change generated shore packing. Other edits
+        // (including the region's surrounding site list) may change it.
+        if a.seed == b.seed
+            && a.generator_version == b.generator_version
+            && a.content_checksum == b.content_checksum
+            && a.scales == b.scales
+            && a.skip_minas_tirith == b.skip_minas_tirith
+            && a.edits == b.edits
+            && a.buildings == b.buildings
+        {
+            std::mem::swap(&mut self.shore_cache.base, &mut previous.shore_cache.base);
+        }
+    }
+
     pub(super) fn invalidate_shore(&mut self, chunk: [i32; 2]) {
-        self.shore_cache.0.get_mut().unwrap().remove(&chunk);
+        self.shore_cache.current.get_mut().unwrap().remove(&chunk);
     }
 }
 
@@ -58,7 +98,7 @@ impl World {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ShoreBrick {
     pub brick_id: u64,
-    /// Minimum X/Z in studs relative to the owning plot, bottom Y in absolute Quads.
+    /// Minimum X/Z in studs relative to the owning plot, bottom Y in Quads relative to sea level.
     pub at: [i32; 3],
     /// At least one cell has no brick above it.
     pub exposed: bool,
@@ -68,22 +108,22 @@ pub struct ShoreBrick {
 
 /// Independent layout for a chunk. A spanning brick belongs to the plot
 /// containing its minimum corner. No placement extends into another chunk.
+#[derive(Clone, Debug)]
 pub struct ShoreLayers {
-    pub(super) modified: bool,
     chunk: [i32; 2],
     plots: [Vec<ShoreBrick>; (PLOTS * PLOTS) as usize],
 }
 
 impl ShoreLayers {
-    pub(super) fn apply_removals(
-        &mut self,
-        world: &World,
-        columns: &mut [([i32; 2], crate::Column<'_>, u64)],
-    ) {
+    pub(super) fn apply_removals(&mut self, world: &World) -> BTreeMap<[i32; 2], ShoreProfiles> {
+        let mut profiles = BTreeMap::new();
         if !world.removed_in(self.chunk, STUDS) {
-            return;
+            return profiles;
         }
         let origin = self.chunk.map(|v| v * PLOTS);
+        // Each entry marks the cells whose cover disappeared at one Y.
+        // Look up only the immediately supporting course, even across plots.
+        let mut uncovered = BTreeMap::<i32, [u32; SIDE]>::new();
         for (i, pieces) in self.plots.iter_mut().enumerate() {
             let plot = [origin[0] + i as i32 % PLOTS, origin[1] + i as i32 / PLOTS];
             pieces.retain(|b| {
@@ -101,40 +141,73 @@ impl ShoreLayers {
                     top: bottom + brick.height_layers() as u16,
                 };
                 let [x, z] = [id.x, id.z].map(|n| n.rem_euclid(i64::from(STUDS)) as i32);
+                let rows = uncovered.entry(b.at[1]).or_default();
                 for v in (z..z + d).step_by(2) {
+                    rows[v as usize / 2] |= ((1u32 << (w / 2)) - 1) << (x / 2);
                     for u in (x..x + w).step_by(2) {
-                        let col =
-                            &mut columns[(v / PLOT_STUDS * PLOTS + u / PLOT_STUDS) as usize].1;
-                        if col.shore_profiles.is_none() {
-                            col.shore_profiles = Some(Arc::new(std::array::from_fn(|i| {
+                        let key = [origin[0] + u / PLOT_STUDS, origin[1] + v / PLOT_STUDS];
+                        let cells = profiles.entry(key).or_insert_with(|| {
+                            let col = world.unpacked_column(key).expect("packed shoreline");
+                            Arc::new(std::array::from_fn(|i| {
                                 col.terrain_at([(i % 4) as i32 * 2, (i / 4) as i32 * 2])
                                     .into_owned()
-                            })));
-                        }
-                        let cells = Arc::make_mut(col.shore_profiles.as_mut().unwrap());
+                            }))
+                        });
+                        let cells = Arc::make_mut(cells);
                         cells[(v % 8 / 2 * 4 + u % 8 / 2) as usize]
                             .cavities
                             .push(gap);
                     }
                 }
-                self.modified = true;
+
                 false
             });
         }
-        // Removing a feature on dry land must not alter neighbouring banks.
-        if self.modified {
-            for (_, col, _) in columns {
-                if let Some(cells) = &mut col.shore_profiles {
-                    for cell in Arc::make_mut(cells) {
-                        cell.merge_cuts();
-                    }
-                }
+        if uncovered.is_empty() {
+            return profiles;
+        }
+        for cells in profiles.values_mut() {
+            for cell in Arc::make_mut(cells) {
+                cell.merge_cuts();
             }
-            for piece in self.plots.iter_mut().flatten() {
-                piece.hidden_studs = 0;
+        }
+        for (i, pieces) in self.plots.iter_mut().enumerate() {
+            for piece in pieces {
+                if piece.exposed && piece.hidden_studs == 0 {
+                    continue;
+                }
+                let brick = BrickId::try_from(piece.brick_id).unwrap().brick().unwrap();
+                let [x, y, z] = piece.at;
+                let Some(rows) = uncovered.get(&(y + brick.height_layers())) else {
+                    continue;
+                };
+                let [w, d] = Piece::new([0; 3], brick).footprint().map(|n| n as usize);
+                let u = (i % 8 * 8 + x as usize) / 2;
+                let v = (i / 8 * 8 + z as usize) / 2;
+                let width = (1u32 << (w / 2)) - 1;
+                let mut covered = 0u16;
+                let mut changed = false;
+                for (j, row) in rows[v..v + d / 2].iter().enumerate() {
+                    let opened = (row >> u) & width;
+                    changed |= opened != 0;
+                    covered |= ((width ^ opened) as u16) << (4 * j);
+                }
+                if !changed {
+                    continue;
+                }
+                let design = BrickId::try_from(piece.brick_id).unwrap().decode();
+                if design.opacity == 7 && design.transmission == 0 {
+                    let mask = hidden_studs(covered);
+                    piece.hidden_studs = if piece.exposed {
+                        piece.hidden_studs & mask
+                    } else {
+                        mask
+                    };
+                }
                 piece.exposed = true;
             }
         }
+        profiles
     }
 
     pub(super) fn bricks(&self) -> impl Iterator<Item = crate::WorldBrickId> + '_ {
@@ -181,17 +254,14 @@ struct Rect {
     buried: u16,
 }
 
-impl Rect {
-    fn hidden_studs(self) -> u64 {
-        let mut cells = self.buried;
-        let mut hidden = 0;
-        while cells != 0 {
-            let i = cells.trailing_zeros();
-            hidden |= 0x303u64 << (16 * (i / 4) + 2 * (i % 4));
-            cells &= cells - 1;
-        }
-        hidden
+fn hidden_studs(mut cells: u16) -> u64 {
+    let mut hidden = 0;
+    while cells != 0 {
+        let i = cells.trailing_zeros();
+        hidden |= 0x303u64 << (16 * (i / 4) + 2 * (i % 4));
+        cells &= cells - 1;
     }
+    hidden
 }
 
 fn pack(mut original: Vec<Rect>) -> Vec<Rect> {
@@ -331,18 +401,14 @@ impl Builder {
                     // Each cell's stack has one finish, including the
                     // courses above the current piece.
                     hidden_studs: if design.opacity == 7 && design.transmission == 0 {
-                        r.hidden_studs()
+                        hidden_studs(r.buried)
                     } else {
                         0
                     },
                 });
             }
         }
-        ShoreLayers {
-            chunk,
-            plots,
-            modified: false,
-        }
+        ShoreLayers { chunk, plots }
     }
 }
 
@@ -419,6 +485,6 @@ mod tests {
                 ..rect(28, 31, 4, 1)
             }]
         );
-        assert_eq!(run[0].hidden_studs(), 0x0f0f);
+        assert_eq!(hidden_studs(run[0].buried), 0x0f0f);
     }
 }

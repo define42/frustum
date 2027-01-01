@@ -271,3 +271,100 @@ async fn mining_is_private_to_the_sender_and_published_in_both_snapshots() {
     let snapshot = until(&mut b, |s| s["type"] == "snapshot").await;
     assert_eq!(snapshot["revision"], 2);
 }
+
+/// Local load check, timed separately from ordinary protocol tests.
+/// cargo test -p frustum-server --test multiplayer concurrent_mining -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "opens 32 simultaneous WebSocket sessions"]
+async fn concurrent_mining() {
+    use futures_util::future::join_all;
+    const N: usize = 32;
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = server_command(dir.path());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/harbor.json");
+    let mut save: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    save["buildings"] = json!([]);
+    save["edits"] = Value::Array(
+        (0..N)
+            .flat_map(|x| (3..=5).map(move |z| json!({"plot":[x,z],"elevation":19})))
+            .collect(),
+    );
+    fs::write(dir.path().join("mine.json"), save.to_string()).unwrap();
+    command.args(["--world", "mine.json"]);
+    let (_server, url) = start_server(command).await;
+    // TCP can accept connections before the SQLite schema is ready.
+    // Wait for the application to complete a WebSocket handshake.
+    let (mut probe, _) = connect_async(&url).await.unwrap();
+    probe.close(None).await.unwrap();
+    // Seed only the disposable database, so each player starts on a safe
+    // plot with a dedicated south target and a contested north target.
+    let db = rusqlite::Connection::open(dir.path().join("game.sqlite")).unwrap();
+    let mut sockets = Vec::new();
+    for i in 0..N {
+        let token = format!("{:064x}", i + 1);
+        let x = i * 8 + 4;
+        db.execute(
+            "INSERT INTO players(token,x,y,z,sx,sy,sz) VALUES(?1,?2,?3,36,?2,?3,36)",
+            rusqlite::params![token, x, 19. / 3.],
+        )
+        .unwrap();
+        let (ws, welcome, first) = join(&url, Some(&json!(token))).await;
+        assert_eq!(
+            player(&first, &welcome["id"]).unwrap()["position"][0].as_f64(),
+            Some(x as f64)
+        );
+        sockets.push(ws);
+    }
+    let mut revision = 1;
+    for round in 0..4 {
+        let race = round == 3;
+        let y = if race { 32766 } else { 32766 - round };
+        let z = if race { 30 } else { 41 };
+        sleep(Duration::from_millis(350)).await;
+        let start = std::time::Instant::now();
+        let replies = join_all(sockets.iter_mut().enumerate().map(|(i, ws)| async move {
+            let x = if race { i / 2 * 16 + 6 } else { i * 8 + 4 };
+            send(ws, json!({"type":"mine","x":x,"y":y,"z":z})).await;
+            let response = until(ws, |s| s["type"] == "mineAck" || s["type"] == "error").await;
+            (response, start.elapsed())
+        }))
+        .await;
+        let mut times = Vec::new();
+        let mut commits = Vec::new();
+        for (msg, time) in replies {
+            times.push(time);
+            if msg["type"] == "mineAck" {
+                assert_eq!(msg["removedQuads"], 1);
+                commits.push(msg["revision"].as_u64().unwrap());
+            } else {
+                assert!(race && msg["error"] == "Mining target is empty", "{msg}");
+            }
+        }
+        let count = if race { N / 2 } else { N };
+        commits.sort_unstable();
+        assert_eq!(
+            commits,
+            (revision + 1..=revision + count as u64).collect::<Vec<_>>()
+        );
+        revision += count as u64;
+        join_all(
+            sockets
+                .iter_mut()
+                .map(|ws| until(ws, |s| s["revision"] == revision)),
+        )
+        .await;
+        times.sort_unstable();
+        eprintln!(
+            "round {round}, {count} commits, reply p50 {:?}, p95 {:?}, all snapshots {:?}",
+            times[15],
+            times[30],
+            start.elapsed()
+        );
+    }
+    assert_eq!(
+        db.query_row("SELECT revision FROM world_revision", [], |row| row
+            .get::<_, u64>(0))
+            .unwrap(),
+        revision
+    );
+}
