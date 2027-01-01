@@ -132,6 +132,28 @@ All land settings in `world` are optional. Generator 2 samples regional centers 
 | `greenTint`, `preservePeaks`, `landmark` | Enable greener ground variation, preserve peaks on the horizon, or allow the city landmark at suitable sites. Each defaults to false. |
 | `houseStyles`, `doorDesigns` | Choose from the built-in house palettes `classic`, `coastal`, `orchard` and door indices 0–4. Each list has 1–64 entries and defaults to all choices. Repeat entries for extra weight. Generator 1 uses the first door. The separate `houseChance` setting and site checks govern placement. |
 
+### Adaptive terrain smoothing
+
+Add this fragment to a land biome’s `world` object to turn elevation changes into steps. Smoothing defaults to off. Each biome can use different settings.
+
+```json
+{
+  "roughness": 300,
+  "terrainSmoothing": {
+    "enabled": true,
+    "maxStepHeight": 3,
+    "minPlateSize": 2,
+    "mergeFlatPlates": true
+  }
+}
+```
+
+- `maxStepHeight` limits the rise between adjacent cells within a plot in Quads (1–255, default 3). The walking controller can climb up to 6 Quads per step.
+- `minPlateSize` sets the smallest plate edge in studs. Choose 2 (default) for four steps per axis, 4 for two, or 8 to retain whole plots.
+- `mergeFlatPlates` defaults to true. Equal-height cells share rectangular plates. Set it to false to keep separate cells on slopes. Level plots always keep one 8×8 top.
+
+The generator interpolates nearby plot heights on open land above sea level. Shores, water, caves, occupied plots and explicit edits keep their existing surfaces. A cliff steeper than the available steps can span, or a boundary with an unsmoothed plot, can still have a larger jump at the plot edge. Use `World::terrain_at` for the height under a particular stud. `World::sample` retains the coarse plot elevation.
+
 ### Formations and surfaces
 
 In a land biome, put terrain shapes in `world.formations` and name the material on each shape in `world.surfaces`. Omit `surface` to sculpt the ground alone. This fragment of the [volcanic biome](../../examples/world/content/biomes/volcanic.json) goes inside `world`.
@@ -318,19 +340,19 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v11 uses 16-bit formation spacing, heights, depths and peak boosts. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v12 adds per-biome terrain smoothing and uses 16-bit formation spacing, heights, depths and peak boosts. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
-The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade a custom library, work in a fresh directory and keep the original as a backup.
+Recompile v11 libraries from JSON for FRCP v12. The pack checksum changes even when smoothing is disabled. The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade a custom library, work in a fresh directory and keep the original as a backup.
 
 1. Copy the templates and biomes. For each template part that refers to a brick, replace `"asset": "trunk"` with the corresponding `"brickId": "0x17300001C48CB021"` from the old definition. Keep the keys, coordinates, rotations and nested template references.
 2. In each biome, replace the ground name with the corresponding hexadecimal ID. Keep the weighted template names. Only `templates/` and `biomes/` belong in the new source directory.
 3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
 4. Replace legacy `type` entries for smoke and steam with [particle rules](#particle-rules) using the `mist` shape. Convert any RGB arrays for particles to hex colors.
-5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v11.
+5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v12.
 
-Remote MCP starts a new workspace in `mcp/content-v11` beside the database and preserves older workspaces including `mcp/content-v10`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
+Remote MCP starts a new workspace in `mcp/content-v12` beside the database and preserves older workspaces including `mcp/content-v11`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
 
 ## Run checks
 

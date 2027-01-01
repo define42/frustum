@@ -11,6 +11,36 @@ pub enum HouseStyle {
     Orchard,
 }
 
+/// Optional subdivision of unoccupied dry terrain plots.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerrainSmoothing {
+    pub enabled: bool,
+    /// Maximum rise between adjacent steps in Quad layers.
+    #[schemars(range(min = 1))]
+    pub max_step_height: u8,
+    /// Smallest footprint edge in studs (2, 4 or 8).
+    #[schemars(schema_with = "plate_sizes")]
+    pub min_plate_size: u8,
+    /// Join adjacent cells with equal tops into rectangular plates.
+    pub merge_flat_plates: bool,
+}
+
+fn plate_sizes(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "integer", "enum": [2, 4, 8]})
+}
+
+impl Default for TerrainSmoothing {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_step_height: 3,
+            min_plate_size: 2,
+            merge_flat_plates: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct BiomeSettings {
@@ -29,6 +59,7 @@ pub struct BiomeSettings {
     /// Percent of natural relief, including mountain ridges.
     #[schemars(range(max = 300))]
     pub roughness: u16,
+    pub terrain_smoothing: TerrainSmoothing,
     /// Extra Quad layers on high ground, ramping from zero at layer 80
     /// to this amount at layer 144. Lowlands and lake beds stay unchanged.
     #[schemars(range(max = 32643))]
@@ -66,6 +97,7 @@ impl Default for BiomeSettings {
             transition_width: 22,
             elevation_offset: 0,
             roughness: 100,
+            terrain_smoothing: TerrainSmoothing::default(),
             peak_boost: 0,
             green_tint: false,
             preserve_peaks: false,
@@ -180,6 +212,13 @@ impl BiomeSettings {
     pub const REGIONAL_BASELINE: i64 = 20;
 
     pub(crate) fn validate(&self) -> Result<Vec<crate::FormationGroup>, &'static str> {
+        if self.terrain_smoothing.max_step_height == 0
+            || !matches!(self.terrain_smoothing.min_plate_size, 2 | 4 | 8)
+        {
+            return Err(
+                "terrainSmoothing requires positive maxStepHeight and minPlateSize of 2, 4 or 8",
+            );
+        }
         if !(50..=150).contains(&self.region_size)
             || self.transition_width > 60
             || self.roughness > 300

@@ -335,7 +335,7 @@ fn pack(mut original: Vec<Rect>) -> Vec<Rect> {
 /// Each key fixes bottom Y, body height, paint, direction and every finish
 /// field. Normalize the footprint to 2×2 before comparing design IDs.
 #[derive(Default)]
-pub(super) struct Builder(BTreeMap<(i32, u64), Vec<Rect>>);
+pub(super) struct Builder(BTreeMap<(i32, u64, bool), Vec<Rect>>);
 
 impl Builder {
     pub(super) fn add(
@@ -347,6 +347,11 @@ impl Builder {
         let [x, z] = plot.map(|p| (p.rem_euclid(PLOTS) * PLOT_STUDS / 2) as u8);
         let base = shore.base();
         let dry = Shore::dry_design(land)?;
+        // Chunk packing can cut rectangles into 2-stud strips. Preserve
+        // authored minimum sizes and explicit unmerged grids.
+        let repack = shore
+            .smoothing
+            .is_none_or(|s| s.merge_flat_plates && s.min_plate_size == 2);
         for (i, [w, d]) in shore.rectangles() {
             let top = shore.heights[i];
             let mut design = Shore::cell_design(dry, top);
@@ -356,7 +361,7 @@ impl Builder {
                 design.height = if full { Height::Full } else { Height::Quad };
                 let id = BrickId::encode(design).map_err(|e| e.to_string())?.raw();
                 let next = y + if full { 4 } else { 1 };
-                self.0.entry((y, id)).or_default().push(Rect {
+                self.0.entry((y, id, repack)).or_default().push(Rect {
                     x: x + (i % 4) as u8,
                     z: z + (i / 4) as u8,
                     w: w / 2,
@@ -370,19 +375,22 @@ impl Builder {
         Ok(())
     }
 
+    fn sheets(self) -> impl Iterator<Item = (i32, u64, Vec<Rect>)> {
+        self.0
+            .into_iter()
+            .map(|((y, id, repack), sheet)| (y, id, if repack { pack(sheet) } else { sheet }))
+    }
+
     /// The distant page header includes hidden pieces but needs no design IDs.
     pub(super) fn count(self) -> u32 {
-        self.0
-            .into_values()
-            .map(|sheet| pack(sheet).len() as u32)
-            .sum()
+        self.sheets().map(|(_, _, sheet)| sheet.len() as u32).sum()
     }
 
     pub(super) fn finish(self, chunk: [i32; 2]) -> ShoreLayers {
         let mut plots = std::array::from_fn(|_| Vec::new());
-        for ((y, id), sheet) in self.0 {
+        for (y, id, sheet) in self.sheets() {
             let mut design = BrickId::try_from(id).expect("encoded shore cell").decode();
-            for r in pack(sheet) {
+            for r in sheet {
                 let [u, v] = [r.x, r.z].map(|n| 2 * i32::from(n));
                 let [w, d] = [2 * r.w, 2 * r.d];
                 let owner = v / PLOT_STUDS * PLOTS + u / PLOT_STUDS;

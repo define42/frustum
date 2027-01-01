@@ -139,6 +139,12 @@
             "regionSize": 100,
             "roughness": 100,
             "surfaces": {},
+            "terrainSmoothing": {
+              "enabled": false,
+              "maxStepHeight": 3,
+              "mergeFlatPlates": true,
+              "minPlateSize": 2
+            },
             "transitionWidth": 22,
             "water": null
           }
@@ -289,6 +295,15 @@
             "$ref": "#/$defs/SurfaceSettings"
           },
           "default": {}
+        },
+        "terrainSmoothing": {
+          "$ref": "#/$defs/TerrainSmoothing",
+          "default": {
+            "enabled": false,
+            "maxStepHeight": 3,
+            "mergeFlatPlates": true,
+            "minPlateSize": 2
+          }
         },
         "transitionWidth": {
           "description": "Half width of the regional blend in climate grid units. Zero disables it.",
@@ -950,6 +965,40 @@
         "templates",
         "mapColor"
       ]
+    },
+    "TerrainSmoothing": {
+      "description": "Optional subdivision of unoccupied dry terrain plots.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "maxStepHeight": {
+          "description": "Maximum rise between adjacent steps in Quad layers.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 3,
+          "maximum": 255,
+          "minimum": 1
+        },
+        "mergeFlatPlates": {
+          "description": "Join adjacent cells with equal tops into rectangular plates.",
+          "type": "boolean",
+          "default": true
+        },
+        "minPlateSize": {
+          "description": "Smallest footprint edge in studs (2, 4 or 8).",
+          "type": "integer",
+          "default": 2,
+          "enum": [
+            2,
+            4,
+            8
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "Underwater": {
       "type": "object",

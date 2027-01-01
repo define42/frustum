@@ -92,10 +92,10 @@ fn house_rules_are_opt_in_and_checked_when_compiling_biomes() {
         Registry::new(edited)?.compile()
     };
     let plain = compile(0).unwrap();
-    assert!(plain.starts_with(b"FRCP\x0B"));
+    assert!(plain.starts_with(b"FRCP\x0C"));
     assert_eq!(Pack::from_bytes(&plain).unwrap().house_chance("forest"), 0);
     let bytes = compile(48).unwrap();
-    assert!(bytes.starts_with(b"FRCP\x0B"));
+    assert!(bytes.starts_with(b"FRCP\x0C"));
     let updated = Pack::from_bytes(&bytes).unwrap();
     assert_eq!(updated.house_chance("forest"), 48);
     assert_eq!(updated.house_chance("desert"), 0);

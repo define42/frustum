@@ -27,8 +27,8 @@ pub use merge::{
 pub use pack::{Metadata, Pack};
 pub use particle::{Particle, ParticleShape, ParticleSource, ParticleTime, ParticleValue};
 pub use settings::{
-    BiomeSettings, Habitat, HouseStyle, Hydrology, Underwater, WaterSettings, MAX_ELEVATION,
-    MIN_ELEVATION,
+    BiomeSettings, Habitat, HouseStyle, Hydrology, TerrainSmoothing, Underwater, WaterSettings,
+    MAX_ELEVATION, MIN_ELEVATION,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{PreparedStore, Store};

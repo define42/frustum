@@ -1112,3 +1112,120 @@ fn walk_and_dive_beneath_seeded_lakes() {
         assert!(world.water_at(player.state().position).is_none());
     }
 }
+
+#[test]
+fn smoothing_is_opt_in_and_respects_the_physical_plate_grid() {
+    use frustum_brick::id::BrickId;
+    use frustum_world::{absolute_y, chunk_of};
+
+    let make = |roughness, settings: Value| {
+        let mut assets = custom();
+        assets[0]["houseChance"] = json!(0);
+        assets[0]["world"]["roughness"] = json!(roughness);
+        assets[0]["world"]["terrainSmoothing"] = settings;
+        World::new(201, compile(&assets)?)
+    };
+    for bad in [
+        json!({"maxStepHeight":0}),
+        json!({"minPlateSize":3}),
+        json!({"mergeFlatPlate":false}),
+    ] {
+        assert!(make(300, bad).is_err());
+    }
+    let flat = make(0, json!({"enabled":true})).unwrap();
+    let disabled = make(300, json!({})).unwrap();
+    let merged = make(300, json!({"enabled":true})).unwrap();
+    let grid = make(300, json!({"enabled":true,"mergeFlatPlates":false})).unwrap();
+    let wide = make(
+        300,
+        json!({"enabled":true,"minPlateSize":4,"maxStepHeight":1,"mergeFlatPlates":false}),
+    )
+    .unwrap();
+    let p = (-32..0)
+        .flat_map(|x| (-8..8).map(move |z| [x, z]))
+        .find(|&p| {
+            let v = merged.visible_plot(p).unwrap();
+            v.shore.is_some_and(|s| s.kind == "terrain")
+                && v.plates.len() < 16
+                && wide.visible_plot(p).unwrap().shore.is_some()
+        })
+        .unwrap();
+    for world in [&flat, &disabled] {
+        let v = world.visible_plot(p).unwrap();
+        assert!(v.shore.is_none());
+        assert_eq!(v.plates.len(), 1);
+    }
+    let v = merged.visible_plot(p).unwrap();
+    assert_eq!(
+        v.shore.unwrap().heights,
+        grid.visible_plot(p).unwrap().shore.unwrap().heights
+    );
+    assert!(v.plates.len() > 1);
+    for (world, size, limit) in [(&grid, 2, 3), (&wide, 4, 1)] {
+        let v = world.visible_plot(p).unwrap();
+        let h = v.shore.unwrap().heights;
+        let layers = world.shore_layers(chunk_of(p)).unwrap();
+        let count = (8 / size as usize).pow(2);
+        assert_eq!(v.plates.len(), count);
+        assert_eq!(layers.owned(p).iter().filter(|b| b.exposed).count(), count);
+        for b in layers.owned(p) {
+            let design = BrickId::try_from(b.brick_id).unwrap().decode();
+            assert_eq!([design.studs_x, design.studs_z], [size; 2]);
+        }
+        for i in 0..16 {
+            if i % 4 != 0 {
+                assert!((h[i] - h[i - 1]).abs() <= limit);
+            }
+            if i >= 4 {
+                assert!((h[i] - h[i - 4]).abs() <= limit);
+            }
+            let at = [
+                i64::from(p[0]) * 8 + 2 * (i % 4) as i64,
+                i64::from(p[1]) * 8 + 2 * (i / 4) as i64,
+            ];
+            let column = world.terrain_at(at).unwrap();
+            assert_eq!(column.top, absolute_y(h[i]).unwrap());
+            assert!(column.water.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_player_can_walk_up_a_smoothed_chunk_boundary() {
+    use frustum_world::Input;
+    let mut assets = custom();
+    assets[0]["houseChance"] = json!(0);
+    assets[0]["world"]["roughness"] = json!(300);
+    assets[0]["world"]["terrainSmoothing"] = json!({"enabled":true});
+    let world = World::new(201, compile(&assets).unwrap()).unwrap();
+    // Flat plots here would exceed the six-Quad auto-step.
+    let [x, z] = [32, -42];
+    let left = world.visible_plot([x - 1, z]).unwrap();
+    let right = world.visible_plot([x, z]).unwrap();
+    assert!(right.surface.elevation - left.surface.elevation > 6);
+    let a = left.shore.unwrap().heights;
+    let b = right.shore.unwrap().heights;
+    assert!((0..4).all(|i| (b[i * 4] - a[i * 4 + 3]).abs() <= 3));
+    let seam = f64::from(x * 8);
+    let mut player = world
+        .spawn_player([seam - 4., f64::from(z * 8 + 4)])
+        .unwrap();
+    let start = player.state().position;
+    for _ in 0..180 {
+        player.step(
+            &world,
+            Input {
+                movement: [1., 0.],
+                ..Default::default()
+            },
+        );
+        if player.state().position[0] >= seam + 4. {
+            break;
+        }
+    }
+    let end = player.state().position;
+    assert!(
+        start[0] < seam && end[0] >= seam + 4. && end[1] > start[1],
+        "{start:?} -> {end:?}"
+    );
+}

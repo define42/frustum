@@ -26,6 +26,7 @@ mod section;
 mod section_edit;
 mod settlement;
 mod shore_layers;
+mod smoothing;
 mod studs;
 mod terrain;
 mod volume;
@@ -754,7 +755,10 @@ impl World {
                     kind,
                     heights,
                     water: self.water_color,
+                    smoothing: None,
                 });
+            } else if !column.beach && column.basin.is_none() {
+                column.shore = self.terraces(coord, column.surface);
             }
         }
         Ok(column)

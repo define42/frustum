@@ -90,13 +90,15 @@ fn bed_color(depth: i32) -> u32 {
 /// water volume locally, leaving the coarse biome and save data unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct Shore {
-    /// Water on this bank or shelf, even for a nominally dry plot.
+    /// Water on this bank or shelf, or "terrain" for a dry slope.
     pub kind: &'static str,
     /// Ground tops in Quads, in four rows of four 2×2 stud cells. Negative
     /// entries hold water up to sea level. Positive entries are dry.
     pub heights: [i32; 16],
     /// Packed sRGB water color from the content pack before tinting.
     pub water: u32,
+    #[serde(skip)]
+    pub(crate) smoothing: Option<frustum_content::TerrainSmoothing>,
 }
 
 impl Shore {
@@ -122,6 +124,11 @@ impl Shore {
         (0..16).filter_map(move |i| {
             if used[i] {
                 return None;
+            }
+            if let Some(settings) = self.smoothing.filter(|s| !s.merge_flat_plates) {
+                let step = usize::from(settings.min_plate_size / 2);
+                return (i % step == 0 && i / 4 % step == 0)
+                    .then_some((i, [settings.min_plate_size; 2]));
             }
             let mut width = 4 - i % 4;
             let mut best = [1, 1];
@@ -194,7 +201,13 @@ impl Shore {
     /// Top of the shared 8×8 support in Quad layers. All shoreline stacks
     /// start here, at least one layer below the lowest exposed surface.
     pub fn base(&self) -> i32 {
-        self.heights.iter().copied().min().unwrap().min(1) - 1
+        let lowest = self.heights.iter().copied().min().unwrap();
+        // Keep dry stacks local to the slope even on high mountains.
+        if self.smoothing.is_some() {
+            lowest - 1
+        } else {
+            lowest.min(1) - 1
+        }
     }
 
     /// Brick beneath the packed shoreline stacks.
@@ -262,6 +275,7 @@ mod tests {
 
     fn shore(heights: [i32; 16]) -> Shore {
         Shore {
+            smoothing: None,
             kind: "lake",
             heights,
             water: 0x318ece,
