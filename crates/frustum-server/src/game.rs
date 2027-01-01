@@ -242,7 +242,7 @@ impl Region {
     // Only overrides travel over the network. The browser has the same
     // generator and pack, so a pristine chunk costs no network bandwidth.
     fn changes(self, world: &World) -> Changes {
-        let mut changes = world.changes().clone();
+        let all = world.changes();
         let intersects = |plot: [i32; 2], size: [i32; 2]| {
             let first = chunk_of(plot);
             let last = chunk_of(std::array::from_fn(|i| plot[i].saturating_add(size[i] - 1)));
@@ -271,13 +271,32 @@ impl Region {
                 })
             })
         };
-        changes
-            .edits
-            .retain(|e| relevant(e.plot, world.placed_size(e.plot)));
-        changes
-            .buildings
-            .retain(|b| relevant(b.plot, world.building_size(&b.id).expect("validated lot")));
-        changes
+        // Mining sections are sorted by chunk X, Z and section. Skip distant
+        // strips before copying any masks into this player's snapshot.
+        let min = self.center[0].saturating_sub(self.radius);
+        let max = self.center[0].saturating_add(self.radius);
+        let start = all.mined.partition_point(|s| s.chunk[0] < min);
+        Changes {
+            mined: all.mined[start..]
+                .iter()
+                .take_while(|s| s.chunk[0] <= max)
+                .filter(|s| s.chunk[1].abs_diff(self.center[1]) <= self.radius as u32)
+                .cloned()
+                .collect(),
+            edits: all
+                .edits
+                .iter()
+                .filter(|e| relevant(e.plot, world.placed_size(e.plot)))
+                .cloned()
+                .collect(),
+            buildings: all
+                .buildings
+                .iter()
+                .filter(|b| relevant(b.plot, world.building_size(&b.id).expect("validated lot")))
+                .cloned()
+                .collect(),
+            ..*all
+        }
     }
 }
 
@@ -1388,6 +1407,97 @@ mod tests {
         assert!(game.world.building_at([0, 1]).unwrap().plan.outward);
         game.play(id, Command::Respawn {}).unwrap();
         assert_eq!(game.guests[&id].player.state().position, saved.spawn);
+    }
+
+    #[test]
+    fn mining_survives_reload_and_streams_only_local_sections() {
+        let mut game = game();
+        game.edit(
+            1,
+            vec![
+                WorldAction::Terrain {
+                    plot: [0, 1],
+                    elevation: 19,
+                },
+                WorldAction::MineCell {
+                    x: 0,
+                    y: 32766,
+                    z: 8,
+                },
+                WorldAction::MineCell { x: 0, y: 100, z: 8 },
+            ],
+        )
+        .unwrap();
+        game.admin(Operation::Reload {
+            revision: 2,
+            pack: None,
+        })
+        .unwrap();
+        assert_eq!(game.world.terrain_at([0, 8]).unwrap().top, 32764);
+        assert!(game.world.is_mined(7, 103, 15).unwrap());
+        let local = Region {
+            center: [0, 0],
+            radius: 0,
+        };
+        assert_eq!(local.changes(&game.world).mined.len(), 2);
+        let remote = Region {
+            center: [1, 0],
+            radius: 0,
+        };
+        assert!(remote.changes(&game.world).mined.is_empty());
+        game.edit(
+            game.revision,
+            vec![WorldAction::RestoreCell {
+                x: 7,
+                y: 32764,
+                z: 8,
+            }],
+        )
+        .unwrap();
+        assert_eq!(game.world.terrain_at([0, 8]).unwrap().top, 32767);
+        assert!(game.world.is_mined(0, 100, 8).unwrap());
+    }
+
+    #[test]
+    fn section_edit_persists_and_a_failed_batch_preserves_the_revision() {
+        let mut game = game();
+        let cut = WorldAction::Section(frustum_world::SectionEdit {
+            chunk: [0, 0],
+            section: 300,
+            min: [0, 0, 8],
+            max: [16, 18, 16],
+            fill: frustum_world::TerrainFill::Air,
+        });
+        let mut edits = vec![];
+        for x in 0..2 {
+            edits.push(WorldAction::Terrain {
+                plot: [x, 1],
+                elevation: 20,
+            });
+        }
+        edits.push(cut);
+        game.edit(1, edits).unwrap();
+        assert_eq!(game.revision, 2);
+        let saved = game.world.changes().clone();
+        let blocked = WorldAction::Section(frustum_world::SectionEdit {
+            chunk: [0, 0],
+            section: 300,
+            min: [0, 0, 0],
+            max: [8, 18, 8],
+            fill: frustum_world::TerrainFill::Air,
+        });
+        assert!(game.edit(2, vec![blocked]).is_err());
+        assert_eq!(game.revision, 2);
+        assert_eq!(game.world.changes(), &saved);
+        game.admin(Operation::Reload {
+            revision: 2,
+            pack: None,
+        })
+        .unwrap();
+        for x in [0, 8] {
+            let terrain = game.world.terrain_at([x, 8]).unwrap();
+            assert_eq!(terrain.clearance(28800), Some((28800, Some(28818))));
+        }
     }
 
     #[test]

@@ -82,6 +82,47 @@ Terrain edits, paving and building foundations use the same sea-relative range. 
 
 Use `World::terrain_at` to resolve the column at an X/Z stud coordinate. Use `World::edit_column` or the live `column` action to replace a plot and store the profile in the save. `World::terrain_section` samples a single vertical section and returns its occupancy and exposed faces. For example, a completely buried section has zero faces. A land biome can opt into seeded `cave`, `dry-basin` and [`lake`](../frustum-content/README.md#independent-lakes) formations in JSON. All use the same sparse terrain as column edits. Regenerating a chunk restores the profiles selected by its seed and pack.
 
+### Mining cells
+
+`World::mine_cell(x, y, z)` removes the solid terrain in one 8 × 8 stud cell, up to 4 Quads deep. X and Z are signed world studs. Y is an absolute Quad layer above bedrock, from 0 through 65,534. All three axes round down from the world origin. For example, X = −1 selects studs −8 through −1. Y = 95 selects layers 92 through 95, even when the adjacent surface has a different height.
+
+To dig from above, target the layer just below the current top. For a top of 32,767 the first cut removes three Quads down to 32,764. The next cut removes four down to 32,760. Mining the lowest cell exposes the bedrock floor at zero. The topmost sky cell contains only three layers.
+
+```rust,ignore
+let top = world.terrain_at([x, z])?.top;
+if let Some(y) = top.checked_sub(1) {
+    let removed_quads = world.mine_cell(x, u32::from(y), z)?;
+}
+```
+
+The result counts solid Quad layers removed. Repeating the operation or targeting existing air returns zero. Use `is_mined` to check the excavation bit and `restore_cell` to clear it. Existing caves and water remain in place. Tunnels can run beneath buildings and trees. Removing a protected surface support or mining a subdivided shoreline returns an error. Restore the affected masks before replacing an excavated plot with a terrain or section edit. Regenerating a chunk clears its masks.
+
+Each modified section stores 24 horizontal layers of 64 bits, or 192 bytes of mask data. The optional `mined` array in a save encodes each mask as 384 hexadecimal characters to preserve all bits in JavaScript. Each word covers one layer from the bottom up, with bit index `8 * local_plot_z + local_plot_x`. Empty sections disappear. Excavations consume no plot edits and can produce more than 32 cavities in a derived column. The authored column limits still apply to explicit replacements.
+
+### Editing a section
+
+Use `World::edit_section` to replace the contents of a box with air, solid terrain or water. This example cuts a passage 16 studs long, 8 studs wide and 6 studs high. Its floor is at absolute layer 28,800.
+
+```rust
+use frustum_world::{SectionEdit, TerrainFill, World};
+
+fn cut_passage(world: &mut World) -> Result<usize, String> {
+    world.edit_section(SectionEdit {
+        chunk: [0, 0],
+        section: 300,
+        min: [0, 0, 0],
+        max: [16, 18, 8],
+        fill: TerrainFill::Air,
+    })
+}
+```
+
+Bounds are local XYZ coordinates, inclusive at `min` and exclusive at `max`. X and Z range from 0 to 64 studs in steps of 8. Y ranges from 0 to 96 Quads in steps of 1, except in section 682 where it ends at 63. Split passages at chunk or section boundaries. Removing the lowest layer exposes the bedrock floor at Y = 0.
+
+The operation returns the number of changed plots. Each box is atomic. Only changed columns enter the existing save, subject to the 4,096-plot world limit and the interval limits above. A second edit to the same plot updates that column. Regenerating a chunk clears its edits. The existing `TerrainSection.modified` flag indicates a plot edit anywhere in the horizontal chunk.
+
+A single-plot tree or other template can stay in place above a tunnel. Edits that would move that template or affect a building, multi-plot scenery, paving or reef are rejected. Subdivided shores have several heights in one plot and cannot be edited with this operation. Use [edit_section](../../mcp/README.md#explore-a-world) in a draft or send a `section` action in a live edit batch.
+
 ## Large scenery
 
 `World::scenery_at(plot)` returns the same northwest anchor, template ID and size for every plot of a [large template](../frustum-content/README.md#large-scenery-templates). Generated sites require dry ground in one biome above beach height, with at most six Quad layers of relief. They avoid formations, special surfaces, house foundations and entrances, landmarks, saved buildings and edits. The ground levels to the anchor height. Editing any part suppresses the entire generated site until the conflicting edit is removed.

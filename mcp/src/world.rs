@@ -13,6 +13,18 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MiningCell {
+    /// World stud X.
+    x: i64,
+    /// Absolute Quad layer above bedrock, inclusive, 0 to 65534.
+    #[schemars(range(max = 65534))]
+    y: u32,
+    /// World stud Z.
+    z: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Create {
     /// Terrain seed. Defaults to 42. Omit when restoring changes.
@@ -796,6 +808,60 @@ impl Frustum {
             Ok(
                 json!({"plot":args.plot,"chunk":chunk_of(args.plot),"surface":w.sample(args.plot),
                 "editCount":w.changes().edits.len()}),
+            )
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Mine the globally aligned 8×8 stud, 4-Quad cell containing this point. Use top minus one for the surface. Returns the solid depth removed in Quads.",
+        annotations(open_world_hint = false)
+    )]
+    async fn mine_cell(&self, Parameters(c): Parameters<MiningCell>) -> CallToolResult {
+        self.json(move |e| {
+            let session = active(e)?;
+            let depth = session.world.mine_cell(c.x, c.y, c.z)?;
+            if depth != 0 {
+                session.player = None;
+            }
+            Ok(json!({"removedQuads":depth}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Undo excavation in one globally aligned mining cell, preserving existing air and water.",
+        annotations(open_world_hint = false)
+    )]
+    async fn restore_cell(&self, Parameters(c): Parameters<MiningCell>) -> CallToolResult {
+        self.json(move |e| {
+            let session = active(e)?;
+            let restored = session.world.restore_cell(c.x, c.y, c.z)?;
+            if restored {
+                session.player = None;
+            }
+            Ok(json!({"restored":restored}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Fill a box with air, solid terrain or water in a 64×64 stud, 96-Quad section. Use section-local [x,y,z] bounds, minimum inclusive and maximum exclusive, aligned to 8 studs on X/Z. Preserves terrain outside the box. Clears the draft player on change.",
+        annotations(open_world_hint = false)
+    )]
+    async fn edit_section(
+        &self,
+        Parameters(args): Parameters<frustum_world::SectionEdit>,
+    ) -> CallToolResult {
+        self.json(move |e| {
+            let session = active(e)?;
+            let changed = session.world.edit_section(args)?;
+            if changed != 0 {
+                session.player = None;
+            }
+            Ok(
+                json!({"chunk":args.chunk, "section":args.section, "changedPlots":changed,
+                      "editCount":session.world.changes().edits.len()}),
             )
         })
         .await

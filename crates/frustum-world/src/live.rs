@@ -156,7 +156,7 @@ impl Render {
 pub struct Edit {
     /// Current server revision from inspect_live_world.
     pub revision: u64,
-    /// Ordered live world edits. Coordinates are plots, elevations are Quad layers.
+    /// Ordered live world edits. Section boxes use local studs and Quad layers. Mining uses world studs X/Z and absolute Quad Y. Other locations use plots.
     #[schemars(length(min = 1, max = 64))]
     pub edits: Vec<WorldAction>,
 }

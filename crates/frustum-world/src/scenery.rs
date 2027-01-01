@@ -339,6 +339,7 @@ impl World {
                 || self.lots.contains_key(&p)
                 || self.house_reserves(p)
                 || self.placed.get(&p).is_some_and(|&owner| owner != plot)
+                || self.has_mining(p)
                 || (p != plot && self.edit(p).is_some())
             {
                 return Err(format!("Scenery plot {p:?} is occupied"));

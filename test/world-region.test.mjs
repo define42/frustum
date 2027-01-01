@@ -134,3 +134,14 @@ test('browser assets and multiplayer content packs decode every byte with or wit
     assert.equal(parse('').length,0);
   }
 });
+
+test('mining and restoration refresh bordering chunks across zero', () => {
+  const v = viewer();
+  const section = {chunk:[-1,0], section:300, mask:'0'.repeat(383)+'1'};
+  for (const mined of [[section], [{...section, mask:'0'.repeat(383)+'3'}], []]) {
+    v.populate();
+    v.load({...initial, mined});
+    for (const key of ['-2,0','-1,0','0,0','-1,-1','-1,1']) assert.ok(!v.cache.has(key));
+    assert.ok(v.cache.has('1,0'));
+  }
+});

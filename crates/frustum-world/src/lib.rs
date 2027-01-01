@@ -14,6 +14,7 @@ mod homestead;
 mod landmark;
 mod landscape;
 pub mod live;
+mod mining;
 mod physics;
 mod plates;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -21,6 +22,7 @@ mod prediction;
 mod scale;
 mod scenery;
 mod section;
+mod section_edit;
 mod settlement;
 mod shore_layers;
 mod studs;
@@ -30,7 +32,9 @@ mod volume;
 mod wasm;
 mod water;
 mod world_brick;
+pub use mining::MiningSection;
 pub use section::{SectionKind, TerrainFace, TerrainSampler, TerrainSection};
+pub use section_edit::{SectionEdit, TerrainFill};
 pub use volume::{
     absolute_y, elevation, Span, TerrainColumn, BEDROCK, MAX_INTERVALS, SEA_LEVEL, SECTION_HEIGHT,
     SKY_LIMIT, STREET_LEVEL,
@@ -167,6 +171,8 @@ pub struct Changes {
     pub skip_minas_tirith: bool,
     #[schemars(length(max = MAX_EDITS))]
     pub edits: Vec<Edit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mined: Vec<MiningSection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = MAX_BUILDINGS))]
     pub buildings: Vec<Structure>,
@@ -311,6 +317,7 @@ impl World {
             scales,
             skip_minas_tirith: false,
             edits: Vec::new(),
+            mined: Vec::new(),
             buildings: Vec::new(),
         };
         let mut templates: BTreeMap<_, _> = pack
@@ -423,6 +430,7 @@ impl World {
             world.install_building(building)?;
         }
         world.restore_landmark(site, changes.skip_minas_tirith);
+        world.load_mining(changes.mined)?;
         Ok(world)
     }
 
@@ -466,8 +474,11 @@ impl World {
             .map(|i| &edits[i])
     }
 
-    /// Sample only the terrain. No bricks are allocated.
+    /// Sample the terrain surface, including any excavation open to the sky.
     pub fn sample(&self, plot: [i32; 2]) -> Surface<&str> {
+        if self.has_mining(plot) {
+            return self.column(plot).expect("validated terrain").surface;
+        }
         self.surface_at(plot, self.home_at(plot)).0
     }
 
@@ -533,6 +544,9 @@ impl World {
     }
 
     fn check_edit(&self, edit: &Edit) -> Result<(), String> {
+        if self.has_mining(edit.plot) {
+            return Err("Restore mined cells before replacing terrain".into());
+        }
         if self.landmark_reserved(edit.plot) {
             return Err("Plot is reserved by Minas Tirith".into());
         }
@@ -576,19 +590,24 @@ impl World {
 
     fn replace(&mut self, edit: Edit) -> Result<(), String> {
         self.check_edit(&edit)?;
+        if self.changes.edits.len() >= MAX_EDITS && self.edit(edit.plot).is_none() {
+            return Err(format!("Limit is {MAX_EDITS} plot edits"));
+        }
+        self.store_checked_edit(edit);
+        Ok(())
+    }
+
+    // Callers check reservations and capacity before committing the batch.
+    fn store_checked_edit(&mut self, edit: Edit) {
         let index = self
             .changes
             .edits
             .binary_search_by_key(&edit.plot, |e| e.plot);
-        if index.is_err() && self.changes.edits.len() >= MAX_EDITS {
-            return Err(format!("Limit is {MAX_EDITS} plot edits"));
-        }
         self.index_scenery(&edit);
         match index {
             Ok(i) => self.changes.edits[i] = edit,
             Err(i) => self.changes.edits.insert(i, edit),
         }
-        Ok(())
     }
 
     /// Set land height, replacing any water or feature at the plot.
@@ -624,6 +643,7 @@ impl World {
         origin(chunk)?;
         self.change_site(false, |world| {
             world.clear_sites(chunk);
+            world.changes.mined.retain(|s| s.chunk != chunk);
             let anchors: std::collections::BTreeSet<_> = world
                 .placed
                 .iter()
@@ -639,6 +659,12 @@ impl World {
     }
 
     fn column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
+        let mut col = self.base_column(coord)?;
+        self.apply_mining(coord, &mut col);
+        Ok(col)
+    }
+
+    fn base_column(&self, coord: [i32; 2]) -> Result<Column<'_>, String> {
         let home = self.home_at(coord);
         let (surface, scenery) = self.surface_at(coord, home);
         let mut column = self.ground(coord, surface)?;

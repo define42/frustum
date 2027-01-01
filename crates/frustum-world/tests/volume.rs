@@ -266,3 +266,385 @@ fn stepping_up_near_the_sky_requires_standing_clearance() {
     assert!(player.state().position[0] > 8.);
     assert_eq!(player.state().position[1], f64::from(sky - 18) / 3.);
 }
+
+#[test]
+fn section_edits_connect_across_chunks_and_sections_and_survive_restore() {
+    let mut w = World::new(42, pack()).unwrap();
+    let mut actions = Vec::new();
+    for (cx, x) in [(-1, 56), (0, 0)] {
+        w.edit_column([cx, 0], TerrainColumn::flat(STREET_LEVEL))
+            .unwrap();
+        for (section, lo, hi) in [(299, 87, 96), (300, 0, 9)] {
+            let action = serde_json::json!({"kind":"section","chunk":[cx,0],"section":section,
+                "min":[x,lo,0],"max":[x+8,hi,8],"fill":"air"});
+            actions.push(serde_json::from_value::<WorldAction>(action).unwrap());
+        }
+    }
+    for action in actions {
+        action.apply(&mut w).unwrap();
+    }
+    let save = serde_json::to_vec(w.changes()).unwrap();
+    let w = World::restore(serde_json::from_slice(&save).unwrap(), pack()).unwrap();
+    for x in [-1, 0] {
+        let c = w.terrain_at([x, 0]).unwrap();
+        assert_eq!(c.cavities, [span(28791, 28809)]);
+        assert_eq!(c.top, STREET_LEVEL);
+    }
+    for n in [299, 300] {
+        let section = w.terrain_section([0, 0], n).unwrap();
+        assert_eq!(section.kind, SectionKind::Mixed);
+        assert!(section
+            .faces
+            .iter()
+            .all(|f| f.normal != [-1, 0, 0] || f.min[0] != 0));
+    }
+    let floor = f64::from(elevation(28791)) / 3.;
+    let mut player = Player::spawn(&w, [-4., floor, 4.]).unwrap();
+    for _ in 0..35 {
+        player.step(
+            &w,
+            Input {
+                movement: [1., 0.],
+                ..Input::default()
+            },
+        );
+    }
+    assert!(player.state().position[0] > 0.);
+    assert_eq!(player.state().position[1], floor);
+}
+
+#[test]
+fn section_edits_split_water_merge_rock_and_leave_other_layers_intact() {
+    use frustum_world::{SectionEdit, TerrainFill::*};
+    let mut w = World::new(42, pack()).unwrap();
+    for x in 0..2 {
+        w.edit_column([x, 0], tunnel()).unwrap();
+    }
+    let edit = |a, b, fill| SectionEdit {
+        chunk: [0, 0],
+        section: 312,
+        min: [0, a, 0],
+        max: [16, b, 8],
+        fill,
+    };
+    // Section 312 begins at layer 29952.
+    assert_eq!(w.edit_section(edit(51, 55, Solid)).unwrap(), 2);
+    assert_eq!(w.edit_section(edit(51, 55, Solid)).unwrap(), 0);
+    for x in [0, 15] {
+        let c = w.terrain_at([x, 7]).unwrap();
+        assert_eq!(c.water, [span(30000, 30003), span(30007, 30012)]);
+        assert_eq!(
+            c.cavities,
+            [span(28800, 28818), span(30000, 30003), span(30007, 30060)]
+        );
+    }
+    w.edit_section(edit(51, 55, Water)).unwrap();
+    assert_eq!(w.terrain_at([8, 0]).unwrap(), tunnel());
+    w.edit_section(edit(48, 96, Air)).unwrap();
+    assert!(w.terrain_at([0, 0]).unwrap().water.is_empty());
+    assert!(w.terrain_at([0, 8]).unwrap().cavities.is_empty());
+}
+
+#[test]
+fn section_limits_and_batch_failure_are_atomic() {
+    use frustum_world::{SectionEdit, TerrainFill::*};
+    let mut w = World::new(42, pack()).unwrap();
+    w.edit_column([0, 0], TerrainColumn::flat(96)).unwrap();
+    let mut full = TerrainColumn::flat(96);
+    full.cavities = (0..32).map(|i| span(i * 2, i * 2 + 1)).collect();
+    w.edit_column([1, 0], full).unwrap();
+    let edit = SectionEdit {
+        chunk: [0, 0],
+        section: 0,
+        min: [0, 80, 0],
+        max: [16, 81, 8],
+        fill: Air,
+    };
+    let saved = w.changes().clone();
+    for bad in [
+        edit,
+        SectionEdit {
+            section: 683,
+            ..edit
+        },
+        SectionEdit {
+            section: 682,
+            ..edit
+        },
+        SectionEdit {
+            max: [8, 97, 8],
+            ..edit
+        },
+        SectionEdit {
+            max: [72, 81, 8],
+            ..edit
+        },
+        SectionEdit {
+            min: [1, 80, 0],
+            ..edit
+        },
+        SectionEdit {
+            max: [8, 80, 8],
+            ..edit
+        },
+        SectionEdit {
+            chunk: [i32::MAX, 0],
+            ..edit
+        },
+    ] {
+        assert!(w.edit_section(bad).is_err(), "{bad:?}");
+        assert_eq!(w.changes(), &saved);
+    }
+    w.edit_section(SectionEdit {
+        min: [0, 0, 0],
+        max: [8, 96, 8],
+        ..edit
+    })
+    .unwrap();
+    assert_eq!(w.terrain_at([0, 0]).unwrap().top, BEDROCK);
+    assert!(w.plot([0, 0]).unwrap().parts.is_empty());
+    w.edit_section(SectionEdit {
+        section: 682,
+        min: [0, 62, 0],
+        max: [8, 63, 8],
+        fill: Solid,
+        ..edit
+    })
+    .unwrap();
+    let c = w.terrain_at([0, 0]).unwrap();
+    assert_eq!(c.top, SKY_LIMIT);
+    assert_eq!(c.cavities, [span(0, SKY_LIMIT - 1)]);
+}
+
+#[test]
+fn underground_edits_keep_surface_features_and_reject_displacement() {
+    use frustum_world::{SectionEdit, TerrainFill::*};
+    let mut w = World::new_with_version(42, pack(), 1).unwrap();
+    let tree = [18, -15];
+    let original = w.plot(tree).unwrap();
+    assert_eq!(original.feature.as_deref(), Some("tall-oak"));
+    let edit = SectionEdit {
+        chunk: [2, -2],
+        section: 1,
+        min: [16, 0, 8],
+        max: [24, 10, 16],
+        fill: Air,
+    };
+    w.edit_section(edit).unwrap();
+    let after = w.plot(tree).unwrap();
+    assert_eq!(after.feature, original.feature);
+    assert_eq!(&after.parts[1..], &original.parts[1..]);
+    let saved = w.changes().clone();
+    assert!(w
+        .edit_section(SectionEdit {
+            section: 682,
+            fill: Solid,
+            ..edit
+        })
+        .is_err());
+    assert_eq!(&saved, w.changes());
+    w.regenerate_chunk([2, -2]).unwrap();
+    assert_eq!(w.plot(tree).unwrap(), original);
+}
+
+#[test]
+fn repeated_section_edits_match_individual_quad_cells() {
+    use frustum_world::{SectionEdit, TerrainFill::*};
+    let mut world = World::new(42, pack()).unwrap();
+    world.edit_column([0, 0], TerrainColumn::flat(120)).unwrap();
+    let mut cells = [Air; 192];
+    cells[..120].fill(Solid);
+    let mut seed = 41_u32;
+    let mut draw = |bound| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % bound
+    };
+    for _ in 0..256 {
+        let section = draw(2);
+        let start = draw(96);
+        let end = start + 1 + draw(96 - start);
+        let fill = [Air, Solid, Water][draw(3)];
+        let range = &mut cells[section * 96 + start..section * 96 + end];
+        let changed = range.iter().any(|&v| v != fill);
+        let count = world
+            .edit_section(SectionEdit {
+                chunk: [0, 0],
+                section: section as u16,
+                min: [0, start as u16, 0],
+                max: [8, end as u16, 8],
+                fill,
+            })
+            .unwrap();
+        assert_eq!(count, usize::from(changed));
+        range.fill(fill);
+        let column = world.terrain_at([0, 0]).unwrap();
+        column.validate().unwrap();
+        for (y, &cell) in cells.iter().enumerate() {
+            assert_eq!(column.is_solid(y as u16), cell == Solid);
+            assert_eq!(column.water_at(y as u16).is_some(), cell == Water);
+        }
+    }
+}
+
+#[test]
+fn mining_aligns_uneven_surfaces_to_bedrock() {
+    let mut w = World::new(201, pack()).unwrap();
+    for (x, top) in [32765u16, 32766, 32767, 32768].into_iter().enumerate() {
+        let p = [x as i32, 0];
+        let u = x as i64 * 8;
+        w.edit_terrain(p, elevation(top)).unwrap();
+        assert_eq!(w.mine_cell(u, 32768, 0).unwrap(), 0);
+        assert_eq!(
+            w.mine_cell(u + 7, u32::from(top - 1), 7).unwrap(),
+            top - 32764
+        );
+        assert_eq!(w.mine_cell(u, 32764, 0).unwrap(), 0);
+        assert_eq!(w.sample(p).elevation, elevation(32764));
+        assert_eq!(w.mine_cell(u, 32763, 0).unwrap(), 4);
+        assert_eq!(w.terrain_at([u, 0]).unwrap().top, 32760);
+        assert!(w.restore_cell(u, 32765, 0).unwrap());
+        assert_eq!(w.terrain_at([u, 0]).unwrap().cavities, [span(32760, 32764)]);
+        assert!(w.restore_cell(u, 32760, 0).unwrap());
+        assert_eq!(w.terrain_at([u, 0]).unwrap(), TerrainColumn::flat(top));
+    }
+    assert!(w.changes().mined.is_empty());
+}
+
+#[test]
+fn mining_crosses_chunk_and_section_seams_without_plot_edits() {
+    let mut w = World::new(201, pack()).unwrap();
+    for x in [-1, 0] {
+        for y in [95, 96] {
+            assert_eq!(w.mine_cell(x, y, -1).unwrap(), 4);
+        }
+        assert_eq!(w.terrain_at([x, -1]).unwrap().cavities, [span(92, 100)]);
+    }
+    assert!(w.changes().edits.is_empty());
+    assert_eq!(w.changes().mined.len(), 4);
+    assert!(w.is_mined(-8, 99, -8).unwrap());
+    assert!(!w.is_mined(-9, 99, -8).unwrap());
+    assert!(!w.is_mined(-8, 100, -8).unwrap());
+    for (chunk, edge) in [([-1, -1], 64), ([0, -1], 0)] {
+        for section in [0, 1] {
+            let s = w.terrain_section(chunk, section).unwrap();
+            assert!(s.modified);
+            assert!(!s.faces.iter().any(|f| f.min[0] == edge && f.max[0] == edge));
+        }
+        assert!(!w.terrain_section(chunk, 2).unwrap().modified);
+    }
+    let bytes = serde_json::to_vec(w.changes()).unwrap();
+    let mut restored = World::restore(serde_json::from_slice(&bytes).unwrap(), pack()).unwrap();
+    assert_eq!(restored.changes(), w.changes());
+    restored.regenerate_chunk([-1, -1]).unwrap();
+    assert!(!restored.is_mined(-1, 95, -1).unwrap());
+    assert!(restored.is_mined(0, 95, -1).unwrap());
+}
+
+#[test]
+fn mining_preserves_water_and_has_no_authored_cavity_limit() {
+    let mut w = World::new(42, pack()).unwrap();
+    w.edit_column([0, 0], tunnel()).unwrap();
+    assert_eq!(w.mine_cell(0, 30000, 0).unwrap(), 0);
+    assert_eq!(w.mine_cell(0, 28818, 0).unwrap(), 2);
+    for i in 0..50 {
+        assert_eq!(w.mine_cell(0, i * 8, 0).unwrap(), 4);
+    }
+    let profile = w.terrain_at([0, 0]).unwrap();
+    assert_eq!(profile.cavities.len(), 52);
+    assert_eq!(profile.cavities[50], span(28800, 28820));
+    assert_eq!(profile.water, tunnel().water);
+    assert!(w.edit_terrain([0, 0], 0).is_err());
+    assert_eq!(
+        World::restore(w.changes().clone(), pack())
+            .unwrap()
+            .terrain_at([0, 0])
+            .unwrap(),
+        profile
+    );
+    assert!(w
+        .terrain_section([0, 0], 0)
+        .unwrap()
+        .faces
+        .iter()
+        .any(|f| f.min == [0, 0, 0] && f.normal == [0, 1, 0]));
+    for i in 0..50 {
+        w.restore_cell(0, i * 8, 0).unwrap();
+    }
+    w.restore_cell(0, 28818, 0).unwrap();
+    assert_eq!(w.terrain_at([0, 0]).unwrap(), tunnel());
+    assert!(w.changes().mined.is_empty());
+}
+
+#[test]
+fn mining_rejects_bad_addresses_and_corrupt_masks() {
+    let mut w = World::new(201, pack()).unwrap();
+    assert!(w.mine_cell(i64::MAX, 0, 0).is_err());
+    assert!(w.mine_cell(0, 65535, 0).is_err());
+    assert!(w.restore_cell(0, u32::MAX, 0).is_err());
+    w.edit_column([0, 0], TerrainColumn::flat(SKY_LIMIT))
+        .unwrap();
+    assert_eq!(w.mine_cell(0, 65534, 0).unwrap(), 3);
+    assert_eq!(w.terrain_at([0, 0]).unwrap().top, 65532);
+    let mut duplicate = w.changes().clone();
+    duplicate.mined.push(duplicate.mined[0].clone());
+    assert!(World::restore(duplicate, pack()).is_err());
+    let mut save = serde_json::to_value(w.changes()).unwrap();
+    for mask in ["0".repeat(384), "f".repeat(384), "xyz".into()] {
+        save["mined"][0]["mask"] = mask.into();
+        assert!(serde_json::from_value(save.clone())
+            .ok()
+            .and_then(|c| World::restore(c, pack()).ok())
+            .is_none());
+    }
+}
+
+#[test]
+fn players_can_walk_through_mined_cells_across_chunks() {
+    let mut w = World::new(201, pack()).unwrap();
+    let floor = f64::from(elevation(28792)) / 3.;
+    for x in [-1, 0] {
+        for y in (28792..28812).step_by(4) {
+            w.mine_cell(x, y, 0).unwrap();
+        }
+    }
+    let mut player = Player::spawn(&w, [-4., floor, 4.]).unwrap();
+    for _ in 0..35 {
+        player.step(
+            &w,
+            Input {
+                movement: [1., 0.],
+                ..Default::default()
+            },
+        );
+    }
+    assert!(player.state().position[0] > 0.);
+    assert_eq!(player.state().position[1], floor);
+    assert!(!w.meshed_brick_page([0, 0]).unwrap().is_empty());
+}
+
+#[test]
+fn mining_keeps_features_and_shores_intact() {
+    let mut w = World::new_with_version(42, pack(), 1).unwrap();
+    let tree = [18, -15];
+    let original = w.plot(tree).unwrap();
+    assert_eq!(w.mine_cell(144, 100, -120).unwrap(), 4);
+    assert!(w.mine_cell(144, 32758, -120).is_err());
+    let after = w.plot(tree).unwrap();
+    assert_eq!(after.feature, original.feature);
+    assert_eq!(&after.parts[1..], &original.parts[1..]);
+    let shore = w.plot([53, 41]).unwrap();
+    assert!(shore.shore.is_some());
+    assert!(w.mine_cell(53 * 8, 100, 41 * 8).is_err());
+    assert_eq!(shore, w.plot([53, 41]).unwrap());
+}
+
+#[test]
+fn generated_grassland_uses_the_same_grid_at_different_elevations() {
+    let mut w = World::configured(201, pack()).unwrap();
+    for (z, top) in [(0, 32768u16), (16, 32767), (24, 32766)] {
+        assert_eq!(w.terrain_at([0, z]).unwrap().top, top);
+        assert_eq!(w.mine_cell(0, u32::from(top - 1), z).unwrap(), top - 32764);
+        assert_eq!(w.terrain_at([0, z]).unwrap().top, 32764);
+    }
+    assert!(w.changes().edits.is_empty());
+}

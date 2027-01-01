@@ -118,8 +118,9 @@ function openWorld(seed, changes) {
   $('seed').value = current.seed;
   updateInput();
   reset();
-  if (current.edits.length || current.buildings?.length) {
+  if (current.edits.length || current.buildings?.length || current.mined?.length) {
     const edits = [...current.edits,...(current.buildings ?? [])];
+    for (const {chunk} of current.mined ?? []) edits.push({plot: chunk.map(n => n*8+4)});
     const midpoint = [0,1].map(axis => {
       const positions = edits.map(e => e.plot[axis]);
       const low = Math.min(...positions), high = Math.max(...positions);
@@ -710,8 +711,10 @@ $('save').onchange = async () => {
     if (!data || typeof data !== 'object') throw new Error('Expected a world save');
     openWorld(0, data.changes ?? data);
     const n = current.edits.length, b = current.buildings?.length ?? 0;
+    const m = current.mined?.length ?? 0;
     notify('Loaded ' + n + (n === 1 ? ' plot edit' : ' plot edits') +
-      (b ? ' and ' + b + (b === 1 ? ' building' : ' buildings') : ''));
+      (b ? ' and ' + b + (b === 1 ? ' building' : ' buildings') : '') +
+      (m ? ' and ' + m + (m === 1 ? ' mined section' : ' mined sections') : ''));
   } catch (e) { notify('Cannot load save. ' + e.message); }
   $('save').value = '';
 };

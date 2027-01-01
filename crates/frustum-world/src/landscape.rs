@@ -257,7 +257,10 @@ fn representative<'a>(
     // At strides one and two every plot is sampled exactly once. Draw a
     // clipped silhouette there and suppress any tree replaced by the site.
     let mut sample = |p: [i32; 2]| {
-        let (surface, site) = world.surface_at(p, world.home_at(p));
+        let (mut surface, site) = world.surface_at(p, world.home_at(p));
+        if world.has_mining(p) {
+            surface = world.sample(p);
+        }
         if size <= 2 {
             if let Some(s) = site {
                 features::scenery(mesh, world.scenery_geometry(s, p), p, surface.elevation);

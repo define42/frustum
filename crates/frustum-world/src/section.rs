@@ -35,6 +35,17 @@ pub struct TerrainSection {
     pub faces: Vec<TerrainFace>,
 }
 
+pub(super) fn bounds(section: u16) -> Result<Span, String> {
+    let bottom = section
+        .checked_mul(SECTION_HEIGHT)
+        .filter(|&y| y < SKY_LIMIT)
+        .ok_or("Section exceeds the sky limit")?;
+    Ok(Span {
+        bottom,
+        top: bottom.saturating_add(SECTION_HEIGHT),
+    })
+}
+
 const DIRECTIONS: [[i32; 2]; 4] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 
 /// Borrow every interior column from this batch. The four edge strips
@@ -172,14 +183,7 @@ impl World {
     /// The last section ends at the sky boundary. No intervening sections
     /// are allocated, including when a cave lies far below the surface.
     pub fn terrain_section(&self, chunk: [i32; 2], section: u16) -> Result<TerrainSection, String> {
-        let bottom = section
-            .checked_mul(SECTION_HEIGHT)
-            .filter(|&y| y < SKY_LIMIT)
-            .ok_or("Section exceeds the sky limit")?;
-        let bounds = Span {
-            bottom,
-            top: bottom.saturating_add(SECTION_HEIGHT),
-        };
+        let bounds = bounds(section)?;
         let [x, z] = origin(chunk)?;
         let columns = (0..PLOTS * PLOTS)
             .map(|i| self.column([x + i % PLOTS, z + i / PLOTS]))
@@ -188,7 +192,7 @@ impl World {
         let mut faces = Vec::new();
         let mut full = true;
         let mut occupied = false;
-        let mut modified = false;
+        let mut modified = self.mining_index(chunk, section).is_ok();
         for v in 0..PLOTS {
             for u in 0..PLOTS {
                 let p = [x + u, z + v];
@@ -253,7 +257,8 @@ impl World {
                 let u = (offset[0] + x) as u16;
                 let v = (offset[1] + z) as u16;
                 let end = [u + size as u16, v + size as u16];
-                let natural_water = col.profile.is_none() && !profile.water.is_empty();
+                let natural_water =
+                    (col.profile.is_none() || col.basin.is_some()) && !profile.water.is_empty();
                 let mut cap = |y, sign, water| {
                     faces.push(TerrainFace {
                         min: [u, y, v],
@@ -304,7 +309,8 @@ impl World {
                         } else {
                             [near, along]
                         });
-                        let natural_water = other.profile.is_none() && !side.water.is_empty();
+                        let natural_water = (other.profile.is_none() || other.basin.is_some())
+                            && !side.water.is_empty();
                         let point = |n: i32, y| {
                             let [a, b] = if dx == 0 {
                                 [along + n, across]

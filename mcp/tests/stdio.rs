@@ -1441,6 +1441,7 @@ fn content_server() -> Server {
         "pave_street",
         "check_route",
         "edit_terrain",
+        "edit_section",
         "regenerate_chunk",
         "validate_world",
         "spawn_player",
@@ -1649,7 +1650,7 @@ fn world_server() -> Server {
         ]}),
         json!({"kind":"template","id":"overlap","version":1,"parts":[
             {"key":"a","brickId":"0x17300003678CB001","at":[0,0,0]},
-            {"key":"b","brickId":"0x17300003678CB001","at":[0,0,0]},
+            {"key":"b","brickId":"0x17300003678CB001","at":[1,0,0]},
             {"key":"floating","brickId":"0x17300003678CB001","at":[0,8,0]}
         ]}),
     ] {
@@ -2220,11 +2221,12 @@ async fn live_tools_use_the_configured_server_revision_and_keep_secrets_private(
         {"kind":"terrain","plot":[3,4],"elevation":12},
         {"kind":"structure","plot":[3,4],"template":"oak"},
         {"kind":"pave","from":[0,0],"to":[0,1],"elevation":12,"paving":"path"},
+        {"kind":"section","chunk":[0,0],"section":300,"min":[0,0,0],"max":[8,18,8],"fill":"air"},
         {"kind":"regenerate","chunk":[2,-3]}
     ]);
     let result = server.run("edit_live_world", json!({"revision":77,"edits":edits}));
     assert_eq!(result["revision"], 78);
-    assert_eq!(result["applied"], 7);
+    assert_eq!(result["applied"], 8);
     assert_eq!(
         received.try_recv().unwrap(),
         json!({"op":"edit","revision":77,"edits":edits})
@@ -2252,4 +2254,33 @@ async fn live_tools_use_the_configured_server_revision_and_keep_secrets_private(
         assert!(!r.to_string().contains(TOKEN));
     }
     mock.abort();
+}
+
+#[test]
+fn edit_section_preserves_the_rest_of_the_column() {
+    let mut s = world_server();
+    s.run("edit_terrain", json!({"plot":[-1,0],"elevation":20}));
+    let cut = json!({"chunk":[-1,0], "section":300, "min":[56,0,0], "max":[64,18,8], "fill":"air"});
+    assert_eq!(s.run("edit_section", cut.clone())["changedPlots"], 1);
+    assert_eq!(s.run("edit_section", cut.clone())["changedPlots"], 0);
+    let query = json!({"chunk":[-1,0],"section":300,"includeChanges":true});
+    let saved = s.run("inspect_chunk", query.clone());
+    assert_eq!(
+        saved["changes"]["edits"][0]["column"],
+        json!({"top":32768,"cavities":[{"bottom":28800,"top":28818}]})
+    );
+    let mut invalid = cut;
+    invalid["max"][1] = json!(97);
+    assert_eq!(s.call("edit_section", invalid)["isError"], true);
+    assert_eq!(s.run("inspect_chunk", query), saved);
+}
+
+#[test]
+fn mining_uses_world_studs_and_absolute_quad_layers() {
+    let mut s = world_server();
+    s.run("edit_terrain", json!({"plot":[-1,0],"elevation":19}));
+    let cell = json!({"x":-1,"y":32766,"z":0});
+    assert_eq!(s.run("mine_cell", cell.clone())["removedQuads"], 3);
+    assert_eq!(s.run("mine_cell", cell.clone())["removedQuads"], 0);
+    assert_eq!(s.run("restore_cell", cell)["restored"], true);
 }

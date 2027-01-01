@@ -255,9 +255,25 @@ impl World {
         Ok(())
     }
 
-    // Ordinary edits remain in place. Stage an edit only when an outward
-    // door could cross its boundary, including the reverse placement order.
     pub(super) fn change_site(
+        &mut self,
+        opening_outward: bool,
+        change: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // A changed site can also displace generated scenery on neighbouring
+        // plots. Check that the excavation masks still match the resulting base.
+        if self.changes.mined.is_empty() {
+            return self.change_with_door_check(opening_outward, change);
+        }
+        let mut next = self.clone();
+        change(&mut next)?;
+        next.check_mining()?;
+        next.check_doors()?;
+        *self = next;
+        Ok(())
+    }
+
+    pub(super) fn change_with_door_check(
         &mut self,
         opening_outward: bool,
         change: impl FnOnce(&mut Self) -> Result<(), String>,

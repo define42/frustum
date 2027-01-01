@@ -156,6 +156,9 @@ Send 1–64 ordered actions in `edits`. **Live changes affect connected players.
 | `building` | `building` containing the complete [placement and plan](#build-a-street-and-check-access) |
 | `removeBuilding` | `id` |
 | `terrain` | `plot`, `elevation` |
+| `column` | `plot`, `column` |
+| `mineCell`, `restoreCell` | Signed world studs `x` and `z`, absolute Quad layer `y` above bedrock |
+| `section` | `chunk`, `section`, `min`, `max`, `fill` as in [edit_section](#explore-a-world) |
 | `structure` | `plot`, `template` |
 | `pave` | `from`, `to`, `elevation`, `paving` |
 | `regenerate` | `chunk` |
@@ -301,6 +304,8 @@ A **plot** covers 8 × 8 studs. A **chunk** contains 8 × 8 plots, or 64 × 64 s
 | `preview_world` | `{"origin":[-64,-64],"size":[128,128]}` |
 | `find_location` | `{"near":[0,0],"radius":128,"water":"river"}` |
 | `edit_terrain` | `{"plot":[-1,0],"elevation":42}` |
+| `mine_cell`, `restore_cell` | `{"x":-1,"y":28800,"z":0}` |
+| `edit_section` | `{"chunk":[-1,0],"section":300,"min":[56,0,0],"max":[64,18,8],"fill":"air"}` |
 | `place_structure` | `{"plot":[-1,0],"template":"cottage"}` |
 | `inspect_chunk` | `{"chunk":[-1,0],"details":true,"includeChanges":true}` |
 | `validate_world` | `{"chunk":[-1,0]}` |
@@ -321,6 +326,10 @@ Try seed `17427` with `{"surface":"lava","formation":"crater","radius":32}`. The
 On seed `80`, call `find_location` with `{"surface":"ice","formation":"channel","radius":36}` to find the frozen channel at plot `[7,-8]` in Glacier. Use `"formation":"basin"` to find the frozen lake. Both are safe to walk on and count as dry terrain.
 
 Generated water uses sea-relative layer 0. Use `inspect_chunk` with `details: true` to read `basin.depth` in Quad layers and `basin.spring` on wet plots. Generated land and terrain edits span −32,748 to 32,787 sea-relative Quads. Absolute column heights range from bedrock at 0 to the sky at 65,535. Buildings and templates must fit inside these boundaries. On seed 201, use `find_location` with `{"near":[-160,-50],"radius":0,"minElevation":200}` to inspect an 80-stud summit. Setting an elevation clears water and any feature. A structure replaces the feature on one dry plot and must fit within 8 × 8 studs.
+
+Use [mining cells](../crates/frustum-world/README.md#mining-cells) for globally aligned excavations. The point selects an 8 × 8 stud footprint and four Quad layers. For a surface cut use the absolute terrain top minus one. `mine_cell` returns `removedQuads` and `restore_cell` returns `restored`. Both clear the draft player only on change. Live edit batches accept `mineCell` and `restoreCell` with the same coordinates.
+
+Use `edit_section` to change only the terrain inside a box. The table example excavates the last plot along X at the northern edge of chunk [-1,0], from absolute layer 28,800 up to 28,818. Use `air`, `solid` or `water` for `fill`. Bounds are section-local [x,y,z] with an exclusive maximum. X/Z use 8-stud steps from 0 to 64 and Y uses Quad layers from 0 to 96 (63 in the final section). The result includes `changedPlots`. Inspect the result with `inspect_chunk` using the same `chunk` and `section`. For live editing add `"kind":"section"` to these fields in an `edit_live_world` action. See [terrain restrictions and save limits](../crates/frustum-world/README.md#editing-a-section).
 
 To create a column with a flooded passage, call `edit_terrain` with `{"plot":[-1,0],"column":{"top":32768,"cavities":[{"bottom":32640,"top":32670}],"water":[{"bottom":32640,"top":32644}]}}`. Column boundaries use absolute Quad layers measured from bedrock. Use `inspect_chunk` with `{"chunk":[-1,0],"section":340}` to inspect the passage and its exposed faces. On a running server, send the same `plot` and `column` in a `kind: "column"` action through `edit_live_world`, then use `inspect_live_world` with the chunk and section.
 

@@ -345,6 +345,7 @@ mod tests {
             scales: Default::default(),
             skip_minas_tirith: false,
             edits: vec![],
+            mined: vec![],
             buildings: vec![],
         }
     }

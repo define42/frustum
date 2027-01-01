@@ -243,6 +243,7 @@ impl World {
             let y = crate::terrain::sample(next.generator, home.plot, &next.pack).elevation;
             next.edit_terrain(home.plot, y)?;
         }
+        next.check_mining()?;
         next.check_doors()?;
         *self = next;
         Ok(())

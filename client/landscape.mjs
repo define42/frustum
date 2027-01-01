@@ -80,8 +80,9 @@ function pageEdits(changes, width, border = 0) {
   border = Math.max(border, 3);
   const edits = new Map();
   const floor = p => Math.floor(p/(8*width))*width;
-  for (const item of [...changes.edits, ...(changes.buildings ?? [])]) {
-    const [x,z] = item.plot, extent = item.plan ? 2 : item.template ? 3 : 0;
+  for (const item of [...changes.edits, ...(changes.buildings ?? []), ...(changes.mined ?? [])]) {
+    const [x,z] = item.chunk ? item.chunk.map(n => n*8) : item.plot;
+    const extent = item.chunk ? 7 : item.plan ? 2 : item.template ? 3 : 0;
     for (let v=floor(z-border); v<=floor(z+extent+border); v+=width) {
       for (let u=floor(x-border); u<=floor(x+extent+border); u+=width) {
         const key = u+','+v;
