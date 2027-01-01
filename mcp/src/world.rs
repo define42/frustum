@@ -542,7 +542,12 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
     Ok(result)
 }
 
-fn ground(column: &[Placement]) -> Result<usize, String> {
+fn ground(column: &[Placement], surface: i32) -> Result<usize, String> {
+    // At bedrock the terrain has no physical cap. Keep every feature part,
+    // including any user-authored part whose key happens to end in /ground.
+    if surface == elevation(BEDROCK) {
+        return Ok(0);
+    }
     column
         .iter()
         .position(|p| p.key.ends_with("/ground"))
@@ -565,7 +570,7 @@ fn site_parts(
                     .ok_or("Site outside world grid")
             };
             let plot = world.plot([at(0, x)?, at(1, z)?])?;
-            let top = ground(&plot.parts)?;
+            let top = ground(&plot.parts, plot.surface.elevation)?;
             for mut part in plot.parts.into_iter().skip(top) {
                 part.at[0] += x * PLOT_STUDS;
                 part.at[2] += z * PLOT_STUDS;
@@ -623,7 +628,10 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
             full.0.as_slice()
         } else {
             plots += 1;
-            &column[ground(column)?..]
+            &column[ground(column, plot.surface.elevation)?..]
+        };
+        let Some(bottom) = placements.iter().map(|p| p.at[1]).min() else {
+            continue;
         };
         checked += placements.len();
         let model = content::model(placements)?;
@@ -639,7 +647,7 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
                 if plot.shore.is_some() {
                     p.key.ends_with("/ground")
                 } else {
-                    p.at[1] == placements[0].at[1]
+                    p.at[1] == bottom
                 }
             })
             .map(|(i, _)| i)
@@ -919,5 +927,36 @@ impl Frustum {
             Ok(player_state(player.state()))
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_empty_bedrock_and_features_without_a_ground_piece() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/world/content");
+        let bytes = frustum_content::Registry::load(path)
+            .unwrap()
+            .compile()
+            .unwrap();
+        let mut world = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
+        for x in 0..PLOTS {
+            for z in 0..PLOTS {
+                world.edit_terrain([x, z], elevation(BEDROCK)).unwrap();
+            }
+        }
+        let empty = validate_chunk(&world, [0, 0]).unwrap();
+        assert_eq!(empty["valid"], true);
+        assert_eq!(empty["brickCount"], 0);
+        world.place_structure([0, 0], "rocks").unwrap();
+        let report = validate_chunk(&world, [0, 0]).unwrap();
+        assert_eq!(report["valid"], true, "{report}");
+        assert_eq!(
+            report["checkedBricks"],
+            world.plot([0, 0]).unwrap().parts.len()
+        );
     }
 }

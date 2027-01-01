@@ -7,7 +7,7 @@ use frustum_brick::{
 };
 use frustum_content::{Asset, Pack, Reference, Registry};
 use frustum_world::{
-    chunk_of, origin, Changes, Chunk, Edit, Paving, Plan, Plot, Structure, World,
+    chunk_of, origin, Changes, Chunk, Edit, Paving, Plan, Plot, Structure, World, WorldBrickId,
     GENERATOR_VERSION, MAX_EDITS, PLOTS, PLOT_STUDS, STUDS,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,6 +128,8 @@ fn check_chunk_queries(world: World) {
         assert_eq!(chunk.plots.len(), (PLOTS * PLOTS) as usize);
         let mut keys = BTreeSet::new();
         let mut parts = chunk.parts.iter();
+        let mut ids = chunk.brick_ids();
+        let mut anchors = BTreeSet::new();
         for (i, info) in chunk.plots.iter().enumerate() {
             let (dx, dz) = (i as i32 % PLOTS, i as i32 / PLOTS);
             assert_eq!(info.coord, [x + dx, z + dz]);
@@ -144,6 +146,11 @@ fn check_chunk_queries(world: World) {
                 check_flat_cap(&world, info.coord, &plot);
             }
             for mut part in plot.parts {
+                let id = WorldBrickId::from_plot(info.coord, &part).unwrap();
+                assert_eq!(ids.next(), Some(id));
+                assert_eq!(id.x, i64::from(info.coord[0]) * 8 + i64::from(part.at[0]));
+                assert_eq!(id.z, i64::from(info.coord[1]) * 8 + i64::from(part.at[2]));
+                assert!(anchors.insert(id.anchor()));
                 part.at[0] += dx * PLOT_STUDS;
                 part.at[2] += dz * PLOT_STUDS;
                 assert_eq!(parts.next(), Some(&part));
@@ -235,7 +242,11 @@ fn check_raised_land(mut world: World, pos: [i32; 2]) {
         assert_eq!(plot.basin, None);
         assert_eq!(plot.surface.biome, "grassland");
         assert!(plot.surface.water.is_none() && plot.feature.is_none());
-        check_flat_cap(&world, pos, &plot);
+        if top == frustum_world::MIN_ELEVATION {
+            assert!(plot.parts.is_empty());
+        } else {
+            check_flat_cap(&world, pos, &plot);
+        }
     }
 }
 
@@ -717,6 +728,8 @@ fn reference_courses(world: &World, chunk: &Chunk) -> BTreeMap<[i32; 3], (Parame
 
 fn check_shore_chunk(world: &World, coord: [i32; 2]) -> Chunk {
     let chunk = world.chunk(coord).unwrap();
+    let anchors: BTreeSet<_> = chunk.brick_ids().map(WorldBrickId::anchor).collect();
+    assert_eq!(anchors.len(), chunk.parts.len());
     let layers = world.shore_layers(coord).unwrap();
     let mut expected = reference_courses(world, &chunk);
     let mut parts = chunk.parts.as_slice();
@@ -879,4 +892,67 @@ fn placing_a_template_preserves_the_ground_at_a_biome_boundary() {
     assert_eq!(after.tone, tone);
     assert_eq!(after.plates, plates);
     check_flat_cap(&world, plot, &world.plot(plot).unwrap());
+}
+
+#[test]
+fn world_ids_use_absolute_layers_and_exact_hex_designs() {
+    let mut world = World::new_with_version(42, pack(), 1).unwrap();
+    let tree = [18, -15];
+    let plot = world.plot(tree).unwrap();
+    assert_eq!(plot.feature.as_deref(), Some("tall-oak"));
+    let chunk = world.chunk(chunk_of(tree)).unwrap();
+    let ids: BTreeSet<_> = chunk.brick_ids().collect();
+    assert_eq!(ids.len(), chunk.parts.len());
+    for part in plot.parts {
+        let id = WorldBrickId::from_plot(tree, &part).unwrap();
+        assert!(ids.contains(&id));
+        assert_eq!(id.brick_id, part.brick_id);
+        let json = serde_json::to_value(id).unwrap();
+        assert_eq!(json["brickId"], format!("0x{:016X}", part.brick_id));
+        assert_eq!(serde_json::from_value::<WorldBrickId>(json).unwrap(), id);
+    }
+    for top in [0, 1, frustum_world::SEA_LEVEL, u16::MAX] {
+        world
+            .edit_terrain(tree, frustum_world::elevation(top))
+            .unwrap();
+        let plot = world.plot(tree).unwrap();
+        if top == 0 {
+            assert!(plot.parts.is_empty());
+            continue;
+        }
+        let cap = &plot.parts[0];
+        let id = WorldBrickId::from_plot(tree, cap).unwrap();
+        assert_eq!(
+            id.y,
+            u32::from(frustum_world::absolute_y(cap.at[1]).unwrap())
+        );
+    }
+}
+
+#[test]
+fn bedrock_preserves_id_alignment_and_allows_placements_at_zero() {
+    let mut world = World::new(80, pack()).unwrap();
+    world
+        .edit_terrain([0, 0], frustum_world::MIN_ELEVATION)
+        .unwrap();
+    world
+        .edit_terrain([1, 0], frustum_world::MIN_ELEVATION)
+        .unwrap();
+    world.place_structure([1, 0], "rocks").unwrap();
+    let chunk = world.chunk([0, 0]).unwrap();
+    assert_eq!(chunk.plots[0].part_count, 0);
+    assert_eq!(chunk.brick_ids().len(), chunk.parts.len());
+    let rocks = world.plot([1, 0]).unwrap();
+    assert_eq!(chunk.plots[1].part_count, rocks.parts.len());
+    assert!(rocks
+        .parts
+        .iter()
+        .any(|p| WorldBrickId::from_plot([1, 0], p).unwrap().y == 0));
+    for (part, id) in chunk.bricks() {
+        assert_eq!(Some(id), WorldBrickId::from_chunk(chunk.coord, part));
+        assert_eq!(id.brick_id, part.brick_id);
+        assert!(frustum_world::absolute_y(part.at[1]).is_some());
+    }
+    let restored = World::restore(world.changes().clone(), pack()).unwrap();
+    assert_eq!(restored.chunk([0, 0]).unwrap(), chunk);
 }

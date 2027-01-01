@@ -29,11 +29,13 @@ mod volume;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 mod water;
+mod world_brick;
 pub use section::{SectionKind, TerrainFace, TerrainSampler, TerrainSection};
 pub use volume::{
     absolute_y, elevation, Span, TerrainColumn, BEDROCK, MAX_INTERVALS, SEA_LEVEL, SECTION_HEIGHT,
     SKY_LIMIT, STREET_LEVEL,
 };
+pub use world_brick::WorldBrickId;
 
 pub use action::{DoorAction, WorldAction};
 pub use avatar::{avatar_brick, avatar_mesh};
@@ -110,7 +112,7 @@ fn check_feature(feature: Feature<'_>) -> Result<(), String> {
             feature.id
         ));
     }
-    Ok(())
+    world_brick::check_unique(feature.parts).map_err(|e| format!("{}: {e}", feature.id))
 }
 
 /// Divide with floor semantics so plot -1 belongs to chunk -1.
@@ -223,7 +225,7 @@ pub struct Chunk {
     pub coord: [i32; 2],
     /// In increasing Z, then X order.
     pub plots: Vec<PlotInfo>,
-    /// X and Z are relative to the chunk. Y is absolute in Quad layers.
+    /// X and Z are relative to the chunk. Y is in sea-relative Quad layers.
     pub parts: Vec<Placement>,
 }
 
@@ -857,11 +859,13 @@ impl World {
         } else {
             None
         };
+        let owned = layers.as_ref().map_or(&[][..], |l| l.owned(coord));
+        column.check_anchors(coord, owned)?;
         column.append(
             column.ground_tone(self.seed(), coord)?,
             coord,
             [0; 2],
-            layers.as_ref().map_or(&[], |l| l.owned(coord)),
+            owned,
             &mut parts,
         )?;
         Ok(Plot {
@@ -892,10 +896,13 @@ impl World {
                 columns.push((plot, col, tone));
             }
         }
-        Ok(ChunkColumns {
-            columns,
-            layers: builder.finish(chunk),
-        })
+        let layers = builder.finish(chunk);
+        // Validate the same physical layout for native and Wasm exports,
+        // before any render-only instancing, culling or door animation.
+        for (plot, column, _) in &columns {
+            column.check_anchors(*plot, layers.owned(*plot))?;
+        }
+        Ok(ChunkColumns { columns, layers })
     }
 
     /// Generate one chunk in isolation. Its neighbors never need to be resident.
@@ -981,12 +988,18 @@ impl Column<'_> {
         }
     }
 
+    // A flat surface at bedrock still supplies the terrain face's paint.
+    // There is no solid layer below it to receive a physical cap.
+    fn cap_bottom(&self) -> Option<i32> {
+        (self.floor() > MIN_ELEVATION).then(|| self.floor() - self.cap_height())
+    }
+
     fn count(&self, layers: &[ShoreBrick]) -> usize {
         if self.shore.is_some() {
             return 1 + layers.len();
         }
         // Flat water has one bed piece and a surface elevation of zero.
-        1 + self.feature.map_or(0, |f| f.parts.len())
+        usize::from(self.cap_bottom().is_some()) + self.feature.map_or(0, |f| f.parts.len())
     }
 
     fn append(
@@ -1006,14 +1019,14 @@ impl Column<'_> {
             return Ok(());
         }
         let top = self.floor();
-        let start = top - self.cap_height();
-        let brick_id = self.flat_plate(tone)?;
-        out.push(Placement {
-            swing: 0,
-            key: format!("{prefix}/ground"),
-            at: [u, start, v],
-            brick_id,
-        });
+        if let Some(start) = self.cap_bottom() {
+            out.push(Placement {
+                swing: 0,
+                key: format!("{prefix}/ground"),
+                at: [u, start, v],
+                brick_id: self.flat_plate(tone)?,
+            });
+        }
         if let Some(Feature {
             id: _,
             parts,

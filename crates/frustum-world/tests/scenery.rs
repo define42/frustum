@@ -31,9 +31,14 @@ fn seeded_arch_spans_four_chunks_and_the_opening_is_walkable() {
     }
     assert!(world.changes().edits.is_empty());
     let chunks = [[-1, 3], [-2, 2], [-1, 2], [-2, 3]];
+    let mut anchors = std::collections::BTreeSet::new();
     let mut covered = 0;
     for c in chunks {
         let chunk = world.chunk(c).unwrap();
+        assert_eq!(chunk.brick_ids().count(), chunk.parts.len());
+        for id in chunk.brick_ids() {
+            assert!(anchors.insert(id.anchor()), "{id:?}");
+        }
         covered += chunk
             .plots
             .iter()
@@ -121,6 +126,19 @@ fn shaped_beam_needs_a_site_that_keeps_it_whole() {
     assert!(w.changes().edits.is_empty());
     w.place_structure(ANCHOR, "incline").unwrap();
     assert_eq!(w.placed_size(ANCHOR), [2, 1]);
+    let chunk = w.chunk(chunk_of(ANCHOR)).unwrap();
+    let slope = chunk
+        .bricks()
+        .find(|(p, _)| p.key.ends_with("/incline/ramp"))
+        .unwrap()
+        .1;
+    let design = BrickId::try_from(slope.brick_id).unwrap().decode();
+    assert_eq!(design.shape_type, frustum_brick::Shape::Slope as u8);
+    assert_eq!(design.direction, 1);
+    assert_eq!(
+        slope.brick_id,
+        w.pack().resolve("incline").unwrap()[0].brick_id
+    );
 }
 
 #[test]
@@ -166,4 +184,50 @@ fn signed_rotated_beam_keeps_its_finish_masks_and_incoming_collision() {
                 .material_bits()
         );
     }
+}
+
+#[test]
+fn rejects_duplicate_anchors_after_expansion_or_a_chunk_cut() {
+    let template = |id: &str, parts| Asset::Template {
+        id: id.into(),
+        version: 1,
+        parts,
+    };
+    let small = "0x17300001E40DA000";
+    let beam = BrickId::encode(frustum_brick::id::Parameters::new(16, 1, 0xabcdef))
+        .unwrap()
+        .to_string();
+    let extra = [
+        template("single", vec![Reference::brick("cap", small, [0; 3], 0)]),
+        template(
+            "overlap",
+            vec![
+                Reference::template("nested", "single", [0; 3], 0),
+                Reference::brick("other", small, [0; 3], 1),
+            ],
+        ),
+        template(
+            "cut",
+            vec![
+                Reference::brick("span", beam, [0; 3], 0),
+                Reference::brick("other", small, [8, 0, 0], 0),
+            ],
+        ),
+    ];
+    let bytes = Registry::new(library().iter().cloned().chain(extra))
+        .unwrap()
+        .compile()
+        .unwrap();
+    let mut w = World::new(80, Pack::from_bytes(&bytes).unwrap()).unwrap();
+    let original = w.changes().clone();
+    for id in ["overlap", "cut"] {
+        let err = w.place_structure([-9, 23], id).unwrap_err();
+        assert!(err.contains("duplicate brick anchor"), "{err}");
+        assert_eq!(w.changes(), &original);
+    }
+    // The same beam has distinct anchors when no chunk joint splits it.
+    w.place_structure(ANCHOR, "cut").unwrap();
+    assert!(w.chunk(chunk_of(ANCHOR)).is_ok());
+    let restored = World::restore(w.changes().clone(), Pack::from_bytes(&bytes).unwrap()).unwrap();
+    assert_eq!(restored.placed_size(ANCHOR), [2, 1]);
 }

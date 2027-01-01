@@ -60,11 +60,19 @@ Use `World::configured(seed, pack)` to match new games. Use `World::with_scales(
 
 Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its first plot. For example, plot `[-1,0]` lies at local X = 56 studs in chunk `[-1,0]`. Plot coordinates cover the full signed 32-bit range. Multiply the chunk coordinates by 64 using 64-bit arithmetic to recover absolute stud positions.
 
-`sample` queries the surface. `plot` and `chunk` return exposed surface bricks and features. An ordinary flat plot lists one 8 × 8 cap regardless of terrain height. The engine represents the ground below as solid intervals. [Detailed shores](#detailed-shores) use 2 × 2 cells. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
+`sample` queries the surface. `plot` and `chunk` return exposed surface bricks and features. A flat plot above bedrock lists one 8 × 8 cap. At bedrock the surface has no underlying brick, so an empty plot exports zero parts. The engine represents the ground below as solid intervals. [Detailed shores](#detailed-shores) use 2 × 2 cells. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
 
 Buildings, shorelines and templates use the same [rectangle packer](../frustum-content/src/merge.rs). It prefers large rectangles up to 8 × 8 studs. A building, scenery or shore brick may span plots in one chunk. Its minimum X and Z determine which plot owns, counts and exports it. Use `World::chunk` to get all the bricks covering a plot. Flat terrain and building foundations already use full 8 × 8 footprints.
 
 Each single-plot template, including a tree, merges within its own plot so it can be edited independently. The world caches the merged placements on first use and shares them across world snapshots. Plot queries, close-up rendering and collision detection use the same pieces. The explorer and walking views share distant tree bounds and colors computed from the original branches, so merging cannot change the dominant foliage color. The original pack, its checksum and the authored placements returned by `Pack::resolve` and `Pack::preview` stay unchanged.
+
+### World brick IDs
+
+Use `chunk.bricks()` to iterate over `(&Placement, WorldBrickId)` pairs. `chunk.brick_ids()` provides exactly one ID per entry in `chunk.parts`, in the same order. For an individual owned placement, use `WorldBrickId::from_chunk(chunk.coord, part)` or `WorldBrickId::from_plot(plot_coord, part)` with the matching local coordinates. At bedrock, terrain faces retain their surface paint and a feature can start at absolute Y = 0. Implicit solid intervals have no brick placements.
+
+`id.anchor()` returns world X and Z in studs and absolute Y in Quads as `(i64, u32, i64)` in XYZ order. For a door, the panel starts one Quad above the mounting origin, leaving the bottom layer for an optional threshold. Swinging the door preserves the installed direction and anchor. The full ID includes the rotated `brick_id` as a `u64`, written as a hexadecimal `brickId` string in JSON.
+
+Plot and chunk exports reject repeated anchors regardless of design. Templates must have distinct anchors after expansion and after splitting at the requested site’s chunk boundaries. A split that causes a collision rules out only that alignment. Anchor checks do not test for arbitrary volume intersections. An ID describes a placement within one world revision. Moving or rotating a brick can change its ID, and replacing it with an identical brick at the same position can reuse it.
 
 ## Vertical terrain
 

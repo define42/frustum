@@ -29,9 +29,14 @@ fn shared_city_fits_every_chunk_and_page() {
     let [x, z] = chunk_of(site.origin);
     let chunks = SIDE / PLOTS;
     let mut exported = 0;
+    let mut anchors = std::collections::HashSet::new();
     for cz in z..z + chunks {
         for cx in x..x + chunks {
             let chunk = world.chunk([cx, cz]).unwrap();
+            assert_eq!(chunk.brick_ids().count(), chunk.parts.len());
+            for id in chunk.brick_ids() {
+                assert!(anchors.insert(id.anchor()), "{id:?}");
+            }
             exported += chunk
                 .parts
                 .iter()

@@ -162,7 +162,7 @@ fn extreme_elevations_have_constant_cost_and_invalid_edits_are_atomic() {
     for top in [BEDROCK, 1, SEA_LEVEL, STREET_LEVEL, SKY_LIMIT] {
         w.edit_column([0, 0], TerrainColumn::flat(top)).unwrap();
         let tile = w.plot([0, 0]).unwrap();
-        assert_eq!(tile.parts.len(), 1);
+        assert_eq!(tile.parts.len(), usize::from(top > BEDROCK));
         assert_eq!(tile.surface.elevation, elevation(top));
         let faces = w.terrain_faces([0, 0]).unwrap().unwrap();
         assert!(faces.len() <= 5);

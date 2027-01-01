@@ -339,7 +339,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool) -> *const u8 {
                 wall_base: walls.as_ref().and_then(|bases| bases[i]),
                 base: compact.then(|| {
                     if col.profile.is_some() {
-                        col.floor() - 1
+                        col.cap_bottom().unwrap_or(crate::MIN_ELEVATION)
                     } else {
                         col.shore
                             .map_or_else(|| col.basin.map_or(-1, |b| -b.depth - 1), |s| s.base())

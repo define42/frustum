@@ -1109,3 +1109,41 @@ fn a_spanning_tower_step_is_solid_in_all_four_plots_but_counted_once() {
     });
     assert_eq!(n, 1);
 }
+
+#[test]
+fn door_ids_are_above_thresholds_and_stable_through_swings() {
+    for direction in 0..4 {
+        for door_tiles in [true, false] {
+            let (mut world, _, _) = closed_house(Plan {
+                direction,
+                door_tiles,
+                ..Plan::default()
+            });
+            let chunk = world.chunk([0, 0]).unwrap();
+            let ids: Vec<_> = chunk.brick_ids().collect();
+            let anchors: std::collections::BTreeSet<_> = ids.iter().map(|id| id.anchor()).collect();
+            assert_eq!(anchors.len(), chunk.parts.len());
+            let find = |name| {
+                chunk
+                    .bricks()
+                    .find_map(|(p, id)| (p.key.ends_with(name)).then_some(id))
+            };
+            let door = find("/door-left").unwrap();
+            assert_eq!(door.y, u32::from(frustum_world::SEA_LEVEL) + 9 + 5);
+            assert_eq!(
+                BrickId::try_from(door.brick_id).unwrap().decode().direction,
+                direction
+            );
+            assert_eq!(
+                find("/threshold-left").map(|id| id.anchor()),
+                door_tiles.then_some((door.x, door.y - 1, door.z))
+            );
+            world.set_door("test", true).unwrap();
+            assert!(world
+                .chunk([0, 0])
+                .unwrap()
+                .brick_ids()
+                .any(|id| id == door));
+        }
+    }
+}

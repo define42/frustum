@@ -28,7 +28,7 @@ pub(super) struct Design {
     // A non-rectangular part cannot be divided at this plot joint.
     blocked: [[bool; SIDE]; 2],
     // A site spans at most one chunk joint per axis. Slot zero is uncut.
-    variants: [[OnceLock<Vec<BuildingPlot>>; SIDE]; SIDE],
+    variants: [[OnceLock<Result<Vec<BuildingPlot>, String>>; SIDE]; SIDE],
 }
 
 fn extent(p: &Placement, offset: [i32; 2]) -> ([i32; 2], [i32; 2], Shape) {
@@ -47,6 +47,7 @@ impl Design {
             .iter()
             .flatten()
             .filter_map(OnceLock::get)
+            .filter_map(|v| v.as_ref().ok())
             .flatten()
     }
 
@@ -74,6 +75,7 @@ impl Design {
                 }
             }
         }
+        crate::world_brick::check_unique(parts)?;
         Ok(Self {
             bounds,
             blocked,
@@ -97,50 +99,57 @@ impl Design {
         !self.blocked[0][x] && !self.blocked[1][z]
     }
 
-    fn geometry(&self, parts: &[Placement], anchor: [i32; 2], p: [i32; 2]) -> &BuildingPlot {
+    // Validate the actual split pieces. A collision on one chunk boundary
+    // must not invalidate an uncut site or a different boundary.
+    fn variant(&self, parts: &[Placement], anchor: [i32; 2]) -> Result<&[BuildingPlot], String> {
         let [x, z] = self.joints(anchor);
-        let plots = self.variants[z][x].get_or_init(|| {
-            let cuts = [x, z].map(|n| n as i32 * PLOT_STUDS);
-            let mut pieces = Vec::with_capacity(parts.len());
-            for part in parts {
-                let ([u, v], [w, d], _) = extent(part, self.bounds.offset);
-                // Keep authored joints across plots. Only split rectangles
-                // where a chunk must be exportable on its own.
-                let split = |a: i32, n: i32, cut: i32| (cut > a && cut < a + n).then_some(cut);
-                let sx = split(u, w, cuts[0]);
-                let sz = split(v, d, cuts[1]);
-                if sx.is_none() && sz.is_none() {
-                    pieces.push(Placement {
-                        at: [u, part.at[1], v],
-                        ..part.clone()
-                    });
-                    continue;
-                }
-                let xs = [u, sx.unwrap_or(u + w), u + w];
-                let zs = [v, sz.unwrap_or(v + d), v + d];
-                for &[z, b] in zs.array_windows() {
-                    for &[x, r] in xs.array_windows() {
-                        if x == r || z == b {
-                            continue;
-                        }
-                        let mut id = BrickId::try_from(part.brick_id).unwrap().decode();
-                        let mut dimensions = [(r - x) as u8, (b - z) as u8];
-                        if id.direction % 2 == 1 {
-                            dimensions.swap(0, 1);
-                        }
-                        [id.studs_x, id.studs_z] = dimensions;
+        self.variants[z][x]
+            .get_or_init(|| {
+                let cuts = [x, z].map(|n| n as i32 * PLOT_STUDS);
+                let mut pieces = Vec::with_capacity(parts.len());
+                for part in parts {
+                    let ([u, v], [w, d], _) = extent(part, self.bounds.offset);
+                    // Keep authored joints across plots. Only split rectangles
+                    // where a chunk must be exportable on its own.
+                    let split = |a: i32, n: i32, cut: i32| (cut > a && cut < a + n).then_some(cut);
+                    let sx = split(u, w, cuts[0]);
+                    let sz = split(v, d, cuts[1]);
+                    if sx.is_none() && sz.is_none() {
                         pieces.push(Placement {
-                            at: [x, part.at[1], z],
-                            brick_id: BrickId::encode(id).unwrap().raw(),
-                            key: format!("{}@{x},{z}", part.key),
-                            swing: 0,
+                            at: [u, part.at[1], v],
+                            ..part.clone()
                         });
+                        continue;
+                    }
+                    let xs = [u, sx.unwrap_or(u + w), u + w];
+                    let zs = [v, sz.unwrap_or(v + d), v + d];
+                    for &[z, b] in zs.array_windows() {
+                        for &[x, r] in xs.array_windows() {
+                            if x == r || z == b {
+                                continue;
+                            }
+                            let mut id = BrickId::try_from(part.brick_id).unwrap().decode();
+                            let mut dimensions = [(r - x) as u8, (b - z) as u8];
+                            if id.direction % 2 == 1 {
+                                dimensions.swap(0, 1);
+                            }
+                            [id.studs_x, id.studs_z] = dimensions;
+                            pieces.push(Placement {
+                                at: [x, part.at[1], z],
+                                brick_id: BrickId::encode(id).unwrap().raw(),
+                                key: format!("{}@{x},{z}", part.key),
+                                swing: 0,
+                            });
+                        }
                     }
                 }
-            }
-            partition(self.bounds.size.map(|n| n * PLOT_STUDS), pieces)
-        });
-        &plots[((p[1] - anchor[1]) * self.bounds.size[0] + (p[0] - anchor[0])) as usize]
+                if x != 0 || z != 0 {
+                    crate::world_brick::check_unique(&pieces)?;
+                }
+                Ok(partition(self.bounds.size.map(|n| n * PLOT_STUDS), pieces))
+            })
+            .as_deref()
+            .map_err(Clone::clone)
     }
 }
 
@@ -191,11 +200,11 @@ impl World {
     }
 
     pub(super) fn scenery_geometry(&self, site: Scenery<'_>, p: [i32; 2]) -> &BuildingPlot {
-        self.design(site.template).unwrap().unwrap().geometry(
-            self.pack.resolve(site.template).unwrap(),
-            site.plot,
-            p,
-        )
+        let design = self.design(site.template).unwrap().unwrap();
+        let plots = design
+            .variant(self.pack.resolve(site.template).unwrap(), site.plot)
+            .expect("validated scenery site");
+        &plots[((p[1] - site.plot[1]) * design.bounds.size[0] + (p[0] - site.plot[0])) as usize]
     }
 
     /// The entire site is suppressed by an edit to any occupied plot.
@@ -229,7 +238,8 @@ impl World {
             p,
             self.changes.scales.formation_scale.percent(),
         )?;
-        if !self.design(site.template).ok()??.fits(site.plot) {
+        let design = self.design(site.template).ok()??;
+        if !design.fits(site.plot) {
             return None;
         }
         let y = self.scenery_height(site, biome)?;
@@ -245,6 +255,9 @@ impl World {
         {
             return None;
         }
+        design
+            .variant(self.pack.resolve(site.template).ok()?, site.plot)
+            .ok()?;
         Some((site, y))
     }
 
@@ -314,6 +327,7 @@ impl World {
                     .into(),
             );
         }
+        design.variant(self.pack.resolve(template)?, plot)?;
         let site = Scenery {
             formation_id: None,
             template,
@@ -353,6 +367,40 @@ impl World {
                     footprint: design.bounds,
                 };
                 self.placed.extend(site.plots().map(|p| (p, plot)));
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use crate::World;
+    use frustum_content::{Pack, Registry};
+    use std::path::Path;
+
+    #[test]
+    fn all_bundled_ground_templates_have_unique_anchors() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let bytes = Registry::load(path).unwrap().compile().unwrap();
+        let world = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
+        for (name, entry) in world.pack().index() {
+            if entry.kind == "template" && world.pack().footprint(name).is_ok() {
+                let Some(design) = world.design(name).unwrap_or_else(|e| panic!("{name}: {e}"))
+                else {
+                    continue;
+                };
+                let parts = world.pack().resolve(name).unwrap();
+                // Each axis can be uncut or split at any interior plot joint.
+                for z in 0..design.bounds.size[1] {
+                    for x in 0..design.bounds.size[0] {
+                        let anchor = [-x, -z];
+                        if design.fits(anchor) {
+                            design
+                                .variant(parts, anchor)
+                                .unwrap_or_else(|e| panic!("{name} at {anchor:?}: {e}"));
+                        }
+                    }
+                }
             }
         }
     }
