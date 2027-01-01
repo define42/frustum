@@ -116,7 +116,7 @@ test('mining sends only the target and waits for the terrain snapshot', () => {
   let confirmed;
   assert.equal(online.mine(4,32766,9,ok=>confirmed=ok),true);
   assert.deepEqual(sent,[{type:'mine',x:4,y:32766,z:9}]);
-  receive({type:'mineAck',x:4,y:32766,z:9,revision:2,removedQuads:3});
+  receive({type:'mineAck',x:4,y:32766,z:9,revision:2,removedQuads:1});
   assert.equal(sync.length,1);
   assert.equal(online.revision,1);
   assert.equal(confirmed,undefined);

@@ -283,6 +283,20 @@ try {
   assert.equal(init(region).buildings[0].plan.open, false);
   assert.deepEqual(init(region, wasm.init_region), region);
 
+  // Crosshair bounds and local removal must agree after each save reload.
+  for (const elevation of [18,19]) {
+    let save = {...init(), edits:[{plot:[-1,0],elevation},{plot:[0,0],elevation}]};
+    for (let top=elevation; top>=16; top--) {
+      init(save);
+      const {position} = output(wasm.spawn_player(4,4));
+      const hit = output(wasm.mining_target(...position,4,position[1]+4.65,4,-7,-4.65,0));
+      assert.equal(hit.y, wasm.sea_level()+top-1);
+      assert.equal(hit.min[1], (top === 16 ? 12 : top-1)/3);
+      assert.equal(hit.max[1], top/3);
+      save = output(wasm.mine_local(BigInt(hit.x),hit.y,BigInt(hit.z)));
+    }
+  }
+
   const original = init();
   const effects = output(wasm.read_map_colors());
   assert.deepEqual(fresh.particlesByBiome,effects.particles);

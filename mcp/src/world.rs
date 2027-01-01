@@ -814,7 +814,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Mine the globally aligned 8×8 stud, 4-Quad cell containing this point. Use top minus one for the surface. Returns the solid depth removed in Quads.",
+        description = "Mine one 8×8 stud surface plate or aligned 4-Quad brick containing this point. Use top minus one for the surface. Returns the solid depth removed in Quads.",
         annotations(open_world_hint = false)
     )]
     async fn mine_cell(&self, Parameters(c): Parameters<MiningCell>) -> CallToolResult {
@@ -830,7 +830,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Undo excavation in one globally aligned mining cell, preserving existing air and water.",
+        description = "Restore one surface plate or aligned mining cell, preserving existing air and water.",
         annotations(open_world_hint = false)
     )]
     async fn restore_cell(&self, Parameters(c): Parameters<MiningCell>) -> CallToolResult {

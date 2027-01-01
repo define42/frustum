@@ -259,7 +259,7 @@ async fn mining_is_private_to_the_sender_and_published_in_both_snapshots() {
     send(&mut a, request.clone()).await;
     let ack = until(&mut a, |s| s["type"] == "mineAck").await;
     assert_eq!(ack["revision"], 2);
-    assert_eq!(ack["removedQuads"], 3);
+    assert_eq!(ack["removedQuads"], 1);
     for socket in [&mut a, &mut b] {
         let snapshot = until(socket, |s| s["revision"] == 2).await;
         assert_eq!(snapshot["type"], "snapshot");

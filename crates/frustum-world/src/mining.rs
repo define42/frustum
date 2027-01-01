@@ -9,14 +9,16 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 const FULL: u16 = 4;
-const LAYERS: usize = (SECTION_HEIGHT / FULL) as usize;
+const CELLS: usize = (SECTION_HEIGHT / FULL) as usize;
+// One plot has at most one unfinished surface cell, with up to three plates.
+const LAYERS: usize = CELLS + 3;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MiningSection {
     pub chunk: [i32; 2],
     pub section: u16,
-    /// 24 words, bottom first. Hex keeps all 64 bits through JS clients.
+    /// 24 aligned cells followed by three surface plates, bottom first. Hex keeps all 64 bits through JS clients.
     #[serde(with = "hex")]
     #[schemars(with = "String")]
     mask: [u64; LAYERS],
@@ -37,7 +39,7 @@ mod hex {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u64; LAYERS], D::Error> {
         let s = String::deserialize(d)?;
         if s.len() != 16 * LAYERS || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(D::Error::custom("Expected 384 hexadecimal mining digits"));
+            return Err(D::Error::custom("Expected 432 hexadecimal mining digits"));
         }
         let mut words = [0; LAYERS];
         for (i, w) in words.iter_mut().enumerate() {
@@ -66,12 +68,28 @@ fn address(x: i64, y: u32, z: i64) -> Result<([i32; 2], u16, usize), String> {
     ))
 }
 
-fn cut(section: u16, layer: usize) -> Span {
-    let bottom = section * SECTION_HEIGHT + layer as u16 * FULL;
-    Span {
-        bottom,
-        top: bottom.saturating_add(FULL),
+// Use the original surface even when earlier cuts have lowered it.
+fn cut(section: u16, layer: usize, top: u16) -> Option<Span> {
+    let cap = top - top % FULL;
+    if layer < CELLS {
+        let bottom = section * SECTION_HEIGHT + layer as u16 * FULL;
+        return (bottom < cap).then(|| Span {
+            bottom,
+            top: bottom + FULL,
+        });
     }
+    let bottom = cap + (layer - CELLS) as u16;
+    (bottom < top && bottom / SECTION_HEIGHT == section).then(|| Span {
+        bottom,
+        top: bottom + 1,
+    })
+}
+
+struct Cell {
+    plot: [i32; 2],
+    section: u16,
+    layer: usize,
+    range: Span,
 }
 
 impl MiningSection {
@@ -92,7 +110,7 @@ impl MiningSection {
 
     pub fn from_bytes(chunk: [i32; 2], section: u16, bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() != LAYERS * 8 {
-            return Err("Expected a 192-byte mining mask".into());
+            return Err("Expected a 216-byte mining mask".into());
         }
         let mask =
             std::array::from_fn(|i| u64::from_le_bytes(bytes[i * 8..][..8].try_into().unwrap()));
@@ -110,7 +128,7 @@ impl MiningSection {
         origin(self.chunk)?;
         let bounds = crate::section::bounds(self.section)?;
         let len = (bounds.top - bounds.bottom).div_ceil(FULL) as usize;
-        if self.mask == [0; LAYERS] || self.mask[len..].iter().any(|w| *w != 0) {
+        if self.mask == [0; LAYERS] || self.mask[len..CELLS].iter().any(|w| *w != 0) {
             return Err("Empty or out-of-range mining section".into());
         }
         Ok(())
@@ -128,7 +146,24 @@ impl World {
             .binary_search_by_key(&(chunk, section), MiningSection::key)
     }
 
-    fn cuts(&self, plot: [i32; 2]) -> impl Iterator<Item = Span> + '_ {
+    fn cell(&self, x: i64, y: u32, z: i64) -> Result<Option<Cell>, String> {
+        let (plot, section, mut layer) = address(x, y, z)?;
+        let top = self.base_column(plot)?.terrain_at([0, 0]).top;
+        if y >= u32::from(top) {
+            return Ok(None);
+        }
+        if y as u16 >= top - top % FULL {
+            layer = CELLS + (y as u16 % FULL) as usize;
+        }
+        Ok(cut(section, layer, top).map(|range| Cell {
+            plot,
+            section,
+            layer,
+            range,
+        }))
+    }
+
+    fn mined_layers(&self, plot: [i32; 2]) -> impl Iterator<Item = (u16, usize)> + '_ {
         let chunk = chunk_of(plot);
         let mask = bit(plot);
         let sections = &self.changes.mined;
@@ -141,12 +176,12 @@ impl World {
                     .iter()
                     .enumerate()
                     .filter(move |&(_, w)| w & mask != 0)
-                    .map(move |(i, _)| cut(s.section, i))
+                    .map(move |(i, _)| (s.section, i))
             })
     }
 
     pub(super) fn has_mining(&self, plot: [i32; 2]) -> bool {
-        self.cuts(plot).next().is_some()
+        self.mined_layers(plot).next().is_some()
     }
 
     pub(super) fn load_mining(&mut self, mut sections: Vec<MiningSection>) -> Result<(), String> {
@@ -169,8 +204,13 @@ impl World {
                 let i = used.trailing_zeros() as i32;
                 let plot = [x + i % PLOTS, z + i / PLOTS];
                 let col = self.base_column(plot)?;
+                let top = col.terrain_at([0, 0]).top;
                 for (j, w) in s.mask.iter().enumerate() {
-                    if w & bit(plot) != 0 && mineable(&col, cut(s.section, j))? == 0 {
+                    if w & bit(plot) == 0 {
+                        continue;
+                    }
+                    let range = cut(s.section, j, top).ok_or("Invalid mining layer for surface")?;
+                    if mineable(&col, range)? == 0 {
                         return Err("Mining mask targets empty terrain".into());
                     }
                 }
@@ -182,24 +222,37 @@ impl World {
 
     /// X/Z are signed world studs. Y identifies a Quad layer above bedrock.
     pub fn is_mined(&self, x: i64, y: u32, z: i64) -> Result<bool, String> {
-        let (plot, section, layer) = address(x, y, z)?;
+        let Some(Cell {
+            plot,
+            section,
+            layer,
+            ..
+        }) = self.cell(x, y, z)?
+        else {
+            return Ok(false);
+        };
         Ok(self
             .mining_index(chunk_of(plot), section)
             .is_ok_and(|i| self.changes.mined[i].mask[layer] & bit(plot) != 0))
     }
 
-    /// Remove only the solid layers in the containing 8×4×8 cell. Returns
+    /// Remove one 8×8 surface plate or the solid layers in an aligned Full brick. Returns
     /// the number of Quads removed, including zero on a repeated request.
     pub fn mine_cell(&mut self, x: i64, y: u32, z: i64) -> Result<u16, String> {
-        let (plot, section, layer) = address(x, y, z)?;
-        self.commit_mining(plot, section, layer, |_| Ok(()))
+        let Some(cell) = self.cell(x, y, z)? else {
+            return Ok(0);
+        };
+        self.commit_mining(cell, |_| Ok(()))
     }
 
     fn commit_mining(
         &mut self,
-        plot: [i32; 2],
-        section: u16,
-        layer: usize,
+        Cell {
+            plot,
+            section,
+            layer,
+            range,
+        }: Cell,
         commit: impl FnOnce(&Self) -> Result<(), String>,
     ) -> Result<u16, String> {
         let chunk = chunk_of(plot);
@@ -207,7 +260,7 @@ impl World {
         if index.is_ok_and(|i| self.changes.mined[i].mask[layer] & bit(plot) != 0) {
             return Ok(0);
         }
-        let count = mineable(&self.base_column(plot)?, cut(section, layer))?;
+        let count = mineable(&self.base_column(plot)?, range)?;
         if count == 0 {
             return Ok(0);
         }
@@ -235,7 +288,15 @@ impl World {
 
     /// Undo excavation without filling pre-existing air or water.
     pub fn restore_cell(&mut self, x: i64, y: u32, z: i64) -> Result<bool, String> {
-        let (plot, section, layer) = address(x, y, z)?;
+        let Some(Cell {
+            plot,
+            section,
+            layer,
+            ..
+        }) = self.cell(x, y, z)?
+        else {
+            return Ok(false);
+        };
         let Ok(i) = self.mining_index(chunk_of(plot), section) else {
             return Ok(false);
         };
@@ -258,17 +319,14 @@ impl World {
     }
 
     pub(super) fn apply_mining(&self, plot: [i32; 2], col: &mut Column<'_>) {
-        let mut cuts = self.cuts(plot).peekable();
+        let mut cuts = self.mined_layers(plot).peekable();
         if cuts.peek().is_none() {
             return;
         }
         let mut profile = col.terrain_at([0, 0]).into_owned();
         let top = profile.top;
         let gaps = &mut profile.cavities;
-        gaps.extend(cuts.map(|s| Span {
-            bottom: s.bottom,
-            top: s.top.min(top),
-        }));
+        gaps.extend(cuts.filter_map(|(section, layer)| cut(section, layer, top)));
         gaps.sort_unstable_by_key(|s| s.bottom);
         gaps.dedup_by(|next, prev| {
             if next.bottom > prev.top {
@@ -290,7 +348,10 @@ fn mineable(col: &Column<'_>, range: Span) -> Result<u16, String> {
         return Err("Cannot mine a subdivided shoreline".into());
     }
     let profile = col.terrain_at([0, 0]);
-    if range.bottom < profile.top && range.top >= profile.top && col.surface.water.is_some() {
+    if range.bottom < profile.top
+        && range.bottom / FULL == (profile.top - 1) / FULL
+        && col.surface.water.is_some()
+    {
         return Err("Mining would remove a water bed".into());
     }
     Ok((range.bottom..range.top)

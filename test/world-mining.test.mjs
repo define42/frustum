@@ -42,6 +42,7 @@ test('release, changing cell and protected surfaces cancel progress',()=>{
   mining.press(2);
   mining.step(300);
   cell.y-=4;
+  cell.min[1]-=4/3; cell.max[1]-=4/3;
   scope.current={};
   mining.aim(camera,0,0);
   mining.step(550);
@@ -64,6 +65,7 @@ test('a held touch waits for confirmation and a fresh aim between cuts',()=>{
   assert.equal(cuts.length,1);
   cuts[0][3](true);
   cell.y-=4;
+  cell.min[1]-=4/3; cell.max[1]-=4/3;
   mining.aim(camera,0,0);
   mining.step(720);
   mining.step(970);
@@ -90,4 +92,24 @@ test('two bricks in one terrain cell require separate holds and retain the full 
   mining.step(500);
   assert.equal(cuts.length,1);
   assert.deepEqual(cuts[0].slice(4),[cell.brick,cell.point]);
+});
+
+test('moving between plates inside one cell restarts the mining hold',()=>{
+  const {mining,cell,cuts,scope}=harness();
+  cell.y=32766;
+  cell.min[1]=6;
+  cell.max[1]=19/3;
+  scope.current={};
+  mining.aim(camera,0,0);
+  mining.press(1);
+  mining.step(0);
+  cell.y--;
+  cell.min[1]=17/3;
+  cell.max[1]=6;
+  scope.current={};
+  mining.aim(camera,0,0);
+  mining.step(250);
+  assert.equal(cuts.length,0);
+  mining.step(500);
+  assert.deepEqual(cuts,[[4n,32765,-4n]]);
 });

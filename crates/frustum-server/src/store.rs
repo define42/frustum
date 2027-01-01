@@ -86,7 +86,7 @@ fn identity(c: &Changes) -> (u32, u32, u32, WorldScales) {
     (c.seed, c.generator_version, c.content_checksum, c.scales)
 }
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 fn insert_removed(db: &Connection, id: WorldBrickId) -> Result<(), String> {
     let ([x, z], section) = MiningSection::containing(id.x, id.y, id.z)?;
@@ -545,7 +545,7 @@ mod tests {
     }
 
     fn excavation(x: i32, section: u16, byte: u8) -> MiningSection {
-        let mut bytes = [0; 192];
+        let mut bytes = [0; 216];
         bytes[7] = byte;
         MiningSection::from_bytes([x, -1], section, &bytes).unwrap()
     }
@@ -607,7 +607,7 @@ mod tests {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .unwrap();
-            assert_eq!(version, 3);
+            assert_eq!(version, 4);
             assert_eq!(serde_json::from_str::<Changes>(&data).unwrap(), edited());
             assert!(!data.contains("mined"));
             assert_eq!(
@@ -622,11 +622,11 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(mask.len(), 192);
+            assert_eq!(mask.len(), 216);
             assert_eq!(mask[7], 128);
             let section: MiningSection =
                 serde_json::from_value(serde_json::json!({"chunk":[-2,-1],"section":1,
-                "mask":format!("8{}", "0".repeat(383))}))
+                "mask":format!("8{}", "0".repeat(431))}))
                 .unwrap();
             assert_eq!(section, saved.mined[0]);
         }
@@ -638,7 +638,7 @@ mod tests {
         let path = dir.path().join("game.db");
         drop(Store::open(&path, &edited()).unwrap());
         let db = Connection::open(&path).unwrap();
-        for version in [1, 2] {
+        for version in [1, 2, 3] {
             db.pragma_update(None, "user_version", version).unwrap();
             assert!(Store::open(&path, &world()).is_err());
             assert_eq!(
@@ -742,8 +742,8 @@ mod tests {
             .db
             .execute("UPDATE mining_sections SET mask=zeroblob(191)", [])
             .is_err());
-        for corrupt in [[0u8; 192], {
-            let mut b = [0; 192];
+        for corrupt in [[0u8; 216], {
+            let mut b = [0; 216];
             b[191] = 1;
             b
         }] {
@@ -965,7 +965,7 @@ mod tests {
         drop(Store::open(&path, &world()).unwrap());
         db.execute_batch("PRAGMA user_version=9").unwrap();
         assert!(Store::open(&path, &edited()).is_err());
-        db.execute_batch("PRAGMA user_version=3; ALTER TABLE players RENAME TO old_players")
+        db.execute_batch("PRAGMA user_version=4; ALTER TABLE players RENAME TO old_players")
             .unwrap();
         assert!(Store::open(&path, &edited()).is_err());
         db.execute_batch(

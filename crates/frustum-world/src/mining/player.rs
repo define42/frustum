@@ -1,6 +1,6 @@
 //! Browser requests name a solid stud and Quad layer. Only the authoritative
 //! simulation supplies the player's position and the terrain being queried.
-use super::{address, cut};
+
 use crate::{camera::EYE_HEIGHT, elevation, Player, World, PLOT_STUDS};
 use crate::{physics::Query, WorldBrickId};
 use frustum_physics::{Collider, Scene, Uphill};
@@ -134,15 +134,12 @@ impl World {
             return None;
         }
         let y = y as u32;
-        let (plot, section, layer) = address(x, y, z).ok()?;
-        let solid = self
-            .visible_mining_cell(position, x, y as u16, z, plot, cut(section, layer))
-            .ok()?;
-        let base = self.base_column(plot).ok()?;
+        let (cell, solid) = self.visible_mining_cell(position, x, y, z).ok()?;
+        let base = self.base_column(cell.plot).ok()?;
         if base.shore.is_some() {
             return None;
         }
-        let range = cut(section, layer);
+        let range = cell.range;
         let supports_spawn = [0, 2]
             .into_iter()
             .all(|i| (solid.min[i]..solid.max[i]).contains(&spawn[i]))
@@ -258,16 +255,16 @@ impl World {
         &self,
         position: [f64; 3],
         x: i64,
-        y: u16,
+        y: u32,
         z: i64,
-        plot: [i32; 2],
-        range: crate::Span,
-    ) -> Result<Collider, String> {
+    ) -> Result<(super::Cell, Collider), String> {
+        // Reject invalid or distant requests before generating terrain.
+        super::address(x, y, z)?;
         let mut eye = position;
         eye[1] += EYE_HEIGHT;
         let target = [
             x as f64 + 0.5,
-            (f64::from(elevation(y)) + 0.5) / 3.,
+            (f64::from(elevation(y as u16)) + 0.5) / 3.,
             z as f64 + 0.5,
         ];
         let delta: [f64; 3] = std::array::from_fn(|i| target[i] - eye[i]);
@@ -275,16 +272,17 @@ impl World {
             return Err("Mining target is out of reach".into());
         }
 
+        let cell = self.cell(x, y, z)?.ok_or("Mining target is empty")?;
         // Clip the requested cell to actual solid terrain. A partial surface
         // or an existing cavity must not offer a nearer, imaginary hit.
         let profile = self.terrain_at([x, z])?;
         let span = profile
             .solids()
-            .find(|s| s.contains(y))
-            .and_then(|s| s.intersect(range))
+            .find(|s| s.contains(y as u16))
+            .and_then(|s| s.intersect(cell.range))
             .ok_or("Mining target is empty")?;
         let side = f64::from(PLOT_STUDS);
-        let [u, v] = plot.map(|p| f64::from(p) * side);
+        let [u, v] = cell.plot.map(|p| f64::from(p) * side);
         let solid = Collider::solid(
             [u, f64::from(elevation(span.bottom)) / 3., v],
             [u + side, f64::from(elevation(span.top)) / 3., v + side],
@@ -302,7 +300,7 @@ impl World {
             return Err("Mining target is obstructed".into());
         }
 
-        Ok(solid)
+        Ok((cell, solid))
     }
 
     /// Mine one visible cell and commit its effects while the world is exclusively
@@ -315,16 +313,8 @@ impl World {
         z: i64,
         commit: impl FnOnce(&World) -> Result<(), String>,
     ) -> Result<u16, String> {
-        let (plot, section, layer) = address(x, y, z)?;
-        self.visible_mining_cell(
-            player.state().position,
-            x,
-            y as u16,
-            z,
-            plot,
-            cut(section, layer),
-        )?;
-        let removed = self.commit_mining(plot, section, layer, commit)?;
+        let (cell, _) = self.visible_mining_cell(player.state().position, x, y, z)?;
+        let removed = self.commit_mining(cell, commit)?;
         if removed == 0 {
             return Err("Mining target is empty".into());
         }

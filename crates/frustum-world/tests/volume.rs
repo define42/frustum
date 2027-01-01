@@ -494,15 +494,18 @@ fn mining_aligns_uneven_surfaces_to_bedrock() {
         let u = x as i64 * 8;
         w.edit_terrain(p, elevation(top)).unwrap();
         assert_eq!(w.mine_cell(u, 32768, 0).unwrap(), 0);
-        assert_eq!(
-            w.mine_cell(u + 7, u32::from(top - 1), 7).unwrap(),
-            top - 32764
-        );
+        let step = if top == 32768 { 4 } else { 1 };
+        for y in (32764..top).rev().step_by(step) {
+            assert_eq!(w.mine_cell(u + 7, u32::from(y), 7).unwrap(), step as u16);
+            assert_eq!(w.terrain_at([u, 0]).unwrap().top, y + 1 - step as u16);
+        }
         assert_eq!(w.mine_cell(u, 32764, 0).unwrap(), 0);
         assert_eq!(w.sample(p).elevation, elevation(32764));
         assert_eq!(w.mine_cell(u, 32763, 0).unwrap(), 4);
         assert_eq!(w.terrain_at([u, 0]).unwrap().top, 32760);
-        assert!(w.restore_cell(u, 32765, 0).unwrap());
+        for y in (32764..top).step_by(step) {
+            assert!(w.restore_cell(u, u32::from(y), 0).unwrap());
+        }
         assert_eq!(w.terrain_at([u, 0]).unwrap().cavities, [span(32760, 32764)]);
         assert!(w.restore_cell(u, 32760, 0).unwrap());
         assert_eq!(w.terrain_at([u, 0]).unwrap(), TerrainColumn::flat(top));
@@ -583,13 +586,13 @@ fn mining_rejects_bad_addresses_and_corrupt_masks() {
     assert!(w.restore_cell(0, u32::MAX, 0).is_err());
     w.edit_column([0, 0], TerrainColumn::flat(SKY_LIMIT))
         .unwrap();
-    assert_eq!(w.mine_cell(0, 65534, 0).unwrap(), 3);
-    assert_eq!(w.terrain_at([0, 0]).unwrap().top, 65532);
+    assert_eq!(w.mine_cell(0, 65534, 0).unwrap(), 1);
+    assert_eq!(w.terrain_at([0, 0]).unwrap().top, 65534);
     let mut duplicate = w.changes().clone();
     duplicate.mined.push(duplicate.mined[0].clone());
     assert!(World::restore(duplicate, pack()).is_err());
     let mut save = serde_json::to_value(w.changes()).unwrap();
-    for mask in ["0".repeat(384), "f".repeat(384), "xyz".into()] {
+    for mask in ["0".repeat(432), "f".repeat(432), "xyz".into()] {
         save["mined"][0]["mask"] = mask.into();
         assert!(serde_json::from_value(save.clone())
             .ok()
@@ -648,7 +651,14 @@ fn generated_grassland_uses_the_same_grid_at_different_elevations() {
     let mut w = World::configured(201, pack()).unwrap();
     for (z, top) in [(0, 32768u16), (16, 32767), (24, 32766)] {
         assert_eq!(w.terrain_at([0, z]).unwrap().top, top);
-        assert_eq!(w.mine_cell(0, u32::from(top - 1), z).unwrap(), top - 32764);
+        let mut current = top;
+        while current > 32764 {
+            let removed = w.mine_cell(0, u32::from(current - 1), z).unwrap();
+            assert_eq!(removed, if current % 4 == 0 { 4 } else { 1 });
+            current -= removed;
+            w = World::restore(w.changes().clone(), pack()).unwrap();
+            assert_eq!(w.terrain_at([0, z]).unwrap().top, current);
+        }
         assert_eq!(w.terrain_at([0, z]).unwrap().top, 32764);
     }
     assert!(w.changes().edits.is_empty());
@@ -693,14 +703,24 @@ fn crosshair_finds_partial_surfaces_and_tracks_the_next_cut() {
     assert!(spawn.protected);
     let point = w.mining_target(feet, eye, [-7., -4.65, 0.], feet).unwrap();
     assert_eq!((point.x, point.y, point.z), (-4, 32766, 4));
-    assert_eq!(point.min, [-8., 16. / 3., 0.]);
+    assert_eq!(point.min, [-8., 18. / 3., 0.]);
     assert_eq!(point.max, [0., 19. / 3., 8.]);
     assert!(!point.protected);
     assert_eq!(
         w.mine_for_player(&player, point.x, point.y, point.z, |_| Ok(()))
             .unwrap(),
-        3
+        1
     );
+    for y in [32765, 32764] {
+        let next = w.mining_target(feet, eye, [-7., -4.65, 0.], feet).unwrap();
+        assert_eq!(next.y, y);
+        assert!((next.max[1] - next.min[1] - 1. / 3.).abs() < 1e-8);
+        assert_eq!(
+            w.mine_for_player(&player, next.x, next.y, next.z, |_| Ok(()))
+                .unwrap(),
+            1
+        );
+    }
     let next = w.mining_target(feet, eye, [-7., -4.65, 0.], feet).unwrap();
     assert_eq!(next.y, 32763);
     assert_eq!(next.max, [0., 16. / 3., 8.]);
@@ -722,4 +742,36 @@ fn chase_camera_cannot_target_through_a_wall_or_out_of_reach() {
     assert!(w.mining_target(feet, [24.5, 20., 4.], down, feet).is_none());
     w.edit_terrain([1, 0], 45).unwrap();
     assert!(w.mining_target(feet, eye, down, feet).is_none());
+}
+
+#[test]
+fn side_hit_removes_only_the_middle_plate_and_round_trips() {
+    let mut w = World::new(201, pack()).unwrap();
+    w.edit_terrain([0, 0], 4).unwrap();
+    w.edit_terrain([-1, 0], 19).unwrap();
+    let player = w.spawn_player([4., 4.]).unwrap();
+    let feet = player.state().position;
+    let eye = [4., feet[1] + frustum_world::camera::EYE_HEIGHT, 4.];
+    let hit = w
+        .mining_target(feet, eye, [-4., 17.5 / 3. - eye[1], 0.], feet)
+        .unwrap();
+    assert_eq!(hit.y, 32765);
+    assert_eq!(hit.min, [-8., 17. / 3., 0.]);
+    assert_eq!(hit.max, [0., 6., 8.]);
+    assert_eq!(
+        w.mine_for_player(&player, hit.x, hit.y, hit.z, |_| Ok(()))
+            .unwrap(),
+        1
+    );
+    let bytes = serde_json::to_vec(w.changes()).unwrap();
+    let mut w = World::restore(serde_json::from_slice(&bytes).unwrap(), pack()).unwrap();
+    assert_eq!(
+        w.terrain_at([-1, 4]).unwrap().cavities,
+        [span(32765, 32766)]
+    );
+    for y in 32764..32767 {
+        assert_eq!(w.is_mined(-1, y, 4).unwrap(), y == 32765);
+    }
+    assert!(w.restore_cell(-1, 32765, 4).unwrap());
+    assert!(w.changes().mined.is_empty());
 }

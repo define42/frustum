@@ -1617,12 +1617,12 @@ mod tests {
         let reply = game.play(a, mine(7, 32766, 9)).unwrap().unwrap();
         assert_eq!(
             reply,
-            json!({"type":"mineAck","x":7,"y":32766,"z":9,"removedQuads":3,"revision":3})
+            json!({"type":"mineAck","x":7,"y":32766,"z":9,"removedQuads":1,"revision":3})
         );
         assert_eq!(old.terrain_at([7, 9]).unwrap().top, 32767);
-        assert_eq!(game.world.terrain_at([7, 9]).unwrap().top, 32764);
+        assert_eq!(game.world.terrain_at([7, 9]).unwrap().top, 32766);
         assert!(game
-            .play(b, mine(6, 32765, 9))
+            .play(b, mine(6, 32766, 9))
             .unwrap_err()
             .contains("empty"));
         assert!(game
@@ -1723,7 +1723,7 @@ mod tests {
         let (id, _) = game.join(None, false).unwrap();
         let before = game.world.plot([-1, 0]).unwrap();
         let reply = game.play(id, mine(-1, 32766, 4)).unwrap().unwrap();
-        assert_eq!(reply["removedQuads"], 3);
+        assert_eq!(reply["removedQuads"], 1);
         assert_eq!(game.revision, 4);
         game.admin(Operation::Reload {
             revision: 4,
@@ -1731,7 +1731,7 @@ mod tests {
         })
         .unwrap();
         let after = game.world.plot([-1, 0]).unwrap();
-        assert_eq!(after.surface.elevation, 16);
+        assert_eq!(after.surface.elevation, 18);
         assert_eq!(&after.parts[1..], &before.parts[1..]);
     }
 
@@ -1774,7 +1774,7 @@ mod tests {
         }
         let landed = game.guests[&id].player.state();
         assert!(landed.grounded);
-        assert_eq!(landed.position[1], position[1] - 1.);
+        assert!((landed.position[1] - position[1] + 1. / 3.).abs() < 1e-6);
     }
 
     #[test]
@@ -1802,7 +1802,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            game.play(id, mine(4, 32763, 11)).unwrap_err(),
+            game.play(id, mine(4, 32765, 11)).unwrap_err(),
             "Could not save mining edit"
         );
         assert_eq!(game.world.changes(), &before);
@@ -1813,8 +1813,8 @@ mod tests {
             game.step();
         }
         assert_eq!(
-            game.play(id, mine(4, 32763, 11)).unwrap().unwrap()["removedQuads"],
-            4
+            game.play(id, mine(4, 32765, 11)).unwrap().unwrap()["removedQuads"],
+            1
         );
         assert_eq!(game.revision, 3);
     }
@@ -1901,7 +1901,7 @@ mod tests {
             pack: None,
         })
         .unwrap();
-        assert_eq!(game.world.terrain_at([0, 8]).unwrap().top, 32764);
+        assert_eq!(game.world.terrain_at([0, 8]).unwrap().top, 32766);
         assert!(game.world.is_mined(7, 103, 15).unwrap());
         let local = Region {
             center: [0, 0],
@@ -1917,7 +1917,7 @@ mod tests {
             game.revision,
             vec![WorldAction::RestoreCell {
                 x: 7,
-                y: 32764,
+                y: 32766,
                 z: 8,
             }],
         )

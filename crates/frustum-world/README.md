@@ -92,9 +92,9 @@ Trees, building parts, paving, slopes, doors and individual packed shore courses
 
 ### Mining cells
 
-`World::mine_cell(x, y, z)` removes the solid terrain in one 8 × 8 stud cell, up to 4 Quads deep. X and Z are signed world studs. Y is an absolute Quad layer above bedrock, from 0 through 65,534. All three axes round down from the world origin. For example, X = −1 selects studs −8 through −1. Y = 95 selects layers 92 through 95, even when the adjacent surface has a different height.
+`World::mine_cell(x, y, z)` removes the solid terrain in one 8 × 8 stud cell, up to 4 Quads deep. X and Z are signed world studs. Y is an absolute Quad layer above bedrock, from 0 through 65,534. Full bricks align to multiples of four Quads above bedrock. Any remaining surface layers are individually removable 8 × 8 Quad plates. For example, X = −1 selects studs −8 through −1. In a full brick, Y = 95 selects layers 92 through 95, even when the adjacent surface has a different height.
 
-To dig from above, target the layer just below the current top. For a top of 32,767 the first cut removes three Quads down to 32,764. The next cut removes four down to 32,760. Mining the lowest cell exposes the bedrock floor at zero. The topmost sky cell contains only three layers.
+To dig from above, target the layer just below the current top. For a top of 32,767 the first three cuts each remove one plate, lowering the top to 32,766, then 32,765, then 32,764. The next cut removes a full brick down to 32,760. Mining a plate from the side leaves the plates above and below in place. Mining the lowest cell exposes the bedrock floor at zero. The topmost sky cell contains only three layers.
 
 ```rust,ignore
 let top = world.terrain_at([x, z])?.top;
@@ -105,7 +105,7 @@ if let Some(y) = top.checked_sub(1) {
 
 The result counts solid Quad layers removed. Repeating the operation or targeting existing air returns zero. Use `is_mined` to check the excavation bit and `restore_cell` to clear it. Existing caves and water remain in place. A surface cut lowers the terrain without changing the mounting height of features. The generator reconstructs that height from the plot before applying excavation masks, keeping each original `WorldBrickId` stable across saves. Natural water beds and subdivided shorelines reject surface cuts. Restore the affected masks before replacing an excavated plot with a terrain or section edit. Regenerating a chunk clears its masks.
 
-Each modified section stores 24 horizontal layers of 64 bits, or 192 bytes of mask data. The optional `mined` array in a save encodes each mask as 384 hexadecimal characters to preserve all bits in JavaScript. Each word covers one layer from the bottom up, with bit index `8 * local_plot_z + local_plot_x`. Empty sections disappear. Excavations consume no plot edits and can produce more than 32 cavities in a derived column. The authored column limits still apply to explicit replacements.
+Each modified section stores 27 words of 64 bits (216 bytes). The first 24 record full bricks from the bottom up. The last three record individual plates from the bottom of each plot’s original partial surface cell, only in the section containing that surface. The optional `mined` array in a save encodes each mask as 432 hexadecimal characters to preserve all bits in JavaScript. Each word uses bit index `8 * local_plot_z + local_plot_x`. Empty sections disappear. Excavations consume no plot edits and can produce more than 32 cavities in a derived column. The authored column limits still apply to explicit replacements.
 
 ### Editing a section
 

@@ -56,7 +56,7 @@ function createMining() {
     lastAim = inputs;
     const view = miningView(camera,cx,cz);
     target = read(api.mining_target(...player.position,...view.origin,...view.ray));
-    const next = target?.brick ? JSON.stringify(target.brick) : target && [Math.floor(target.x/8),Math.floor(target.y/4),Math.floor(target.z/8)].join();
+    const next = target?.brick ? JSON.stringify(target.brick) : target && [...target.min,...target.max].join();
     if (next !== key) reset();
     key = next;
     const path = target ? view.outline(target) : '';

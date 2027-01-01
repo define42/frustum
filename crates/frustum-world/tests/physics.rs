@@ -585,7 +585,9 @@ fn excavation_preserves_house_floor_door_and_paved_starts() {
     let inside = Player::spawn(&w, [12., 7. / 3., 17.5]).unwrap();
     let road = w.spawn_player([4., -4.]).unwrap().state().position;
     for (x, z) in [(12, 17), (4, -4)] {
-        assert_eq!(w.mine_cell(x, 32750, z).unwrap(), 3);
+        for y in (32748..=32750).rev() {
+            assert_eq!(w.mine_cell(x, y, z).unwrap(), 1);
+        }
         assert_eq!(w.mine_cell(x, 32747, z).unwrap(), 4);
     }
     let mut w = World::restore(w.changes().clone(), pack()).unwrap();

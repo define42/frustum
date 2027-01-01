@@ -103,8 +103,8 @@ RUN = """
       else {
         const {chunk,i,y} = ground[n], section = Math.floor(y/96);
         const key = chunk+':'+section;
-        if(!sections.has(key)) sections.set(key,{chunk,section,words:Array(24).fill(0n)});
-        sections.get(key).words[Math.floor((y%96)/4)] |= 1n<<BigInt(i);
+        if(!sections.has(key)) sections.set(key,{chunk,section,words:Array(27).fill(0n)});
+        sections.get(key).words[y%4===3 ? Math.floor((y%96)/4) : 24+y%4] |= 1n<<BigInt(i);
       }
       if ((n+1)%batch===0) {
         const mined = [...sections.values()].map(({chunk,section,words})=>({

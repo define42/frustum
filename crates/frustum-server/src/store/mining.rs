@@ -15,7 +15,7 @@ pub(super) const SCHEMA: &str = "
         chunk_z INTEGER NOT NULL CHECK(chunk_z BETWEEN -268435456 AND 268435455),
         section_y INTEGER NOT NULL CHECK(section_y BETWEEN 0 AND 682),
         revision INTEGER NOT NULL CHECK(revision>0),
-        mask BLOB NOT NULL CHECK(length(mask)=192),
+        mask BLOB NOT NULL CHECK(length(mask)=216),
         PRIMARY KEY(chunk_x,chunk_z,section_y)
     ) STRICT, WITHOUT ROWID;
     CREATE TABLE removed_bricks (

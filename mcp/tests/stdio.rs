@@ -2280,7 +2280,7 @@ fn mining_uses_world_studs_and_absolute_quad_layers() {
     let mut s = world_server();
     s.run("edit_terrain", json!({"plot":[-1,0],"elevation":19}));
     let cell = json!({"x":-1,"y":32766,"z":0});
-    assert_eq!(s.run("mine_cell", cell.clone())["removedQuads"], 3);
+    assert_eq!(s.run("mine_cell", cell.clone())["removedQuads"], 1);
     assert_eq!(s.run("mine_cell", cell.clone())["removedQuads"], 0);
     assert_eq!(s.run("restore_cell", cell)["restored"], true);
 }
