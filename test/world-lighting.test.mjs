@@ -51,14 +51,14 @@ test('only visible road lenses light the world, relative to their chunk and actu
   const road = {feature:'paving.road',elevation:18,parts:[
     [lens,1,30,3], [lens-(1n<<48n),1,30,2], [lens-(7n<<56n),1,30,4],
   ]};
-  const tile = {feature:'paving.tunnel',featureY:6,elevation:120,parts:[[lens|(1n<<45n),0,24,1]]};
+  const tile = {feature:'paving.tunnel',featureY:6,elevation:120,parts:[[lens|(1n<<45n),0,33,1]]};
   const chunk = {x:-200000001,z:2,tiles:[road,{...road,feature:'building.house'},
     ...Array(7).fill({}),tile]};
   const cache = new Map([['west',chunk]]);
   v.roadLights(cache,chunk.x+1,2,[-60,0,4]);
-  assert.deepEqual(v.lamps,[-61.5,16,3.5,1, -55.5,10,10.5,-1]);
+  assert.deepEqual(v.lamps,[-61.5,16,3.5,1, -55.5,13,10.5,-1]);
   v.roadLights(cache,chunk.x,2,[10,0,10]);
-  assert.deepEqual(v.lamps,[8.5,10,10.5,-1, 2.5,16,3.5,1]);
+  assert.deepEqual(v.lamps,[8.5,13,10.5,-1, 2.5,16,3.5,1]);
   chunk.tiles = [];
   chunk.roadLights = undefined;
   v.roadLights(cache,chunk.x,2,[10,0,10]);

@@ -10,7 +10,11 @@ use frustum_content::Placement;
 use std::borrow::Cow;
 
 const GIRDER: i32 = 4;
-const CEILING: i32 = 30;
+// Measure eight full bricks of clearance from the top of the paving.
+// The lamp is one Quad deep and the lintel above it is one full brick.
+const LIGHT_BOTTOM: i32 = 1 + 8 * 4;
+const LINTEL_BOTTOM: i32 = LIGHT_BOTTOM + 1;
+pub(super) const TUNNEL_HEIGHT: i32 = LINTEL_BOTTOM + 4;
 const STONE: u32 = 0x7d8893;
 const DARK: u32 = 0x3c4957;
 const TRIM: u32 = 0xd7d5c7;
@@ -31,7 +35,7 @@ impl Deck {
     pub(crate) fn terrain_height(&self, natural: i32, wet: bool) -> i32 {
         match self.structure {
             Structure::Ground => self.base,
-            Structure::Tunnel => natural.max(self.base + CEILING + 5),
+            Structure::Tunnel => natural.max(self.base + TUNNEL_HEIGHT + 5),
             Structure::Bridge if wet => natural,
             Structure::Bridge => self.base - GIRDER,
         }
@@ -61,7 +65,7 @@ impl Deck {
                     top: absolute_y(surface.elevation).unwrap(),
                     cavities: vec![Span {
                         bottom: absolute_y(self.base).unwrap(),
-                        top: absolute_y(self.base + CEILING).unwrap(),
+                        top: absolute_y(self.base + TUNNEL_HEIGHT).unwrap(),
                     }],
                     water: vec![],
                 }));
@@ -134,18 +138,18 @@ impl Builder<'_> {
 
     fn tunnel(&mut self, outer: bool, along: i32, lights: bool) {
         // Recessed stone walls, stepped shoulders and a continuous lintel.
-        // Leave at least 24 Quads over both traffic lanes.
         if outer {
+            let shoulder = LINTEL_BOTTOM - 4;
             self.block([0, 1, 0], [1, 4, 8], DARK);
             self.block([0, 5, 0], [1, 1, 8], 0xffb23c);
-            self.block([0, 6, 0], [1, 16, 8], STONE);
-            self.block([0, 22, 0], [2, 4, 8], STONE);
-            self.block([0, 26, 0], [4, 4, 8], TRIM);
-            self.block([4, 26, 0], [4, 4, 8], STONE);
+            self.block([0, 6, 0], [1, shoulder - 6, 8], STONE);
+            self.block([0, shoulder, 0], [2, 4, 8], STONE);
+            self.block([0, LINTEL_BOTTOM, 0], [4, 4, 8], TRIM);
+            self.block([4, LINTEL_BOTTOM, 0], [4, 4, 8], STONE);
         } else {
-            self.block([0, 26, 0], [8, 4, 8], STONE);
+            self.block([0, LINTEL_BOTTOM, 0], [8, 4, 8], STONE);
             if lights && along % 16 == 0 {
-                self.block([1, 25, 2], [2, 1, 4], LIGHT);
+                self.block([1, LIGHT_BOTTOM, 2], [2, 1, 4], LIGHT);
             }
         }
     }

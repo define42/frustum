@@ -6,7 +6,7 @@ use super::{
     grade, land_cost, neighbor, rim, terrain, touches_unrelated_street, Grid, Home, Node, Point,
     World, CELLS, CELL_PLOTS, CELL_STUDS, CUT_FILL, HALF_TREADS, N,
 };
-use crate::RoadSettings;
+use crate::{roads::structures::TUNNEL_HEIGHT, RoadSettings};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -218,7 +218,11 @@ fn links(
                         bridge: true,
                         level: level.max(18),
                     })
-                } else if settings.tunnels && !bank && peak >= level + 30 && floor >= level - 8 {
+                } else if settings.tunnels
+                    && !bank
+                    && peak >= level + TUNNEL_HEIGHT
+                    && floor >= level - 8
+                {
                     Some(Span {
                         bridge: false,
                         level,

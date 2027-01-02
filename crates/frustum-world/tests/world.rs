@@ -1238,8 +1238,8 @@ fn roads_keep_the_water_below_a_bridge_and_the_hill_above_a_tunnel() {
     assert_eq!(tunnel.feature().unwrap().id, "paving.tunnel");
     let profile = world.terrain_at([1750, 1466]).unwrap();
     let base = absolute_y(tunnel.feature_y).unwrap();
-    assert_eq!(profile.clearance(base + 1), Some((base, Some(base + 30))));
-    assert!(profile.is_solid(base + 30) && profile.top >= base + 35);
+    assert_eq!(profile.clearance(base + 1), Some((base, Some(base + 38))));
+    assert!(profile.is_solid(base + 38) && profile.top >= base + 43);
 
     // Cross both portals and both banks without jumping.
     for (start, movement, ticks, axis, beyond) in [
@@ -1268,6 +1268,7 @@ fn roads_keep_the_water_below_a_bridge_and_the_hill_above_a_tunnel() {
 fn roads_place_structures_and_furniture_without_overlapping_paving() {
     let world = World::configured(201, pack()).unwrap();
     let restored = World::restore(world.changes().clone(), pack()).unwrap();
+    let mut tunnel_clearance = [BTreeSet::new(), BTreeSet::new()];
     for (x, z, width, depth, kind) in [
         (86, 58, 4, 8, "paving.bridge"),
         (214, 182, 16, 4, "paving.tunnel"),
@@ -1291,6 +1292,13 @@ fn roads_place_structures_and_furniture_without_overlapping_paving() {
                 for i in u..u + i32::from(brick.studs_x) {
                     for j in v..v + i32::from(brick.studs_z) {
                         assert!((0..8).contains(&i) && (0..8).contains(&j));
+                        // The east-west bore has two 12-stud lanes between
+                        // 4-stud sidewalks. Measure from the paving top.
+                        let across = (coord[1] - z) * PLOT_STUDS + j;
+                        if kind == "paving.tunnel" && y > 0 && (4..28).contains(&across) {
+                            let lane = (across / 16) as usize;
+                            tunnel_clearance[lane].insert((brick.emission > 0, y - 1));
+                        }
                         for k in y..y + height {
                             assert!(used.insert([i, k, j]), "overlap at {coord:?} on {part:?}");
                         }
@@ -1299,6 +1307,10 @@ fn roads_place_structures_and_furniture_without_overlapping_paving() {
             }
         }
         assert!(found, "missing {kind}");
+    }
+    for lane in tunnel_clearance {
+        // Eight full bricks fit under the lights, with an extra Quad elsewhere.
+        assert_eq!(lane, BTreeSet::from([(true, 32), (false, 33)]));
     }
 }
 
