@@ -8,7 +8,7 @@ use frustum_brick::{
     id::{BrickId, Parameters, HANDLE_COLORS},
     Height, Shape, DOOR_DESIGNS,
 };
-use frustum_content::{repack_chunk_bricks, Placement};
+use frustum_placement::{repack_chunk_bricks, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +55,19 @@ pub struct DoorOverride {
     #[schemars(range(max = 31))]
     pub handle_color: u8,
     pub tile: bool,
+}
+
+impl DoorOverride {
+    /// Quarter turn about the installed hinge, viewed from the street.
+    pub fn swing(self, right: bool) -> i8 {
+        if !self.open {
+            0
+        } else if right != self.outward {
+            1
+        } else {
+            -1
+        }
+    }
 }
 
 impl Default for DoorOverride {
@@ -219,7 +232,11 @@ impl Builder {
             let mut v = z;
             while v < z + d {
                 let b = (z + d - v).min(8 - v % 8);
-                let [sx, sz] = if p.direction % 2 == 0 { [a, b] } else { [b, a] };
+                let [sx, sz] = if p.direction.is_multiple_of(2) {
+                    [a, b]
+                } else {
+                    [b, a]
+                };
                 p.studs_x = sx as u8;
                 p.studs_z = sz as u8;
                 self.parts.push(Placement {
@@ -349,13 +366,7 @@ impl Builder {
             key: format!("door-{side}"),
             brick_id: BrickId::encode(leaf).expect("valid door").raw(),
             at,
-            swing: if !door.open {
-                0
-            } else if right != door.outward {
-                1
-            } else {
-                -1
-            },
+            swing: door.swing(right),
         });
     }
 
@@ -618,32 +629,39 @@ fn rotated(plan: &Plan) -> Result<Building, String> {
             return Err("Door handle color must be 0–31".into());
         }
     }
-    let mut b = unrotated(plan);
-    let mut size = [b.width, b.depth];
-    let mut door = [b.width / 2, b.depth - 1];
-    for _ in 0..plan.direction {
-        for p in &mut b.parts {
-            let mut id = BrickId::try_from(p.brick_id)
-                .map_err(|e| e.to_string())?
-                .decode();
-            let d = if id.direction % 2 == 0 {
-                id.studs_z
-            } else {
-                id.studs_x
-            };
-            let [x, y, z] = p.at;
-            p.at = [size[1] - z - i32::from(d), y, x];
-            id.direction = (id.direction + 1) % 4;
-            p.brick_id = BrickId::encode(id).map_err(|e| e.to_string())?.raw();
-        }
-        door = [size[1] - door[1], door[0]];
-        size.swap(0, 1);
-    }
-    Ok(Building {
-        size,
-        door,
+    let b = unrotated(plan);
+    Building {
+        size: [b.width, b.depth],
+        door: [b.width / 2, b.depth - 1],
         parts: b.parts,
-    })
+    }
+    .turned(plan.direction)
+}
+
+impl Building {
+    /// Turn a complete model clockwise in its plot-aligned footprint.
+    /// The entrance is an edge coordinate, while bricks use minimum corners.
+    pub fn turned(mut self, turns: u8) -> Result<Self, String> {
+        for _ in 0..turns % 4 {
+            for p in &mut self.parts {
+                let mut id = BrickId::try_from(p.brick_id)
+                    .map_err(|e| e.to_string())?
+                    .decode();
+                let d = if id.direction.is_multiple_of(2) {
+                    id.studs_z
+                } else {
+                    id.studs_x
+                };
+                let [x, y, z] = p.at;
+                p.at = [self.size[1] - z - i32::from(d), y, x];
+                id.direction = (id.direction + 1) % 4;
+                p.brick_id = BrickId::encode(id).map_err(|e| e.to_string())?.raw();
+            }
+            self.door = [self.size[1] - self.door[1], self.door[0]];
+            self.size.swap(0, 1);
+        }
+        Ok(self)
+    }
 }
 
 /// Generate a building on a flat pad at the start of a chunk.
@@ -658,7 +676,7 @@ pub fn generate_at(plan: &Plan, plot: [i32; 2]) -> Result<Building, String> {
     let door = building.door;
     // Work in local studs even for sites near the signed plot limits.
     let origin = plot.map(|p| -p.rem_euclid(8) * 8);
-    let lintel = if plan.direction % 2 == 0 {
+    let lintel = if plan.direction.is_multiple_of(2) {
         [door[0] - 4, 24, door[1] - 1]
     } else {
         [door[0] - 1, 24, door[1] - 4]

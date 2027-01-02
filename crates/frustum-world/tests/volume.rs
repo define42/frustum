@@ -215,6 +215,7 @@ fn ordinary_edits_and_construction_respect_the_whole_vertical_envelope() {
     use frustum_world::{Structure, MAX_ELEVATION, MIN_ELEVATION};
     let mut world = World::new(201, pack()).unwrap();
     let house = |elevation| Structure {
+        template: None,
         id: "test".into(),
         plot: [0, 0],
         elevation,

@@ -31,6 +31,11 @@ pub(super) fn cell(site: &Site, forms: &[Formation], group: &FormationGroup) -> 
     let phase = |shift| ((group.salt >> shift) & 0xffffu64) as i64 % spacing;
     let (x, z) = (site.x + phase(16), site.z + phase(32));
     let (a, b) = (grid(x), grid(z));
+    // Sample the whole cell on a separate channel so changing the chance
+    // preserves the shape, orientation and position of accepted sites.
+    if group.chance < 100 && hash(site.seed, a, b, !group.salt) % 100 >= u64::from(group.chance) {
+        return None;
+    }
     let key = hash(site.seed, a, b, group.salt);
     let x = x - a * spacing - (key % 5) as i64 + 2;
     let z = z - b * spacing - ((key >> 8) % 5) as i64 + 2;

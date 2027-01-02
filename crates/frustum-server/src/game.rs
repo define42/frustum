@@ -317,9 +317,13 @@ impl Region {
             // that would otherwise be regenerated inside this region.
             (0..size[1]).any(|z| {
                 (0..size[0]).any(|x| {
+                    let p = [plot[0] + x, plot[1] + z];
                     world
-                        .scenery_proposal([plot[0] + x, plot[1] + z])
-                        .is_some_and(|s| intersects(s.plot, s.footprint.size))
+                        .building_proposal(p)
+                        .is_some_and(|(anchor, size)| intersects(anchor, size))
+                        || world
+                            .scenery_proposal(p)
+                            .is_some_and(|s| intersects(s.plot, s.footprint.size))
                 })
             })
         };
@@ -1553,6 +1557,7 @@ mod tests {
         let mut old = current.world.changes().clone();
         for (id, z) in [("front", 1), ("back", 4)] {
             old.buildings.push(Structure {
+                template: None,
                 id: id.into(),
                 plot: [0, z],
                 elevation: 9,
@@ -1586,6 +1591,7 @@ mod tests {
                 },
                 WorldAction::Building {
                     building: Structure {
+                        template: None,
                         id: "home".into(),
                         plot: [0, 1],
                         elevation: 9,
@@ -2329,6 +2335,31 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_outside_the_streamed_region_suppresses_the_entire_building() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let bytes = Registry::load(path).unwrap().compile().unwrap();
+        let pack = || Pack::from_bytes(&bytes).unwrap();
+        let mut world = World::new(80, pack()).unwrap();
+        let visible = [-48, 42];
+        let outside = [-49, 42];
+        let view = Region {
+            center: chunk_of(visible),
+            radius: 0,
+        };
+        assert!(!view.contains(chunk_of(outside)));
+        let building = world.building_at(visible).unwrap();
+        assert_eq!(world.building_at(outside), Some(building.clone()));
+        world.set_door(&building.id, false).unwrap();
+        let restored = World::restore(view.changes(&world), pack()).unwrap();
+        assert!(!restored.building_at(visible).unwrap().plan.open);
+        world.set_door(&building.id, true).unwrap();
+        world.edit_terrain(outside, 20).unwrap();
+        let hidden = World::restore(view.changes(&world), pack()).unwrap();
+        assert!(hidden.building_at(visible).is_none());
+        assert_eq!(hidden.plot(visible).unwrap(), world.plot(visible).unwrap());
+    }
+
+    #[test]
     fn walking_streams_distant_edits_but_only_nearby_players() {
         use frustum_world::{Structure, PLOTS, PLOT_STUDS};
 
@@ -2345,6 +2376,7 @@ mod tests {
         for (name, x) in [("west", -WALK_EDIT_RADIUS * PLOTS - 1), ("east", end)] {
             world
                 .place_building(Structure {
+                    template: None,
                     id: name.into(),
                     plot: [x, 2],
                     elevation: 22,

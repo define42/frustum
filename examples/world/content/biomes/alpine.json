@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "alpine",
-  "version": 3,
+  "version": 4,
   "ground": "0x173000037EFEB4E7",
   "world": {
     "particles": [
@@ -22,11 +22,13 @@
   },
   "temperature": [-50, 0],
   "moisture": [0, 100],
-  "density": 26,
+  "density": 11,
   "vegetation": [
-    {"template": "tall-snow-fir", "weight": 5},
+    {"template": "tall-snow-fir", "weight": 5}
+  ],
+  "sceneryChance": 15,
+  "scenery": [
     {"template": "granite", "weight": 4},
     {"template": "fieldstones", "weight": 3}
-  ],
-  "buildings": []
+  ]
 }

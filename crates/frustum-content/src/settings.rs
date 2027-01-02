@@ -3,14 +3,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum HouseStyle {
-    Classic,
-    Coastal,
-    Orchard,
-}
-
 /// Optional subdivision of unoccupied dry terrain plots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -70,12 +62,9 @@ pub struct BiomeSettings {
     pub preserve_peaks: bool,
     /// Allow the shared city landmark on suitable sites in this biome.
     pub landmark: bool,
-    /// Equally likely palette choices. Repeated entries give extra weight.
-    #[schemars(length(min = 1, max = 64))]
-    pub house_styles: Vec<HouseStyle>,
-    /// Allowed door design indices. Repeated entries give extra weight.
-    #[schemars(length(min = 1, max = 64), inner(range(max = 4)))]
-    pub door_designs: Vec<u8>,
+    /// Percentage of root formation cells to try, including linked shapes.
+    #[schemars(range(max = 100))]
+    pub formation_chance: u8,
     /// Local landforms. Links refer to IDs in this biome.
     #[schemars(length(max = 32))]
     pub formations: Vec<crate::Formation>,
@@ -102,12 +91,7 @@ impl Default for BiomeSettings {
             green_tint: false,
             preserve_peaks: false,
             landmark: false,
-            house_styles: vec![
-                HouseStyle::Classic,
-                HouseStyle::Coastal,
-                HouseStyle::Orchard,
-            ],
-            door_designs: (0..frustum_brick::DOOR_DESIGNS.len() as u8).collect(),
+            formation_chance: 100,
             formations: Vec::new(),
             particles: Vec::new(),
             surfaces: Default::default(),
@@ -228,21 +212,13 @@ impl BiomeSettings {
                 "invalid regionSize, transitionWidth, elevationOffset, roughness or peakBoost",
             );
         }
-        if !(1..=64).contains(&self.house_styles.len())
-            || !(1..=64).contains(&self.door_designs.len())
-            || self
-                .door_designs
-                .iter()
-                .any(|&i| usize::from(i) >= frustum_brick::DOOR_DESIGNS.len())
-        {
-            return Err("expected 1–64 houseStyles and valid doorDesigns");
-        }
         if self.water.is_some() && (!self.formations.is_empty() || !self.surfaces.is_empty()) {
             return Err("formations and surfaces belong to land biomes");
         }
         crate::particle::validate(&self.particles, false)?;
         let groups = crate::formation::validate(
             &self.formations,
+            self.formation_chance,
             Self::REGIONAL_BASELINE + i64::from(self.elevation_offset),
             &self.surfaces,
         )?;

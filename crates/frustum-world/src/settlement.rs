@@ -2,7 +2,7 @@
 //! in each reserved plot, so rendering and contact queries stay chunk-local.
 use crate::building_parts::{partition, BuildingPlot};
 use crate::{chunk_of, Edit, World, MAX_EDITS, MAX_FEATURE_PARTS, PLOT_STUDS};
-use frustum_architecture::{generate_at, DoorLayout, Plan};
+use frustum_architecture::{DoorLayout, Plan};
 use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
@@ -19,6 +19,9 @@ pub const MAX_BUILDINGS: usize = 128;
 pub struct Structure {
     /// A unique, stable name within this world.
     pub id: String,
+    /// Optional pack template. The plan holds the current rotation and door state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     /// Northwest plot after rotating the plan.
     pub plot: [i32; 2],
     /// Top of the prepared building site, in Quad layers.
@@ -38,6 +41,12 @@ pub enum DoorLeaf {
 }
 
 impl Structure {
+    pub(super) fn procedural(&self, pack: &frustum_content::Pack) -> bool {
+        self.template
+            .as_ref()
+            .is_none_or(|name| pack.generator(name).is_some())
+    }
+
     /// A partially open pair offers to open the remaining leaf.
     pub fn door_open(&self, leaf: DoorLeaf) -> bool {
         let left = self.plan.open;
@@ -81,7 +90,7 @@ impl Structure {
 pub(crate) struct Lot {
     name: String,
     pub elevation: i32,
-    size: [i32; 2],
+    pub(super) size: [i32; 2],
     door: [i32; 2],
     pub geometry: BuildingPlot,
     pub(super) doors: Vec<crate::door::StreetDoor>,
@@ -116,7 +125,7 @@ impl World {
         if let Some(b) = self.structure(id) {
             return self.lots.get(&b.plot).map(|lot| lot.size);
         }
-        self.home_by_id(id).map(|_| [3; 2])
+        self.home_for_id(id).map(|home| home.size())
     }
 
     /// Reserve all plots, flatten terrain and replace generated vegetation.
@@ -149,13 +158,18 @@ impl World {
             .initial_home(id)
             .is_some_and(|home| home.plot != building.plot)
         {
-            return Err("Use a new id to move a generated house away from its site".into());
+            return Err("Use a new id to move a generated building away from its site".into());
         }
         let index = self.changes.buildings.binary_search_by(|b| b.id.cmp(id));
         if index.is_err() && self.changes.buildings.len() >= MAX_BUILDINGS {
             return Err(format!("Limit is {MAX_BUILDINGS} buildings"));
         }
-        let design = generate_at(&building.plan, building.plot)?;
+        let design = crate::template_building::model(
+            &self.pack,
+            building.template.as_deref(),
+            &building.plan,
+            building.plot,
+        )?;
         if !crate::fits_height(&design.parts, building.elevation) {
             return Err("Building crosses bedrock or sky limit".into());
         }
@@ -239,7 +253,7 @@ impl World {
             return Err(format!("Unknown building {id}"));
         }
         // A single saved plot edit suppresses the natural site, including
-        // after removing a house that had a saved door state.
+        // after removing a building that had a saved door state.
         if let Some(home) = next.home_by_id(id) {
             let y = crate::terrain::sample(next.generator, home.plot, &next.pack).elevation;
             next.edit_terrain(home.plot, y)?;
@@ -357,7 +371,7 @@ impl World {
         // Inside a building, don't operate a neighbour's door through a wall.
         let side = f64::from(PLOT_STUDS);
         let plot = [x, z].map(|n| (n / side).floor() as i32);
-        let home = self.home_in(chunk_of(plot), None);
+        let home = self.nearby_home(plot);
         let natural = home.map(|h| (h.structure(), h.door()));
         let inside = self.lots.get(&plot).map(|lot| lot.id()).or_else(|| {
             natural

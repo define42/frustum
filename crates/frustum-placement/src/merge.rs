@@ -1,12 +1,12 @@
 //! Largest-first rectangle packing for generated placements and terrain layers.
-use crate::{biome::TILE, Placement};
+use crate::Placement;
 use frustum_brick::{id::BrickId, Height, Shape};
 use std::{cmp::Reverse, collections::BTreeMap};
 
 mod repack;
 pub use repack::sweep_cells;
 
-const PLOT: usize = TILE as usize;
+const PLOT: usize = 8;
 const CHUNK: usize = 64;
 
 #[derive(Clone, Copy)]

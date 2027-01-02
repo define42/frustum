@@ -78,9 +78,9 @@ The example uses Node.js 22 or newer to call the MCP server over stdio. It adds 
 
 <img src="docs/content-region.png" alt="A region of snowy pines, green forest and desert with stone gates" width="520">
 
-The [`frustum-content` workspace crate](crates/frustum-content/README.md) loads reusable templates and biome rules with inline hexadecimal Brick IDs. Edit the [starter library](examples/content) in JSON, preview changes through [MCP](mcp/README.md#manage-a-content-library) and compile a binary pack for a game or WebAssembly client. The geometry crate stays dependency-free.
+The [`frustum-content` workspace crate](crates/frustum-content/README.md) loads reusable templates and biome rules with inline hexadecimal Brick IDs. Use [building templates](crates/frustum-content/README.md#building-templates) to combine hand-built structures and procedurally generated houses, shops and towers in a biome. Edit the [starter library](examples/content) in JSON, preview changes through [MCP](mcp/README.md#manage-a-content-library) and compile a binary pack for a game or WebAssembly client. The geometry crate stays dependency-free.
 
-Run these commands once from the repository root to reproduce the 12 × 12 region above. Open `target/region.html` to orbit the model and inspect its layers. The compiler requires a fresh output filename.
+Run these commands from the repository root to generate a 12 × 12 region. Open `target/region.html` to orbit the model and inspect its layers. The compiler requires a fresh output filename.
 
 ```sh
 cargo run -p frustum-content -- compile examples/content target/starter.frcp

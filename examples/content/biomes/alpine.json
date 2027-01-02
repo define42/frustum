@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "alpine",
-  "version": 1,
+  "version": 2,
   "ground": "0x173000039F3EB4E7",
   "temperature": [
     -50,
@@ -11,14 +11,15 @@
     0,
     100
   ],
-  "density": 45,
+  "density": 42,
   "vegetation": [
     {
       "template": "snow-pine",
       "weight": 12
     }
   ],
-  "buildings": [
+  "sceneryChance": 3,
+  "scenery": [
     {
       "template": "gate",
       "weight": 1

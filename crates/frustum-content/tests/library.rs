@@ -13,6 +13,7 @@ fn sample() -> &'static Path {
 
 fn clay(version: u32) -> Asset {
     Asset::Template {
+        generator: None,
         id: "clay".into(),
         version,
         parts: vec![Reference::brick("base", "0x17300003678CB001", [0; 3], 0)],
@@ -75,16 +76,18 @@ fn ground_uses_a_hex_string_in_json_and_a_full_id_in_the_pack() {
 }
 
 #[test]
-fn house_rules_are_opt_in_and_checked_when_compiling_biomes() {
+fn building_rules_are_opt_in_and_checked_when_compiling_biomes() {
     let registry = Registry::load(sample()).unwrap();
     let compile = |chance| {
         let edited = registry.iter().cloned().map(|mut asset| {
             if let Asset::Biome {
-                id, house_chance, ..
+                id,
+                building_chance,
+                ..
             } = &mut asset
             {
                 if id == "forest" {
-                    *house_chance = chance;
+                    *building_chance = chance;
                 }
             }
             asset
@@ -92,14 +95,17 @@ fn house_rules_are_opt_in_and_checked_when_compiling_biomes() {
         Registry::new(edited)?.compile()
     };
     let plain = compile(0).unwrap();
-    assert!(plain.starts_with(b"FRCP\x0C"));
-    assert_eq!(Pack::from_bytes(&plain).unwrap().house_chance("forest"), 0);
+    assert!(plain.starts_with(b"FRCP\x0D"));
+    assert_eq!(
+        Pack::from_bytes(&plain).unwrap().building_chance("forest"),
+        0
+    );
     let bytes = compile(48).unwrap();
-    assert!(bytes.starts_with(b"FRCP\x0C"));
+    assert!(bytes.starts_with(b"FRCP\x0D"));
     let updated = Pack::from_bytes(&bytes).unwrap();
-    assert_eq!(updated.house_chance("forest"), 48);
-    assert_eq!(updated.house_chance("desert"), 0);
-    assert!(compile(101).unwrap_err().contains("houseChance"));
+    assert_eq!(updated.building_chance("forest"), 48);
+    assert_eq!(updated.building_chance("desert"), 0);
+    assert!(compile(101).unwrap_err().contains("buildingChance"));
 }
 
 #[test]
@@ -157,6 +163,7 @@ fn identity_and_layout_checks_precede_writes() {
     ] {
         assert!(!valid_id(id));
         let bad = Asset::Template {
+            generator: None,
             id: id.into(),
             version: 1,
             parts: vec![Reference::brick("base", "0x17300003678CB001", [0; 3], 0)],
@@ -208,10 +215,12 @@ fn identity_and_layout_checks_precede_writes() {
 fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
     let registry = Registry::load(sample()).unwrap();
     let mut desert = serde_json::to_value(registry.get("desert").unwrap()).unwrap();
-    desert["density"] = json!(100);
-    desert["vegetation"] = json!([{"template":"monument","weight":1}]);
+    desert["sceneryChance"] = json!(100);
+    desert["vegetation"] = json!([]);
+    desert["scenery"] = json!([{"template":"monument","weight":1}]);
     desert["buildings"] = json!([]);
     let monument = Asset::Template {
+        generator: None,
         id: "monument".into(),
         version: 1,
         parts: vec![
@@ -256,6 +265,7 @@ fn invalidating_a_dependent_biome_aborts_the_whole_update() {
     let before = fs::read(&file).unwrap();
     // A wider pier is valid by itself, but the nested gate now exceeds 32 studs.
     let invalid = Asset::Template {
+        generator: None,
         id: "pier".into(),
         version: 2,
         parts: vec![Reference::brick("wide", "0x17300003678CB01F", [0; 3], 0)],
@@ -322,4 +332,63 @@ fn refuses_symlinks_in_the_library() {
     fs::create_dir(root.join("templates")).unwrap();
     symlink(file, root.join("templates/clay.json")).unwrap();
     assert!(Registry::load(root).is_err());
+}
+
+#[test]
+fn a_generator_is_an_exclusive_template_source_and_survives_compilation() {
+    let base = json!({"kind":"template", "id":"store", "version":1,
+        "generator":{"type":"shop","palette":"orchard","doorDesigns":[2,4,4]}});
+    let compile = |value| {
+        let asset: Asset = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        Registry::new([asset])
+    };
+    let registry = compile(base.clone()).unwrap();
+    let pack = Pack::from_bytes(&registry.compile().unwrap()).unwrap();
+    assert_eq!(
+        pack.resolve("store").unwrap(),
+        registry.resolve("store").unwrap()
+    );
+    assert_eq!(pack.footprint("store").unwrap().size, [3, 2]);
+    let g = pack.generator("store").unwrap();
+    assert_eq!(g.plan(0).door_design, 2);
+    assert_eq!(g.plan(1).door_design, 4);
+    assert_eq!(g.plan(2).door_design, 4);
+    for invalid in [
+        json!(null),
+        json!({"type":"castle"}),
+        json!({"type":"shop","typo":1}),
+        json!({"type":"shop","palette":"unknown"}),
+        json!({"type":"shop","doorDesigns":[]}),
+        json!({"type":"house","doorDesigns":[5]}),
+    ] {
+        let mut bad = base.clone();
+        bad["generator"] = invalid;
+        assert!(compile(bad).is_err());
+    }
+    for parts in [
+        json!([]),
+        json!([{"key":"part","brickId":"0x17300003678CB000","at":[0,0,0]}]),
+    ] {
+        let mut bad = base.clone();
+        bad["parts"] = parts;
+        assert!(compile(bad).is_err());
+    }
+    assert!(compile(json!({"kind":"template","id":"missing","version":1})).is_err());
+}
+
+#[test]
+fn removed_house_fields_are_rejected() {
+    let registry = Registry::load(sample()).unwrap();
+    let base = serde_json::to_value(registry.get("desert").unwrap()).unwrap();
+    for (field, value) in [
+        ("houseStyles", json!(["classic"])),
+        ("doorDesigns", json!([0])),
+    ] {
+        let mut old = base.clone();
+        old["world"][field] = value;
+        assert!(serde_json::from_value::<Asset>(old).is_err());
+    }
+    let mut old = base;
+    old["houseChance"] = json!(50);
+    assert!(serde_json::from_value::<Asset>(old).is_err());
 }

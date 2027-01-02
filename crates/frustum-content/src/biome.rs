@@ -70,7 +70,7 @@ pub(crate) fn footprint(parts: &[Placement]) -> Result<Footprint, String> {
     }
     let size = std::array::from_fn(|i| (hi[i] - lo[i] + TILE - 1) / TILE);
     if size.iter().any(|&n| n > MAX_SCENERY_PLOTS) {
-        return Err("scenery must fit within 32×32 studs (4×4 plots)".into());
+        return Err("template must fit within 32×32 studs (4×4 plots)".into());
     }
     let offset = std::array::from_fn(|i| (size[i] * TILE - (hi[i] - lo[i])) / 2 - lo[i]);
     Ok(Footprint { size, offset })
@@ -134,9 +134,12 @@ struct Zone {
     temperature: [i32; 2],
     moisture: [i32; 2],
     density: u8,
-    house_chance: u8,
-    choices: Vec<Choice>,
-    scenery: Vec<Choice>,
+    scenery_chance: u8,
+    building_chance: u8,
+    vegetation: Vec<Choice>,
+    small_scenery: Vec<Choice>,
+    large_scenery: Vec<Choice>,
+    buildings: Vec<Choice>,
     groups: Vec<crate::FormationGroup>,
     arches: Vec<Arch>,
 }
@@ -155,6 +158,11 @@ struct Choice {
     end: u64,
 }
 
+fn draw(pool: &[Choice], roll: u64) -> Option<&Choice> {
+    let value = roll % pool.last()?.end;
+    Some(&pool[pool.partition_point(|c| c.end <= value)])
+}
+
 pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, String> {
     let mut zones = Vec::new();
     let mut water_index = None;
@@ -168,9 +176,11 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             temperature: [cold, hot],
             moisture: [dry, wet],
             vegetation,
+            scenery,
             buildings,
             density,
-            house_chance,
+            scenery_chance,
+            building_chance,
             ..
         } = asset
         else {
@@ -186,11 +196,14 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                 "{id}: expected ordered moisture range within 0..100"
             ));
         }
-        if *house_chance > 100 {
-            return Err(format!("{id}: houseChance must be 0..100"));
-        }
-        if *density > 100 {
-            return Err(format!("{id}: density must be 0..100"));
+        for (field, chance) in [
+            ("density", density),
+            ("sceneryChance", scenery_chance),
+            ("buildingChance", building_chance),
+        ] {
+            if *chance > 100 {
+                return Err(format!("{id}: {field} must be 0..100"));
+            }
         }
         let code = ground
             .parse::<BrickId>()
@@ -210,9 +223,24 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                 return Err(format!("{id}: water particles require a water biome"));
             }
         }
+        let require_static = |name: &str| {
+            if matches!(
+                assets.get(name),
+                Some(Asset::Template {
+                    generator: Some(_),
+                    ..
+                })
+            ) {
+                return Err(format!(
+                    "{id}: generated template {name} is only allowed in buildings"
+                ));
+            }
+            Ok(())
+        };
         let mut arches = Vec::new();
         for (index, f) in world.formations.iter().enumerate() {
             if let Some(name) = &f.template {
+                require_static(name)?;
                 let parts = resolved
                     .get(name)
                     .ok_or_else(|| format!("{id}: missing arch template {name}"))?;
@@ -236,6 +264,7 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                 }
             }
             for name in &surface.templates {
+                require_static(name)?;
                 if let Some(old) = decks.insert(name, key) {
                     if old != key {
                         return Err(format!("{id}: template {name} has multiple surfaces"));
@@ -260,6 +289,7 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             }
             for rule in &water.underwater {
                 let name = &rule.template;
+                require_static(name)?;
                 let parts = resolved
                     .get(name)
                     .ok_or_else(|| format!("{id}: unknown underwater template {name}"))?;
@@ -280,37 +310,63 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                 }
             }
         }
-        let mut weights = BTreeMap::<&str, u64>::new();
-        for w in vegetation.iter().chain(buildings) {
-            let name = w.template.as_str();
-            if w.weight == 0 {
-                return Err(format!("{id}: weight for {name} must be positive"));
-            }
-            if let Entry::Vacant(slot) = offsets.entry(name) {
-                let parts = resolved
-                    .get(name)
-                    .ok_or_else(|| format!("{id}: unresolved template {name}"))?;
-                slot.insert(footprint(parts).map_err(|e| format!("{id}/{name}: {e}"))?);
-            }
-            *weights.entry(name).or_default() += u64::from(w.weight);
+        // Keep cumulative weights independent and ordered by template ID
+        // within each pool. Repeated entries contribute to the same draw.
+        enum Category {
+            Vegetation,
+            Scenery,
+            Building,
         }
-        // Combine repeated names and store cumulative bounds in template ID order.
-        let (mut choices, mut scenery) = (Vec::<Choice>::new(), Vec::<Choice>::new());
-        for (name, weight) in weights {
-            let footprint = offsets[name];
-            let pool = if footprint.size == [1, 1] {
-                &mut choices
-            } else {
-                if world.water.is_some() {
-                    return Err(format!("{id}/{name}: large scenery requires a land biome"));
+        let mut plants = Vec::<Choice>::new();
+        let mut small_scenery = Vec::new();
+        let mut large_scenery = Vec::new();
+        let mut structures = Vec::new();
+        for (category, entries) in [
+            (Category::Vegetation, vegetation),
+            (Category::Scenery, scenery),
+            (Category::Building, buildings),
+        ] {
+            let mut weights = BTreeMap::<&str, u64>::new();
+            for w in entries {
+                let name = w.template.as_str();
+                if w.weight == 0 {
+                    return Err(format!("{id}: weight for {name} must be positive"));
                 }
-                &mut scenery
-            };
-            pool.push(Choice {
-                template: name.to_owned(),
-                footprint,
-                end: pool.last().map_or(0, |c| c.end) + weight,
-            });
+                *weights.entry(name).or_default() += u64::from(w.weight);
+            }
+            for (name, weight) in weights {
+                if !matches!(category, Category::Building) {
+                    require_static(name)?;
+                }
+                let footprint = match offsets.entry(name) {
+                    Entry::Vacant(slot) => {
+                        let parts = resolved
+                            .get(name)
+                            .ok_or_else(|| format!("{id}: unresolved template {name}"))?;
+                        *slot.insert(footprint(parts).map_err(|e| format!("{id}/{name}: {e}"))?)
+                    }
+                    Entry::Occupied(slot) => *slot.get(),
+                };
+                let pool = match (&category, footprint.size) {
+                    (Category::Vegetation, [1, 1]) => &mut plants,
+                    (Category::Vegetation, _) => {
+                        return Err(format!("{id}/{name}: vegetation must fit an 8×8 tile"))
+                    }
+                    (Category::Scenery, [1, 1]) => &mut small_scenery,
+                    _ if world.water.is_some() => {
+                        return Err(format!(
+                            "{id}/{name}: buildings and large scenery require a land biome"
+                        ))
+                    }
+                    (Category::Scenery, _) => &mut large_scenery,
+                    (Category::Building, _) => &mut structures,
+                };
+                pool.push(Choice {
+                    template: name.to_owned(),
+                    footprint,
+                    end: pool.last().map_or(0, |c| c.end) + weight,
+                });
+            }
         }
         zones.push(Zone {
             id: id.clone(),
@@ -323,20 +379,18 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             temperature: [i32::from(*cold), i32::from(*hot)],
             moisture: [i32::from(*dry), i32::from(*wet)],
             density: *density,
-            house_chance: *house_chance,
-            choices,
-            scenery,
+            scenery_chance: *scenery_chance,
+            building_chance: *building_chance,
+            vegetation: plants,
+            small_scenery,
+            large_scenery,
+            buildings: structures,
             groups,
             arches,
         });
     }
     for zone in &zones {
-        if let Some(c) = zone
-            .choices
-            .iter()
-            .chain(&zone.scenery)
-            .find(|c| decks.contains_key(&c.template))
-        {
+        if let Some(c) = zone.choices().find(|c| decks.contains_key(&c.template)) {
             return Err(format!(
                 "{}: surface {} cannot also be scenery",
                 zone.id, c.template
@@ -398,14 +452,26 @@ impl Zone {
         (dt + dm, std::cmp::Reverse(self.settings.priority), ct + cm)
     }
 
+    fn choices(&self) -> impl Iterator<Item = &Choice> {
+        self.vegetation
+            .iter()
+            .chain(&self.small_scenery)
+            .chain(&self.large_scenery)
+            .chain(&self.buildings)
+    }
+
     fn choose(&self, seed: u32, x: i64, z: i64) -> Option<&Choice> {
-        let total = self.choices.last()?.end;
-        if sample(seed, x, z, 3) % 100 >= u64::from(self.density) {
+        // A rock wins a tie with a plant. A missed scenery draw never
+        // changes which plant is selected, or vice versa.
+        if !self.small_scenery.is_empty()
+            && sample(seed, x, z, 5) % 100 < u64::from(self.scenery_chance)
+        {
+            return draw(&self.small_scenery, sample(seed, x, z, 6));
+        }
+        if self.vegetation.is_empty() || sample(seed, x, z, 3) % 100 >= u64::from(self.density) {
             return None;
         }
-        let draw = sample(seed, x, z, 4) % total;
-        let index = self.choices.partition_point(|c| c.end <= draw);
-        Some(&self.choices[index])
+        draw(&self.vegetation, sample(seed, x, z, 4))
     }
 
     // A formation has its own grid independent of ordinary vegetation density.
@@ -415,6 +481,10 @@ impl Zone {
         // Even at half scale a cell fits the entire unscaled arch (at most 4 plots).
         let spacing = (i64::from(f.spacing.unwrap()) * i64::from(percent) + 50) / 100;
         let [a, b] = p.map(|x| i64::from(x).div_euclid(spacing));
+        let chance = self.settings.formation_chance;
+        if chance < 100 && sample(seed, a, b, !arch.salt) % 100 >= u64::from(chance) {
+            return None;
+        }
         let key = sample(seed, a, b, arch.salt);
         let mut plot = [0; 2];
         for (i, cell) in [a, b].into_iter().enumerate() {
@@ -461,16 +531,14 @@ impl Zone {
     // Keep the small-template draws independent of additions to this pool.
     fn weighted_scenery(&self, seed: u32, p: [i32; 2]) -> Option<Scenery<'_>> {
         const CELL: i64 = MAX_SCENERY_PLOTS as i64 + 1;
-        let large = self.scenery.last()?.end;
-        let total = large + self.choices.last().map_or(0, |c| c.end);
+        if self.large_scenery.is_empty() {
+            return None;
+        }
         let [x, z] = p.map(|v| i64::from(v).div_euclid(CELL));
-        // A cell gets one weighted opportunity per plot, stopping at the
-        // first large draw. No exponentiation or floating point in generation.
-        let draw = (0..(CELL * CELL) as u64).find_map(|i| {
-            let roll = sample(seed, x, z, 10 + i) % (100 * total);
-            (roll < u64::from(self.density) * large).then_some(roll % large)
-        })?;
-        let c = &self.scenery[self.scenery.partition_point(|c| c.end <= draw)];
+        if sample(seed, x, z, 38) % 100 >= u64::from(self.scenery_chance) {
+            return None;
+        }
+        let c = draw(&self.large_scenery, sample(seed, x, z, 39))?;
         let mut plot = [0; 2];
         for (i, cell) in [x, z].into_iter().enumerate() {
             let n = i64::from(c.footprint.size[i]);
@@ -562,8 +630,19 @@ impl Biomes {
         Some((&z.id, &z.settings))
     }
 
-    pub(crate) fn house_chance(&self, id: &str) -> u8 {
-        self.named(id).map_or(0, |zone| zone.house_chance)
+    pub(crate) fn building_chance(&self, id: &str) -> u8 {
+        self.named(id).map_or(0, |zone| zone.building_chance)
+    }
+
+    pub(crate) fn building(&self, id: &str, roll: u64) -> Option<&str> {
+        draw(&self.named(id).ok()?.buildings, roll).map(|c| c.template.as_str())
+    }
+
+    pub(crate) fn building_templates(&self) -> impl Iterator<Item = &str> {
+        self.zones
+            .iter()
+            .flat_map(|z| &z.buildings)
+            .map(|c| c.template.as_str())
     }
 
     fn named(&self, id: &str) -> Result<&Zone, String> {
@@ -596,9 +675,7 @@ impl Biomes {
             .values()
             .flat_map(|surface| surface.templates.iter());
         Ok(zone
-            .choices
-            .iter()
-            .chain(&zone.scenery)
+            .choices()
             .map(|c| c.template.as_str())
             .chain(
                 zone.settings
@@ -738,8 +815,7 @@ mod tests {
            "temperature":[-50,-20],"moisture":[0,100],"density":0},
           {"kind":"biome","id":"warm","version":1,"ground":"0x17300000000084E7",
            "temperature":[20,50],"moisture":[0,100],"density":70,
-           "vegetation":[{"template":"reed","weight":3}],
-           "buildings":[{"template":"tower","weight":1}]}
+           "vegetation":[{"template":"reed","weight":3},{"template":"tower","weight":1}]}
         ]"#,
         )
         .unwrap()
@@ -768,19 +844,14 @@ mod tests {
         let reg = Registry::new(defs.clone()).unwrap();
         let whole = reg.preview(None, 42, [-8, -8], [16, 16]).unwrap();
         assert_ne!(whole, reg.preview(None, 43, [-8, -8], [16, 16]).unwrap());
-        let Asset::Biome {
-            vegetation,
-            buildings,
-            ..
-        } = defs.last_mut().unwrap()
-        else {
+        let Asset::Biome { vegetation, .. } = defs.last_mut().unwrap() else {
             unreachable!()
         };
-        // Split a weight across lists and reverse the catalogue order.
+        // Split a weight across entries and reverse the catalogue order.
         vegetation[0].weight = 2;
         let mut extra = vegetation[0].clone();
         extra.weight = 1;
-        buildings.push(extra);
+        vegetation.push(extra);
         defs.reverse();
         let pack = Pack::from_bytes(&Registry::new(defs).unwrap().compile().unwrap()).unwrap();
         let clipped = pack.preview(None, 42, [-3, -2], [7, 6]).unwrap();
@@ -816,6 +887,86 @@ mod tests {
     }
 
     #[test]
+    fn building_weights_and_scenery_rolls_are_independent_of_vegetation() {
+        use serde_json::json;
+        let registry = |density, chance| {
+            let mut defs = assets();
+            let mut warm = serde_json::to_value(defs.pop().unwrap()).unwrap();
+            warm["density"] = json!(density);
+            warm["vegetation"] = json!([{"template":"reed","weight":1}]);
+            warm["sceneryChance"] = json!(chance);
+            warm["scenery"] = json!([{"template":"tower","weight":1}]);
+            warm["buildingChance"] = json!(83);
+            warm["buildings"] = json!([
+                {"template":"tower","weight":2},
+                {"template":"reed","weight":1},
+                {"template":"tower","weight":1}
+            ]);
+            defs.push(serde_json::from_value(warm).unwrap());
+            Registry::new(defs).unwrap()
+        };
+        let forest = registry(100, 50);
+        let bare = registry(0, 50);
+        let disabled = registry(0, 0);
+        for reg in [&forest, &bare, &disabled] {
+            assert_eq!(reg.biomes.building_chance("warm"), 83);
+            assert_eq!(reg.biomes.building_chance("cold"), 0);
+            assert_eq!(reg.biomes.building("cold", 0), None);
+            for roll in 0..8 {
+                let expected = if roll % 4 == 0 { "reed" } else { "tower" };
+                assert_eq!(reg.biomes.building("warm", roll), Some(expected));
+            }
+        }
+        let snapshot = |reg: &Registry| {
+            let pack = Pack::from_bytes(&reg.compile().unwrap()).unwrap();
+            (-16..16)
+                .map(|x| {
+                    pack.sample_plot("warm", 42, [x, 0])
+                        .unwrap()
+                        .feature
+                        .map(|f| f.id.to_owned())
+                })
+                .collect::<Vec<_>>()
+        };
+        let populated = snapshot(&forest);
+        let sparse = snapshot(&bare);
+        assert!(snapshot(&disabled).iter().all(Option::is_none));
+        assert!(sparse.iter().any(Option::is_some));
+        assert!(sparse.iter().any(Option::is_none));
+        for (plant, rock) in populated.iter().zip(&sparse) {
+            assert_eq!(
+                plant.as_deref(),
+                Some(if rock.is_some() { "tower" } else { "reed" })
+            );
+        }
+    }
+
+    #[test]
+    fn generators_are_reserved_for_buildings() {
+        use serde_json::json;
+        let mut defs = assets();
+        let warm = serde_json::to_value(defs.pop().unwrap()).unwrap();
+        defs.push(
+            serde_json::from_value(json!({
+                "kind":"template", "id":"inn", "version":1,
+                "generator":{"type":"house","palette":"classic","doorDesigns":[2]}
+            }))
+            .unwrap(),
+        );
+        for category in ["vegetation", "scenery", "buildings"] {
+            let mut biome = warm.clone();
+            biome[category] = json!([{"template":"inn","weight":1}]);
+            let asset = serde_json::from_value(biome).unwrap();
+            let result = Registry::new(defs.iter().cloned().chain([asset]));
+            if category == "buildings" {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().contains("only allowed in buildings"));
+            }
+        }
+    }
+
+    #[test]
     fn only_biome_matches_override_and_empty_catalogues_report_errors() {
         let mut defs = assets();
         defs.retain(|a| a.id() != "cold");
@@ -837,11 +988,14 @@ mod tests {
             ("moisture", json!([0, 101])),
             ("moisture", json!([50, 49])),
             ("density", json!(101)),
-            ("houseChance", json!(101)),
+            ("buildingChance", json!(101)),
+            ("sceneryChance", json!(101)),
             ("ground", json!("grass")),
             ("ground", json!("0x1730000362498060")),
             ("ground", json!("0x27300003FFFF84E7")),
             ("vegetation", json!([{"template":"reed","weight":0}])),
+            ("scenery", json!([{"template":"reed","weight":0}])),
+            ("buildings", json!([{"template":"tower","weight":0}])),
             ("buildings", json!([{"template":"grass","weight":1}])),
         ] {
             let mut defs = assets();
@@ -873,11 +1027,13 @@ mod tests {
             }
         }
         if let Asset::Biome {
-            density, buildings, ..
+            density,
+            vegetation,
+            ..
         } = defs.last_mut().unwrap()
         {
             *density = 100;
-            buildings.clear();
+            vegetation.truncate(1);
         }
         let reg = Registry::new(defs).unwrap();
         let err = reg.preview(Some("warm"), 0, [0, 0], [16, 16]).unwrap_err();

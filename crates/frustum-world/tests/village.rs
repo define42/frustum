@@ -17,6 +17,7 @@ fn pack() -> Pack {
 
 fn house(id: &str, plot: [i32; 2]) -> Structure {
     Structure {
+        template: None,
         id: id.into(),
         plot,
         elevation: 9,
@@ -33,7 +34,13 @@ fn harbor() -> World {
 fn natural_home(world: &World) -> Structure {
     (-8..=8)
         .flat_map(|z| (-8..=8).map(move |x| [x, z]))
-        .find_map(|chunk| world.building_at(origin(chunk).unwrap().map(|n| n + 3)))
+        .filter_map(|chunk| world.building_at(origin(chunk).unwrap().map(|n| n + 3)))
+        .find(|b| {
+            b.plan.kind == Kind::House
+                && b.template
+                    .as_deref()
+                    .is_some_and(|id| world.pack().generator(id).is_some())
+        })
         .expect("a generated home near the grassland start")
 }
 
@@ -144,6 +151,15 @@ fn generated_designs_match_their_plans_and_survive_regeneration() {
         let Some(home) = world.building_at(origin(chunk).unwrap().map(|n| n + 3)) else {
             continue;
         };
+        let Some(generator) = home
+            .template
+            .as_deref()
+            .and_then(|id| world.pack().generator(id))
+        else {
+            continue;
+        };
+        assert_eq!(generator.kind, home.plan.kind);
+        assert_eq!(generator.palette, home.plan.palette);
         let index = home.plan.door_design;
         let leaves: Vec<_> = world
             .chunk(chunk)
@@ -159,7 +175,14 @@ fn generated_designs_match_their_plans_and_survive_regeneration() {
                 ))
             })
             .collect();
-        assert_eq!(leaves, [(index, 4, home.plan.direction)]);
+        let mut expected = vec![(index, 4, home.plan.direction)];
+        if home.plan.entrance_layout() == DoorLayout::Double {
+            expected.push((index, 4, (home.plan.direction + 2) % 4));
+        }
+        let mut leaves = leaves;
+        expected.sort_unstable();
+        leaves.sort_unstable();
+        assert_eq!(leaves, expected);
         seen[usize::from(index)] = true;
         if seen.iter().all(|v| *v) {
             break;
@@ -204,6 +227,9 @@ fn generated_door_clearance_matches_saved_houses_in_every_rotation() {
             let Some(home) = world.building_at(origin(chunk).unwrap().map(|n| n + 3)) else {
                 continue;
             };
+            if home.plan.kind != Kind::House || world.building_size(&home.id) != Some([3, 3]) {
+                continue;
+            }
             let direction = home.plan.direction;
             if seen[usize::from(direction)] {
                 continue;

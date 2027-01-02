@@ -8,21 +8,23 @@ use frustum_brick::id::BrickId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"FRCP\x0C";
+const MAGIC: &[u8] = b"FRCP\x0D";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the
 // internally tagged JSON schema. Bump MAGIC when changing the wire layout.
 #[derive(Serialize, Deserialize)]
 enum Entry {
-    Template(Vec<Placement>),
+    Template(Vec<Placement>, Option<crate::Generator>),
     Biome {
         ground: u64,
         world: Box<crate::BiomeSettings>,
         temperature: [i16; 2],
         moisture: [u8; 2],
         density: u8,
-        house_chance: u8,
+        building_chance: u8,
+        scenery_chance: u8,
+        scenery: Vec<Weighted>,
         vegetation: Vec<Weighted>,
         buildings: Vec<Weighted>,
     },
@@ -37,14 +39,18 @@ impl Registry {
         for asset in self.iter() {
             let id = asset.id();
             let entry = match asset {
-                Asset::Template { .. } => Entry::Template(self.resolved[id].clone()),
+                Asset::Template { generator, .. } => {
+                    Entry::Template(self.resolved[id].clone(), generator.clone())
+                }
                 Asset::Biome {
                     ground,
                     world,
                     temperature,
                     moisture,
                     density,
-                    house_chance,
+                    building_chance,
+                    scenery_chance,
+                    scenery,
                     vegetation,
                     buildings,
                     ..
@@ -54,7 +60,9 @@ impl Registry {
                     temperature: *temperature,
                     moisture: *moisture,
                     density: *density,
-                    house_chance: *house_chance,
+                    building_chance: *building_chance,
+                    scenery_chance: *scenery_chance,
+                    scenery: scenery.clone(),
                     vegetation: vegetation.clone(),
                     buildings: buildings.clone(),
                 },
@@ -87,6 +95,7 @@ pub struct Pack {
     index: BTreeMap<String, Metadata>,
     resolved: Resolved,
     biomes: biome::Biomes,
+    generators: BTreeMap<String, crate::Generator>,
 }
 
 impl Pack {
@@ -111,32 +120,51 @@ impl Pack {
         }
         let mut index = BTreeMap::new();
         let mut resolved = Resolved::new();
-        let mut biomes = Assets::new();
+        let mut definitions = Assets::new();
+
         for (id, (version, entry)) in entries {
             if !valid_id(&id) || version == 0 {
                 return Err(format!("Invalid pack entry {id:?}"));
             }
             let kind = match &entry {
-                Entry::Template(_) => "template",
+                Entry::Template(..) => "template",
                 Entry::Biome { .. } => "biome",
             };
             index.insert(id.clone(), Metadata { kind, version });
             let parts = match entry {
-                Entry::Template(parts) => parts,
+                Entry::Template(parts, generator) => {
+                    if let Some(generator) = generator {
+                        generator.validate()?;
+                        definitions.insert(
+                            id.clone(),
+                            Asset::Template {
+                                id: id.clone(),
+                                version,
+                                generator: Some(generator),
+                                parts: Vec::new(),
+                            },
+                        );
+                    }
+                    parts
+                }
                 Entry::Biome {
                     ground,
                     world,
-                    house_chance,
+                    building_chance,
+                    scenery_chance,
+                    scenery,
                     temperature,
                     moisture,
                     density,
                     vegetation,
                     buildings,
                 } => {
-                    biomes.insert(
+                    definitions.insert(
                         id.clone(),
                         Asset::Biome {
-                            house_chance,
+                            building_chance,
+                            scenery_chance,
+                            scenery,
                             id,
                             version,
                             world,
@@ -168,9 +196,19 @@ impl Pack {
             }
             resolved.insert(id, parts);
         }
-        let biomes = biome::prepare(&biomes, &resolved)?;
+        let biomes = biome::prepare(&definitions, &resolved)?;
+        let generators = definitions
+            .into_iter()
+            .filter_map(|(id, asset)| match asset {
+                Asset::Template {
+                    generator: Some(g), ..
+                } => Some((id, g)),
+                _ => None,
+            })
+            .collect();
         Ok(Self {
             checksum: actual,
+            generators,
             index,
             resolved,
             biomes,
@@ -220,9 +258,22 @@ impl Pack {
         self.biomes.land(temperature, moisture)
     }
 
-    /// Chance of a house site per chunk, as a percentage. Defaults to zero.
-    pub fn house_chance(&self, biome: &str) -> u8 {
-        self.biomes.house_chance(biome)
+    /// Chance of a building site per 8×8 plot cell, as a percentage. Defaults to zero.
+    pub fn building_chance(&self, biome: &str) -> u8 {
+        self.biomes.building_chance(biome)
+    }
+
+    /// Choose a building by cumulative weight in stable template ID order.
+    pub fn building(&self, biome: &str, roll: u64) -> Option<&str> {
+        self.biomes.building(biome, roll)
+    }
+
+    pub fn building_templates(&self) -> impl Iterator<Item = &str> {
+        self.biomes.building_templates()
+    }
+
+    pub fn generator(&self, id: &str) -> Option<&crate::Generator> {
+        self.generators.get(id)
     }
 
     /// Select a loaded candidate by climate using the same scoring as preview.

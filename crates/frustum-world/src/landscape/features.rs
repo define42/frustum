@@ -109,18 +109,34 @@ pub(super) fn tree(mesh: &mut Mesh, feature: Feature<'_>, [x, y, z]: [i32; 3], s
 
 pub(super) fn buildings(mesh: &mut Mesh, world: &World, chunk: [i32; 2], heights: &[[i32; 8]; 8]) {
     let [ox, oz] = crate::origin(chunk).expect("validated chunk");
-    let home = world.home_in(chunk, None).map(|h| h.structure());
-    for b in home.iter().chain(&world.changes().buildings) {
+    let homes: Vec<_> = world.homes_in_chunk(chunk).map(|h| h.structure()).collect();
+    for b in homes.iter().chain(&world.changes().buildings) {
         // Cull distant saves before converting plot offsets to stud units.
         let x = b.plot[0].saturating_sub(ox);
         let z = b.plot[1].saturating_sub(oz);
-        if !(-2..PLOTS).contains(&x) || !(-2..PLOTS).contains(&z) {
+        if !(-3..PLOTS).contains(&x) || !(-3..PLOTS).contains(&z) {
             continue;
         }
         let [w, d] = world.building_size(&b.id).expect("registered building");
         let (x0, x1) = (x.max(0), (x + w).min(PLOTS));
         let (z0, z1) = (z.max(0), (z + d).min(PLOTS));
         if x1 <= x0 || z1 <= z0 {
+            continue;
+        }
+        if !b.procedural(world.pack()) {
+            for z in z0..z1 {
+                for x in x0..x1 {
+                    let p = [ox + x, oz + z];
+                    if let Some(g) = world
+                        .lots
+                        .get(&p)
+                        .map(|lot| &lot.geometry)
+                        .or_else(|| world.home_at(p).map(|h| h.geometry(p)))
+                    {
+                        scenery(mesh, g, p, b.elevation);
+                    }
+                }
+            }
             continue;
         }
         // Keep the roof at its real elevation even if the coarse terrain

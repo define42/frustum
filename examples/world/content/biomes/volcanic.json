@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "volcanic",
-  "version": 2,
+  "version": 3,
   "ground": "0x1730000113D0B4E7",
   "temperature": [
     24,
@@ -11,8 +11,10 @@
     10,
     21
   ],
-  "density": 18,
-  "vegetation": [
+  "density": 0,
+  "vegetation": [],
+  "sceneryChance": 18,
+  "scenery": [
     {
       "template": "basalt-columns",
       "weight": 4
@@ -26,8 +28,6 @@
       "weight": 3
     }
   ],
-  "buildings": [],
-  "houseChance": 0,
   "world": {
     "particles": [
       {"source": "brick", "brickId": "0x1737000FF9C95461", "shape": "streak", "color": "#FFBA38", "emissive": true, "size": 0.14, "growth": 0.3, "velocity": [0.34, 3.6, 0], "wind": 0.45, "lifetime": 1.3, "spread": 0.4, "count": 4}

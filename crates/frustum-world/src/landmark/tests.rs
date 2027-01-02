@@ -111,6 +111,7 @@ fn edits_cannot_clip_a_city_and_legacy_conflicts_survive_region_filtering() {
     let plot = world.minas_tirith_approach().unwrap();
     assert!(world.edit_terrain(plot, 13).is_err());
     let building = Structure {
+        template: None,
         id: "lodge".into(),
         plot,
         elevation: 72,

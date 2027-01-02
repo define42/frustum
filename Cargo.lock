@@ -502,8 +502,8 @@ name = "frustum-architecture"
 version = "0.1.0"
 dependencies = [
  "frustum-brick",
- "frustum-content",
  "frustum-physics",
+ "frustum-placement",
  "schemars",
  "serde",
  "serde_json",
@@ -537,7 +537,9 @@ name = "frustum-content"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "frustum-architecture",
  "frustum-brick",
+ "frustum-placement",
  "postcard",
  "schemars",
  "serde",
@@ -569,6 +571,14 @@ dependencies = [
 name = "frustum-physics"
 version = "0.1.0"
 dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "frustum-placement"
+version = "0.1.0"
+dependencies = [
+ "frustum-brick",
  "serde",
 ]
 

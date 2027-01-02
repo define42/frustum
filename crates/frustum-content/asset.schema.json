@@ -6,6 +6,9 @@
     {
       "type": "object",
       "properties": {
+        "generator": {
+          "$ref": "#/$defs/Generator"
+        },
         "id": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]{0,63}$"
@@ -15,6 +18,7 @@
           "const": "template"
         },
         "parts": {
+          "description": "Supply either explicit parts or a building generator.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Reference"
@@ -30,16 +34,34 @@
         }
       },
       "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "parts"
+          ]
+        },
+        {
+          "required": [
+            "generator"
+          ]
+        }
+      ],
       "required": [
         "kind",
         "id",
-        "version",
-        "parts"
+        "version"
       ]
     },
     {
       "type": "object",
       "properties": {
+        "buildingChance": {
+          "description": "Percentage of 8×8 plot cells to consider for a building in this biome.\nFrustum World also checks slope, water, entrance clearance and edits.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0
+        },
         "buildings": {
           "type": "array",
           "default": [],
@@ -48,7 +70,7 @@
           }
         },
         "density": {
-          "description": "Percentage chance of planting or building on each plot.",
+          "description": "Percentage chance of planting vegetation on each plot.",
           "type": "integer",
           "format": "uint8",
           "maximum": 100,
@@ -58,13 +80,6 @@
           "description": "Hexadecimal Brick ID of a studded 8x8 Quad brick.",
           "type": "string",
           "pattern": "^0[xX][0-9a-fA-F]{16}$"
-        },
-        "houseChance": {
-          "description": "Percentage of chunks to consider for a walk-in house in this biome.\nFrustum World also checks slope, water, entrance clearance and edits.",
-          "type": "integer",
-          "format": "uint8",
-          "maximum": 100,
-          "minimum": 0
         },
         "id": {
           "type": "string",
@@ -85,6 +100,20 @@
           },
           "maxItems": 2,
           "minItems": 2
+        },
+        "scenery": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Weighted"
+          }
+        },
+        "sceneryChance": {
+          "description": "Percentage per plot for small scenery and per 5×5 cell for large scenery.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0
         },
         "temperature": {
           "description": "Inclusive temperature range in degrees Celsius.",
@@ -112,24 +141,13 @@
           "minimum": 1
         },
         "world": {
-          "description": "Terrain, map, architecture and optional water rules.",
+          "description": "Terrain, map and optional water rules.",
           "$ref": "#/$defs/BiomeSettings",
           "default": {
-            "doorDesigns": [
-              0,
-              1,
-              2,
-              3,
-              4
-            ],
             "elevationOffset": 0,
+            "formationChance": 100,
             "formations": [],
             "greenTint": false,
-            "houseStyles": [
-              "classic",
-              "coastal",
-              "orchard"
-            ],
             "landmark": false,
             "mapColor": null,
             "particles": [],
@@ -166,25 +184,6 @@
     "BiomeSettings": {
       "type": "object",
       "properties": {
-        "doorDesigns": {
-          "description": "Allowed door design indices. Repeated entries give extra weight.",
-          "type": "array",
-          "default": [
-            0,
-            1,
-            2,
-            3,
-            4
-          ],
-          "items": {
-            "type": "integer",
-            "format": "uint8",
-            "maximum": 4,
-            "minimum": 0
-          },
-          "maxItems": 64,
-          "minItems": 1
-        },
         "elevationOffset": {
           "description": "Signed Quad offset from the regional baseline (street level).",
           "type": "integer",
@@ -192,6 +191,14 @@
           "default": 0,
           "maximum": 32767,
           "minimum": -32768
+        },
+        "formationChance": {
+          "description": "Percentage of root formation cells to try, including linked shapes.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 100,
+          "maximum": 100,
+          "minimum": 0
         },
         "formations": {
           "description": "Local landforms. Links refer to IDs in this biome.",
@@ -206,20 +213,6 @@
           "description": "Use the greener low-frequency ground tint.",
           "type": "boolean",
           "default": false
-        },
-        "houseStyles": {
-          "description": "Equally likely palette choices. Repeated entries give extra weight.",
-          "type": "array",
-          "default": [
-            "classic",
-            "coastal",
-            "orchard"
-          ],
-          "items": {
-            "$ref": "#/$defs/HouseStyle"
-          },
-          "maxItems": 64,
-          "minItems": 1
         },
         "landmark": {
           "description": "Allow the shared city landmark on suitable sites in this biome.",
@@ -502,6 +495,42 @@
         "lake"
       ]
     },
+    "Generator": {
+      "description": "Parametric building template. The first design is used in static previews.",
+      "type": "object",
+      "properties": {
+        "doorDesigns": {
+          "description": "Repeating a design increases its probability.",
+          "type": "array",
+          "default": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 4,
+            "minimum": 0
+          },
+          "maxItems": 64,
+          "minItems": 1
+        },
+        "palette": {
+          "$ref": "#/$defs/Palette",
+          "default": "classic"
+        },
+        "type": {
+          "$ref": "#/$defs/Kind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
     "Habitat": {
       "type": "string",
       "enum": [
@@ -509,14 +538,6 @@
         "ocean",
         "lake",
         "river"
-      ]
-    },
-    "HouseStyle": {
-      "type": "string",
-      "enum": [
-        "classic",
-        "coastal",
-        "orchard"
       ]
     },
     "Hydrology": {
@@ -641,6 +662,14 @@
       },
       "additionalProperties": false
     },
+    "Kind": {
+      "type": "string",
+      "enum": [
+        "house",
+        "shop",
+        "tower"
+      ]
+    },
     "LakeCave": {
       "type": "object",
       "properties": {
@@ -679,6 +708,14 @@
         "height",
         "minRockThickness",
         "floodedPercent"
+      ]
+    },
+    "Palette": {
+      "type": "string",
+      "enum": [
+        "classic",
+        "coastal",
+        "orchard"
       ]
     },
     "Particle": {

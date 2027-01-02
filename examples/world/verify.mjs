@@ -16,7 +16,7 @@ assert.ok(bundled, 'Missing offline world assets');
 const {tours, trail, harbor, village} = JSON.parse(bundled[1]);
 const tour = id => tours.find(t => t.id === id).save;
 const reef = tour('swim'), meadow = tour('grassland'), cave = tour('cave');
-for (const [name, save] of Object.entries({trail, harbor, cave, riverbank:village})) {
+for (const [name, save] of Object.entries({trail, harbor, cave, glacier:tour('glacier'), riverbank:village})) {
   assert.deepEqual(save, JSON.parse(await readFile('examples/world/'+name+'.json')), name);
 }
 
@@ -237,14 +237,19 @@ async function compare(chunk, changes) {
   for (const [i, tile] of scene.entries()) {
     const {feature, parts, elevation} = tile;
     const building = feature?.startsWith('building.');
+    if (building) {
+      const record = native.buildings.find(b => 'building.' + b.id === feature);
+      assert.equal(tile.buildingTemplate, record?.template);
+    }
     if (feature && !tile.multiPlot && !building && !templates.has(feature)) templates.set(feature, parts);
     const local = templates.get(feature) ?? parts;
-    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+(tile.basin ? -tile.basin.depth : elevation), z+Math.floor(i/8)*8]),
+    const mount = tile.featureY ?? (tile.basin ? -tile.basin.depth : elevation);
+    assert.deepEqual(local.map(([id,x,y,z]) => [id, x+i%8*8, y+mount, z+Math.floor(i/8)*8]),
       tiles[i].parts);
   }
   assert.deepEqual(native.changes, changes);
   assert.equal(tiles.reduce((sum, tile) => sum + tile.count, 0), native.brickCount);
-  assert.deepEqual(tiles.map(({ feature, count, ground, tone, plates, layers, parts, basin, beach, shore, faces, column, ...surface }, i) => ({
+  assert.deepEqual(tiles.map(({ feature, featureY, count, ground, tone, plates, layers, parts, basin, beach, shore, shoreFloor, faces, column, ...surface }, i) => ({
     coord: [chunk[0] * 8 + i % 8, chunk[1] * 8 + Math.floor(i / 8)],
     surface, basin, beach, shore, feature, partCount: count, ...(column ? {column} : {}),
   })), native.plots);
@@ -611,7 +616,7 @@ try {
   const basin = (await compare([1,1],glacier.save))[1*8+4];
   assert.equal(basin.surfaceId,'ice');
   assert.equal(basin.formation,'basin');
-  assert.equal((await compare([1,0],glacier.save))[5*8+4].feature,'glacier-refuge');
+  assert.equal((await compare([1,0],glacier.save))[5*8+4].feature,'building.refuge');
   const arrival = samePlayer(output(wasm.spawn_player(...glacier.position)),
     await call('spawn_player',{near:glacier.position}));
   assert.deepEqual(arrival.position,[100,47/3,76]);
@@ -623,6 +628,7 @@ try {
   assert.ok(inside.position[1] === 18 && inside.position[2] > 42 && inside.position[2] < 46);
   console.log('Glacier maps and the walk from the frozen lake into the refuge match across MCP and Wasm.');
   const archWorld = {...glacier.save, seed:80};
+  delete archWorld.buildings;
   assert.deepEqual(init(archWorld),archWorld);
   await call('create_world',{changes:archWorld});
   const archPlot = [-10,23];
@@ -645,7 +651,7 @@ try {
   init(archWorld);
   await compare([-2,2],archWorld);
   console.log('The six-plot ice arch spans four chunks in MCP and Wasm, with a walkable opening.');
-  const landforms = {...glacier.save, seed:201};
+  const landforms = {...archWorld, seed:201};
   assert.deepEqual(init(landforms),landforms);
   await call('create_world',{changes:landforms});
   const column = {top:32768,cavities:[{bottom:28800,top:28818}],water:[{bottom:28800,top:28804}]};
@@ -689,7 +695,7 @@ try {
   }
   const caveSpawn = tours.find(t => t.id==='cave').position;
   const outside = samePlayer(output(wasm.spawn_player(...caveSpawn)),await call('spawn_player',{near:caveSpawn}));
-  assert.deepEqual(outside.position,[-44,19/3,36]);
+  assert.deepEqual(outside.position,[-44,16/3,36]);
   assert.ok(outside.grounded);
   async function walkCave([x,z],steps) {
     const state = samePlayer(output(wasm.step_player(x,z,false,false,steps)),

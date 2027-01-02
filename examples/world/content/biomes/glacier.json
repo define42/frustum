@@ -1,20 +1,24 @@
 {
   "kind": "biome",
   "id": "glacier",
-  "version": 2,
+  "version": 3,
   "ground": "0x173000038F3ED4E7",
   "temperature": [-50, -2],
   "moisture": [48, 100],
-  "density": 20,
+  "density": 2,
   "vegetation": [
+    {"template": "tall-snow-fir", "weight": 5}
+  ],
+  "sceneryChance": 18,
+  "scenery": [
     {"template": "glacier-arch", "weight": 4},
     {"template": "glacier-serac", "weight": 9},
     {"template": "glacier-pinnacle", "weight": 8},
     {"template": "glacier-shards", "weight": 15},
     {"template": "glacier-drift", "weight": 14},
-    {"template": "granite", "weight": 8},
-    {"template": "tall-snow-fir", "weight": 5}
+    {"template": "granite", "weight": 8}
   ],
+  "buildingChance": 20,
   "buildings": [
     {"template": "glacier-refuge", "weight": 1}
   ],

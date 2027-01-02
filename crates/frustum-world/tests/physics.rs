@@ -145,6 +145,7 @@ fn interiors_support_spawns_without_operating_a_door_through_the_back_wall() {
     let mut w = world(42);
     for (id, plot) in [("north", [0, 0]), ("south", [0, 3])] {
         w.place_building(Structure {
+            template: None,
             id: id.into(),
             plot,
             elevation: 3,
@@ -184,6 +185,7 @@ fn rotated_buildings_offer_indoor_starts_clear_of_moving_panels() {
     for kind in [Kind::House, Kind::Shop, Kind::Tower] {
         for direction in 0..4 {
             w.place_building(Structure {
+                template: None,
                 id: "home".into(),
                 plot: [-3, -3],
                 elevation: 3,
@@ -249,6 +251,7 @@ fn rotated_cottage_roof_and_walls_exclude_spawn_on_occupied_ground() {
 fn seated_figures_reach_past_both_plot_edges_after_rotation() {
     let mut assets: Vec<_> = registry().iter().cloned().collect();
     assets.push(Asset::Template {
+        generator: None,
         id: "pair".into(),
         version: 1,
         parts: [("west", 0, 1), ("east", 7, 3)]
@@ -478,6 +481,7 @@ fn one_tree_brick_disappears_from_collision_exports_and_saves() {
 fn mine_door_then_wall_without_a_ghost_entrance() {
     let mut w = world(42);
     w.place_building(Structure {
+        template: None,
         id: "home".into(),
         plot: [0, 0],
         elevation: 3,
@@ -579,6 +583,7 @@ fn player_can_mine_beside_a_trunk_without_moving_or_restoring_tree_bricks() {
 fn excavation_preserves_house_floor_door_and_paved_starts() {
     let mut w = world(42);
     w.place_building(Structure {
+        template: None,
         id: "house".into(),
         plot: [0, 0],
         elevation: 3,

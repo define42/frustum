@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "desert",
-  "version": 2,
+  "version": 3,
   "ground": "0x17300003DCDEB4E7",
   "world": {
     "particles": [
@@ -22,10 +22,12 @@
   },
   "temperature": [1, 50],
   "moisture": [0, 22],
-  "density": 16,
+  "density": 10,
   "vegetation": [
-    {"template": "cactus", "weight": 3},
-    {"template": "butte", "weight": 2}
+    {"template": "cactus", "weight": 3}
   ],
-  "buildings": []
+  "sceneryChance": 6,
+  "scenery": [
+    {"template": "butte", "weight": 2}
+  ]
 }

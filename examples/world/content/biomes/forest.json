@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "forest",
-  "version": 4,
+  "version": 5,
   "ground": "0x1730000159D3B4E7",
   "world": {
     "particles": [
@@ -23,7 +23,7 @@
   },
   "temperature": [1, 35],
   "moisture": [44, 88],
-  "density": 49,
+  "density": 47,
   "vegetation": [
     {"template": "tall-oak", "weight": 23},
     {"template": "tall-pine", "weight": 21},
@@ -31,8 +31,10 @@
     {"template": "tall-maple", "weight": 9},
     {"template": "hazel-bush", "weight": 13},
     {"template": "meadow-grass", "weight": 8},
-    {"template": "fieldstones", "weight": 5},
     {"template": "flowers", "weight": 4}
   ],
-  "buildings": []
+  "sceneryChance": 2,
+  "scenery": [
+    {"template": "fieldstones", "weight": 5}
+  ]
 }

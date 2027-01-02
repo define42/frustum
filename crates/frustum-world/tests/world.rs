@@ -65,6 +65,7 @@ fn world_scale_is_validated_saved_and_used_by_the_landmark_survey() {
 fn seeded_and_explicit_features_share_merged_parts_without_changing_the_pack() {
     // The pair straddles the template's origin but fits inside one centered plot.
     let pair = |id: &str| Asset::Template {
+        generator: None,
         id: id.into(),
         version: 1,
         parts: [("west", -1), ("east", 0)]
@@ -290,6 +291,7 @@ fn foundations_and_paving_keep_the_original_biome_finish() {
 fn check_foundations(mut world: World) {
     world
         .place_building(Structure {
+            template: None,
             id: "home".into(),
             plot: [0, 0],
             elevation: 9,
@@ -986,7 +988,7 @@ fn grassland_slopes_keep_plants_grounded_without_flattening_the_plot() {
 
     for (coord, name) in [
         ([20, 9], "flowers"),
-        ([21, 9], "tall-pine"),
+        ([20, 7], "tall-pine"),
         ([20, 10], "tall-oak"),
     ] {
         let tile = world.visible_plot(coord).unwrap();

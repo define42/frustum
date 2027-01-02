@@ -113,13 +113,32 @@ impl<'a> Resolver<'a> {
                 self.stack.join(" -> ")
             ));
         }
-        let parts = match assets.get(id) {
-            Some(Asset::Template { parts, .. }) => parts,
+        let (parts, generator) = match assets.get(id) {
+            Some(Asset::Template {
+                parts, generator, ..
+            }) => (parts, generator),
             Some(Asset::Biome { .. }) => return Err(format!("cannot place biome {id}")),
             None => return Err(format!("unknown template {id}")),
         };
         if self.stack.len() >= MAX_DEPTH {
             return Err(format!("template depth exceeds {MAX_DEPTH} at {id}"));
+        }
+        if let Some(generator) = generator {
+            if !parts.is_empty() {
+                return Err(format!("{id}: specify either parts or generator"));
+            }
+            generator.validate().map_err(|why| format!("{id}: {why}"))?;
+            let mut plan = generator.plan(0);
+            plan.open = false;
+            let mut out = frustum_architecture::generate(&plan)?.parts;
+            // Procedural keys identify courses and may repeat after packing.
+            for (i, p) in out.iter_mut().enumerate() {
+                p.key = format!("p{i:05}");
+                self.budget.charge(p)?;
+            }
+            self.cache.insert(id.to_owned(), out);
+            self.depth.insert(id, 1);
+            return Ok(1);
         }
         if parts.is_empty() || parts.len() > MAX_PARTS {
             return Err(format!("{id}: expected 1–{MAX_PARTS} parts"));
@@ -196,6 +215,7 @@ mod tests {
 
     fn template(id: &str, parts: Vec<Reference>) -> Asset {
         Asset::Template {
+            generator: None,
             id: id.into(),
             version: 1,
             parts,
@@ -284,7 +304,9 @@ mod tests {
             temperature: [25, 45],
             moisture: [0, 20],
             density: 0,
-            house_chance: 0,
+            building_chance: 0,
+            scenery_chance: 0,
+            scenery: vec![],
             world: Box::default(),
             vegetation: vec![],
             buildings: vec![],

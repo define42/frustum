@@ -1,0 +1,11 @@
+[package]
+name = "frustum-placement"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Shared brick placements, door poses and rectangle packing for Frustum"
+repository = "https://github.com/define42/frustum"
+
+[dependencies]
+frustum-brick = { path = "../.." }
+serde = { version = "1", features = ["derive"] }

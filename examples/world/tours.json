@@ -33,8 +33,7 @@
     "id": "glacier",
     "label": "Cross the glacier",
     "biome": "glacier",
-    "seed": 2622,
-    "generatorVersion": 2,
+    "world": "glacier",
     "position": [100, 76],
     "yaw": 0,
     "pitch": 18

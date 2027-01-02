@@ -264,9 +264,13 @@ impl World {
             return flights;
         };
         let building = if id.is_empty() {
-            self.home_at(coord).map(|h| (h.plot, h.plan()))
+            self.home_at(coord)
+                .filter(|h| h.procedural(&self.pack))
+                .map(|h| (h.plot, h.plan()))
         } else {
-            self.structure(id).map(|b| (b.plot, b.plan.clone()))
+            self.structure(id)
+                .filter(|b| b.procedural(&self.pack))
+                .map(|b| (b.plot, b.plan.clone()))
         };
         let Some((plot, plan)) = building else {
             return flights;
@@ -300,7 +304,7 @@ impl World {
         query: Query,
         emit: &mut dyn FnMut(Collider, Option<Uphill>),
     ) {
-        // Natural houses always open inward. Only saved plans can project
+        // Generated buildings start closed or open inward. Only saved plans can project
         // past the usual overhang, so avoid sampling more terrain in open land.
         let margin = if self.lots.is_empty() {
             OVERHANG

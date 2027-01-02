@@ -1,0 +1,15 @@
+{
+  "seed": 2622,
+  "generatorVersion": 2,
+  "contentChecksum": 1490197498,
+  "edits": [],
+  "buildings": [
+    {
+      "id": "refuge",
+      "template": "glacier-refuge",
+      "plot": [12, 5],
+      "elevation": 52,
+      "plan": {"kind": "house", "direction": 0, "open": false, "palette": "classic"}
+    }
+  ]
+}

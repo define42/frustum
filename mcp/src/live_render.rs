@@ -1116,6 +1116,7 @@ mod tests {
             let mut world = world();
             world
                 .place_building(Structure {
+                    template: None,
                     id: "house".into(),
                     plot: [0, 0],
                     elevation: 12,
@@ -1152,6 +1153,7 @@ mod tests {
         let mut world = world();
         world
             .place_building(Structure {
+                template: None,
                 id: "house".into(),
                 plot: [0, 0],
                 elevation: 12,
@@ -1241,7 +1243,7 @@ mod tests {
             .flat_map(|t| t.points)
             .all(|p| (-1. / 3. ..=0.).contains(&p[1])));
         above
-            .plot(&mut world.terrain_sampler(), [19, -15], [8, 0])
+            .plot(&mut world.terrain_sampler(), [18, -15], [8, 0])
             .unwrap();
         assert!(above
             .faces
@@ -1311,6 +1313,7 @@ mod tests {
         let mut world = world();
         world
             .place_building(Structure {
+                template: None,
                 id: "tower".into(),
                 plot: [-2, -2],
                 elevation: 12,

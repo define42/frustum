@@ -59,7 +59,7 @@ impl World {
     pub fn stud_coverage(&self, feature: &Feature<'_>) -> Cow<'_, StudCoverage> {
         if feature.id.starts_with(crate::homestead::NATURAL) {
             let geometry = if feature.id == crate::homestead::NATURAL {
-                crate::homestead::cached_plots().find(|g| g.matches(feature))
+                self.sites.cached_plots().find(|g| g.matches(feature))
             } else if feature.id == crate::landmark::FEATURE {
                 crate::landmark::cached_geometry().find(|g| g.matches(feature))
             } else {

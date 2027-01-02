@@ -3,9 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod biome;
-mod door;
 mod formation;
-mod merge;
 mod pack;
 mod particle;
 mod resolve;
@@ -21,14 +19,15 @@ use std::path::Path;
 
 pub use biome::{Feature, Footprint, Sample, Scenery, MAX_SCENERY_PLOTS};
 pub use formation::{Formation, FormationGroup, FormationKind, LakeCave, SurfaceSettings};
-pub use merge::{
+pub use frustum_placement::{
     join_cells, merge_bricks, merge_chunk_bricks, pack_cells, repack_chunk_bricks, sweep_cells,
+    Placement,
 };
 pub use pack::{Metadata, Pack};
 pub use particle::{Particle, ParticleShape, ParticleSource, ParticleTime, ParticleValue};
 pub use settings::{
-    BiomeSettings, Habitat, HouseStyle, Hydrology, TerrainSmoothing, Underwater, WaterSettings,
-    MAX_ELEVATION, MIN_ELEVATION,
+    BiomeSettings, Habitat, Hydrology, TerrainSmoothing, Underwater, WaterSettings, MAX_ELEVATION,
+    MIN_ELEVATION,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{PreparedStore, Store};
@@ -150,19 +149,73 @@ where
     Vec::<Named<T>>::deserialize(d).map(|items| items.into_iter().map(|item| item.0).collect())
 }
 
+/// Parametric building template. The first design is used in static previews.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Generator {
+    #[serde(rename = "type")]
+    pub kind: frustum_architecture::Kind,
+    #[serde(default)]
+    pub palette: frustum_architecture::Palette,
+    /// Repeating a design increases its probability.
+    #[serde(default = "all_doors")]
+    #[schemars(length(min = 1, max = 64), inner(range(max = 4)))]
+    pub door_designs: Vec<u8>,
+}
+
+fn all_doors() -> Vec<u8> {
+    (0..frustum_brick::DOOR_DESIGNS.len() as u8).collect()
+}
+
+impl Generator {
+    fn validate(&self) -> Result<(), String> {
+        if !(1..=64).contains(&self.door_designs.len())
+            || self
+                .door_designs
+                .iter()
+                .any(|&i| usize::from(i) >= frustum_brick::DOOR_DESIGNS.len())
+        {
+            return Err("expected 1–64 valid doorDesigns (0–4)".into());
+        }
+        Ok(())
+    }
+
+    pub fn plan(&self, roll: u64) -> frustum_architecture::Plan {
+        frustum_architecture::Plan {
+            kind: self.kind,
+            palette: self.palette,
+            door_design: self.door_designs[(roll % self.door_designs.len() as u64) as usize],
+            ..Default::default()
+        }
+    }
+}
+
 /// A single definition. All kinds share one namespace. The version belongs
 /// to the definition, independent of the release that contains it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Asset {
+    #[schemars(extend("oneOf" = [{"required":["parts"]}, {"required":["generator"]}]))]
     Template {
         #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
         id: String,
         #[schemars(range(min = 1, max = u32::MAX))]
         version: u32,
-        #[serde(deserialize_with = "objects")]
+        /// Supply either explicit parts or a building generator.
+        #[serde(
+            default,
+            deserialize_with = "template_parts",
+            skip_serializing_if = "Vec::is_empty"
+        )]
         #[schemars(length(min = 1, max = MAX_PARTS))]
         parts: Vec<Reference>,
+        #[serde(
+            default,
+            deserialize_with = "template_generator",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Generator")]
+        generator: Option<Generator>,
     },
     Biome {
         #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
@@ -172,7 +225,7 @@ pub enum Asset {
         /// Hexadecimal Brick ID of a studded 8x8 Quad brick.
         #[schemars(regex(pattern = "^0[xX][0-9a-fA-F]{16}$"))]
         ground: String,
-        /// Terrain, map, architecture and optional water rules.
+        /// Terrain, map and optional water rules.
         #[serde(default)]
         world: Box<BiomeSettings>,
         /// Inclusive temperature range in degrees Celsius.
@@ -181,14 +234,24 @@ pub enum Asset {
         /// Inclusive moisture range in percent.
         #[schemars(inner(range(min = 0, max = 100)))]
         moisture: [u8; 2],
-        /// Percentage chance of planting or building on each plot.
+        /// Percentage chance of planting vegetation on each plot.
         #[schemars(range(min = 0, max = 100))]
         density: u8,
-        /// Percentage of chunks to consider for a walk-in house in this biome.
+        /// Percentage of 8×8 plot cells to consider for a building in this biome.
         /// Frustum World also checks slope, water, entrance clearance and edits.
-        #[serde(default, rename = "houseChance", skip_serializing_if = "no_houses")]
+        #[serde(
+            default,
+            rename = "buildingChance",
+            skip_serializing_if = "zero_chance"
+        )]
         #[schemars(range(min = 0, max = 100))]
-        house_chance: u8,
+        building_chance: u8,
+        /// Percentage per plot for small scenery and per 5×5 cell for large scenery.
+        #[serde(default, rename = "sceneryChance", skip_serializing_if = "zero_chance")]
+        #[schemars(range(min = 0, max = 100))]
+        scenery_chance: u8,
+        #[serde(default, deserialize_with = "objects")]
+        scenery: Vec<Weighted>,
         #[serde(default, deserialize_with = "objects")]
         vegetation: Vec<Weighted>,
         #[serde(default, deserialize_with = "objects")]
@@ -196,7 +259,22 @@ pub enum Asset {
     },
 }
 
-fn no_houses(chance: &u8) -> bool {
+// Missing sources are distinct from an explicitly empty list or null generator.
+fn template_parts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Reference>, D::Error> {
+    let parts = objects(d)?;
+    if parts.is_empty() {
+        return Err(serde::de::Error::custom("template parts must not be empty"));
+    }
+    Ok(parts)
+}
+
+fn template_generator<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Generator>, D::Error> {
+    Generator::deserialize(d).map(Some)
+}
+
+fn zero_chance(chance: &u8) -> bool {
     *chance == 0
 }
 
@@ -229,20 +307,6 @@ impl Asset {
         }
         Ok(())
     }
-}
-
-/// A resolved placement. Keys use slash-separated reference names. Reordering
-/// declarations does not change placement identity. The numeric ID is for Rust
-/// and Postcard. Use BrickId::to_string for JavaScript/JSON interchange.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Placement {
-    /// Runtime clockwise quarter-turn about a door hinge. Saved in the building
-    /// plan, never in the catalogue, mounting ID or Postcard pack.
-    #[serde(skip)]
-    pub swing: i8,
-    pub key: String,
-    pub brick_id: u64,
-    pub at: [i32; 3],
 }
 
 type Assets = BTreeMap<String, Asset>;

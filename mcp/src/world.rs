@@ -779,17 +779,19 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Place a template on dry land at its northwest plot. The footprint is inferred up to 4 × 4 plots (32 × 32 studs) and leveled to the anchor. The active model is unchanged.",
+        description = "Place a template on dry land at its northwest plot. Building templates create an interactive building. The footprint is inferred up to 4 × 4 plots (32 × 32 studs) and leveled to the anchor. The active model is unchanged.",
         annotations(open_world_hint = false)
     )]
     async fn place_structure(&self, Parameters(args): Parameters<Place>) -> CallToolResult {
         self.json(move |e| {
             let w = active(e)?.edit(|w| w.place_structure(args.plot, &args.template))?;
-            Ok(
-                json!({"plot":args.plot,"chunk":chunk_of(args.plot),"feature":args.template,
+            let mut result = json!({"plot":args.plot,"chunk":chunk_of(args.plot),"feature":args.template,
                 "size":w.placed_size(args.plot),
-                "editCount":w.changes().edits.len()}),
-            )
+                "editCount":w.changes().edits.len()});
+            if let Some(building) = w.building_at(args.plot) {
+                result["building"] = json!(building);
+            }
+            Ok(result)
         })
         .await
     }

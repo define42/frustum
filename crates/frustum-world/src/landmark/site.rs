@@ -134,9 +134,9 @@ fn default_site_is_dry_alpine_before_grading() {
     let generator = terrain::Generator::new(201, 2, pack.water_biome().unwrap().1.terrain);
     let site = find(generator, &pack).unwrap();
     assert_eq!(site.origin, [-56, 184]);
-    // This site's survey crosses a ridge above the base elevation limit.
+    // The survey also checks for vegetation and scenery at the approach.
     let ridge = find(terrain::Generator::new(80, 2, generator.water), &pack).unwrap();
-    assert_eq!(ridge.origin, [224 - APPROACH_X, 494 - SIDE + 2]);
+    assert_eq!(ridge.origin, [248, 424]);
     let [x, z] = site.origin;
     for j in z..z + SIDE {
         for i in x..x + SIDE {

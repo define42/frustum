@@ -271,6 +271,8 @@ struct Tile<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     layers: Option<Vec<Layer>>,
     feature: Option<String>,
+    #[serde(rename = "buildingTemplate", skip_serializing_if = "Option::is_none")]
+    building_template: Option<&'a str>,
     #[serde(rename = "featureY", skip_serializing_if = "Option::is_none")]
     feature_y: Option<i32>,
     #[serde(rename = "multiPlot", skip_serializing_if = "Option::is_none")]
@@ -476,7 +478,15 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                     .into_iter()
                     .map(|(id, x, z)| (format!("0x{id:016X}"), x, z))
                     .collect(),
-                feature: col.feature_id(plot),
+                feature: col.feature_id(),
+                building_template: if compact && col.building.is_some() {
+                    col.site.map(|(_, name)| name).or_else(|| {
+                        let lot = world.lots.get(&plot)?;
+                        world.structure(lot.id())?.template.as_deref()
+                    })
+                } else {
+                    None
+                },
                 feature_y: (col.feature.is_some() && col.feature_y != col.floor())
                     .then_some(col.feature_y),
                 multi_plot: (compact && multi_plot).then_some(true),

@@ -1,0 +1,10 @@
+{
+  "kind": "template",
+  "id": "house-orchard",
+  "version": 1,
+  "generator": {
+    "type": "house",
+    "palette": "orchard",
+    "doorDesigns": [0, 1, 2, 3, 4]
+  }
+}

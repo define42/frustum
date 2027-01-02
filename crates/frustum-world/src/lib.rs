@@ -28,6 +28,7 @@ mod settlement;
 mod shore_layers;
 mod smoothing;
 mod studs;
+mod template_building;
 mod terrain;
 mod volume;
 #[cfg(target_arch = "wasm32")]
@@ -358,6 +359,7 @@ impl World {
             .then(|| Arc::new(terrain::CaveSites::new(landmark, lakes)));
         let has_sparse_formations = caves.is_some() || has_formation(DryBasin);
         let world = Self {
+            sites: Arc::new(homestead::Sites::new(&pack, seed, version)?),
             generator,
             landmark,
             caves,
@@ -370,7 +372,6 @@ impl World {
             flow: Default::default(),
             lots: BTreeMap::new(),
             placed: BTreeMap::new(),
-            sites: Arc::default(),
             surveys: Arc::default(),
             water_color,
         };
@@ -602,6 +603,9 @@ impl World {
                 .unwrap_or_else(|| self.generated_surface(edit.plot).elevation)
         };
         let parts = if let Some(id) = &edit.template {
+            if self.sites.includes(id) || self.pack.generator(id).is_some() {
+                return Err(format!("Building template {id} requires a building record"));
+            }
             Some(self.pack.resolve(id)?)
         } else {
             edit.paving.map(|p| p.feature().parts)
@@ -649,6 +653,19 @@ impl World {
 
     /// Center a template on its dry footprint, starting at its northwest plot.
     pub fn place_structure(&mut self, plot: [i32; 2], template: &str) -> Result<(), String> {
+        if self.sites.includes(template) || self.pack.generator(template).is_some() {
+            let surface = self.generated_surface(plot);
+            if surface.water.is_some() {
+                return Err("Buildings need dry ground".into());
+            }
+            return self.place_building(Structure {
+                id: format!("site-{}x{}", plot[0], plot[1]),
+                template: Some(template.into()),
+                plot,
+                elevation: surface.elevation,
+                plan: template_building::plan(&self.pack, template, 0, 0)?,
+            });
+        }
         let elevation = self.edit(plot).and_then(|e| e.elevation);
         let column = self.edit(plot).and_then(|e| e.column.clone());
         self.change_site(false, |world| {
@@ -720,8 +737,9 @@ impl World {
         } else if let Some(lot) = self.lots.get(&coord) {
             column.feature = Some(lot.feature());
             column.building = Some(&lot.geometry);
-        } else if let Some(house) = home {
-            let geometry = house.geometry(coord);
+        } else if let Some(site) = home {
+            column.site = Some((site.cell, site.name));
+            let geometry = site.geometry(coord);
             column.feature = Some(geometry.feature(homestead::NATURAL));
             column.building = Some(geometry);
         } else if let Some(site) = scenery {
@@ -761,14 +779,14 @@ impl World {
                     smoothing: None,
                     finish: None,
                 });
-            } else if !column.beach && column.basin.is_none() && !self.house_reserves(coord) {
+            } else if !column.beach && column.basin.is_none() && !self.building_reserves(coord) {
                 self.terraces(coord, &mut column)?;
             }
         }
         Ok(column)
     }
 
-    // Survey natural vegetation independently of edits. Generated houses
+    // Survey natural vegetation independently of edits. Generated buildings
     // must find the same clear approach as the player's collision queries.
     fn natural(
         &self,
@@ -824,8 +842,7 @@ impl World {
         y + low >= MIN_ELEVATION && y + high <= MAX_ELEVATION
     }
 
-    // Shared by local bricks and distant samples. Keep architectural
-    // geometry lazy so a terrain query never needs to construct a house.
+    // Shared ground and plant sampling for local bricks and distant terrain.
     fn ground<'a>(
         &'a self,
         coord: [i32; 2],
@@ -887,6 +904,7 @@ impl World {
                         })
                     })
                 }),
+            site: None,
             building: None,
             feature_y: surface.elevation,
             surface,
@@ -950,7 +968,7 @@ impl World {
             basin: column.basin,
             shore: column.shore,
             beach: column.beach,
-            feature: column.feature_id(coord),
+            feature: column.feature_id(),
             column: column.profile.map(Cow::into_owned),
             parts,
         })
@@ -1009,7 +1027,7 @@ impl World {
                 basin: column.basin,
                 shore: column.shore,
                 beach: column.beach,
-                feature: column.feature_id(coord),
+                feature: column.feature_id(),
                 part_count: parts.len() - start,
                 column: column.profile.map(Cow::into_owned),
             });
@@ -1037,6 +1055,7 @@ struct Blend {
 struct Column<'a> {
     shore_profiles: Option<shore_layers::ShoreProfiles>,
     profile: Option<Cow<'a, TerrainColumn>>,
+    site: Option<([i32; 2], &'a str)>,
     building: Option<&'a building_parts::BuildingPlot>,
     blend: Option<Blend>,
     surface: Surface<&'a str>,
@@ -1059,11 +1078,11 @@ impl Column<'_> {
     }
 
     // Generate the name only for exported data. Collision queries borrow
-    // the shared house design without allocating a name per plot.
-    fn feature_id(&self, plot: [i32; 2]) -> Option<String> {
+    // the shared building design without allocating a name per plot.
+    fn feature_id(&self) -> Option<String> {
         self.feature.map(|f| {
-            if f.id == homestead::NATURAL {
-                format!("building.{}", homestead::home_id(chunk_of(plot)))
+            if let Some((cell, _)) = self.site {
+                format!("building.{}", homestead::home_id(cell))
             } else {
                 f.id.to_owned()
             }
@@ -1129,7 +1148,7 @@ impl Column<'_> {
         }) = self.feature
         {
             let top = self.feature_y;
-            let id = self.feature_id([x, z]).unwrap();
+            let id = self.feature_id().unwrap();
             for part in parts {
                 if world.missing_part([x, z], top, [ox, oz], part) {
                     continue;

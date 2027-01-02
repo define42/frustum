@@ -8,7 +8,7 @@ repository = "https://github.com/define42/frustum"
 
 [dependencies]
 frustum-brick = { path = "../.." }
-frustum-content = { path = "../frustum-content" }
+frustum-placement = { path = "../frustum-placement" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 

@@ -255,9 +255,11 @@ To reapply a previous release, repeat step 4 with its number and the current liv
 
 Remote MCP starts with a private copy of the game’s source library. For stdio, add `--content-dir /absolute/path/to/content` to enable these tools. The directory holds editable JSON definitions in `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
 
-If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v12` beside the game database and leaves earlier workspaces intact.
+If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v13` beside the game database and leaves earlier workspaces intact.
 
-In a template, give each part a unique `key`, its grid position `at` and either a `brickId` for one brick or an `asset` naming another template. Optional `direction` adds clockwise quarter turns. A biome’s `ground` holds the Brick ID of a studded 8 × 8 Quad brick. Write [Brick IDs](../docs/brick-id.md) as hex strings so all 64 bits survive JSON round trips.
+In a template with explicit `parts`, give each part a unique `key`, its grid position `at` and either a `brickId` for one brick or an `asset` naming another template. Optional `direction` adds clockwise quarter turns. A biome’s `ground` holds the Brick ID of a studded 8 × 8 Quad brick. Write [Brick IDs](../docs/brick-id.md) as hex strings so all 64 bits survive JSON round trips.
+
+For a [procedural building template](../crates/frustum-content/README.md#building-templates), supply a `generator` such as `{"type":"shop","palette":"coastal","doorDesigns":[0,3]}` and omit `parts`. Pass the template ID to `preview_template`. To generate buildings in a biome, add their template IDs and weights to `buildings` and set `buildingChance`.
 
 Try these calls in an empty library. Create the post first, then place it in a meadow and change its top brick.
 
@@ -265,7 +267,7 @@ Try these calls in an empty library. Create the post first, then place it in a m
 | --- | --- |
 | `get_content_schema` | `{}` |
 | `create_content` | `{"asset":{"kind":"template","id":"post","version":1,"parts":[{"key":"bottom","brickId":"0x17300003678CB001","at":[0,0,0]},{"key":"top","brickId":"0x17300003678CB001","at":[0,4,0]}]}}` |
-| `create_content` | `{"asset":{"kind":"biome","id":"meadow","version":1,"ground":"0x173000015891B4E7","temperature":[0,30],"moisture":[0,100],"density":100,"vegetation":[{"template":"post","weight":1}]}}` |
+| `create_content` | `{"asset":{"kind":"biome","id":"meadow","version":1,"ground":"0x173000015891B4E7","temperature":[0,30],"moisture":[0,100],"density":0,"sceneryChance":100,"scenery":[{"template":"post","weight":1}]}}` |
 | `list_content` | `{}` |
 | `get_content` | `{"id":"post"}` |
 | `validate_content` | `{"asset":{"kind":"template","id":"post","version":2,"parts":[{"key":"bottom","brickId":"0x17300003678CB001","at":[0,0,0]},{"key":"top","brickId":"0x17300002A658B001","at":[0,4,0]}]}}` |

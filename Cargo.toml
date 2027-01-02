@@ -16,7 +16,7 @@ serde_json = "1"
 
 [workspace]
 resolver = "2"
-members = ["crates/frustum-content", "crates/frustum-world", "crates/frustum-physics", "crates/frustum-architecture", "crates/frustum-camera", "crates/frustum-server", "crates/frustum-renderer", "crates/frustum-bindgen"]
-default-members = [".", "crates/frustum-content", "crates/frustum-world", "crates/frustum-physics", "crates/frustum-architecture", "crates/frustum-camera", "crates/frustum-server", "crates/frustum-renderer"]
+members = ["crates/frustum-content", "crates/frustum-placement", "crates/frustum-world", "crates/frustum-physics", "crates/frustum-architecture", "crates/frustum-camera", "crates/frustum-server", "crates/frustum-renderer", "crates/frustum-bindgen"]
+default-members = [".", "crates/frustum-content", "crates/frustum-placement", "crates/frustum-world", "crates/frustum-physics", "crates/frustum-architecture", "crates/frustum-camera", "crates/frustum-server", "crates/frustum-renderer"]
 # Keep the MCP server's target directory and lockfile independent for existing installs.
 exclude = ["mcp"]

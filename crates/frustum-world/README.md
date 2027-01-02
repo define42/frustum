@@ -62,7 +62,7 @@ Use `chunk_of(plot)` for floor division across zero and `origin(chunk)` for its 
 
 `sample` queries the surface. `plot` and `chunk` return exposed surface bricks and features. A flat plot above bedrock lists one 8 × 8 cap. At bedrock the surface has no underlying brick, so an empty plot exports zero parts. The engine represents the ground below as solid intervals. [Detailed shores](#detailed-shores) use 2 × 2 cells. Feature keys use signed plot coordinates and template part names, for example `tile/-1/0/cottage/foundation`. In a chunk, each `PlotInfo.part_count` gives the length of the next contiguous slice of `Chunk.parts`.
 
-Buildings, shorelines and templates use the same [rectangle packer](../frustum-content/src/merge.rs). It prefers large rectangles up to 8 × 8 studs. A building, scenery or shore brick may span plots in one chunk. Its minimum X and Z determine which plot owns, counts and exports it. Use `World::chunk` to get all the bricks covering a plot. Flat terrain and building foundations already use full 8 × 8 footprints.
+Buildings, shorelines and templates use the same [rectangle packer](../frustum-placement/src/merge.rs). It prefers large rectangles up to 8 × 8 studs. A building, scenery or shore brick may span plots in one chunk. Its minimum X and Z determine which plot owns, counts and exports it. Use `World::chunk` to get all the bricks covering a plot. Flat terrain and building foundations already use full 8 × 8 footprints.
 
 Each single-plot template, including a tree, merges within its own plot so it can be edited independently. The world caches the merged placements on first use and shares them across world snapshots. Plot queries, close-up rendering and collision detection use the same pieces. The explorer and walking views share distant tree bounds and colors computed from the original branches, so merging cannot change the dominant foliage color. The original pack, its checksum and the authored placements returned by `Pack::resolve` and `Pack::preview` stay unchanged.
 
@@ -133,7 +133,7 @@ A single-plot tree or other template can stay in place above a tunnel. Edits tha
 
 ## Large scenery
 
-`World::scenery_at(plot)` returns the same northwest anchor, template ID and size for every plot of a [large template](../frustum-content/README.md#large-scenery-templates). Generated sites require dry ground in one biome above beach height, with at most six Quad layers of relief. They avoid formations, special surfaces, house foundations and entrances, landmarks, saved buildings and edits. The ground levels to the anchor height. Editing any part suppresses the entire generated site until the conflicting edit is removed.
+`World::scenery_at(plot)` returns the same northwest anchor, template ID and size for every plot of a [large template](../frustum-content/README.md#large-scenery-templates). Generated sites require dry ground in one biome above beach height, with at most six Quad layers of relief. They avoid formations, special surfaces, building foundations and entrances, landmarks, saved buildings and edits. The ground levels to the anchor height. Editing any part suppresses the entire generated site until the conflicting edit is removed.
 
 `place_structure` uses the requested plot as the northwest anchor. It can span different land biomes and grades. An explicit site takes one save edit and reserves the entire rectangle. Replace or clear it at the anchor. Regenerating any intersecting chunk removes the whole placement.
 
@@ -151,7 +151,7 @@ The volcanic example has a crest at plot `[10,-18]` at layer 56. The crater floo
 
 On seed 80, [Glacier](../../examples/world/content/biomes/glacier.json) has a frozen basin at plot `[12,1]` connected to a channel at `[12,-3]`. The player can spawn on the basin and walk north across the chunk boundary into the channel. Both shapes report `surfaceId` of `ice` and have no water volume.
 
-A named surface adds a solid tile layer one Quad above the original terrain elevation. The player stands on this layer. The surface definition controls spawn eligibility, contact damage, particles and map color. Generated houses skip these plots. Replacing the layer with ordinary terrain clears its effects. Regenerating the chunk restores them. Placing a registered surface template by hand activates its rules even outside its source biome.
+A named surface adds a solid tile layer one Quad above the original terrain elevation. The player stands on this layer. The surface definition controls spawn eligibility, contact damage, particles and map color. Generated buildings skip these plots. Replacing the layer with ordinary terrain clears its effects. Regenerating the chunk restores them. Placing a registered surface template by hand activates its rules even outside its source biome.
 
 ## Water
 
@@ -239,15 +239,17 @@ Use **? → View Minas Tirith** to move the explorer camera to the approach. On 
 
 The minimum corner of a landmark part determines its owner. Rectangular decks split at chunk boundaries and into sections no larger than 8 × 8. Shaped parts such as roofs stay intact across seams. Queries for collision include incoming parts from neighboring plots and chunks. To export a complete landmark, include all its owning chunks.
 
-## Generated houses
+## Generated buildings
 
-A biome can set `houseChance` to a percentage from 0 to 100. The [grassland biome](../../examples/world/content/biomes/grassland.json) considers a house in 48% of chunks where the center of the candidate site is grassland. The generator leaves chunk `[0,0]` open. It checks all nine plots for dry land within six Quads of the entrance height and finds two clear plots outside the door. It aligns the foundation with the approach so a minifigure can walk in and climb the stairs.
+Set `buildingChance` from 0 to 100 for one attempt per 8 × 8 plot cell. The [Grassland biome](../../examples/world/content/biomes/grassland.json) considers a site in 48% of eligible cells and selects a [template](../frustum-content/README.md#building-templates) from its weighted `buildings` list. Three house designs and a shop share that list. The [Glacier biome](../../examples/world/content/biomes/glacier.json) uses the same system for a refuge defined brick by brick.
 
-Each house occupies 24 × 24 studs and has one four-stud door hinged on the left as seen from outside. Its position, palette and rotation depend on the seed and chunk. The biome lists allowed palettes and doors in `world.houseStyles` and `world.doorDesigns`. Version 2 selects a door by seed and chunk. Version 1 uses the first design. The world shares generated designs across sites and caches up to 32 site checks. Use `building_at` to get an owned plan for either a generated or an authored building. The `home-<chunkX>x<chunkZ>` ID belongs to that site. For example, the house west of the version 1 grassland tour start on seed 29836 is `home--1x0`.
+World generator 1 aligns the grid with chunks. Version 2 can shift it by half a chunk on either axis. A single building can span up to four chunks and keeps the same `home-<cellX>x<cellZ>` ID across them. The generator leaves the starting chunk `[0,0]` clear of buildings.
+
+The seed determines the template, position and rotation. The generator checks the rotated footprint for dry land within six Quads of the entrance height and looks for a clear approach two plots deep outside the entrance. It levels the foundation to meet the approach. A house occupies 3 × 3 plots, a shop 3 × 2 before rotation and a tower 2 × 2. For templates with explicit parts, the engine derives the footprint from their bounds. Use `World::building_at` to inspect a building from any occupied plot and `World::building_size` to get its dimensions after rotation.
 
 The [house plan](../frustum-architecture/README.md#house-styles) generates the furnishings along with the shell. Walk straight between the bookcase and sofa to the kitchen or move left just inside the entrance to climb the stairs. The landing leads to a bedroom and bathroom. The furniture rotates with the house, uses the same collision checks as other bricks and takes no extra space in the save.
 
-Pristine houses take no save slots. Closing a door stores the plan, and returning it to its original state frees the slot. An edit on an unmodified site replaces the entire generated house. To clear a saved house, use `remove_building` first. Removing a generated house leaves one terrain edit to keep the site clear. Regenerating its chunk restores the original house.
+Generated buildings take no save slots until modified. Changing a door stores the plan, and returning it to its original state frees the slot. An edit on an unmodified site replaces the entire generated building. To clear a saved building, use `remove_building` first. Removing a generated building leaves one terrain edit to keep the site clear. Regenerating that chunk restores the original building.
 
 ## Multi-plot construction
 
@@ -259,6 +261,7 @@ use frustum_world::{Paving, Plan, Structure, World};
 fn build(world: &mut World) -> Result<(), String> {
     world.place_building(Structure {
         id: "harbor-house".into(),
+        template: None,
         plot: [-1, -1],
         elevation: 9,
         plan: Plan::default(),
@@ -314,7 +317,7 @@ World saves include terrain, paving, building plans and door states. Player and 
 
 [Version 2](src/terrain/regions.rs) places climate centers about 1,070 studs apart and warps their boundaries with two scales of noise. With the bundled settings, neighboring biomes share ground colors and vegetation across a band roughly 160 studs wide. Each plot keeps a single biome ID. Cold regions lift connected mountain ridges and keep snow across the valleys between peaks. The optional biome setting `world.peakBoost` raises high ground above layer 80. The extra height tapers toward neighboring biomes with a lower boost. Landmark placement checks the underlying slope and grades the entrance to meet the final terrain. Large ocean and lake basins retain 2 × 2 stud detail along the shore. A deterministic translation seeks dry starting ground without moving individual shorelines.
 
-Both versions use integer coordinates. A plot uses the same inputs regardless of which neighboring chunks have loaded. The pack supplies all [biome IDs and settings](../frustum-content/README.md#world-biome-settings), including ground Brick IDs, climate ranges, terrain variation and weighted templates. A template places bricks by hexadecimal `brickId` and nests other templates by name. One biome defines `world.water` for all water types. A land template starts at Y = 0 and occupies either one plot or a [larger site](#large-scenery).
+Both versions use integer coordinates. A plot uses the same inputs regardless of which neighboring chunks have loaded. The pack supplies all [biome IDs and settings](../frustum-content/README.md#world-biome-settings), including ground Brick IDs, climate ranges, terrain variation and weighted templates. A template can supply explicit parts with hexadecimal `brickId` values or name a building generator. Explicit parts can also reference other templates by name. One biome defines `world.water` for all water types. A land template starts at Y = 0 and occupies either one plot or a [larger site](#large-scenery).
 
 A terrain edit replaces the ground profile and clears the previous feature. Raising water creates the configured `reclaimedLand` biome. Placing a structure replaces the feature and preserves the anchor height. A world accepts up to 4,096 edited plots and 128 saved building plans. The 100,000-part chunk budget allows up to 1,561 feature parts per flat plot alongside its surface cap. Use `validate_world` through MCP to check stud connections and collisions on plots and across whole buildings and scenery sites.
 

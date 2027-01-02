@@ -13,13 +13,15 @@ fn compile(assets: &[Value]) -> Result<Pack, String> {
 fn custom() -> Vec<Value> {
     vec![
         json!({"kind":"biome","id":"jungle","version":1,"ground":"0x1730000159D3B4E7",
-              "temperature":[-50,50],"moisture":[0,100],"density":0,"houseChance":100,
-              "world":{"mapColor":[12,45,67],"roughness":0,"elevationOffset":6,
-                       "houseStyles":["coastal"],"doorDesigns":[3]}}),
+              "temperature":[-50,50],"moisture":[0,100],"density":0,"buildingChance":100,
+              "buildings":[{"template":"cottage","weight":1}],
+              "world":{"mapColor":[12,45,67],"roughness":0,"elevationOffset":6}}),
         json!({"kind":"biome","id":"lagoon","version":1,"ground":"0x17300000C8F3B4E7",
               "temperature":[-50,50],"moisture":[0,100],"density":0,
               "world":{"water":{"beachBiome":"jungle","reclaimedLand":"jungle",
                       "terrain":{"oceans":false,"lakes":false,"riverWidth":0}}}}),
+        json!({"kind":"template","id":"cottage","version":1,
+               "generator":{"type":"house","palette":"coastal","doorDesigns":[3]}}),
     ]
 }
 
@@ -228,7 +230,7 @@ fn no_builtin_names_needed_for_land_water_houses_or_saves() {
 #[test]
 fn peak_boost_changes_high_ground_only_and_obeys_the_world_limit() {
     let mut assets = custom();
-    assets[0]["houseChance"] = json!(0);
+    assets[0]["buildingChance"] = json!(0);
     for (base, boost, expected) in [
         (26, 96, 26),
         (80, 96, 80),
@@ -280,7 +282,7 @@ fn beach_width_height_and_material_can_change_without_moving_land() {
     sand["ground"] = json!("0x173000026C95B4E7");
     sand["world"]["priority"] = json!(-1);
     assets.push(sand);
-    assets[0]["houseChance"] = json!(0);
+    assets[0]["buildingChance"] = json!(0);
     let at = [42, -99];
     let load = |beach: &str, widths: [u16; 3], height: u8| {
         let mut source = assets.clone();
@@ -310,8 +312,8 @@ fn invalid_world_settings_fail_before_publication() {
         (0, "/world/regionSize", json!(0)),
         (0, "/world/roughness", json!(401)),
         (0, "/world/transitionWidth", json!(61)),
-        (0, "/world/houseStyles", json!([])),
-        (0, "/world/doorDesigns", json!([5])),
+        (2, "/generator/doorDesigns", json!([])),
+        (2, "/generator/doorDesigns", json!([5])),
         (0, "/world/mapColor", json!([0, 0, 256])),
         (1, "/world/water/beachBiome", json!("missing")),
         (1, "/world/water/reclaimedLand", json!("lagoon")),
@@ -329,7 +331,11 @@ fn invalid_world_settings_fail_before_publication() {
     duplicate["id"] = json!("bay");
     assets.push(duplicate);
     assert!(compile(&assets).unwrap_err().contains("Only one"));
-    assert!(World::new(201, compile(&assets[..1]).unwrap()).is_err());
+    assert!(World::new(
+        201,
+        compile(&[assets[0].clone(), assets[2].clone()]).unwrap()
+    )
+    .is_err());
 }
 
 fn regional(size: u8, width: u8) -> World {
@@ -339,11 +345,11 @@ fn regional(size: u8, width: u8) -> World {
         if let Asset::Biome {
             id,
             world,
-            house_chance,
+            building_chance,
             ..
         } = &mut asset
         {
-            *house_chance = 0;
+            *building_chance = 0;
             world.landmark = false;
             if id == "forest" {
                 world.region_size = size;
@@ -545,7 +551,7 @@ fn surface_validation_rejects_bad_links_dimensions_contacts_and_particles() {
 #[test]
 fn formation_scale_changes_the_footprint_and_keeps_vertical_dimensions() {
     let mut assets = custom();
-    assets[0]["houseChance"] = json!(0);
+    assets[0]["buildingChance"] = json!(0);
     assets[0]["world"]["formations"] = json!([
         {"type":"mesa","spacing":48,"radius":12,"height":10}
     ]);
@@ -663,7 +669,7 @@ fn profiles_sculpt_an_arbitrary_flat_biome_and_accept_surface_decks() {
         ),
     ] {
         let mut assets = custom();
-        assets[0]["houseChance"] = json!(0);
+        assets[0]["buildingChance"] = json!(0);
         let mut f = profile.clone();
         f["spacing"] = json!(36);
         f["id"] = json!("local");
@@ -719,7 +725,7 @@ fn profiles_sculpt_an_arbitrary_flat_biome_and_accept_surface_decks() {
 #[test]
 fn names_resolve_separate_drainage_systems_even_with_forward_references() {
     let mut assets = custom();
-    assets[0]["houseChance"] = json!(0);
+    assets[0]["buildingChance"] = json!(0);
     assets[0]["world"]["formations"] = json!([
         {"type":"channel","id":"brook","source":"lake","length":9,"width":1},
         {"type":"basin","id":"pool","source":"outflow","radius":3},
@@ -780,7 +786,7 @@ fn reject_ambiguous_names_links_unsupported_fields_and_oversized_profiles() {
 #[test]
 fn an_arch_is_one_walkable_site_even_if_the_biome_has_no_vegetation() {
     let mut assets = custom();
-    assets[0]["houseChance"] = json!(0);
+    assets[0]["buildingChance"] = json!(0);
     assets[0]["world"]["formations"] = json!([
         {"type":"arch","id":"gateway","template":"sandstone-arch","spacing":14},
         {"type":"arch","id":"crossing","template":"sandstone-arch","spacing":15}
@@ -889,7 +895,7 @@ fn json_plateaus_reach_both_absolute_boundaries_without_filling_the_column() {
 fn full_range_landforms_use_wide_dimensions_and_stay_inside_the_world() {
     use frustum_world::{MAX_ELEVATION, MIN_ELEVATION};
     let mut assets = custom();
-    assets[0]["houseChance"] = json!(0);
+    assets[0]["buildingChance"] = json!(0);
     for (form, expected) in [
         (
             json!({"type":"dry-basin","spacing":36,"radius":8,"depth":32748}),
@@ -1120,7 +1126,7 @@ fn smoothing_is_opt_in_and_respects_the_physical_plate_grid() {
 
     let make = |roughness, settings: Value| {
         let mut assets = custom();
-        assets[0]["houseChance"] = json!(0);
+        assets[0]["buildingChance"] = json!(0);
         assets[0]["world"]["roughness"] = json!(roughness);
         assets[0]["world"]["terrainSmoothing"] = settings;
         World::new(201, compile(&assets)?)
@@ -1194,7 +1200,7 @@ fn smoothing_is_opt_in_and_respects_the_physical_plate_grid() {
 fn a_player_can_walk_up_a_smoothed_chunk_boundary() {
     use frustum_world::Input;
     let mut assets = custom();
-    assets[0]["houseChance"] = json!(0);
+    assets[0]["buildingChance"] = json!(0);
     assets[0]["world"]["roughness"] = json!(300);
     assets[0]["world"]["terrainSmoothing"] = json!({"enabled":true});
     let world = World::new(201, compile(&assets).unwrap()).unwrap();

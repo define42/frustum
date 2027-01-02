@@ -86,6 +86,7 @@ fn manual_site_round_trips_as_one_edit_and_reserves_all_plots() {
     assert!(w.place_structure([-8, 24], "granite").is_err());
     assert!(w
         .place_building(Structure {
+            template: None,
             id: "overlap".into(),
             plot: [-8, 24],
             elevation: 40,
@@ -111,6 +112,7 @@ fn manual_site_round_trips_as_one_edit_and_reserves_all_plots() {
 #[test]
 fn shaped_beam_needs_a_site_that_keeps_it_whole() {
     let template = Asset::Template {
+        generator: None,
         id: "incline".into(),
         version: 1,
         parts: vec![Reference::brick("ramp", "0x17300007678CB1E2", [0; 3], 1)],
@@ -145,6 +147,7 @@ fn shaped_beam_needs_a_site_that_keeps_it_whole() {
 fn signed_rotated_beam_keeps_its_finish_masks_and_incoming_collision() {
     let lib = library();
     let template = Asset::Template {
+        generator: None,
         id: "beam".into(),
         version: 1,
         parts: vec![Reference::brick(
@@ -189,6 +192,7 @@ fn signed_rotated_beam_keeps_its_finish_masks_and_incoming_collision() {
 #[test]
 fn rejects_duplicate_anchors_after_expansion_or_a_chunk_cut() {
     let template = |id: &str, parts| Asset::Template {
+        generator: None,
         id: id.into(),
         version: 1,
         parts,

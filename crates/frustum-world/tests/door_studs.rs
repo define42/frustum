@@ -28,6 +28,7 @@ fn house(door_layout: DoorLayout, elevation: i32, template: &str) -> World {
         p.shape_type = shape as u8;
         let brick_id = BrickId::encode(p).unwrap().to_string();
         assets.push(Asset::Template {
+            generator: None,
             id: name.into(),
             version: 1,
             parts: vec![Reference::brick("step", brick_id, [0; 3], direction)],
@@ -36,6 +37,7 @@ fn house(door_layout: DoorLayout, elevation: i32, template: &str) -> World {
     let bytes = Registry::new(assets).unwrap().compile().unwrap();
     let mut w = World::new(201, Pack::from_bytes(&bytes).unwrap()).unwrap();
     w.place_building(Structure {
+        template: None,
         id: "home".into(),
         plot: [0, 0],
         elevation: 9,

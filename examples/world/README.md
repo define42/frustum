@@ -12,10 +12,10 @@ See the [browser client](../../client/README.md) for build instructions, control
 | [Lake caves](#lake-caves) | Walk beneath a lake or dive through an opening in the lakebed. |
 | [Karst pack](karst) | Generate dry caves and independent lakes in Karst and below-sea-level basins in Salt Pan. |
 | [Swim the reef](../../client/README.md#swim-the-reef) | Wade into the sea on seed 42 and dive to the coral. |
-| [Cross the glacier](../../client/README.md#cross-the-glacier) | Walk across the frozen lake on seed 2622 to a timber refuge. |
+| [Cross the glacier](../../client/README.md#cross-the-glacier) | Walk across the frozen lake on seed 2622 to the timber refuge placed in [glacier.json](glacier.json). |
 | [Riverbank village](riverbank.json) | Inspect 15 plots edited through MCP. |
 
-The [content library](content) stores [Brick IDs](../../docs/brick-id.md) directly in template parts and biome ground fields. Nested templates refer to each other by name. See [Customize the world](../../client/README.md#customize-the-world) to edit the library or regenerate trees with [grow-trees.mjs](grow-trees.mjs).
+The [content library](content) stores [Brick IDs](../../docs/brick-id.md) directly in template parts and biome ground fields. Nested templates refer to each other by name. [Grassland](content/biomes/grassland.json) uses a weighted list of [building templates](../../crates/frustum-content/README.md#building-templates) to choose between three house designs and a shop. See [Customize the world](../../client/README.md#customize-the-world) to edit the library or regenerate trees with [grow-trees.mjs](grow-trees.mjs).
 
 ## Generate caves and dry basins
 

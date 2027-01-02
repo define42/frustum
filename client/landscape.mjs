@@ -75,7 +75,7 @@ function walkingPages(cx, cz, width, reach) {
   return pages.sort((a,b) => a.distance - b.distance);
 }
 
-// Buildings span three plots, scenery four. Any edit can also suppress a
+// Building and scenery templates span up to four plots. Any edit can also suppress a
 // generated site extending three plots in the opposite direction.
 function pageEdits(changes, width, border = 0) {
   border = Math.max(border, 3);
@@ -83,7 +83,7 @@ function pageEdits(changes, width, border = 0) {
   const floor = p => Math.floor(p/(8*width))*width;
   for (const item of [...changes.edits, ...(changes.buildings ?? [])]) {
     const [x,z] = item.plot;
-    const extent = item.plan ? 2 : item.template ? 3 : 0;
+    const extent = item.template ? 3 : item.plan ? 2 : 0;
     for (let v=floor(z-border); v<=floor(z+extent+border); v+=width) {
       for (let u=floor(x-border); u<=floor(x+extent+border); u+=width) {
         const key = u+','+v;

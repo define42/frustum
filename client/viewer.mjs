@@ -476,7 +476,7 @@ function location(x, z, yaw) {
     ? (water === 'ocean' && bed >= -3 ? 'shallows' : water)
     : (plot.caveEntrance && y*3 < bed ? 'cave' :
       plot.beach || plot.water ? 'beach' : [plot.biome,plot.formation].filter(Boolean).join(' '));
-  const site = /^building\.home--?\d+x-?\d+$/.test(plot.feature) ? name + ' house'
+  const site = plot.buildingTemplate ? plot.buildingTemplate
     : plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
   $('biome').textContent = site ? site.replaceAll(/[-_]/g,' ').replace(/\b\w/g,l=>l.toUpperCase()) : name[0].toUpperCase()+name.slice(1);

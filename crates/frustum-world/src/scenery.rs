@@ -99,53 +99,68 @@ impl Design {
         !self.blocked[0][x] && !self.blocked[1][z]
     }
 
+    /// Cut only rectangular parts along chunk boundaries. Buildings and
+    /// scenery must use identical brick IDs and anchors on either side.
+    pub(super) fn split(
+        &self,
+        parts: &[Placement],
+        anchor: [i32; 2],
+    ) -> Result<Vec<Placement>, String> {
+        if !self.fits(anchor) {
+            return Err("Shaped template part crosses a chunk edge".into());
+        }
+        let [x, z] = self.joints(anchor);
+        let cuts = [x, z].map(|n| n as i32 * PLOT_STUDS);
+        let mut pieces = Vec::with_capacity(parts.len());
+        for part in parts {
+            let ([u, v], [w, d], _) = extent(part, self.bounds.offset);
+            // Keep authored joints across plots. Only split rectangles
+            // where a chunk must be exportable on its own.
+            let split = |a: i32, n: i32, cut: i32| (cut > a && cut < a + n).then_some(cut);
+            let sx = split(u, w, cuts[0]);
+            let sz = split(v, d, cuts[1]);
+            if sx.is_none() && sz.is_none() {
+                pieces.push(Placement {
+                    at: [u, part.at[1], v],
+                    ..part.clone()
+                });
+                continue;
+            }
+            let xs = [u, sx.unwrap_or(u + w), u + w];
+            let zs = [v, sz.unwrap_or(v + d), v + d];
+            for &[z, b] in zs.array_windows() {
+                for &[x, r] in xs.array_windows() {
+                    if x == r || z == b {
+                        continue;
+                    }
+                    let mut id = BrickId::try_from(part.brick_id).unwrap().decode();
+                    let mut dimensions = [(r - x) as u8, (b - z) as u8];
+                    if id.direction % 2 == 1 {
+                        dimensions.swap(0, 1);
+                    }
+                    [id.studs_x, id.studs_z] = dimensions;
+                    pieces.push(Placement {
+                        at: [x, part.at[1], z],
+                        brick_id: BrickId::encode(id).unwrap().raw(),
+                        key: format!("{}@{x},{z}", part.key),
+                        swing: 0,
+                    });
+                }
+            }
+        }
+        if x != 0 || z != 0 {
+            crate::world_brick::check_unique(&pieces)?;
+        }
+        Ok(pieces)
+    }
+
     // Validate the actual split pieces. A collision on one chunk boundary
     // must not invalidate an uncut site or a different boundary.
     fn variant(&self, parts: &[Placement], anchor: [i32; 2]) -> Result<&[BuildingPlot], String> {
         let [x, z] = self.joints(anchor);
         self.variants[z][x]
             .get_or_init(|| {
-                let cuts = [x, z].map(|n| n as i32 * PLOT_STUDS);
-                let mut pieces = Vec::with_capacity(parts.len());
-                for part in parts {
-                    let ([u, v], [w, d], _) = extent(part, self.bounds.offset);
-                    // Keep authored joints across plots. Only split rectangles
-                    // where a chunk must be exportable on its own.
-                    let split = |a: i32, n: i32, cut: i32| (cut > a && cut < a + n).then_some(cut);
-                    let sx = split(u, w, cuts[0]);
-                    let sz = split(v, d, cuts[1]);
-                    if sx.is_none() && sz.is_none() {
-                        pieces.push(Placement {
-                            at: [u, part.at[1], v],
-                            ..part.clone()
-                        });
-                        continue;
-                    }
-                    let xs = [u, sx.unwrap_or(u + w), u + w];
-                    let zs = [v, sz.unwrap_or(v + d), v + d];
-                    for &[z, b] in zs.array_windows() {
-                        for &[x, r] in xs.array_windows() {
-                            if x == r || z == b {
-                                continue;
-                            }
-                            let mut id = BrickId::try_from(part.brick_id).unwrap().decode();
-                            let mut dimensions = [(r - x) as u8, (b - z) as u8];
-                            if id.direction % 2 == 1 {
-                                dimensions.swap(0, 1);
-                            }
-                            [id.studs_x, id.studs_z] = dimensions;
-                            pieces.push(Placement {
-                                at: [x, part.at[1], z],
-                                brick_id: BrickId::encode(id).unwrap().raw(),
-                                key: format!("{}@{x},{z}", part.key),
-                                swing: 0,
-                            });
-                        }
-                    }
-                }
-                if x != 0 || z != 0 {
-                    crate::world_brick::check_unique(&pieces)?;
-                }
+                let pieces = self.split(parts, anchor)?;
                 Ok(partition(self.bounds.size.map(|n| n * PLOT_STUDS), pieces))
             })
             .as_deref()
@@ -181,6 +196,9 @@ impl World {
 
     /// Bounds of an explicit placement, for streaming the complete edit.
     pub fn placed_size(&self, plot: [i32; 2]) -> [i32; 2] {
+        if let Some(lot) = self.lots.get(&plot) {
+            return lot.size;
+        }
         if self.placed.get(&plot) == Some(&plot) {
             return self.scenery_at(plot).unwrap().footprint.size;
         }
@@ -293,7 +311,7 @@ impl World {
                 && s.surface_id.is_none()
                 && s.elevation > i32::from(self.generator.water.beach_height)
                 && !self.landmark_reserved(at)
-                && !self.house_reserves(at)
+                && !self.building_reserves(at)
         });
         let elevation = valid.then_some(anchor);
         *slot.lock().unwrap() = Some(Survey {
@@ -337,7 +355,7 @@ impl World {
         for p in site.plots() {
             if self.landmark_reserved(p)
                 || self.lots.contains_key(&p)
-                || self.house_reserves(p)
+                || self.building_reserves(p)
                 || self.placed.get(&p).is_some_and(|&owner| owner != plot)
                 || self.has_mining(p)
                 || (p != plot && self.edit(p).is_some())

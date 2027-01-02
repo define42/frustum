@@ -1,0 +1,10 @@
+{
+  "kind": "template",
+  "id": "house-classic",
+  "version": 1,
+  "generator": {
+    "type": "house",
+    "palette": "classic",
+    "doorDesigns": [0, 1, 2, 3, 4]
+  }
+}

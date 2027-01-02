@@ -137,11 +137,11 @@ impl StreetDoor {
 
 impl World {
     pub(super) fn has_leaf(&self, b: &Structure, leaf: DoorLeaf) -> bool {
-        self.changes.removed.is_empty() || self.door_mounts(b, leaf).next().is_some()
+        self.door_mounts(b, leaf).next().is_some()
     }
 
     /// Resolve installed leaves at their fixed mounts after a door action.
-    /// A restored natural house can lose its explicit lot when it closes.
+    /// Returning to a generated door pose can release its saved lot.
     pub fn door_mounts(
         &self,
         b: &Structure,
@@ -178,11 +178,11 @@ impl World {
         if self.street_doors().any(|(_, d)| blocks(d, position)) {
             return true;
         }
-        // A natural house and its approach fit entirely within one chunk.
+        // A building and its approach share one proposal cell.
         // The shared design stores the same leaves relative to its site.
         let [x, y, z] = position;
-        let chunk = [x, z].map(|n| (n / f64::from(crate::STUDS)).floor() as i32);
-        let Some(home) = self.home_in(chunk, None) else {
+        let plot = [x, z].map(|n| (n / f64::from(PLOT_STUDS)).floor() as i32);
+        let Some(home) = self.nearby_home(plot) else {
             return false;
         };
         let [u, v] = home.plot.map(|p| f64::from(p) * f64::from(PLOT_STUDS));
@@ -217,7 +217,7 @@ impl World {
         next: &World,
         players: impl Iterator<Item = [f64; 3]> + Clone,
     ) -> Result<(), String> {
-        // A generated house gains an indexed plan on its first edit and
+        // A generated building gains an indexed plan on its first edit and
         // loses it again on returning to its original pose. Use either index.
         let changed = self
             .changes

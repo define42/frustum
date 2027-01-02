@@ -4,11 +4,11 @@
 
 [Starter library](../../examples/content) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
 
-For generated worlds, the [rectangle packer](src/merge.rs) considers the largest filled rectangles first, up to 8 × 8 studs. It combines bricks or tiles that share a layer, shape, height, color and finish. When joining whole pieces, the northwest placement keeps its key and orientation. The authored definitions and compiled pack stay intact.
+For generated worlds, the [rectangle packer](../frustum-placement/src/merge.rs) considers the largest filled rectangles first, up to 8 × 8 studs. It combines bricks or tiles that share a layer, shape, height, color and finish. When joining whole pieces, the northwest placement keeps its key and orientation. The authored definitions and compiled pack stay intact.
 
 - `merge_bricks` works within each 8 × 8 plot. Fully covered bricks stay separate from exposed bricks so the viewer can skip hidden studs. The coverage test uses the same rotated contact cells as the renderer, including the solid rear of an inverted slope.
 - `merge_chunk_bricks` can join pieces across plot edges within a 64 × 64 stud chunk. Pass a chunk corner in the same X/Z coordinates as the placements and a predicate for protected parts. The world computes coverage per stud after merging.
-- `repack_chunk_bricks` first joins whole opaque pieces and then tries moving the joints in matching courses. For example, a 4 + 8 + 4 stud run can become 8 + 8. The [second pass](src/merge/repack.rs) tries bands along both axes and changes the layout only when it needs fewer pieces. It requires a supporting stud on a flat brick for each replacement above the base. Use it for generated buildings before assigning instance IDs. A key can move with a new joint.
+- `repack_chunk_bricks` first joins whole opaque pieces and then tries moving the joints in matching courses. For example, a 4 + 8 + 4 stud run can become 8 + 8. The [second pass](../frustum-placement/src/merge/repack.rs) tries bands along both axes and changes the layout only when it needs fewer pieces. It requires a supporting stud on a flat brick for each replacement above the base. Use it for generated buildings before assigning instance IDs. A key can move with a new joint.
 - `pack_cells` lays out each shoreline layer from a mask of 2 × 2 stud cells. If that increases the piece count, `join_cells` finds joins that preserve whole input rectangles. For stepped edges, `sweep_cells` uses the same strip algorithm as buildings along either axis. The shoreline generator keeps a new layout only when it saves pieces.
 
 ## Try the starter library
@@ -38,7 +38,7 @@ Build the [Frustum MCP server](../../mcp/README.md#connect-a-client) and add `--
 | Read a nested template | `get_content` | `{"id":"snow-pine"}` |
 | Render the archway | `preview_template` | `{"id":"gate"}` |
 | Render one biome | `preview_biome` | `{"id":"forest","size":[3,3]}` |
-| Reproduce the image above | `preview_region` | `{"seed":102,"origin":[-6,-6],"size":[12,12],"camera":{"width":1000,"height":750,"pitch":29,"yaw":32}}` |
+| Preview a 12 × 12 region | `preview_region` | `{"seed":102,"origin":[-6,-6],"size":[12,12],"camera":{"width":1000,"height":750,"pitch":29,"yaw":32}}` |
 | Add one tree to the current model | `insert_content` | `{"id":"snow-pine","name":"tree","at":[0,0,0]}` |
 
 Use `get_content_schema` for the file format. Check a proposed change with `validate_content` and an `asset`. Save with `create_content` or `update_content`. An update requires the previous `expectedVersion` and a higher `asset.version`. MCP writes revalidate the library, including dependants, and update the working registry immediately. After editing files directly, call `reload_content`. A failed reload keeps the last valid registry in memory.
@@ -53,6 +53,7 @@ Each JSON file contains one definition. The directory matches its kind and the f
 | --- | --- |
 | [templates/pine.json](../../examples/content/templates/pine.json) | Inline Brick IDs with stable keys, grid coordinates and optional rotations. |
 | [templates/snow-pine.json](../../examples/content/templates/snow-pine.json) | A nested pine with a separate cap. |
+| [templates/house-classic.json](../../examples/world/content/templates/house-classic.json) | A building generator with a palette and door choices. |
 | [biomes/forest.json](../../examples/content/biomes/forest.json) | A ground brick, climate ranges, density and weighted template choices. |
 
 Each part has exactly one source. Use `brickId` for a brick or `asset` for another template. Both `brickId` and the biome’s `ground` field hold a [Frustum design ID](../../docs/brick-id.md) as a quoted `0x` followed by 16 hexadecimal digits, such as `"0x17300001E995B4E7"`. The string preserves all 64 bits in JavaScript. JSON numbers are rejected.
@@ -73,17 +74,39 @@ The snow pine combines the pine template with one extra brick.
 
 - `at` is `[x,y,z]` in studs on X and Z and Quad layers on Y. A Full brick adds four layers. A brick uses the minimum corner of its rotated footprint. A nested template uses its local origin. `direction` adds 0–3 clockwise quarter turns about Y.
 - Keys are unique within each template. The placement `tree/stump` keeps its identity when the part list is reordered. Missing references, cycles and invalid brick designs fail validation.
-- A biome uses a studded 8 × 8 Quad ground brick. Give each scenery template a minimum Y of zero. `density` is a percentage. Both `vegetation` and `buildings` accept positive integer weights and can be empty.
-- Optional `houseChance` (0–100, default 0) lets [Frustum World](../frustum-world/README.md#generated-houses) try one full-size house per chunk.
+- A biome uses a studded 8 × 8 Quad ground brick. Land templates start at Y = 0.
 - Automatic selection uses temperature in °C from −50 to 50 and moisture in percent from 0 to 100. The closest climate range wins. Ties use higher `world.priority`, then distance to the range center, then asset ID. A fixed seed and world plot coordinates produce the same features across adjacent or overlapping requests.
 
 The native loader accepts 10,000 definitions, 16 MiB per file and 64 MiB total. Expansion allows 32 template levels, 100,000 parts per template or region and 500,000 cached placements across the registry. A region covers 1–16 plots on each axis. These limits apply to the content library independently of the model editor.
 
+### Building templates
+
+Give each template either a nonempty `parts` list or a `generator`. For example, [Glacier's refuge](../../examples/world/content/templates/glacier-refuge.json) defines the bricks individually. [Grassland's classic house](../../examples/world/content/templates/house-classic.json) uses the [architecture generator](../frustum-architecture/README.md).
+
+```json
+{
+  "kind": "template",
+  "id": "house-classic",
+  "version": 1,
+  "generator": {
+    "type": "house",
+    "palette": "classic",
+    "doorDesigns": [0, 1, 2, 3, 4]
+  }
+}
+```
+
+Choose `house`, `shop` or `tower` for `type` and `classic` (default), `coastal` or `orchard` for `palette`. The optional `doorDesigns` list takes 1–64 entries. Indices 0–4 select Classic, Panelled, French, Porthole and Cottage. World generator 2 selects each design with equal probability by default. Repeat an index to increase its weight. Static previews and world generator 1 use the first design.
+
+For a building made from parts, face the entrance south (+Z). It can have an open passage, one [door](../../docs/brick-id.md#door-ids) or a pair of adjacent doors. Use direction 0 for a left hinge and 2 for a right hinge. Place a double entrance’s right leaf four studs east of its left leaf at the same Y and Z. The template must fit within 32 × 32 studs.
+
+Save the template under `templates/<id>.json`. Add its ID and a positive integer weight to the biome’s `buildings` list and set `buildingChance`. For example, [Grassland](../../examples/world/content/biomes/grassland.json) tries a building in 48% of eligible 8 × 8 plot cells. Its three house weights add up to 90 and its shop weight is 10, so one in ten attempts selects a shop. [Site checks](../frustum-world/README.md#generated-buildings) can still rule out an attempt.
+
 ### Large scenery templates
 
-Add a normal template to either list, for example `{"template":"glacier-arch","weight":4}` in [Glacier](../../examples/world/content/biomes/glacier.json). The engine resolves all nested parts and rotations, rounds the bounds up to whole plots and centers the result. The [ice arch](../../examples/world/content/templates/glacier-arch.json) fills 24 × 16 studs, or 3 × 2 plots. The limit is 32 × 32 studs (4 × 4 plots). Underwater decorations and surface decks still occupy one plot.
+Add a template to `scenery`, for example `{"template":"glacier-arch","weight":4}` in [Glacier](../../examples/world/content/biomes/glacier.json). The engine resolves all nested parts and rotations, rounds the bounds up to whole plots and centers the result. The [ice arch](../../examples/world/content/templates/glacier-arch.json) fills 24 × 16 studs, or 3 × 2 plots. The limit is 32 × 32 studs (4 × 4 plots). Underwater decorations and surface decks still occupy one plot.
 
-Each 5 × 5 plot cell gets up to 25 seeded draws for one large site. Each draw has a chance equal to the biome density times the share of weight assigned to large templates. The first successful draw selects a template and the seed sets its position inside the cell. Single-plot features keep their own weighted draws outside accepted sites.
+Each 5 × 5 plot cell gets one chance at a large site. The seed determines the template and its position inside the cell. Single-plot scenery uses a separate draw on each plot. Both use `sceneryChance`, with weights relative to other entries in the same size class.
 
 `sample_plot` returns the single-plot choices. Use `Pack::scenery_at` for a proposed site. A flat preview includes whole sites contained in the preview and biome. Try `preview_biome` with `{"id":"glacier","seed":80,"origin":[-10,20],"size":[5,5]}`. The [world generator](../frustum-world/README.md#large-scenery) also checks terrain, reservations and chunk boundaries.
 
@@ -103,8 +126,10 @@ To add another biome, save the following as `biomes/jungle.json` in a copy of th
   "moisture": [49, 63],
   "density": 70,
   "vegetation": [{"template": "tall-oak", "weight": 3}, {"template": "hazel-bush", "weight": 1}],
-  "buildings": [],
-  "houseChance": 8,
+  "sceneryChance": 5,
+  "scenery": [{"template": "fieldstones", "weight": 1}],
+  "buildingChance": 8,
+  "buildings": [{"template": "house-coastal", "weight": 2}, {"template": "house-orchard", "weight": 1}],
   "world": {
     "priority": 1,
     "mapColor": [17, 88, 45],
@@ -112,12 +137,19 @@ To add another biome, save the following as `biomes/jungle.json` in a copy of th
     "transitionWidth": 14,
     "elevationOffset": 2,
     "roughness": 120,
-    "greenTint": true,
-    "houseStyles": ["coastal", "orchard"],
-    "doorDesigns": [0, 3]
+    "greenTint": true
   }
 }
 ```
+
+The three template lists use independent percentages from 0 to 100. Weights must be positive integers. A zero chance or an empty list disables that category. If a plant and a rock both qualify for a plot, the rock takes priority.
+
+| Category | Placement |
+| --- | --- |
+| `vegetation` | `density` per plot for plants that fit within 8 × 8 studs, including trees and flowers. |
+| `scenery` | `sceneryChance` per plot for rocks and per 5 × 5 cell for [large scenery](#large-scenery-templates). Defaults to 0. |
+| `buildings` | `buildingChance` per 8 × 8 plot cell for [building templates](#building-templates). Defaults to 0. |
+| `world.formations` | `world.formationChance` per cell of each independent [terrain rule](#formations-and-surfaces), including arches. Defaults to 100. |
 
 All land settings in `world` are optional. Generator 2 samples regional centers from −7 to 32 °C and 10 to 63% moisture. Choose ranges that intersect those values. A biome might be far from the spawn point for a given seed. Generator 1 samples a local climate for each plot. With the bundled library and the example above, try generator 2, seed 42, plot `[-52,-22]` to visit the jungle.
 
@@ -130,7 +162,6 @@ All land settings in `world` are optional. Generator 2 samples regional centers 
 | `elevationOffset`, `roughness` | Add −32,768 to 32,767 Quads to street level and scale relief by 0–400%. Defaults are 0 and 100. With zero roughness and no boost, the regional inland plateau is at absolute height `32768 + elevationOffset`. Shorelines taper to meet the water. |
 | `peakBoost` | Add 0–32,643 Quad layers to summits, up to the sky limit. The default is 0. The lift increases linearly from zero at base layer 80 to the full amount at 144. The generator applies it after shore shaping and before formations. Alpine uses 72 (24 studs) and Glacier uses 64 (21⅓ studs). |
 | `greenTint`, `preservePeaks`, `landmark` | Enable greener ground variation, preserve peaks on the horizon, or allow the city landmark at suitable sites. Each defaults to false. |
-| `houseStyles`, `doorDesigns` | Choose from the built-in house palettes `classic`, `coastal`, `orchard` and door indices 0–4. Each list has 1–64 entries and defaults to all choices. Repeat entries for extra weight. Generator 1 uses the first door. The separate `houseChance` setting and site checks govern placement. |
 
 ### Adaptive terrain smoothing
 
@@ -163,6 +194,7 @@ In a land biome, put terrain shapes in `world.formations` and name the material 
 ```json
 {
   "elevationOffset": 12,
+  "formationChance": 100,
   "formations": [
     {"type": "crater", "spacing": 44, "radius": 16, "rimHeight": 24, "depth": 48, "surface": "lava"},
     {"type": "channel", "source": "crater", "length": 13, "width": 3, "surface": "lava"},
@@ -182,6 +214,8 @@ In a land biome, put terrain shapes in `world.formations` and name the material 
   }
 }
 ```
+
+Set `world.formationChance` from 0 to 100 to control how often the generator tries a site. At 50, each crater has a 50% chance of being considered together with its channel and terminal basin. The same rule applies to whole cave systems, lakes and arches. Lowering the percentage keeps the positions of retained candidates fixed. Terrain and clearance checks still apply.
 
 A land biome accepts up to 32 entries in `world.formations`. Each entry has a unique `id` within the biome. Omitting `id` uses the shape's type name. A named site has its own seeded grid, so repeated shapes can use the same spacing. A `source` points to another ID in the same list, including one defined later. Each independent crater or basin can feed one channel, and the channel can feed one terminal basin.
 
@@ -342,19 +376,19 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v12 adds per-biome terrain smoothing and uses 16-bit formation spacing, heights, depths and peak boosts. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v13 stores procedural template generators and separate vegetation, scenery and building pools. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
-Recompile v11 libraries from JSON for FRCP v12. The pack checksum changes even when smoothing is disabled. The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade a custom library, work in a fresh directory and keep the original as a backup.
+Migrate older JSON libraries and recompile them for FRCP v13. The pack checksum changes even when buildings are disabled. The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade a custom library, work in a fresh directory and keep the original as a backup.
 
 1. Copy the templates and biomes. For each template part that refers to a brick, replace `"asset": "trunk"` with the corresponding `"brickId": "0x17300001C48CB021"` from the old definition. Keep the keys, coordinates, rotations and nested template references.
-2. In each biome, replace the ground name with the corresponding hexadecimal ID. Keep the weighted template names. Only `templates/` and `biomes/` belong in the new source directory.
+2. In each biome, replace the ground name with the corresponding hexadecimal ID. Move rocks, arches and decorations into `scenery` and set `sceneryChance`. Keep plants in `vegetation` and adjust `density` for plants alone. Replace `houseChance` with `buildingChance`. Convert `world.houseStyles` and `world.doorDesigns` into [building templates](#building-templates), then reference those templates in `buildings`. Remove the old fields before validation.
 3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
 4. Replace legacy `type` entries for smoke and steam with [particle rules](#particle-rules) using the `mist` shape. Convert any RGB arrays for particles to hex colors.
-5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v12.
+5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v13.
 
-Remote MCP starts a new workspace in `mcp/content-v12` beside the database and preserves older workspaces including `mcp/content-v11`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
+Remote MCP starts a new workspace in `mcp/content-v13` beside the database and preserves older workspaces including `mcp/content-v12`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
 
 ## Run checks
 

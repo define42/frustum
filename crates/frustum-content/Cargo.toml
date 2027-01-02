@@ -8,7 +8,9 @@ repository = "https://github.com/define42/frustum"
 
 [dependencies]
 crc32fast = "1"
+frustum-architecture = { path = "../frustum-architecture" }
 frustum-brick = { path = "../.." }
+frustum-placement = { path = "../frustum-placement" }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

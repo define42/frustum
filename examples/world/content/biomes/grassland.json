@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "grassland",
-  "version": 5,
+  "version": 6,
   "ground": "0x173000026C95B4E7",
   "world": {
     "particles": [
@@ -18,14 +18,11 @@
       "minPlateSize": 2,
       "mergeFlatPlates": true
     },
-    "greenTint": true,
-    "houseStyles": ["classic", "coastal", "orchard"],
-    "doorDesigns": [0, 1, 2, 3, 4]
+    "greenTint": true
   },
   "temperature": [1, 50],
   "moisture": [23, 43],
-  "density": 27,
-  "houseChance": 48,
+  "density": 25,
   "vegetation": [
     {"template": "tall-oak", "weight": 19},
     {"template": "tall-pine", "weight": 8},
@@ -33,8 +30,17 @@
     {"template": "tall-maple", "weight": 11},
     {"template": "hazel-bush", "weight": 11},
     {"template": "meadow-grass", "weight": 22},
-    {"template": "fieldstones", "weight": 8},
     {"template": "flowers", "weight": 20}
   ],
-  "buildings": []
+  "sceneryChance": 2,
+  "scenery": [
+    {"template": "fieldstones", "weight": 8}
+  ],
+  "buildingChance": 48,
+  "buildings": [
+    {"template": "house-classic", "weight": 40},
+    {"template": "house-coastal", "weight": 30},
+    {"template": "house-orchard", "weight": 20},
+    {"template": "shop", "weight": 10}
+  ]
 }

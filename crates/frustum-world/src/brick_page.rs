@@ -761,6 +761,7 @@ mod tests {
         world.pave([-2, -1], [-2, -1], 27, Paving::Road).unwrap();
         world
             .place_building(Structure {
+                template: None,
                 id: "house".into(),
                 plot: [-9, -9],
                 elevation: 22,
@@ -876,15 +877,15 @@ mod tests {
                 .2
                 .into_iter()
                 .filter(|r| {
-                    (56.0..64.0).contains(&r[1]) && (16.0..24.0).contains(&r[3]) && r[10] == 0.
+                    (56.0..64.0).contains(&r[1]) && (56.0..64.0).contains(&r[3]) && r[10] == 0.
                 })
                 .count()
         };
-        let tree = world.column([-1, 2]).unwrap().feature.unwrap();
+        let tree = world.column([-1, 7]).unwrap().feature.unwrap();
         assert_eq!(tree.id, "tall-oak");
         let n = tree.parts.len();
         assert_eq!(trees(&world), 5);
-        world.place_structure([-1, 2], "tall-oak").unwrap();
+        world.place_structure([-1, 7], "tall-oak").unwrap();
         assert_eq!(trees(&world), n);
         let sea = sample_world(42, 1);
         let (_, _, rows) = decode(&sea, [0, 0]);

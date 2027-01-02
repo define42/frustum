@@ -21,6 +21,39 @@ fn world() -> World {
 }
 
 #[test]
+fn formation_chance_applies_to_whole_sites_including_arches_and_lake_caves() {
+    let assets = registry();
+    let pack = |chance| {
+        let definitions = assets.iter().cloned().map(|mut asset| {
+            if let Asset::Biome { world, .. } = &mut asset {
+                world.formation_chance = chance;
+            }
+            asset
+        });
+        Pack::from_bytes(&Registry::new(definitions)?.compile()?)
+    };
+    assert!(pack(101).unwrap_err().contains("formationChance"));
+
+    // This crater's cell rolls 26. Its channel and outlet cross two seams.
+    let rejected = World::new(17427, pack(26).unwrap()).unwrap();
+    let accepted = World::new(17427, pack(27).unwrap()).unwrap();
+    for (p, kind) in [([10, -12], Crater), ([7, -7], Channel), ([10, 0], Basin)] {
+        assert_eq!(rejected.sample(p).formation, None);
+        assert_eq!(accepted.sample(p).formation, Some(kind));
+    }
+
+    let enabled = World::new(201, pack(100).unwrap()).unwrap();
+    let disabled = World::new(201, pack(0).unwrap()).unwrap();
+    let arch = [-106, 86];
+    let lake = [-137, 43];
+    assert_eq!(enabled.sample(arch).formation_id, Some("wind-gate"));
+    assert_eq!(disabled.sample(arch).formation_id, None);
+    assert!(enabled.sample(lake).cave_entrance.is_some());
+    assert!(disabled.sample(lake).cave_entrance.is_none());
+    assert!(disabled.sample(lake).lake_level.is_none());
+}
+
+#[test]
 fn glacier_ice_is_walkable_from_basin_to_channel_across_chunks() {
     let bytes = registry().compile().unwrap();
     let w = World::new(80, Pack::from_bytes(&bytes).unwrap()).unwrap();

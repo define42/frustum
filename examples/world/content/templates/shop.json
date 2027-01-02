@@ -1,0 +1,10 @@
+{
+  "kind": "template",
+  "id": "shop",
+  "version": 1,
+  "generator": {
+    "type": "shop",
+    "palette": "classic",
+    "doorDesigns": [0, 1, 2, 3, 4]
+  }
+}

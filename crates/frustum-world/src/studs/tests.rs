@@ -133,7 +133,7 @@ fn seeded_trees_keep_their_exposed_branch_studs() {
     for (plot, tree) in [
         ([-6, -1], "tall-pine"),
         ([-13, -1], "tall-oak"),
-        ([-8, -5], "tall-maple"),
+        ([-6, -6], "tall-maple"),
     ] {
         let feature = world.visible_plot(plot).unwrap().feature.unwrap();
         assert_eq!(feature.id, tree);
@@ -194,6 +194,7 @@ fn repeated_templates_share_coverage_but_replacing_a_building_recomputes_it() {
     let mut build = |kind| {
         world
             .place_building(Structure {
+                template: None,
                 id: "site".into(),
                 plot: [0, 0],
                 elevation: 12,

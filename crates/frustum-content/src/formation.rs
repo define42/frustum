@@ -162,6 +162,8 @@ pub struct FormationGroup {
     pub root: usize,
     pub channel: Option<usize>,
     pub outlet: Option<usize>,
+    /// One site decision for the entire chain.
+    pub chance: u8,
     pub extent: i64,
     pub salt: u64,
 }
@@ -259,10 +261,14 @@ fn dimensions(f: &Formation) -> Result<(), &'static str> {
 // dimensions once, before the generator samples any plots.
 pub(super) fn validate(
     forms: &[Formation],
+    chance: u8,
     plateau: i64,
     surfaces: &BTreeMap<String, SurfaceSettings>,
 ) -> Result<Vec<FormationGroup>, &'static str> {
     use FormationKind::*;
+    if chance > 100 {
+        return Err("formationChance must be 0..100");
+    }
     for (id, s) in surfaces {
         if !crate::valid_id(id) || !(1..=16).contains(&s.templates.len()) {
             return Err("invalid surface ID or template list (expected 1–16 templates)");
@@ -353,6 +359,7 @@ pub(super) fn validate(
             root: i,
             channel,
             outlet,
+            chance,
             extent: 0,
             salt: root.salt(),
         };

@@ -16,23 +16,44 @@ function cell(i, x, y, z) {
   return [i % 8 * 8 + x, y, Math.floor(i / 8) * 8 + z].join(',');
 }
 
+// Dry terraces start just beneath their lowest step. Shorelines extend
+// down to the sea-level support even when all their cells are dry.
+function lowest(shore) {
+  const low = Math.min(...shore.heights);
+  return shore.kind === 'terrain' ? low : Math.min(1, low);
+}
+
 function verifyPlot(tile, i, expected) {
   const {shore, plates, tone, parts, elevation, basin} = tile;
   const design = decodeBrickId(BigInt(tone));
+  const floor = basin ? -basin.depth : elevation;
+  const heightAt = (x, z) => shore ? shore.heights[4 * Math.floor(z / 2) + Math.floor(x / 2)] : floor;
   assert.equal(design.height, 'quad');
   if (shore) {
     assert.equal(shore.heights.length, 16);
     assert.ok(shore.heights.every(y => Number.isInteger(y) && y !== 0));
-    assert.equal(parts.length, 0);
+    if (shore.kind === 'terrain') {
+      assert.ok(shore.heights.every(y => y > 0));
+      // Check the actual studs under the feature, including rotated bases.
+      for (const [id, x, y, z] of parts) {
+        const {studsX, studsZ, direction} = decodeBrickId(BigInt(id));
+        const [w, d] = direction % 2 ? [studsZ, studsX] : [studsX, studsZ];
+        for (let v = 0; v < d; v++) for (let u = 0; u < w; u++) {
+          const top = heightAt(x % 8 + u, z % 8 + v);
+          assert.ok(top <= y, 'feature intersects a terrace');
+          if (y === (tile.featureY ?? floor)) assert.equal(top, y, 'unsupported feature');
+        }
+      }
+    } else {
+      assert.equal(parts.length, 0);
+    }
     assert.ok(Array.isArray(tile.layers) && tile.layers.length > 0, 'missing shoreline support');
-    assert.equal(tile.count, tile.layers.length);
+    assert.equal(tile.count, tile.layers.length + parts.length);
   } else {
     assert.equal(tile.layers, undefined);
     assert.equal(plates.length, 1);
   }
-  const floor = basin ? -basin.depth : elevation;
-  const base = shore ? Math.min(1, ...shore.heights) - 1 : basin || tile.column ? floor - 1 : -1;
-  const heightAt = (x, z) => shore ? shore.heights[4 * Math.floor(z / 2) + Math.floor(x / 2)] : floor;
+  const base = shore ? lowest(shore) - 1 : basin || tile.column ? floor - 1 : -1;
   const covered = new Uint8Array(16);
   for (const [id, x, z] of plates) {
     const {design:cap, w, d, height, material} = footprint(id, x, z);
@@ -77,7 +98,7 @@ export function verifyTerrain(tiles, scene) {
         const id = decodeBrickId(BigInt(t.ground));
         return id.opacity === 7 && !id.transmission && !id.emission && !id.metalness;
       });
-      const floors = neighbours.map(t => t.shore ? Math.min(1,...t.shore.heights)
+      const floors = neighbours.map(t => t.shore ? lowest(t.shore)
         : t.basin ? -t.basin.depth : t.elevation);
       const low = Math.min(...floors);
       const cliff = !tile.shore && !tile.basin && floors[0]-low > 6;
@@ -85,6 +106,8 @@ export function verifyTerrain(tiles, scene) {
     }
     assert.equal(scene[i].count, tile.count);
     assert.equal(scene[i].tone, tile.tone);
+    assert.equal(scene[i].featureY, tile.featureY);
+    assert.equal(scene[i].shoreFloor, tile.shoreFloor);
     assert.deepEqual(scene[i].shore, tile.shore);
     assert.deepEqual(scene[i].plates, tile.plates);
     assert.deepEqual(scene[i].layers?.map(layer => layer.slice(0,5)), tile.layers);
@@ -93,6 +116,7 @@ export function verifyTerrain(tiles, scene) {
     if (!tile.shore) continue;
     const [support, ...layers] = tile.layers;
     const foundation = decodeBrickId(BigInt(support[0]));
+    if (tile.shore.kind === 'terrain') assert.equal(support[0], tile.tone);
     assert.deepEqual([foundation.studsX, foundation.studsZ, foundation.height], [8, 8, 'quad']);
     assert.deepEqual(support.slice(1), [0, scene[i].base - 1, 0, false]);
     for (const [index, [id, x, y, z, exposed]] of layers.entries()) {

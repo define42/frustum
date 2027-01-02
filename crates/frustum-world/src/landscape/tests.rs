@@ -119,6 +119,7 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
             let color = plan.colors()[2].to_be_bytes();
             world
                 .place_building(Structure {
+                    template: None,
                     id: "roof".into(),
                     plot: [-1, -2],
                     elevation: base,
