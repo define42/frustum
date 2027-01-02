@@ -24,9 +24,9 @@
     "label": "Walk Main Street",
     "biome": "grassland",
     "world": "roads",
-    "position": [134.25, 582.25],
-    "yaw": 3,
-    "pitch": 14
+    "position": [83, 562.25],
+    "yaw": -96,
+    "pitch": 17
   },
   {
     "id": "volcano",

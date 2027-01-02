@@ -7,7 +7,7 @@
   "formationScale": 1.0,
   "roads": {
     "enabled": true,
-    "mainRoadWidth": 24,
+    "mainRoadWidth": 32,
     "localRoadWidth": 8,
     "pathWidth": 4,
     "maxStepHeight": 1,

@@ -68,7 +68,7 @@ impl Node {
         self.exits != [0; 4]
     }
 
-    // One level junction or bend, or a straight with five 2-stud treads on
+    // One level junction or bend, or a straight with seven 2-stud treads on
     // either side of its two centre rows. Keep landings and border pairs fixed.
     fn run(&self) -> i32 {
         if self.border || self.door.is_some() {
@@ -132,8 +132,8 @@ fn survey(world: &World, homes: &[Home<'_>], doors: &[Entrance], p: Point) -> Op
     let mut high = 0;
     let mut sum = 0;
     let mut cost = 0;
-    for z in p[1]..=p[1] + CELL_PLOTS - 1 {
-        for x in p[0]..=p[0] + CELL_PLOTS - 1 {
+    for z in p[1]..=p[1] + (CELL_PLOTS - 1) {
+        for x in p[0]..=p[0] + (CELL_PLOTS - 1) {
             let at = [x, z];
             if homes.iter().any(|h| h.contains(at)) {
                 return None;

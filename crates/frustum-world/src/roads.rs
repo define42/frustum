@@ -10,9 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Point = [i32; 2];
-// Align the kerbs with plot boundaries. Each junction owns three plots
-// along each axis, even if a particular arm is a narrow neighbourhood street.
-const CELL_PLOTS: i32 = 3;
+// Each junction reserves four plots per axis, even for narrow side streets.
+const CELL_PLOTS: i32 = 4;
 const CELL_STUDS: i32 = CELL_PLOTS * crate::PLOT_STUDS;
 const SIDE: i32 = 12;
 const PLOTS: i32 = SIDE * CELL_PLOTS;
@@ -91,18 +90,25 @@ impl Entry {
 #[derive(Debug, Default)]
 pub(super) struct Cache(Mutex<BTreeMap<Point, Arc<Entry>>>);
 
+// Centre routing cells on multiples of four plots. The usual building
+// sites then occupy one cell instead of obstructing four adjacent cells.
+// Take the remainder before shifting to stay inside the signed plot range.
+fn offset(coord: i32, span: i32) -> i32 {
+    (coord.rem_euclid(span) - CELL_PLOTS / 2).rem_euclid(span)
+}
+
 // Do not survey a partial district at the signed plot limits. Both sides
 // of a crossing use this check before reserving any road surface.
 fn district(plot: Point) -> Option<Point> {
     let start = |v: i32| {
-        let n = v.div_euclid(PLOTS).checked_mul(PLOTS)?;
+        let n = v.checked_sub(offset(v, PLOTS))?;
         n.checked_add(PLOTS - 1)?;
         Some(n)
     };
     Some([start(plot[0])?, start(plot[1])?])
 }
 fn index([x, z]: Point) -> usize {
-    ((z.rem_euclid(PLOTS) / CELL_PLOTS) * SIDE + x.rem_euclid(PLOTS) / CELL_PLOTS) as usize
+    ((offset(z, PLOTS) / CELL_PLOTS) * SIDE + offset(x, PLOTS) / CELL_PLOTS) as usize
 }
 
 impl World {
@@ -182,7 +188,7 @@ struct Entrance {
     point: Point,
     outward: u8,
     height: i32,
-    // Zero to two plots between the door and the first unobstructed cell.
+    // Zero to three plots between the door and the first unobstructed cell.
     extra: i32,
 }
 
@@ -212,11 +218,11 @@ fn entrance(world: &World, home: Home<'_>, homes: &[Home<'_>]) -> Option<Entranc
     let width = home.size()[across] * 8;
     let center = home.door()[across].clamp(0, width - 1);
     at[across] += center / 8;
-    let n = at[along].rem_euclid(CELL_PLOTS);
+    let n = offset(at[along], CELL_PLOTS);
     let extra = if forward { -n } else { n + 1 }.rem_euclid(CELL_PLOTS);
     at[along] = at[along].checked_add(extra * (dx + dz))?;
     district(at)?;
-    let cell = at.map(|n| n.div_euclid(CELL_PLOTS) * CELL_PLOTS);
+    let cell = at.map(|n| n - offset(n, CELL_PLOTS));
     let half = i32::from(world.generator.scales.roads.path_width / 2);
     let mut point = [0; 2];
     point[along] = if forward { 0 } else { CELL_STUDS };

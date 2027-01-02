@@ -514,25 +514,32 @@ try {
     const town = tour('roads');
     assert.deepEqual(init(town),town);
     await call('create_world', {changes:town});
-    const streets = await compare([1,1],town);
+    assert.equal(town.roads.mainRoadWidth,32);
+    const streets = await compare([9,4],town);
     assert.equal(streets[0].feature,'paving.road');
-    assert.equal(streets[2*8+4].feature,'paving.path');
-    assert.equal(streets[1*8+4].feature,'paving.path');
-    const slope = (await compare([1,0],town))[7*8+1];
+    assert.equal(streets[4*8+4].feature,'paving.path');
+    assert.equal(streets[5*8+4].feature,'paving.path');
+    const slope = streets[4*8];
     assert.equal(slope.feature,'paving.road');
     assert.ok(slope.shore);
-    assert.deepEqual(output(wasm.spawn_player(100,84)).position,[100,19/3,84]);
+    assert.deepEqual(output(wasm.spawn_player(612,292)).position,[612,5,292]);
     const start = tours.find(t => t.id === 'roads').position;
-    // The full street spans the chunk boundary between plots 15 and 16.
-    const left = await compare([1,9],town);
-    const right = await compare([2,9],town);
-    for (const tile of [left[7],right[0],right[1]]) {
+    // The four plots of Main Street straddle the chunk boundary at Z = 72.
+    const north = await compare([1,8],town);
+    const south = await compare([1,9],town);
+    const column = Math.floor(start[0]/8) % 8;
+    const curb = north[6*8+column];
+    for (const tile of [curb,north[7*8+column],south[column],south[8+column]]) {
       assert.equal(tile.feature,'paving.road');
-      assert.equal(tile.elevation,left[7].elevation);
+      assert.equal(tile.elevation,curb.elevation);
     }
     const {position:[x,,z],grounded} = output(wasm.spawn_player(...start));
     assert.ok(grounded);
     assert.deepEqual([x,z],start);
+    // Cross both lanes from the north sidewalk to the south sidewalk.
+    const across = output(wasm.step_player(0,1,false,false,200));
+    assert.ok(across.grounded && !across.respawns);
+    assert.ok(across.position[2] >= 588 && across.position[2] < 592);
   }
   console.log('The road junction, graded approaches and front path match across MCP and Wasm.');
 

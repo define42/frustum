@@ -21,7 +21,7 @@ The opening view, seed field and shuffle button use **generator version 2**. Che
 
 The default seed is **201**. New worlds use half-width climate regions, 75% water scale and full-size terrain formations. In Explore, use **? → Jump to a plot** to visit the lake shore at `[0,-5]`, the ocean at `[-24,-30]`, the desert at `[-31,41]` or a snowy summit at `[-160,-50]`.
 
-Select **? → Walk Main Street** or open the viewer with `#roads` to follow the [generated roads](../crates/frustum-world/README.md#generated-roads) past three houses in Grassland. In Explore, jump to plot `[-89,52]` to see the paving change between Volcanic and Desert terrain. The [tour](../content/world/roads.json) uses seed 201 and contains no manual edits.
+Select **? → Walk Main Street** or open the viewer with `#roads` to follow the [generated roads](../crates/frustum-world/README.md#generated-roads) along a 32-stud street in Grassland. In Explore, jump to plot `[-78,35]` to see the paving change between Volcanic and Forest terrain. The [tour](../content/world/roads.json) uses seed 201 and contains no manual edits.
 
 Open **?** for shortcuts to buildings with [instance limits](../crates/frustum-content/README.md#instance-limits-and-placement). On the default seed, **View Minas Tirith** takes the camera to the southern entrance in Alpine. In multiplayer your character stays in place.
 

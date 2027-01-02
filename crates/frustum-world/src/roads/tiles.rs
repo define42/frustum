@@ -1,4 +1,4 @@
-//! Paint a 24×24 junction in stud coordinates, then pack each 8×8 plot
+//! Paint a 32×32 junction in stud coordinates, then pack each 8×8 plot
 //! separately. Sidewalks and stripes replace asphalt at the same elevation.
 use super::{Spec, CELL_STUDS};
 use crate::RoadSettings;
@@ -39,43 +39,42 @@ pub(super) fn surface(spec: &Spec) -> u32 {
     }))
 }
 
-// A 24-stud street leaves two 8-stud lanes between the sidewalks. An
-// intermediate width in a taper shares any extra space between both walks.
+// Sidewalks grow through a taper from a local street to a main road.
+// Once each is four studs wide, all extra width goes to the two lanes.
 fn carriageway(width: i32) -> i32 {
-    if width <= 8 {
-        width
-    } else {
-        (width + 8) / 2
-    }
+    width - ((width - 8) / 2).clamp(0, 8)
 }
 
 // Distances from the inside corner, measured at stud centres in half
 // studs so a curve agrees exactly on native and Wasm. Its centreline
-// radius is 12 studs and its two lane centres have radii 8 and 16.
+// radius is 16 studs and the default lane centres have radii 10 and 22.
 fn bend(u: i32, v: i32, a: i32, b: i32, road: u32) -> Option<u32> {
     // Interpolate the two radii without rounding a taper to whole studs.
     // Rounding before the radius test can leave holes in a narrow walk.
     let r2 = (2 * u + 1).pow(2) + (2 * v + 1).pow(2);
     let span = (u + v).max(1);
     let mix = |x: i32, y: i32| if u + v == 0 { x.max(y) } else { x * u + y * v };
-    let within = |width: i32| {
+    // The optional 8-stud lanes need one extra stud on the outside for
+    // a car's front corners. The default 12-stud lanes have room already.
+    let flare = if a == 24 && b == 24 && u.max(v) < CENTRE + carriageway(a) / 2 {
+        2 * span
+    } else {
+        0
+    };
+    let within = |width: i32, flare: i32| {
         let centre = CELL_STUDS * span;
-        ((centre - width).pow(2)..(centre + width).pow(2)).contains(&(r2 * span.pow(2)))
+        ((centre - width).pow(2)..(centre + width + flare).pow(2)).contains(&(r2 * span.pow(2)))
     };
     let width = mix(a, b);
-    // Widen the outside sidewalk with the carriageway wherever the bend
-    // has a spare stud. Keep its two straight approaches exactly 24 wide.
-    let main = a.min(b) == CELL_STUDS;
-    let outer_walk = main && u.max(v) < LAST && (48 * 48..50 * 50).contains(&r2);
-    if !within(width) && !outer_walk {
+    if !within(width, flare) {
         return None;
     }
-    // Leave an extra stud on the outside of a full-width bend for the
-    // swing of a car's front corners, away from the straight approaches.
-    let flare = main && u.max(v) < 20 && (40 * 40..42 * 42).contains(&r2);
-    if !within(mix(carriageway(a), carriageway(b))) && !flare {
+    if !within(mix(carriageway(a), carriageway(b)), flare) {
         Some(WALK)
-    } else if a.min(b) >= 16 && within(2 * span) && (2..6).contains(&u.min(v)) {
+    } else if a.min(b) >= 16
+        && within(2 * span, 0)
+        && ((2..6).contains(&u.min(v)) || u.abs_diff(v) <= 2)
+    {
         Some(DASH)
     } else {
         Some(if width < 8 * span { PATH } else { road })
@@ -112,13 +111,16 @@ fn street(spec: &Spec, x: i32, z: i32, road: u32) -> Option<u32> {
         });
     }
 
-    // Round the inside curb at junctions. A square four-stud curb cuts
-    // into the swept area of even a six-stud car turning in the near lane.
+    // Match the inside curb of a bend where two main roads meet.
     let vertical = if z < CENTRE { n } else { s };
     let horizontal = if x < CENTRE { w } else { e };
-    if vertical == CELL_STUDS && horizontal == CELL_STUDS && dx >= 8 && dz >= 8 {
+    if vertical == horizontal
+        && vertical >= 24
+        && (carriageway(vertical) / 2..vertical / 2).contains(&dx.min(dz))
+    {
         let r2 = (LAST - 2 * dx).pow(2) + (LAST - 2 * dz).pow(2);
-        return Some(if r2 < 8 * 8 { WALK } else { road });
+        let radius = CELL_STUDS - carriageway(vertical);
+        return Some(if r2 < radius.pow(2) { WALK } else { road });
     }
     // A crossing spans the carriageway, leaving one stud of asphalt
     // between its stripes and each curb and between adjacent cells.
@@ -135,7 +137,7 @@ fn street(spec: &Spec, x: i32, z: i32, road: u32) -> Option<u32> {
             walk = true;
         } else if width >= 16
             && arms >= 3
-            && (9..11).contains(&along)
+            && (CENTRE - 3..CENTRE - 1).contains(&along)
             && across < edge - 1
             && stripe % 2 == 1
         {
@@ -177,7 +179,9 @@ fn approach(spec: &Spec, x: i32, z: i32, width: u8) -> bool {
     let [n, e, s, w] = spec.exits.map(|a| a != 0);
     let (a, b) = if n != s && e != w {
         // The nearest grid point on the arc midway through the turn.
-        (if e { 16 } else { 8 }, if s { 16 } else { 8 })
+        let near = (CENTRE.pow(2) / 2).isqrt();
+        let far = CELL_STUDS - near;
+        (if e { far } else { near }, if s { far } else { near })
     } else {
         (CENTRE, CENTRE)
     };
@@ -292,18 +296,20 @@ mod tests {
     fn all_exits_join_across_plot_boundaries_including_mixed_widths() {
         // Flood from the first paved stud. Every arm must reach every other
         // through a shared edge, even on a two-stud curved path.
-        for widths in 1..7usize.pow(4) {
+        const WIDTHS: [u8; 8] = [0, 2, 4, 6, 8, 16, 24, 32];
+        const N: usize = CELL_STUDS as usize;
+        for widths in 1..WIDTHS.len().pow(4) {
             let exits =
-                std::array::from_fn(|i| [0, 2, 4, 6, 8, 16, 24][widths / 7usize.pow(i as u32) % 7]);
+                std::array::from_fn(|i| WIDTHS[widths / WIDTHS.len().pow(i as u32) % WIDTHS.len()]);
             let s = spec(exits);
-            let mut cells: [[bool; 24]; 24] = std::array::from_fn(|z| {
+            let mut cells: [[bool; N]; N] = std::array::from_fn(|z| {
                 std::array::from_fn(|x| street(&s, x as i32, z as i32, 1).is_some())
             });
             let mut visit = Vec::new();
             for (i, &w) in exits.iter().enumerate() {
-                for a in 12 - w / 2..12 + w / 2 {
-                    let a = usize::from(a);
-                    let (x, z) = [(a, 0), (23, a), (a, 23), (0, a)][i];
+                let half = usize::from(w / 2);
+                for a in N / 2 - half..N / 2 + half {
+                    let (x, z) = [(a, 0), (N - 1, a), (a, N - 1), (0, a)][i];
                     assert!(cells[z][x], "{exits:?} at {x},{z}");
                     if visit.is_empty() {
                         visit.push((x, z));
@@ -311,7 +317,7 @@ mod tests {
                 }
             }
             while let Some((x, z)) = visit.pop() {
-                if x < 24 && z < 24 && cells[z][x] {
+                if x < N && z < N && cells[z][x] {
                     cells[z][x] = false;
                     visit.extend([
                         (x + 1, z),
@@ -326,32 +332,45 @@ mod tests {
     }
 
     #[test]
-    fn two_eight_stud_lanes_leave_room_for_six_stud_cars() {
-        let straight = spec([24, 0, 24, 0]);
-        for x in 0..24 {
-            for z in 0..24 {
-                let rgb = street(&straight, x, z, 1).unwrap();
-                assert_eq!(rgb == WALK, !(4..20).contains(&x));
+    fn two_twelve_stud_lanes_between_four_stud_sidewalks() {
+        let w = RoadSettings::default().main_road_width;
+        let north = spec([w, 0, w, 0]);
+        let east = spec([0, w, 0, w]);
+        for x in 0..32 {
+            for z in 0..32 {
+                let rgb = street(&north, x, z, 1).unwrap();
+                assert_eq!(street(&east, z, x, 1), Some(rgb));
+                assert_eq!(rgb == WALK, !(4..28).contains(&x));
+                assert_eq!(
+                    rgb == DASH,
+                    (15..17).contains(&x) && (2..6).contains(&(z % 8))
+                );
             }
         }
+    }
+
+    #[test]
+    fn six_stud_cars_can_turn_in_both_lanes() {
         // Sweep a 6×12 stud rectangle around both lane centres at the
         // northwest corner. Include the overhang beyond the front wheels.
-        for exits in [[24, 0, 0, 24], [24, 24, 0, 24], [24, 24, 24, 24]] {
-            let turn = spec(exits);
-            for degree in 0..=90 {
-                let (sin, cos) = f64::from(degree).to_radians().sin_cos();
-                for lane in [8., 16.] {
-                    for side in -3..=3 {
-                        for end in -6..=6 {
-                            let radius = lane + f64::from(side);
-                            let length = f64::from(end);
-                            let x = (radius * cos - length * sin).floor() as i32;
-                            let z = (radius * sin + length * cos).floor() as i32;
-                            if x >= 0 && z >= 0 {
-                                assert!(
-                                    matches!(street(&turn, x, z, 1), Some(1 | DASH | CROSSING)),
-                                    "{exits:?}, lane {lane}, {degree}° at {x},{z}"
-                                );
+        for (w, lanes) in [(32, [10., 22.]), (24, [12., 20.])] {
+            for exits in [[w, 0, 0, w], [w, w, 0, w], [w, 0, w, w], [w; 4]] {
+                let turn = spec(exits);
+                for degree in 0..=90 {
+                    let (sin, cos) = f64::from(degree).to_radians().sin_cos();
+                    for lane in lanes {
+                        for side in -3..=3 {
+                            for end in -6..=6 {
+                                let radius = lane + f64::from(side);
+                                let length = f64::from(end);
+                                let x = (radius * cos - length * sin).floor() as i32;
+                                let z = (radius * sin + length * cos).floor() as i32;
+                                if x >= 0 && z >= 0 {
+                                    assert!(
+                                        matches!(street(&turn, x, z, 1), Some(1 | DASH | CROSSING)),
+                                        "{exits:?}, lane {lane}, {degree}° at {x},{z}"
+                                    );
+                                }
                             }
                         }
                     }
@@ -362,7 +381,7 @@ mod tests {
 
     #[test]
     fn grade_and_paint_survive_packing_without_overlap() {
-        let mut s = spec([24, 8, 24, 0]);
+        let mut s = spec([32, 8, 32, 0]);
         s.transition = Some((RoadStyle::Gravel, 50));
         let mixed = surface(&s);
         s.style = RoadStyle::Gravel;
@@ -370,9 +389,9 @@ mod tests {
         assert_eq!(surface(&s), mixed);
         assert_eq!(street(&s, 5, 1, mixed), Some(CROSSING));
         assert_eq!(street(&s, 0, 5, mixed), Some(WALK));
-        assert_eq!(street(&s, 23, 10, mixed), Some(mixed));
+        assert_eq!(street(&s, 31, 14, mixed), Some(mixed));
         s.heights = std::array::from_fn(|i| (i / 4) as i32);
-        for origin in (0..3).flat_map(|x| (0..3).map(move |z| [8 * x, 8 * z])) {
+        for origin in (0..4).flat_map(|x| (0..4).map(move |z| [8 * x, 8 * z])) {
             s.origin = origin;
             let mut mask = [[false; 8]; 8];
             for tile in pave(&s, RoadSettings::default()) {
@@ -399,23 +418,23 @@ mod tests {
 
     #[test]
     fn path_starts_outside_door_and_main_road_markings_take_precedence() {
-        let mut s = spec([0, 24, 0, 24]);
-        s.approach = Some(([3, 12], 2));
-        assert!(!approach(&s, 3, 11, 4));
-        assert!(approach(&s, 3, 12, 4));
-        assert!(approach(&s, 12, 12, 4));
-        assert_eq!(street(&s, 3, 12, 1), Some(DASH));
-        s.origin = [0, 8];
+        let mut s = spec([0, 32, 0, 32]);
+        s.approach = Some(([3, 16], 2));
+        assert!(!approach(&s, 3, 15, 4));
+        assert!(approach(&s, 3, 16, 4));
+        assert!(approach(&s, 16, 16, 4));
+        assert_eq!(street(&s, 3, 16, 1), Some(DASH));
+        s.origin = [0, 16];
         let with_path = pave(&s, RoadSettings::default());
         s.approach = None;
         assert_eq!(with_path, pave(&s, RoadSettings::default()));
 
         // A two-stud path would miss the centre of a rounded bend.
         let mut narrow = spec([2, 2, 0, 0]);
-        narrow.approach = Some(([1, 24], 0));
-        assert!(approach(&narrow, 0, 23, 2));
-        assert!(approach(&narrow, 15, 8, 2));
-        assert_eq!(street(&narrow, 15, 8, 1), Some(PATH));
+        narrow.approach = Some(([1, 32], 0));
+        assert!(approach(&narrow, 0, 31, 2));
+        assert!(approach(&narrow, 20, 11, 2));
+        assert_eq!(street(&narrow, 20, 11, 1), Some(PATH));
 
         for axis in 0..2 {
             let strip = landing(axis, 3, 7, RoadSettings::default());
@@ -428,11 +447,12 @@ mod tests {
 
     #[test]
     fn level_streets_merge_only_when_requested() {
-        let mut lane = spec([8, 0, 8, 0]);
-        lane.origin = [8, 0];
+        let mut lane = spec([32, 0, 32, 0]);
+        lane.origin = [0, 0];
         let merged = pave(&lane, RoadSettings::default());
-        assert_eq!(merged.len(), 1);
+        assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].at, [0, 0, 0]);
+        assert_eq!(merged[1].at, [4, 0, 0]);
         assert_eq!(
             pave(
                 &lane,

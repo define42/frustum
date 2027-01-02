@@ -63,7 +63,7 @@ pub struct RoadSettings {
 }
 
 fn main_widths(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({"type": "integer", "enum": [8, 16, 24]})
+    schemars::json_schema!({"type": "integer", "enum": [8, 16, 24, 32]})
 }
 
 fn path_widths(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -74,7 +74,7 @@ impl Default for RoadSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            main_road_width: 24,
+            main_road_width: 32,
             local_road_width: 8,
             path_width: 4,
             max_step_height: 1,
@@ -89,8 +89,8 @@ impl RoadSettings {
     }
 
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
-        if !matches!(self.main_road_width, 8 | 16 | 24) || self.local_road_width != 8 {
-            return Err("roads require mainRoadWidth of 8, 16 or 24 and localRoadWidth of 8");
+        if !matches!(self.main_road_width, 8 | 16 | 24 | 32) || self.local_road_width != 8 {
+            return Err("roads require mainRoadWidth of 8, 16, 24 or 32 and localRoadWidth of 8");
         }
         if !matches!(self.path_width, 2 | 4 | 6 | 8) {
             return Err("roads require pathWidth of 2, 4, 6 or 8");
@@ -146,7 +146,7 @@ mod tests {
     fn fresh_games_include_road_settings_and_authored_profiles_opt_in() {
         let profile = WorldScales::configured().unwrap();
         assert!(profile.roads.enabled);
-        assert_eq!(profile.roads.main_road_width, 24);
+        assert_eq!(profile.roads.main_road_width, 32);
         assert_eq!(
             profile.roads,
             RoadSettings {
@@ -170,7 +170,7 @@ mod tests {
         assert!(!narrow.roads.merge_flat_tiles);
         for roads in [
             json!({"mainRoadWidth":12}),
-            json!({"mainRoadWidth":32}),
+            json!({"mainRoadWidth":40}),
             json!({"localRoadWidth":16}),
             json!({"pathWidth":3}),
             json!({"maxStepHeight":0}),

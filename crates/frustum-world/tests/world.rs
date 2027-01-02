@@ -1120,14 +1120,15 @@ fn roads_keep_their_grade_across_biomes_and_districts_in_either_load_order() {
             assert!(h.abs_diff(other) <= 1, "step at {x},{z}");
             grades += usize::from(h != other);
             crossings += usize::from(biome != neighbor);
-            if x == -1 && next[0] == 0 {
+            // The district boundary runs between plot columns 1 and 2.
+            if x == 15 && next[0] == 16 {
                 assert_eq!(other, h);
                 seam += 1;
             }
         }
     }
     assert!(grades > 0 && crossings > 0);
-    assert_eq!(seam, 24);
+    assert_eq!(seam, 32);
     let restored = World::restore(world.changes().clone(), pack()).unwrap();
     for c in chunks.into_iter().rev() {
         assert_eq!(restored.chunk(c.coord).unwrap(), c);
@@ -1136,12 +1137,14 @@ fn roads_keep_their_grade_across_biomes_and_districts_in_either_load_order() {
 
 #[test]
 fn roads_keep_both_sidewalks_at_a_district_crossing_beside_a_local_street() {
-    let world = World::configured(201, pack()).unwrap();
-    // East of this north-south road, a much narrower local street uses
-    // part of the neighbouring cell. It must not shave a stud off the curb.
-    for (z, edge) in [(35, 7), (36, 0)] {
+    let world = World::configured(42, pack()).unwrap();
+    // The local streets on either side must not shave a stud off either curb.
+    for x in [20, 27] {
+        assert_eq!(world.paving_at([x, -45]), Some(Paving::Road));
+    }
+    for (z, edge) in [(-47, 7), (-46, 0)] {
         let mut row = Vec::new();
-        for x in 51..54 {
+        for x in 22..26 {
             let plot = world.visible_plot([x, z]).unwrap();
             let mut strip = [None; 8];
             for part in plot.feature().unwrap().parts {
@@ -1159,7 +1162,7 @@ fn roads_keep_both_sidewalks_at_a_district_crossing_beside_a_local_street() {
         assert_ne!(walk, lane);
         assert_eq!(
             row,
-            [[walk; 4].as_slice(), &[lane; 16], &[walk; 4]].concat()
+            [[walk; 4].as_slice(), &[lane; 24], &[walk; 4]].concat()
         );
     }
 }
@@ -1168,15 +1171,21 @@ fn roads_keep_both_sidewalks_at_a_district_crossing_beside_a_local_street() {
 fn roads_support_walking_from_the_front_path_up_a_sloped_street() {
     use frustum_world::Input;
     let world = World::configured(201, pack()).unwrap();
-    assert!(world.building_at([12, 11]).is_some());
+    assert!(world.building_at([76, 35]).is_some());
     // Both plots between the front door and the next free cell need paving.
-    for z in [9, 10] {
-        assert_eq!(world.paving_at([12, z]), Some(Paving::Path));
+    for z in [36, 37] {
+        assert_eq!(world.paving_at([76, z]), Some(Paving::Path));
     }
-    let mut player = world.spawn_player([100., 84.]).unwrap();
+    let mut player = world.spawn_player([612., 292.]).unwrap();
     let start = player.state().position;
-    assert_eq!(start, [100., 19. / 3., 84.]);
-    for (movement, steps) in [([0., -1.], 170), ([-1., 0.], 198)] {
+    assert_eq!(start, [612., 5., 292.]);
+    // Follow the path south, turn west and walk up the bend to the east.
+    for (movement, steps) in [
+        ([0., 1.], 198),
+        ([-1., 0.], 255),
+        ([0., -1.], 452),
+        ([1., 0.], 283),
+    ] {
         for _ in 0..steps {
             player.step(
                 &world,
@@ -1191,10 +1200,10 @@ fn roads_support_walking_from_the_front_path_up_a_sloped_street() {
     assert!(end.grounded && end.respawns == 0);
     let [x, y, z] = end.position;
     assert!(
-        (x - 72.).abs() < 1. && (z - 60.).abs() < 1. && y > start[1],
+        (x - 616.).abs() < 1. && (z - 256.).abs() < 1. && y > start[1],
         "{end:?}"
     );
-    assert_eq!(world.paving_at([9, 7]), Some(Paving::Road));
+    assert_eq!(world.paving_at([76, 32]), Some(Paving::Road));
 }
 
 #[test]
@@ -1233,9 +1242,10 @@ fn roads_can_be_disabled_overridden_and_mined_without_rerouting() {
 #[test]
 fn roads_fill_the_grassland_embankment_beside_a_high_street() {
     let world = World::configured(201, pack()).unwrap();
-    let road = world.visible_plot([4, 54]).unwrap();
-    let land = world.visible_plot([4, 53]).unwrap();
-    assert_eq!(world.paving_at([4, 54]), Some(Paving::Road));
+    let road = world.visible_plot([2, 10]).unwrap();
+    let land = world.visible_plot([2, 9]).unwrap();
+    assert_eq!(world.paving_at([2, 10]), Some(Paving::Road));
+    assert!(road.surface.elevation > land.surface.elevation + 3);
     assert_eq!(land.surface.biome, "grassland");
     for i in 0..4 {
         let road_height = road.shore.map_or(road.surface.elevation, |s| s.heights[i]);
