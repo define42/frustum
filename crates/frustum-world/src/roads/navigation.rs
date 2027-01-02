@@ -60,7 +60,10 @@ impl World {
             if self.road(p).is_none_or(|deck| deck.id == "paving.path") {
                 return Err(format!("Plot {p:?} is not a generated street"));
             }
-            Ok(p.map(|v| v - offset(v, CELL_PLOTS)))
+            let cell = p.map(|v| v - offset(v, CELL_PLOTS));
+            // Part of the lane can occupy a previously empty diagonal
+            // cell. Both approaches and the inside all share one turn.
+            Ok(self.road_node(cell).curve.map_or(cell, |c| c.corner(cell)))
         };
         let start = endpoint(from)?;
         let goal = endpoint(to)?;
@@ -72,6 +75,11 @@ impl World {
         };
         for (i, &cell) in cells.iter().enumerate() {
             let node = self.road_node(cell);
+            // The original graph still connects the two approaches. Emit
+            // their replacement geometry once at the logical corner.
+            if node.curve.is_some_and(|c| c.cell != [0; 2]) {
+                continue;
+            }
             let arm = |&next: &Point| {
                 DIRECTIONS
                     .iter()
@@ -100,11 +108,15 @@ impl World {
                 let x = centre[0] + dx;
                 let z = centre[1] + dz;
                 let [u, v] = [dx, dz].map(|n| (n + HALF).floor() as i32);
-                let plot = [cell[0] + u / PLOT_STUDS, cell[1] + v / PLOT_STUDS];
+                let plot = [
+                    cell[0] + u.div_euclid(PLOT_STUDS),
+                    cell[1] + v.div_euclid(PLOT_STUDS),
+                ];
                 let deck = self
                     .road(plot)
                     .ok_or("Route interrupted by a missing road deck")?;
-                let tread = ((v % PLOT_STUDS) / 2 * 4 + (u % PLOT_STUDS) / 2) as usize;
+                let tread =
+                    (v.rem_euclid(PLOT_STUDS) / 2 * 4 + u.rem_euclid(PLOT_STUDS) / 2) as usize;
                 let y = f64::from(deck.heights[tread] + 1) / 3.;
                 if let Some([a, b, c]) = route.waypoints.last() {
                     route.distance_studs +=
@@ -126,6 +138,18 @@ impl World {
         {
             return false;
         }
+        if let Some(curve) = self.road_node(cell).curve {
+            // There are no intervening branches. Every trip through any
+            // part of this bend visits its logical corner.
+            return curve.cell == [0; 2]
+                && curve.cells().any(|[x, z]| {
+                    self.damaged_deck([cell[0] + x * CELL_PLOTS, cell[1] + z * CELL_PLOTS])
+                });
+        }
+        self.damaged_deck(cell)
+    }
+
+    fn damaged_deck(&self, cell: Point) -> bool {
         for z in cell[1]..=cell[1] + (CELL_PLOTS - 1) {
             for x in cell[0]..=cell[0] + (CELL_PLOTS - 1) {
                 let plot = [x, z];
@@ -259,15 +283,21 @@ fn lane(
             };
             if first <= last && start + end < error {
                 error = start + end;
-                // A trip can begin on the tail of a bend or end on its
-                // approach. Announce a turn only if we pass its midpoint.
-                let maneuver = if matches!(turn, VehicleManeuver::Left | VehicleManeuver::Right)
-                    && (first >= points.len() / 2 || last < points.len() / 2)
-                {
-                    VehicleManeuver::Straight
+                // A trip confined to the straight diagonal between two
+                // bends doesn't cross the midpoint of either turn.
+                let crosses = |mid| first < mid && last >= mid;
+                let turning = if let Some(curve) = node.curve {
+                    let mid = (curve.first_turn_fraction() * points.len() as f64).round() as usize;
+                    crosses(mid) || crosses(points.len() - mid)
                 } else {
-                    turn
+                    crosses(points.len() / 2)
                 };
+                let maneuver =
+                    if matches!(turn, VehicleManeuver::Left | VehicleManeuver::Right) && !turning {
+                        VehicleManeuver::Straight
+                    } else {
+                        turn
+                    };
                 best = Some((maneuver, points[first..=last].to_vec()));
             }
         }
@@ -301,6 +331,19 @@ fn trajectory(node: Node, a: usize, b: usize) -> (VehicleManeuver, Vec<Centre>) 
         2 => Straight,
         _ => Right,
     };
+    if let Some(curve) = node.curve {
+        let length = curve.length();
+        let radius_offset = if turn == Left { incoming } else { -incoming };
+        let count = length.ceil() as i32;
+        let points = (0..count)
+            .map(|i| {
+                let t = (f64::from(i) + 0.5) * length / f64::from(count);
+                let along = if a.is_multiple_of(2) { length - t } else { t };
+                curve.point(along, radius_offset).map(|p| p - HALF)
+            })
+            .collect();
+        return (turn, points);
+    }
     // A right turn directly follows the outer curve at the first exit.
     if node.roundabout && turn != Right {
         return (
@@ -451,6 +494,69 @@ mod tests {
         for w in pass.waypoints.windows(2) {
             assert!((w[0][1] - w[1][1]).abs() <= 1. / 3. + 1e-10);
         }
+    }
+
+    #[test]
+    fn multi_cell_bends_route_both_ways_on_the_actual_treads() {
+        let w = world();
+        for (corner, a, b, reach, switchback) in [
+            ([82, 186], [73, 188], [84, 177], 2, false), // forest diagonal
+            ([390, 138], [392, 133], [398, 140], 1, false), // glacier
+            ([-170, 474], [-168, 469], [-162, 476], 1, true), // climbing hairpin
+        ] {
+            let curve = w.road_node(corner).curve.unwrap();
+            assert_eq!(curve.reach, reach);
+            for (from, to, turn, radius) in [
+                (a, b, VehicleManeuver::Left, 54.),
+                (b, a, VehicleManeuver::Right, 42.),
+            ] {
+                let route = w.vehicle_route(from, to).unwrap();
+                let step = &route.steps[1];
+                assert_eq!(step.cell, corner);
+                assert_eq!(step.maneuver, turn);
+                assert_eq!(step.switchback, switchback);
+                let arc = &route.waypoints[step.first_waypoint..route.steps[2].first_waypoint];
+                let length: f64 = arc
+                    .windows(2)
+                    .map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]))
+                    .sum();
+                let expected = radius * std::f64::consts::FRAC_PI_2
+                    + f64::from(reach - 1) * 32. * std::f64::consts::SQRT_2;
+                assert!((length - expected).abs() < 1.2);
+                for pair in route.waypoints.windows(2) {
+                    let [x, y, z] = pair[0];
+                    let [u, h, v] = pair[1];
+                    assert!((x - u).hypot(z - v) < 2.1);
+                    assert!((y - h).abs() <= 1. / 3. + 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_diagonal_accepts_endpoints_and_closes_when_cut_inside_the_turn() {
+        let mut w = world();
+        let inside = [80, 184];
+        let a = [73, 188];
+        let b = [84, 177];
+        assert!(!w.road_node(inside).used());
+        let half = w.vehicle_route(inside, b).unwrap();
+        assert_eq!(half.steps[0].maneuver, VehicleManeuver::Left);
+        assert!(half.distance_studs < w.vehicle_route(a, b).unwrap().distance_studs);
+        let middle = w.vehicle_route([79, 185], [81, 183]).unwrap();
+        assert_eq!(middle.steps[0].maneuver, VehicleManeuver::Straight);
+        let deck = w.road(inside).unwrap();
+        let id = crate::WorldBrickId::mounted(inside, deck.base, [0; 2], &deck.parts[0]);
+        w.changes.removed.push(id);
+        assert!(w.closed_street([82, 186]));
+        assert!(w.vehicle_route(inside, b).is_err());
+        if let Ok(detour) = w.vehicle_route(a, b) {
+            assert!(detour.steps.iter().all(|s| s.cell != [82, 186]));
+        }
+        w.changes.removed.clear();
+        assert!(w.vehicle_route(b, a).is_ok());
+        w.edit_terrain(inside, 24).unwrap();
+        assert!(w.vehicle_route([79, 185], b).is_err());
     }
 
     #[test]

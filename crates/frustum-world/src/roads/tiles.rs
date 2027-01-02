@@ -85,6 +85,16 @@ fn bend(u: i32, v: i32, a: i32, b: i32, road: u32) -> Option<u32> {
 }
 
 fn street(spec: &Spec, x: i32, z: i32, road: u32) -> Option<u32> {
+    if let Some(curve) = spec.curve {
+        let (distance, dash) = curve.stripe([x, z]);
+        return if distance >= f64::from(CELL_STUDS / 2) {
+            None
+        } else if distance >= f64::from(carriageway(CELL_STUDS) / 2) {
+            Some(WALK)
+        } else {
+            Some(if dash { DASH } else { road })
+        };
+    }
     let [n, e, s, w] = spec.exits.map(i32::from);
     let arms = spec.exits.iter().filter(|&&width| width != 0).count();
     let dx = (x - CENTRE).max(CENTRE - 1 - x);
@@ -326,8 +336,9 @@ fn pack(
 mod tests {
     use super::*;
 
-    fn spec(exits: [u8; 4]) -> Spec {
+    pub(super) fn spec(exits: [u8; 4]) -> Spec {
         Spec {
+            curve: None,
             origin: [0; 2],
             verges: [false; 4],
             exits,
@@ -421,6 +432,55 @@ mod tests {
                                         matches!(street(&turn, x, z, 1), Some(1 | DASH | CROSSING)),
                                         "{exits:?}, lane {lane}, {degree}° at {x},{z}"
                                     );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn six_by_twelve_cars_clear_both_curbs_across_multi_cell_turns() {
+        use crate::roads::Curve;
+        for reach in [1, 2] {
+            for arms in [[1, 1], [1, -1], [-1, 1], [-1, -1]] {
+                let curve = Curve {
+                    arms,
+                    cell: [0; 2],
+                    reach,
+                    level: 50,
+                    tips: [60, 40],
+                    switchback: false,
+                };
+                let mut s = spec([0; 4]);
+                let mut sample = |p: [f64; 2]| {
+                    let [x, z] = p.map(|a| a.floor() as i32);
+                    let cell = [x, z].map(|a| a.div_euclid(CELL_STUDS));
+                    if !curve.cells().any(|c| c == cell) {
+                        // The ends of a car can overhang the approach seam.
+                        return None;
+                    }
+                    s.curve = Some(Curve { cell, ..curve });
+                    street(&s, x.rem_euclid(CELL_STUDS), z.rem_euclid(CELL_STUDS), 1)
+                };
+                for i in 0..=180 {
+                    let t = curve.length() * f64::from(i) / 180.;
+                    for lane in [-6., 6.] {
+                        let centre = curve.point(t, lane);
+                        let outside = curve.point(t, lane + 1.);
+                        let [x, z] = [outside[0] - centre[0], outside[1] - centre[1]];
+                        for side in [-3., 3.] {
+                            for end in -6..=6 {
+                                let p = [
+                                    centre[0] + side * x - f64::from(end) * z,
+                                    centre[1] + side * z + f64::from(end) * x,
+                                ];
+                                let [u, v] =
+                                    std::array::from_fn(|a| (p[a] - 16.) * f64::from(arms[a]));
+                                if u.max(v) < f64::from(32 * reach + 16) {
+                                    assert!(matches!(sample(p), Some(1 | DASH)), "{curve:?} {p:?}");
                                 }
                             }
                         }

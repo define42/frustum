@@ -2,7 +2,9 @@
 //! turn, including the sidewalk on the outside of a bend.
 mod passes;
 
-use super::{terrain, Entrance, Home, Point, World, CELL_PLOTS, CELL_STUDS, DIRECTIONS, SIDE};
+use super::{
+    terrain, Curve, Entrance, Home, Point, World, CELL_PLOTS, CELL_STUDS, DIRECTIONS, SIDE,
+};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
@@ -21,6 +23,7 @@ pub(super) struct Node {
     pub tunnel: bool,
     pub switchback: bool,
     pub roundabout: bool,
+    pub curve: Option<Curve>,
     border: bool,
     pub door: Option<Entrance>,
     pub exits: [u8; 4],
@@ -96,6 +99,9 @@ impl Node {
     }
 
     pub(super) fn height(&self, nodes: &[Node], i: usize, x: i32, z: i32) -> i32 {
+        if let Some(curve) = self.curve {
+            return curve.height(x, z);
+        }
         if self.run() == 0 {
             return self.level;
         }
@@ -455,7 +461,90 @@ pub(super) fn network(
                 .count()
                 >= 3;
     }
+    expand_bends(world, origin, &mut nodes, step);
     nodes
+}
+
+// Keep the surveyed graph for connectivity. Reserve the entire swept area
+// before changing any tiles, so later turns cannot reuse an approach or
+// cut across the inside of a previous bend.
+fn expand_bends(world: &World, origin: Point, nodes: &mut [Node], step: i32) {
+    const W: u8 = CELL_STUDS as u8;
+    for i in 0..nodes.len() {
+        let n = nodes[i];
+        let arms = match n.exits {
+            [W, W, 0, 0] => [1, -1],
+            [0, W, W, 0] => [1, 1],
+            [0, 0, W, W] => [-1, 1],
+            [W, 0, 0, W] => [-1, -1],
+            _ => continue,
+        };
+        let pos = [i as i32 % SIDE, i as i32 / SIDE];
+        let centre = std::array::from_fn(|a| origin[a] + pos[a] * CELL_PLOTS + CELL_PLOTS / 2);
+        let biome = world
+            .pack
+            .biome(world.generated_surface(centre).biome)
+            .unwrap();
+        // Keep the climbing traverse long on mountain roads and hairpins.
+        let max_reach = if n.switchback || biome.peak_boost > 0 {
+            1
+        } else {
+            2
+        };
+        for reach in (1..=max_reach).rev() {
+            // District crossings and their shared grades stay fixed.
+            if rim(i) || (0..2).any(|a| !(1..SIDE - 1).contains(&(pos[a] + reach * arms[a]))) {
+                continue;
+            }
+            let at = |[x, z]: Point| (i as i32 + x + SIDE * z) as usize;
+            let mut curve = Curve {
+                arms,
+                cell: [0; 2],
+                reach,
+                switchback: n.switchback,
+                level: n.level,
+                tips: [0; 2],
+            };
+            let fits = curve.cells().all(|cell| {
+                let site = nodes[at(cell)];
+                if site.fixed() || site.curve.is_some() || site.cost == 0 {
+                    return false;
+                }
+                match cell {
+                    [0, 0] => true,
+                    [_, 0] => site.exits == [0, W, 0, W],
+                    [0, _] => site.exits == [W, 0, W, 0],
+                    _ => !site.used() && (site.natural - n.level).abs() <= CUT_FILL,
+                }
+            });
+            if !fits {
+                continue;
+            }
+            // Meet the unmodified straight on its exact last tread.
+            for axis in 0..2 {
+                let mut cell = [0; 2];
+                cell[axis] = arms[axis] * reach;
+                let j = at(cell);
+                let edge = if arms[axis] > 0 {
+                    CELL_STUDS / 2 - 1
+                } else {
+                    0
+                };
+                curve.tips[axis] = nodes[j].height(nodes, j, edge, edge);
+            }
+            if curve
+                .tips
+                .iter()
+                .any(|tip| (tip - n.level).abs() > curve.rise_limit(step))
+            {
+                continue;
+            }
+            for cell in curve.cells() {
+                nodes[at(cell)].curve = Some(Curve { cell, ..curve });
+            }
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -471,6 +560,34 @@ mod tests {
             Registry::load(path).unwrap().compile().unwrap()
         });
         World::with_scales(201, Pack::from_bytes(&CONTENT).unwrap(), 2, scales).unwrap()
+    }
+
+    #[test]
+    fn bend_reservations_preserve_obstructions_and_steep_approaches() {
+        let w = world(WorldScales::configured().unwrap());
+        let origin = [50, 146];
+        let entry = w.road_entry(origin);
+        let mut nodes = entry.graph(&w, origin).nodes.clone();
+        let corner = super::super::index([82, 186]);
+        assert_eq!(nodes[corner].curve.unwrap().reach, 2);
+        for n in &mut nodes {
+            n.curve = None;
+        }
+        // A blocked outer approach leaves room for a quarter circle.
+        // Blocking the inside of that circle requires a compact corner.
+        nodes[corner - 2].tunnel = true;
+        let mut reduced = nodes.clone();
+        expand_bends(&w, origin, &mut reduced, 1);
+        assert_eq!(reduced[corner].curve.unwrap().reach, 1);
+        assert!(reduced[corner - 2].curve.is_none());
+        nodes[corner - N - 1].cost = 0;
+        expand_bends(&w, origin, &mut nodes, 1);
+        assert!(nodes[corner].curve.is_none());
+        assert!(nodes[corner - N - 1].curve.is_none());
+        // The grades at the two ends of this hairpin are too far apart
+        // for the shortened approaches to meet at the original level.
+        let steep = w.road_node([34, -18]);
+        assert!(steep.switchback && steep.curve.is_none());
     }
 
     #[test]

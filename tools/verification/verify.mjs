@@ -543,13 +543,21 @@ try {
     for (const [chunk,kind] of [
       [[10,7],'bridge'],[[11,7],'bridge'],[[27,22],'tunnel'],[[27,23],'tunnel'],
       [[10,15],'roundabout'],[[27,-33],'switchback'],
+      [[10,23],'road'],[[-21,59],'switchback'],
     ]) {
       const plots = await compare(chunk,town);
       assert.ok(plots.some(tile => tile.feature === 'paving.'+kind));
       const validation = await call('validate_world',{chunk});
       assert.ok(validation.valid,JSON.stringify(validation.failures));
     }
-    for (const {id,position,destination:to} of tours.filter(t => t.destination)) {
+    const trips = tours.filter(t => t.destination);
+    // Both lanes of the diagonal link and a wide mountain switchback.
+    for (const [id,x,z,destination] of [
+      ['roads',73,188,[84,177]],['roads',84,177,[73,188]],['switchback',-162,476,[-168,469]],
+    ]) {
+      trips.push({id,position:[x*8+4,z*8+4],destination});
+    }
+    for (const {id,position,destination:to} of trips) {
       const from = position.map(v => Math.floor(v/8));
       const {position:[x,,z],grounded} = output(wasm.spawn_player(...position));
       assert.ok(grounded);

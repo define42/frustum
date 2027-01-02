@@ -24,6 +24,14 @@ The [`content/world/`](../content/world/) directory holds bundled saves and [tou
 
 The five road tours share [seed 201](../content/world/roads.json). Open **? → Plan a vehicle route → Plan route** on any of them to see directions for the sample trip. The minimap traces the lane in cyan. Add `?time=21` before the hash to try the lights after dark.
 
+To compare road bends, enter these start and destination plots in the route planner on seed 201.
+
+| Road | From | To |
+| --- | --- | --- |
+| Two 45° bends through the forest | `[73, 188]` | `[84, 177]` |
+| Wide 90° glacier turn | `[392, 133]` | `[398, 140]` |
+| Wide switchback with chevrons | `[-168, 469]` | `[-162, 476]` |
+
 The [default game library](../content/) stores [Brick IDs](brick-id.md) directly in template parts and biome ground fields. Nested templates refer to each other by name. [Grassland](../content/biomes/grassland.json) uses a weighted list of [building templates](../crates/frustum-content/README.md#building-templates) to choose between three house designs and a shop. See [Customize the world](../client/README.md#customize-the-world) to edit the library or regenerate trees with [grow-trees.mjs](../tools/content/grow-trees.mjs).
 
 ## Generate caves and dry basins

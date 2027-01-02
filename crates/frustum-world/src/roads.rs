@@ -1,6 +1,8 @@
 //! A district owns 12×12 routing cells. Neighbours independently survey the same pair
 //! of cells at each boundary, including the shared road width and elevation.
 //! Only the plan is cached. Edits can cut a route without moving its neighbours.
+mod curve;
+use curve::Curve;
 mod navigation;
 pub use navigation::*;
 mod route;
@@ -176,6 +178,7 @@ impl World {
 
 // Rasterize the junction one normal 8×8 terrain plot at a time.
 struct Spec {
+    curve: Option<Curve>,
     roundabout: bool,
     bridge: bool,
     tunnel: bool,
@@ -319,7 +322,11 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
     let mut out = District::new();
     let nodes = &graph.nodes;
     for (i, node) in nodes.iter().enumerate() {
-        let hub = *node.exits.iter().max().unwrap();
+        let hub = if node.curve.is_some() {
+            CELL_STUDS as u8
+        } else {
+            *node.exits.iter().max().unwrap()
+        };
         if hub == 0 {
             continue;
         }
@@ -362,10 +369,11 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
                 });
                 let base = *heights.iter().min().unwrap();
                 let spec = Spec {
+                    curve: node.curve,
                     roundabout: node.roundabout,
                     bridge: node.bridge,
                     tunnel: node.tunnel,
-                    switchback: node.switchback,
+                    switchback: node.curve.map_or(node.switchback, |c| c.switchback),
                     origin: [dx * 8, dz * 8],
                     exits: node.exits,
                     verges,
@@ -390,7 +398,7 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
                     tiles::furnish(&spec, settings, &mut fixtures);
                     let id = if node.roundabout {
                         "paving.roundabout"
-                    } else if node.switchback {
+                    } else if spec.switchback {
                         "paving.switchback"
                     } else if hub < 8 {
                         "paving.path"
