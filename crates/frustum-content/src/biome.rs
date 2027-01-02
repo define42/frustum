@@ -208,6 +208,7 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
         let Asset::Biome {
             ground,
             world,
+            roads,
             temperature: [cold, hot],
             moisture: [dry, wet],
             vegetation,
@@ -246,6 +247,14 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
         let b = code.brick().map_err(|e| format!("{id}: ground: {e}"))?;
         if (b.shape, b.height, b.studs_x, b.studs_z) != (Shape::Brick, Height::Quad, 8, 8) {
             return Err(format!("{id}: ground {ground} must be an 8×8 Quad brick"));
+        }
+        if let Some(roads) = roads {
+            if world.water.is_some() {
+                return Err(format!("{id}: roads require a land biome"));
+            }
+            if !(1..=100).contains(&roads.routing_cost) {
+                return Err(format!("{id}: routingCost must be 1..100"));
+            }
         }
         let groups = world.validate().map_err(|why| format!("{id}: {why}"))?;
         for rule in &world.particles {
@@ -426,10 +435,12 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                 });
             }
         }
+        let mut settings = world.clone();
+        settings.roads = *roads;
         zones.push(Zone {
             id: id.clone(),
             ground: code.raw(),
-            settings: world.clone(),
+            settings,
             color: world.map_color.unwrap_or_else(|| {
                 let [_, r, g, b] = code.decode().color.to_be_bytes();
                 [r, g, b]

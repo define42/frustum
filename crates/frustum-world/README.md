@@ -229,6 +229,14 @@ The [generator](src/landscape.rs) starts with 8-stud plots, then groups them int
 
 The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in Quad layers relative to street level), two signed bytes for the tile's chunk offsets from the center, three signed normalized normal bytes, one flag byte (2 for a tile spanning 2 × 2 chunks), three sRGB bytes and a surface code (0 ocean, 1 lake, 2 river, 3–9 surface emission levels 1–7, 255 ordinary land).
 
+## Generated roads
+
+[`World::configured`](../../content/world/generation.json) enables roads in new games. Main roads span 16 studs including two 2-stud sidewalks. Local streets span 8 studs and paths to building entrances span 4. Straight sections climb at most one Quad per 2-stud tread by default. Corners, junctions and door landings are level. The generator combines neighbouring Quad tiles of equal height and colour within each plot. Lane markings and crossings replace the underlying asphalt so that the surface stays level.
+
+The generator surveys dry land in districts of 4 × 4 chunks. Neighbours evaluate the same crossing sites and agree on a position and grade before either side draws tiles. Routes can cross [biome boundaries](../frustum-content/README.md#roads-between-buildings) and change finish along the way. A higher routing cost discourages a detour through that biome. Water, buildings, special surfaces and steep terrain constrain the available routes. Some buildings remain isolated where a path cannot reach a street. There are no bridges or tunnels.
+
+Use `World::paving_at(plot)` to identify a street or path and `World::visible_plot(plot)?.feature()` to read the tiles. Two plots with the same feature ID can have different pieces. Editing a plot or removing a tile leaves the surrounding route in place. Regenerating the chunk restores its original streets. Saves record the road settings and individual edits. `World::new` and authored saves without road settings keep generated roads disabled.
+
 ## Generated buildings
 
 Every biome selects [building templates](../frustum-content/README.md#building-templates) through its top-level `buildings` list. All generated buildings use the same plot ownership, collision checks, editing and save format. Use `World::building_at` on any plot of a building and `World::building_size` to get its dimensions after rotation.

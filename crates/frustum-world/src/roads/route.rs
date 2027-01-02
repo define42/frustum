@@ -1,0 +1,376 @@
+//! Search only pristine terrain. Every candidate has room for a full-width
+//! turn, including the sidewalk on the outside of a bend.
+use super::{terrain, Entrance, Home, Point, World, DIRECTIONS, SIDE};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+
+const N: usize = SIDE as usize;
+const CELLS: usize = N * N;
+type Grid = Vec<Node>;
+
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct Node {
+    cost: i32, // Zero marks a blocked site.
+    natural: i32,
+    level: i32,
+    border: bool,
+    pub door: Option<Entrance>,
+    pub exits: [u8; 4],
+}
+
+fn neighbor(i: usize, d: usize) -> Option<usize> {
+    match d {
+        0 => i.checked_sub(N),
+        1 => (i % N < N - 1).then_some(i + 1),
+        2 => (i + N < CELLS).then_some(i + N),
+        _ => (!i.is_multiple_of(N)).then(|| i - 1),
+    }
+}
+
+impl Node {
+    // Two unrelated full-width streets can be a stud apart at the outside
+    // of a bend. Their sidewalks must not accidentally form a steep link.
+    pub(super) fn verges(&self, nodes: &[Node], i: usize) -> [bool; 4] {
+        std::array::from_fn(|d| {
+            self.exits[d] == 0 && neighbor(i, d).is_some_and(|j| nodes[j].used())
+        })
+    }
+
+    pub(super) fn cap_direction(&self) -> Option<Point> {
+        if !self.border || self.exits.iter().filter(|&&w| w > 0).count() != 1 {
+            return None;
+        }
+        self.exits
+            .iter()
+            .position(|&n| n > 0)
+            .map(|d| DIRECTIONS[d])
+    }
+    pub(super) fn used(&self) -> bool {
+        self.exits != [0; 4]
+    }
+
+    // One level junction or bend, or a straight with three 2-stud treads on
+    // either side of its two centre rows. Keep landings and border pairs fixed.
+    fn run(&self) -> i32 {
+        if self.border || self.door.is_some() {
+            return 0;
+        }
+        match self.exits.map(|n| n != 0) {
+            [false, true, false, true] | [true, false, true, false] => 3,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn height(&self, nodes: &[Node], i: usize, x: i32, z: i32) -> i32 {
+        if self.run() == 0 {
+            return self.level;
+        }
+        let (axis, positive) = if self.exits[0] > 0 { (z, 2) } else { (x, 1) };
+        let d = if axis < 4 {
+            (positive + 2) % 4
+        } else {
+            positive
+        };
+        let j = neighbor(i, d).expect("interior road");
+        let steps = self.run() + 1 + nodes[j].run();
+        let k = if axis < 4 { 3 - axis } else { axis - 4 };
+        (self.level * (steps - k) + nodes[j].level * k + steps / 2) / steps
+    }
+}
+
+pub(super) fn passable(world: &World, p: Point) -> bool {
+    terrain_cost(world, p).is_some()
+}
+fn terrain_cost(world: &World, at: Point) -> Option<(i32, i32)> {
+    let s = world.generated_surface(at);
+    if s.water.is_some()
+        || s.surface_id.is_some()
+        || s.needs_profile()
+        || s.elevation <= 0
+        || terrain::shoreline(world.generator, at, s, &world.pack).is_some()
+        || world
+            .pack
+            .scenery_at_scale(
+                s.biome,
+                world.seed(),
+                at,
+                world.generator.scales.formation_scale.percent(),
+            )
+            .is_some()
+    {
+        return None;
+    }
+    let rule = world.pack.biome(s.biome)?.roads?;
+    Some((s.elevation, i32::from(rule.routing_cost)))
+}
+
+fn survey(world: &World, homes: &[Home<'_>], doors: &[Entrance], p: Point) -> Option<Node> {
+    let mut low = i32::MAX;
+    let mut high = 0;
+    let mut sum = 0;
+    let mut cost = 0;
+    for z in p[1]..=p[1] + 1 {
+        for x in p[0]..=p[0] + 1 {
+            let at = [x, z];
+            if homes.iter().any(|h| h.contains(at)) {
+                return None;
+            }
+            let (y, weight) = terrain_cost(world, at)?;
+            cost += weight;
+            low = low.min(y);
+            high = high.max(y);
+            sum += y;
+        }
+    }
+    let door = doors.iter().find(|e| e.cell == p).copied();
+    if high - low > 18 && door.is_none() {
+        return None;
+    }
+    let natural = door.map_or((sum + 2) / 4, |e| e.height);
+    Some(Node {
+        cost: cost + high - low,
+        natural,
+        level: natural,
+        door,
+        ..Node::default()
+    })
+}
+
+// Both districts choose the lowest-cost crossing by inspecting the same
+// absolute pairs in the same order. No dependency on another cached plan.
+fn crossing(
+    world: &World,
+    origin: Point,
+    homes: &[Home<'_>],
+    doors: &[Entrance],
+    nodes: &[Node],
+    d: usize,
+) -> Option<(usize, i32)> {
+    let [dx, dz] = DIRECTIONS[d];
+    let mut best = None;
+    for u in 2..N - 2 {
+        let i = [u, u * N + N - 1, (N - 1) * N + u, u * N][d];
+        let a = nodes[i];
+        if a.cost == 0 || a.door.is_some() {
+            continue;
+        }
+        let x = origin[0] + 2 * (i % N) as i32;
+        let z = origin[1] + 2 * (i / N) as i32;
+        let p = [x.checked_add(2 * dx)?, z.checked_add(2 * dz)?];
+        let Some(b) = survey(world, homes, doors, p) else {
+            continue;
+        };
+        if b.door.is_some() {
+            continue;
+        }
+        let rise = (a.natural - b.natural).abs();
+        if rise > 10 {
+            continue;
+        }
+        // Reserve one straight approach inside both districts. This
+        // keeps unrelated main roads from running flush along a border.
+        let near = nodes[neighbor(i, (d + 2) % 4)?];
+        let far_at = [p[0].checked_add(2 * dx)?, p[1].checked_add(2 * dz)?];
+        let Some(far) = survey(world, homes, doors, far_at) else {
+            continue;
+        };
+        if near.cost == 0 || near.door.is_some() || far.door.is_some() {
+            continue;
+        }
+        let ramp = (near.natural - a.natural).abs() + (far.natural - b.natural).abs();
+        let salt = terrain::hash(world.seed(), x.min(p[0]) as i64, z.min(p[1]) as i64, 127);
+        let score = a.cost
+            + b.cost
+            + rise * 4
+            + ramp * 2
+            + ((2 * u + 1) as i32 - SIDE).abs()
+            + (salt % 13) as i32;
+        let candidate = (score, u, i, (a.natural + b.natural + 1) / 2);
+        if best.is_none_or(|v| candidate < v) {
+            best = Some(candidate);
+        }
+    }
+    best.map(|(_, _, i, y)| (i, y))
+}
+
+// A* joins the closest viable point of an existing network. Manhattan
+// distance to its enclosing box is an admissible lower bound. Stable queue
+// ordering resolves equal-cost routes identically on native and Wasm.
+fn attach(nodes: &mut Grid, start: usize, targets: &[bool; CELLS], width: u8, step: i32) -> bool {
+    let mut bounds = [N, N, 0, 0];
+    for (i, _) in targets.iter().enumerate().filter(|(_, t)| **t) {
+        bounds = [
+            bounds[0].min(i % N),
+            bounds[1].min(i / N),
+            bounds[2].max(i % N),
+            bounds[3].max(i / N),
+        ];
+    }
+    if bounds[0] == N {
+        return false;
+    }
+    let estimate = |i: usize| {
+        let (x, z) = (i % N, i / N);
+        (x.abs_diff(x.clamp(bounds[0], bounds[2])) + z.abs_diff(z.clamp(bounds[1], bounds[3])))
+            as i32
+            * 4
+    };
+    let mut queue = BinaryHeap::from([Reverse((estimate(start), 0, start))]);
+    let mut previous: [Option<(usize, usize)>; CELLS] = [None; CELLS];
+    let mut distance = [i32::MAX; CELLS];
+    distance[start] = 0;
+    while let Some(Reverse((_, cost, i))) = queue.pop() {
+        if distance[i] != cost {
+            continue;
+        }
+        if targets[i] {
+            let mut trial = nodes.clone();
+            let mut next = i;
+            while let Some((j, d)) = previous[next] {
+                trial[j].exits[d] = width;
+                trial[next].exits[(d + 2) % 4] = width;
+                next = j;
+            }
+            if grade(&mut trial, step) {
+                *nodes = trial;
+                return true;
+            }
+            continue;
+        }
+        for d in 0..4 {
+            let Some(j) = neighbor(i, d) else {
+                continue;
+            };
+            let dest = &nodes[j];
+            if dest.cost == 0 || (!targets[j] && (dest.door.is_some() || dest.border)) {
+                continue;
+            }
+            let rim =
+                |k: usize| k.is_multiple_of(N) || k % N == N - 1 || !(N..CELLS - N).contains(&k);
+            if width == 16 && rim(j) && (!dest.border || rim(i)) {
+                continue;
+            }
+            if nodes[i].border && rim(j) || dest.border && rim(i) {
+                continue;
+            }
+            let rise = (dest.natural - nodes[i].natural).abs();
+            let turn = previous[i].is_some_and(|(_, last)| last != d);
+            let weight =
+                cost + dest.cost + rise * 3 + 12 * i32::from(turn) + 12 * i32::from(rim(j));
+            if weight < distance[j] {
+                distance[j] = weight;
+                previous[j] = Some((i, d));
+                queue.push(Reverse((weight + estimate(j), weight, j)));
+            }
+        }
+    }
+    false
+}
+
+// Propagate the highest and lowest reachable grades from all landings at
+// once. Also propagate the natural heights in both directions so cut and
+// fill share the work. The midpoint of two step-limited profiles is still
+// step-limited. Never change a boundary to solve a problem on just one side.
+fn grade(nodes: &mut [Node], step: i32) -> bool {
+    let mut bounds = [[0; 4]; CELLS];
+    let mut queue = VecDeque::new();
+    let mut pending = [false; CELLS];
+    for (i, node) in nodes.iter().enumerate().filter(|(_, n)| n.used()) {
+        let y = node.natural;
+        let adjustment = if node.border || node.door.is_some() {
+            0
+        } else {
+            10
+        };
+        bounds[i] = [(y - adjustment).max(1), y + adjustment, y, y];
+        queue.push_back(i);
+        pending[i] = true;
+    }
+    while let Some(i) = queue.pop_front() {
+        pending[i] = false;
+        for (d, &width) in nodes[i].exits.iter().enumerate() {
+            if width == 0 {
+                continue;
+            }
+            let Some(j) = neighbor(i, d) else {
+                continue;
+            };
+            let max = step * (nodes[i].run() + 1 + nodes[j].run());
+            let [a, b, c, e] = bounds[i];
+            let [lo, hi, up, down] = bounds[j];
+            let next = [
+                lo.max(a - max),
+                hi.min(b + max),
+                up.max(c - max),
+                down.min(e + max),
+            ];
+            if next[0] > next[1] {
+                return false;
+            }
+            if next != bounds[j] {
+                bounds[j] = next;
+                if !pending[j] {
+                    queue.push_back(j);
+                    pending[j] = true;
+                }
+            }
+        }
+    }
+    for (i, node) in nodes.iter_mut().enumerate().filter(|(_, n)| n.used()) {
+        let [lo, hi, up, down] = bounds[i];
+        node.level = ((up + down + 1) / 2).clamp(lo, hi);
+    }
+    true
+}
+
+pub(super) fn network(
+    world: &World,
+    origin: Point,
+    homes: &[Home<'_>],
+    doors: &[Entrance],
+) -> Grid {
+    let settings = world.generator.scales.roads;
+    let mut nodes: Grid = (0..CELLS)
+        .map(|i| {
+            let p = [
+                origin[0] + 2 * (i % N) as i32,
+                origin[1] + 2 * (i / N) as i32,
+            ];
+            survey(world, homes, doors, p).unwrap_or_default()
+        })
+        .collect();
+    let mut connections = Vec::new();
+    // Prefer a through street first. The perpendicular pair can either
+    // intersect it or join at separate T-junctions.
+    for d in [0, 2, 1, 3] {
+        if let Some((i, y)) = crossing(world, origin, homes, doors, &nodes, d) {
+            nodes[i].exits[d] = settings.main_road_width;
+            nodes[i].natural = y;
+            nodes[i].level = y;
+            nodes[i].border = true;
+            connections.push((i, settings.main_road_width));
+        }
+    }
+    for (i, node) in nodes.iter().enumerate() {
+        if node.door.is_some() {
+            connections.push((i, settings.local_road_width));
+        }
+    }
+    let mut targets = [false; CELLS];
+    for (i, width) in connections {
+        attach(
+            &mut nodes,
+            i,
+            &targets,
+            width,
+            i32::from(settings.max_step_height),
+        );
+        targets[i] = true;
+        for (j, node) in nodes.iter().enumerate() {
+            if node.used() && !node.border {
+                targets[j] = true;
+            }
+        }
+    }
+    nodes
+}

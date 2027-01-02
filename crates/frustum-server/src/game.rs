@@ -1141,6 +1141,7 @@ impl Game {
         result["biomeScale"] = json!(scales.biome_scale);
         result["waterScale"] = json!(scales.water_scale);
         result["formationScale"] = json!(scales.formation_scale);
+        result["roads"] = json!(scales.roads);
         result["contentChecksum"] = json!(self.world.pack().checksum());
         result["buildingCount"] = json!(self.world.changes().buildings.len());
         result["editCount"] = json!(self.world.changes().edits.len());

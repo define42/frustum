@@ -337,7 +337,7 @@ impl Scene {
                     .unwrap_or(paint)
             };
             let coverage = tile
-                .feature
+                .feature()
                 .as_ref()
                 .map(|f| world.stud_coverage_at(plot, f));
             let covered = tile.feature_y == tile.surface.elevation
@@ -403,7 +403,7 @@ impl Scene {
                     )?;
                 }
             }
-            if let (Some(feature), Some(coverage)) = (tile.feature, coverage) {
+            if let (Some(feature), Some(coverage)) = (tile.feature(), coverage) {
                 if feature.id.starts_with("building.") || world.is_large_template(feature.id) {
                     ChunkView::mark(&mut self.buildings, plot, [x, z]);
                 }
@@ -468,13 +468,13 @@ impl Scene {
             }
         }
         let coverage = tile
-            .feature
+            .feature()
             .as_ref()
             .map(|f| world.stud_coverage_at(plot, f));
         // Keep relief on any exposed portion of this 8×8 plate. Both
         // renderers shade it only on visible pixels.
         let covered_ground = coverage.as_ref().is_some_and(|c| c.ground == u64::MAX);
-        for (raw, dx, dz) in tile.plates {
+        for &(raw, dx, dz) in &tile.plates {
             let id = BrickId::try_from(raw).map_err(|e| e.to_string())?;
             let brick = id.brick().map_err(|e| e.to_string())?;
             let [w, d] = Piece::new([0; 3], brick).footprint().map(|n| n as f32);
@@ -513,7 +513,7 @@ impl Scene {
                 painted(kind, finish),
             );
         }
-        let (Some(feature), Some(coverage)) = (tile.feature, coverage) else {
+        let (Some(feature), Some(coverage)) = (tile.feature(), coverage) else {
             return Ok(());
         };
         if feature.id.starts_with("building.") {
@@ -556,7 +556,7 @@ impl Scene {
                 let plot = [cx + u, cz + v];
                 let tile = world.visible_plot(plot)?;
                 let Some(feature) = tile
-                    .feature
+                    .feature()
                     .filter(|f| f.id.starts_with("building.") || world.is_large_template(f.id))
                 else {
                     continue;

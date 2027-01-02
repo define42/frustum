@@ -80,7 +80,7 @@ impl Column<'_> {
         // Preserve the pack paint for water, foundations and paving.
         if self.surface.water.is_some()
             || self
-                .feature
+                .feature()
                 .is_some_and(|f| f.id.starts_with("building.") || f.id.starts_with("paving."))
         {
             return Ok(self.ground);
@@ -202,6 +202,7 @@ mod tests {
             MAX_FEATURE_PARTS
         ];
         let column = Column {
+            road: None,
             site: None,
             shore_profiles: None,
             feature_y: crate::MAX_ELEVATION - 2,

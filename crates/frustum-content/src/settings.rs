@@ -3,6 +3,32 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Quad tile finish for roads passing through a land biome.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum RoadStyle {
+    Asphalt,
+    Gravel,
+    Sandstone,
+    Cobblestone,
+    Snow,
+    Basalt,
+}
+
+/// Local routing and surface rules. The world profile controls road widths.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BiomeRoads {
+    pub style: RoadStyle,
+    /// Cost of crossing a plot before slope and obstacle checks.
+    #[schemars(range(min = 1, max = 100))]
+    pub routing_cost: u8,
+    /// Request connections to generated building entrances in this biome.
+    pub connect_buildings: bool,
+}
+
 /// Optional subdivision of unoccupied dry terrain plots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -36,6 +62,9 @@ impl Default for TerrainSmoothing {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct BiomeSettings {
+    /// Prepared from the biome's top-level roads field, outside world.
+    #[serde(skip)]
+    pub roads: Option<BiomeRoads>,
     /// RGB bytes for the overview map. Defaults to the ground brick's colour.
     pub map_color: Option<[u8; 3]>,
     /// Higher priority wins when multiple climate ranges match.
@@ -78,6 +107,7 @@ pub struct BiomeSettings {
 impl Default for BiomeSettings {
     fn default() -> Self {
         Self {
+            roads: None,
             map_color: None,
             priority: 0,
             region_size: 100,

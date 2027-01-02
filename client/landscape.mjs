@@ -1,6 +1,7 @@
 function worldIdentity(changes) {
   return [changes.seed, changes.generatorVersion, changes.contentChecksum,
-    changes.biomeScale, changes.waterScale, changes.formationScale].join(',');
+    changes.biomeScale, changes.waterScale, changes.formationScale,
+    JSON.stringify(changes.roads)].join(',');
 }
 
 // For updates to the same world, send only the region. Decoding the pack

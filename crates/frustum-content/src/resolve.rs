@@ -329,6 +329,7 @@ mod tests {
             scenery_chance: 0,
             scenery: vec![],
             world: Box::default(),
+            roads: None,
             vegetation: vec![],
             buildings: vec![],
         };

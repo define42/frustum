@@ -16,7 +16,7 @@ assert.ok(bundled, 'Missing offline world assets');
 const {tours, trail, harbor, village} = JSON.parse(bundled[1]);
 const tour = id => tours.find(t => t.id === id).save;
 const reef = tour('swim'), meadow = tour('grassland'), cave = tour('cave');
-for (const [name, save] of Object.entries({trail, harbor, cave, glacier:tour('glacier'), riverbank:village})) {
+for (const [name, save] of Object.entries({trail, harbor, cave, roads:tour('roads'), glacier:tour('glacier'), riverbank:village})) {
   assert.deepEqual(save, JSON.parse(await readFile('content/world/'+name+'.json')), name);
 }
 
@@ -410,8 +410,8 @@ try {
   assert.equal(original.generatorVersion, 2);
   const profile = JSON.parse(await readFile('content/world/generation.json'));
   for (const [k,v] of Object.entries(profile)) {
-    assert.equal(fresh[k],v);
-    assert.equal(original[k],v);
+    assert.deepEqual(fresh[k],v);
+    assert.deepEqual(original[k],v);
   }
   const nativeScale = {seed, generatorVersion:2, contentChecksum:original.contentChecksum, edits:[]};
   assert.throws(() => init({...original, generatorVersion:0}), /Unsupported world generator version/);
@@ -507,6 +507,25 @@ try {
   await compare([-2, 1], custom);
   assert.ok(!west.equals(brickPage(-4,0)));
   assert.ok(!initialLandscape.bytes.equals(landscape(0,0).bytes));
+
+  // Junctions, slopes and paths use plot-specific parts even when two
+  // neighbouring plots share the same paving ID.
+  {
+    const town = tour('roads');
+    assert.deepEqual(init(town),town);
+    await call('create_world', {changes:town});
+    const streets = await compare([1,1],town);
+    assert.equal(streets[0].feature,'paving.road');
+    assert.equal(streets[2*8+4].feature,'paving.path');
+    assert.ok(streets.some(t => t.feature === 'paving.road' && t.shore));
+    assert.deepEqual(output(wasm.spawn_player(100,84)).position,[100,19/3,84]);
+    const start = tours.find(t => t.id === 'roads').position;
+    assert.equal((await compare([9,1],town))[4*8+1].feature,'paving.road');
+    const {position:[x,,z],grounded} = output(wasm.spawn_player(...start));
+    assert.ok(grounded);
+    assert.deepEqual([x,z],start);
+  }
+  console.log('The road junction, graded approaches and front path match across MCP and Wasm.');
 
   // The original generator retains its authored coordinates.
   const legacy = {...nativeScale, generatorVersion:1};

@@ -1,8 +1,13 @@
 {
   "kind": "biome",
   "id": "alpine",
-  "version": 5,
+  "version": 6,
   "ground": "0x173000037EFEB4E7",
+  "roads": {
+    "style": "cobblestone",
+    "routingCost": 10,
+    "connectBuildings": true
+  },
   "world": {
     "particles": [
       {"source": "atmosphere", "shape": "flake", "color": "#E8F4FF", "size": 0.095, "density": 0.24, "velocity": [-0.65, -2.4, 0.3], "wind": 0.9, "lifetime": 6, "opacity": 0.78, "spread": 5, "count": 9}

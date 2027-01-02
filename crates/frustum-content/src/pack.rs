@@ -8,7 +8,7 @@ use frustum_brick::id::BrickId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"FRCP\x0E";
+const MAGIC: &[u8] = b"FRCP\x0F";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the
@@ -24,6 +24,7 @@ enum Entry<'a> {
     Biome {
         ground: u64,
         world: Box<crate::BiomeSettings>,
+        roads: Option<crate::BiomeRoads>,
         temperature: [i16; 2],
         moisture: [u8; 2],
         density: u8,
@@ -58,6 +59,7 @@ impl Registry {
                 Asset::Biome {
                     ground,
                     world,
+                    roads,
                     temperature,
                     moisture,
                     density,
@@ -69,6 +71,7 @@ impl Registry {
                     ..
                 } => Entry::Biome {
                     world: world.clone(),
+                    roads: *roads,
                     ground: ground.parse::<BrickId>().map_err(|e| e.to_string())?.raw(),
                     temperature: *temperature,
                     moisture: *moisture,
@@ -175,6 +178,7 @@ impl Pack {
                 Entry::Biome {
                     ground,
                     world,
+                    roads,
                     building_chance,
                     scenery_chance,
                     scenery,
@@ -187,6 +191,7 @@ impl Pack {
                     definitions.insert(
                         id.clone(),
                         Asset::Biome {
+                            roads,
                             building_chance,
                             scenery_chance,
                             scenery,

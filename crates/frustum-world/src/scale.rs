@@ -1,5 +1,5 @@
-//! World-space multipliers. Store hundredths so native and Wasm evaluate
-//! the same coordinates, including negative plots and chunk boundaries.
+//! Generation settings shared by native and Wasm worlds. Store scales in
+//! hundredths so both evaluate the same coordinates across chunk boundaries.
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -42,6 +42,72 @@ impl<'de> Deserialize<'de> for Scale {
     }
 }
 
+/// Generated routes use the same dimensions on both sides of a biome border.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoadSettings {
+    pub enabled: bool,
+    /// Full width of a main road including sidewalks, in studs.
+    #[schemars(schema_with = "main_widths")]
+    pub main_road_width: u8,
+    /// A local street occupies one plot.
+    #[schemars(range(min = 8, max = 8))]
+    pub local_road_width: u8,
+    /// Width of paths from building entrances, in studs.
+    #[schemars(schema_with = "path_widths")]
+    pub path_width: u8,
+    /// Maximum rise between consecutive steps, in Quad layers.
+    #[schemars(range(min = 1, max = 3))]
+    pub max_step_height: u8,
+    pub merge_flat_tiles: bool,
+}
+
+fn main_widths(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "integer", "enum": [8, 16]})
+}
+
+fn path_widths(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "integer", "enum": [2, 4, 6, 8]})
+}
+
+impl Default for RoadSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            main_road_width: 16,
+            local_road_width: 8,
+            path_width: 4,
+            max_step_height: 1,
+            merge_flat_tiles: true,
+        }
+    }
+}
+
+impl RoadSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if !matches!(self.main_road_width, 8 | 16) || self.local_road_width != 8 {
+            return Err("roads require mainRoadWidth of 8 or 16 and localRoadWidth of 8");
+        }
+        if !matches!(self.path_width, 2 | 4 | 6 | 8) {
+            return Err("roads require pathWidth of 2, 4, 6 or 8");
+        }
+        if !(1..=3).contains(&self.max_step_height) {
+            return Err("roads require maxStepHeight of 1..3 Quads");
+        }
+        Ok(())
+    }
+}
+
+fn read_roads<'de, D: Deserializer<'de>>(d: D) -> Result<RoadSettings, D::Error> {
+    let roads = RoadSettings::deserialize(d)?;
+    roads.validate().map_err(serde::de::Error::custom)?;
+    Ok(roads)
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorldScales {
@@ -51,6 +117,12 @@ pub struct WorldScales {
     pub water_scale: Scale,
     /// Footprint and spacing of terrain formations. Heights stay in Quad layers.
     pub formation_scale: Scale,
+    /// Omitted for authored worlds without generated roads.
+    #[serde(
+        deserialize_with = "read_roads",
+        skip_serializing_if = "RoadSettings::is_default"
+    )]
+    pub roads: RoadSettings,
 }
 
 impl WorldScales {
@@ -62,5 +134,41 @@ impl WorldScales {
 
     pub(crate) fn is_unit(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn fresh_games_include_road_settings_and_authored_profiles_opt_in() {
+        let profile = WorldScales::configured().unwrap();
+        assert!(profile.roads.enabled);
+        assert_eq!(
+            from_value::<WorldScales>(to_value(profile).unwrap()).unwrap(),
+            profile
+        );
+        let authored: WorldScales = from_value(json!({"biomeScale":0.5})).unwrap();
+        assert!(!authored.roads.enabled);
+        assert!(to_value(authored).unwrap().get("roads").is_none());
+        let narrow: WorldScales = from_value(json!({
+            "roads":{"enabled":true, "mainRoadWidth":8, "pathWidth":2, "mergeFlatTiles":false}
+        }))
+        .unwrap();
+        assert_eq!(narrow.roads.main_road_width, 8);
+        assert_eq!(narrow.roads.max_step_height, 1);
+        assert!(!narrow.roads.merge_flat_tiles);
+        for roads in [
+            json!({"mainRoadWidth":12}),
+            json!({"localRoadWidth":16}),
+            json!({"pathWidth":3}),
+            json!({"maxStepHeight":0}),
+            json!({"maxStepHeight":4}),
+            json!({"width":16}),
+        ] {
+            assert!(from_value::<WorldScales>(json!({"roads":roads})).is_err());
+        }
     }
 }

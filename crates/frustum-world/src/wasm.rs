@@ -391,11 +391,14 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
             let modified = world.removed_in(plot, PLOT_STUDS);
             let mut count = col.count(owned);
             let multi_plot = modified
+                || col.road.is_some()
                 || col.building.is_some()
-                    && col.feature.is_some_and(|f| !f.id.starts_with("building."));
+                    && col
+                        .feature()
+                        .is_some_and(|f| !f.id.starts_with("building."));
             if let Some(feature) = col
-                .feature
-                .filter(|f| !compact || modified || col.building.is_some() || seen.insert(f.id))
+                .feature()
+                .filter(|f| !compact || multi_plot || col.building.is_some() || seen.insert(f.id))
             {
                 if compact && !multi_plot && feature.id.starts_with("tall-") {
                     tiers = Some(world.tree_tiers(feature));
@@ -523,7 +526,7 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
                 } else {
                     None
                 },
-                feature_y: (col.feature.is_some() && col.feature_y != col.floor())
+                feature_y: (col.feature().is_some() && col.feature_y != col.floor())
                     .then_some(col.feature_y),
                 multi_plot: (compact && multi_plot).then_some(true),
                 ground_mask,

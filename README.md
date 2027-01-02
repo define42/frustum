@@ -98,6 +98,8 @@ The world explorer and multiplayer server use [`content/`](content/) as their de
 
 Find [generation defaults](content/world/generation.json), [tours](content/world/tours.json) and bundled saves in [`content/world/`](content/world/). The [world tour guide](docs/world-tours.md) covers the bundled routes and optional test packs. [Alpine](content/biomes/alpine.json) selects [Minas Tirith](content/templates/minas-tirith.json) through the same `buildings` list used for houses and shops.
 
+New worlds include [generated roads](crates/frustum-world/README.md#generated-roads) built from Quad tiles. On seed 201, visit plot `[12,10]` to walk from a house to the main road. Each [land biome](crates/frustum-content/README.md#roads-between-buildings) controls its road finish, routing cost and building connections.
+
 The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](client/README.md) runs the generator and [wgpu renderer](crates/frustum-renderer) in WebAssembly. Both the offline and multiplayer clients use WebGPU where available and fall back to WebGL 2 through wgpu. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
 
 ```sh

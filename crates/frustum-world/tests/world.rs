@@ -1075,3 +1075,140 @@ fn grassland_cliffs_spread_over_plot_and_chunk_boundaries() {
     assert!(max_step(&raw) > 12);
     assert_eq!(max_step(&field), 3);
 }
+
+#[test]
+fn roads_keep_their_grade_across_biomes_and_districts_in_either_load_order() {
+    let world = World::configured(201, pack()).unwrap();
+    let mut paved = BTreeMap::new();
+    let mut chunks = Vec::new();
+    for z in 0..=1 {
+        for x in -3..=1 {
+            let chunk = world.chunk([x, z]).unwrap();
+            for info in &chunk.plots {
+                let p = info.coord;
+                if world.paving_at(p).is_none() {
+                    continue;
+                }
+                assert!(info.surface.water.is_none());
+                assert!(world.building_at(p).is_none());
+                let plot = world.visible_plot(p).unwrap();
+                let feature = plot.feature().unwrap();
+                assert_eq!(info.feature.as_deref(), Some(feature.id));
+                for part in feature.parts {
+                    let tile = BrickId::try_from(part.brick_id).unwrap().decode();
+                    let [x, y, z] = part.at;
+                    assert_eq!(tile.shape_type, Shape::Tile as u8);
+                    assert_eq!(tile.height, Height::Quad);
+                    for v in z..z + i32::from(tile.studs_z) {
+                        for u in x..x + i32::from(tile.studs_x) {
+                            let stud = [8 * p[0] + u, 8 * p[1] + v];
+                            let h = y + plot.feature_y;
+                            assert!(paved.insert(stud, (h, plot.surface.biome)).is_none());
+                        }
+                    }
+                }
+            }
+            chunks.push(chunk);
+        }
+    }
+    let (mut grades, mut crossings, mut seam) = (0, 0, 0);
+    for (&[x, z], &(h, biome)) in &paved {
+        for next in [[x + 1, z], [x, z + 1]] {
+            let Some(&(other, neighbor)) = paved.get(&next) else {
+                continue;
+            };
+            assert!(h.abs_diff(other) <= 1, "step at {x},{z}");
+            grades += usize::from(h != other);
+            crossings += usize::from(biome != neighbor);
+            if x == -1 && next[0] == 0 {
+                assert_eq!(other, h);
+                seam += 1;
+            }
+        }
+    }
+    assert!(grades > 0 && crossings > 0);
+    assert_eq!(seam, 16);
+    let restored = World::restore(world.changes().clone(), pack()).unwrap();
+    for c in chunks.into_iter().rev() {
+        assert_eq!(restored.chunk(c.coord).unwrap(), c);
+    }
+}
+
+#[test]
+fn roads_support_walking_from_the_front_path_up_to_the_junction() {
+    use frustum_world::Input;
+    let world = World::configured(201, pack()).unwrap();
+    assert!(world.building_at([12, 11]).is_some());
+    assert_eq!(world.paving_at([12, 10]), Some(Paving::Path));
+    let mut player = world.spawn_player([100., 84.]).unwrap();
+    let start = player.state().position;
+    assert_eq!(start, [100., 19. / 3., 84.]);
+    for (movement, steps) in [([0., -1.], 85), ([-1., 0.], 198)] {
+        for _ in 0..steps {
+            player.step(
+                &world,
+                Input {
+                    movement,
+                    ..Input::default()
+                },
+            );
+        }
+    }
+    let end = player.state();
+    assert!(end.grounded && end.respawns == 0);
+    let [x, y, z] = end.position;
+    assert!(
+        (x - 72.).abs() < 1. && (z - 72.).abs() < 1. && y > start[1],
+        "{end:?}"
+    );
+    assert_eq!(world.paving_at([8, 8]), Some(Paving::Road));
+}
+
+#[test]
+fn roads_can_be_disabled_overridden_and_mined_without_rerouting() {
+    let mut world = World::configured(201, pack()).unwrap();
+    let p = [8, 8];
+    let neighbor = world.plot([9, 8]).unwrap();
+    let mut settings = world.changes().clone();
+    settings.scales.roads.enabled = false;
+    assert_eq!(World::restore(settings, pack()).unwrap().paving_at(p), None);
+
+    let original = world.plot(p).unwrap();
+    let part = original.parts.last().unwrap();
+    assert_eq!(
+        BrickId::try_from(part.brick_id)
+            .unwrap()
+            .decode()
+            .shape_type,
+        Shape::Tile as u8
+    );
+    let mut save = world.changes().clone();
+    save.removed.push(WorldBrickId::from_plot(p, part).unwrap());
+    let restored = World::restore(save, pack()).unwrap();
+    let mined = restored.plot(p).unwrap();
+    assert!(!mined.parts.contains(part));
+    assert_eq!(mined.parts.len() + 1, original.parts.len());
+    assert_eq!(restored.plot([9, 8]).unwrap(), neighbor);
+
+    world.edit_terrain(p, 24).unwrap();
+    assert_eq!(world.paving_at(p), None);
+    assert_eq!(world.plot([9, 8]).unwrap(), neighbor);
+    world.regenerate_chunk([1, 1]).unwrap();
+    assert_eq!(world.plot(p).unwrap(), original);
+}
+
+#[test]
+fn roads_fill_the_grassland_embankment_beside_a_high_street() {
+    let world = World::configured(201, pack()).unwrap();
+    let road = world.visible_plot([4, 52]).unwrap();
+    let land = world.visible_plot([4, 51]).unwrap();
+    assert_eq!(world.paving_at([4, 52]), Some(Paving::Road));
+    assert_eq!(land.surface.biome, "grassland");
+    for i in 0..4 {
+        let road_height = road.shore.map_or(road.surface.elevation, |s| s.heights[i]);
+        let land_height = land
+            .shore
+            .map_or(land.surface.elevation, |s| s.heights[i + 12]);
+        assert!(road_height.abs_diff(land_height) <= 3);
+    }
+}

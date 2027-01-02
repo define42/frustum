@@ -29,8 +29,8 @@ pub use frustum_placement::{
 pub use pack::{Metadata, Pack};
 pub use particle::{Particle, ParticleShape, ParticleSource, ParticleTime, ParticleValue};
 pub use settings::{
-    BiomeSettings, Habitat, Hydrology, TerrainSmoothing, Underwater, WaterSettings, MAX_ELEVATION,
-    MIN_ELEVATION,
+    BiomeRoads, BiomeSettings, Habitat, Hydrology, RoadStyle, TerrainSmoothing, Underwater,
+    WaterSettings, MAX_ELEVATION, MIN_ELEVATION,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{PreparedStore, Store};
@@ -314,6 +314,9 @@ pub enum Asset {
         /// Terrain, map and optional water rules.
         #[serde(default)]
         world: Box<BiomeSettings>,
+        /// Land road material and routing rules. Omit to block generated roads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roads: Option<BiomeRoads>,
         /// Inclusive temperature range in degrees Celsius.
         #[schemars(inner(range(min = -50, max = 50)))]
         temperature: [i16; 2],

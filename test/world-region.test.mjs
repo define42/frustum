@@ -133,11 +133,11 @@ test('offline door changes and plan removal refresh all four chunks of a house',
   }
 });
 
-test('a different seed, generator or content pack clears every chunk and template', () => {
-  for (const key of ['seed','generatorVersion','contentChecksum']) {
+test('changing world generation, road settings or content clears every chunk and template', () => {
+  for (const change of [{seed:43}, {generatorVersion:1}, {contentChecksum:10}, {roads:{enabled:true}}]) {
     const v = viewer();
     v.populate();
-    v.load({...initial, [key]:initial[key]+1});
+    v.load({...initial, ...change});
     assert.equal(v.anchor(),null);
     assert.equal(v.cache.size,0);
     assert.equal(v.templates.size,0);

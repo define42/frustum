@@ -86,6 +86,52 @@ fn ground_uses_a_hex_string_in_json_and_a_full_id_in_the_pack() {
 }
 
 #[test]
+fn road_rules_are_opt_in_land_only_and_survive_compilation() {
+    use frustum_content::{BiomeRoads, RoadStyle};
+    let registry = game_library();
+    let pack = Pack::from_bytes(&registry.compile().unwrap()).unwrap();
+    assert_eq!(pack.biome("ocean").unwrap().roads, None);
+    assert_eq!(
+        pack.biome("grassland").unwrap().roads,
+        Some(BiomeRoads {
+            style: RoadStyle::Asphalt,
+            routing_cost: 1,
+            connect_buildings: true,
+        })
+    );
+    let mut grass = serde_json::to_value(registry.get("grassland").unwrap()).unwrap();
+    let rules = grass.as_object_mut().unwrap().remove("roads").unwrap();
+    assert!(grass["world"].get("roads").is_none());
+    let mut nested = grass.clone();
+    nested["world"]["roads"] = rules.clone();
+    assert!(serde_json::from_value::<Asset>(nested).is_err());
+    let compile = |biome: serde_json::Value| {
+        let replacement: Asset = serde_json::from_value(biome).unwrap();
+        Registry::new(registry.iter().map(|asset| {
+            if asset.id() == replacement.id() {
+                replacement.clone()
+            } else {
+                asset.clone()
+            }
+        }))?
+        .compile()
+    };
+    let disabled = Pack::from_bytes(&compile(grass.clone()).unwrap()).unwrap();
+    assert_eq!(disabled.biome("grassland").unwrap().roads, None);
+    assert_ne!(disabled.checksum(), pack.checksum());
+    let mut ocean = serde_json::to_value(registry.get("ocean").unwrap()).unwrap();
+    ocean["roads"] = rules.clone();
+    assert!(compile(ocean).unwrap_err().contains("land biome"));
+    grass["roads"] = rules;
+    for bad in [0, 101] {
+        grass["roads"]["routingCost"] = json!(bad);
+        assert!(compile(grass.clone()).unwrap_err().contains("routingCost"));
+    }
+    grass["roads"]["style"] = json!("dirt");
+    assert!(serde_json::from_value::<Asset>(grass).is_err());
+}
+
+#[test]
 fn building_rules_are_opt_in_and_checked_when_compiling_biomes() {
     let registry = game_library();
     let compile = |chance| {
@@ -105,13 +151,13 @@ fn building_rules_are_opt_in_and_checked_when_compiling_biomes() {
         Registry::new(edited)?.compile()
     };
     let plain = compile(0).unwrap();
-    assert!(plain.starts_with(b"FRCP\x0E"));
+    assert!(plain.starts_with(b"FRCP\x0F"));
     assert_eq!(
         Pack::from_bytes(&plain).unwrap().building_chance("forest"),
         0
     );
     let bytes = compile(48).unwrap();
-    assert!(bytes.starts_with(b"FRCP\x0E"));
+    assert!(bytes.starts_with(b"FRCP\x0F"));
     let updated = Pack::from_bytes(&bytes).unwrap();
     assert_eq!(updated.building_chance("forest"), 48);
     assert_eq!(updated.building_chance("desert"), 0);

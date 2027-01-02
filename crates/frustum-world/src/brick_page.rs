@@ -427,7 +427,7 @@ impl World {
                 let i = (z - oz) / PLOTS * PAGE_CHUNKS + (x - ox) / PLOTS;
                 shores[i as usize].add(plot, shore, col.surface.water.is_none().then_some(tone))?;
             }
-            if let Some(f) = col.feature.filter(|_| self.removed_in(plot, PLOT_STUDS)) {
+            if let Some(f) = col.feature().filter(|_| self.removed_in(plot, PLOT_STUDS)) {
                 page.bricks -= f
                     .parts
                     .iter()
@@ -440,7 +440,7 @@ impl World {
                 col.shore
                     .filter(|s| s.smoothing.is_some())
                     .map_or(col.surface.elevation, |s| {
-                        if col.feature.is_some() {
+                        if col.feature().is_some() && col.road.is_none() {
                             col.feature_y
                         } else {
                             s.heights[10]
@@ -585,7 +585,7 @@ impl World {
             if col.basin.is_some() {
                 continue;
             }
-            let Some(f) = col.feature else { continue };
+            let Some(f) = col.feature() else { continue };
             let y = col.feature_y;
             if !self.removed_in(plot, PLOT_STUDS)
                 && f.id.starts_with("tall-")
@@ -608,7 +608,10 @@ impl World {
                 let at = |[px, py, pz]: [i32; 3]| [u + a + px, y + py, v + b + pz];
                 // Houses, paving and authored templates form solid runs.
                 // Sparse seeded plants are cheaper as shared instances.
-                let merge = compact && (f.id.starts_with("building.") || self.edit(plot).is_some());
+                let merge = compact
+                    && (col.road.is_some()
+                        || f.id.starts_with("building.")
+                        || self.edit(plot).is_some());
                 for part in f.parts {
                     if self.missing_part(plot, col.feature_y, f.offset, part) {
                         continue;

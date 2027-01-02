@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "volcanic",
-  "version": 3,
+  "version": 4,
   "ground": "0x1730000113D0B4E7",
   "temperature": [
     24,
@@ -28,6 +28,11 @@
       "weight": 3
     }
   ],
+  "roads": {
+    "style": "basalt",
+    "routingCost": 8,
+    "connectBuildings": true
+  },
   "world": {
     "particles": [
       {"source": "brick", "brickId": "0x1737000FF9C95461", "shape": "streak", "color": "#FFBA38", "emissive": true, "size": 0.14, "growth": 0.3, "velocity": [0.34, 3.6, 0], "wind": 0.45, "lifetime": 1.3, "spread": 0.4, "count": 4}

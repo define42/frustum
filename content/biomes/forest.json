@@ -1,8 +1,13 @@
 {
   "kind": "biome",
   "id": "forest",
-  "version": 5,
+  "version": 6,
   "ground": "0x1730000159D3B4E7",
+  "roads": {
+    "style": "gravel",
+    "routingCost": 2,
+    "connectBuildings": true
+  },
   "world": {
     "particles": [
       {"source": "vegetation", "template": "tall-maple", "shape": "leaf", "color": "#EEAD47", "size": 0.21, "density": 0.8, "velocity": [0.38, -2.1, 0.24], "wind": 1.5, "lifetime": 6, "opacity": 0.96, "spread": 3.2, "count": 4}

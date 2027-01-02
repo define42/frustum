@@ -151,7 +151,7 @@ impl Column<'_> {
         } else if let Some(bottom) = self.cap_bottom() {
             check([0, bottom, 0])?;
         }
-        if let Some(feature) = self.feature {
+        if let Some(feature) = self.feature() {
             let [ox, oz] = feature.offset;
             for part in feature.parts {
                 let [x, y, z] = local_anchor(part).ok_or("Invalid world brick")?;

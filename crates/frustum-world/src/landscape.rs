@@ -387,6 +387,15 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
                 }
             }
             let (p, surface, scenery, mount) = representative(world, &mut mesh, plot, size);
+            // Project the same road network on the fine terrain fallback.
+            // At coarser steps a whole street would be thinner than one sample.
+            if let Some(road) = (size <= 2).then(|| world.road(p)).flatten() {
+                for row in &mut heights[z..z + stride] {
+                    row[x..x + stride].fill(road.heights[10] + 1);
+                }
+                paint[z][x] = (road.color, 255);
+                continue;
+            }
             let col = world.ground(
                 p,
                 Surface {

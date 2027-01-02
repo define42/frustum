@@ -552,7 +552,7 @@ function paintRadarTerrain(x,z,width,height) {
   for (let i=-18; i<=18;i++) for (let j=-18;j<=18;j++) {
     const t = tile(x+i,z+j);
     if (!t) continue;
-    if (t.shore) {
+    if (t.shore && !t.feature?.startsWith('paving.')) {
       for (const [hex, ox, oz] of t.plates) {
         const h = t.shore.heights[oz*2 + ox/2];
         const brick = design(hex);

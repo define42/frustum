@@ -19,6 +19,7 @@ mod physics;
 mod plates;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod prediction;
+mod roads;
 mod scale;
 mod scenery;
 mod section;
@@ -53,7 +54,7 @@ pub use frustum_content::{MAX_ELEVATION, MIN_ELEVATION};
 pub use frustum_physics::{Input, Player, State, DT, RADIUS as PLAYER_RADIUS};
 pub use grid::{LOCAL_REACH, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
-pub use scale::{Scale, WorldScales};
+pub use scale::{RoadSettings, Scale, WorldScales};
 pub use settlement::{DoorLeaf, Paving, Structure, MAX_BUILDINGS};
 pub use shore_layers::{ShoreBrick, ShoreLayers};
 pub use studs::{stud_rows, StudCoverage};
@@ -213,7 +214,18 @@ pub struct VisiblePlot<'a> {
     pub plates: Vec<(u64, i32, i32)>,
     /// Original mount in Quads relative to sea level, independent of mining.
     pub feature_y: i32,
+    /// Fixed template borrowed directly from the pack or the building.
+    /// Use feature() to include per-plot generated paving.
     pub feature: Option<Feature<'a>>,
+    road: Option<Arc<roads::Deck>>,
+}
+
+impl VisiblePlot<'_> {
+    /// Keep a particular road deck alive even when its district leaves the cache.
+    pub fn feature(&self) -> Option<Feature<'_>> {
+        self.feature
+            .or_else(|| self.road.as_ref().map(|r| r.feature()))
+    }
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -267,6 +279,7 @@ pub struct World {
     changes: Changes,
     shore_cache: shore_layers::ContactCache,
     slopes: Arc<smoothing::Cache>,
+    roads: Arc<roads::Cache>,
     flow: flow::Flow,
     lots: BTreeMap<[i32; 2], Arc<settlement::Lot>>,
     // Plot to northwest anchor for explicitly placed large scenery.
@@ -300,6 +313,7 @@ impl World {
         version: u32,
         scales: WorldScales,
     ) -> Result<Self, String> {
+        scales.roads.validate()?;
         if version == 1 && !scales.is_unit() {
             return Err("World scales require generator version 2".into());
         }
@@ -361,6 +375,7 @@ impl World {
             changes,
             shore_cache: Default::default(),
             slopes: Arc::default(),
+            roads: Arc::default(),
             flow: Default::default(),
             lots: BTreeMap::new(),
             placed: BTreeMap::new(),
@@ -448,6 +463,7 @@ impl World {
             },
             shore_cache: Default::default(),
             slopes: self.slopes.clone(),
+            roads: self.roads.clone(),
             flow: Default::default(),
             lots: BTreeMap::new(),
             placed: BTreeMap::new(),
@@ -546,7 +562,11 @@ impl World {
         if self.has_mining(plot) {
             return self.column(plot).expect("validated terrain").surface;
         }
-        self.surface_at(plot, self.home_at(plot)).0
+        let mut surface = self.surface_at(plot, self.home_at(plot)).0;
+        if let Some(deck) = self.road(plot) {
+            surface.elevation = deck.base;
+        }
+        surface
     }
 
     fn water_rules(&self) -> &frustum_content::WaterSettings {
@@ -762,6 +782,15 @@ impl World {
         let home = self.home_at(coord);
         let (surface, scenery) = self.surface_at(coord, home);
         let mut column = self.ground(coord, surface)?;
+        if let Some(deck) = self.road(coord) {
+            debug_assert!(home.is_none() && scenery.is_none());
+            column.surface.elevation = deck.base;
+            column.feature_y = deck.base;
+            column.feature = None;
+            column.shore = deck.shore(column.ground, self.generator.scales.roads);
+            column.road = Some(deck);
+            return Ok(column);
+        }
         if let Some(kind) = column.surface.water.filter(|_| column.profile.is_none()) {
             let basin = self.basin(coord, kind);
             column.feature_y = -basin.depth;
@@ -937,6 +966,7 @@ impl World {
                     })
                 }),
             site: None,
+            road: None,
             building: None,
             feature_y: surface.elevation,
             surface,
@@ -973,6 +1003,7 @@ impl World {
             plates: column.plates(tone)?,
             feature_y: column.feature_y,
             feature: column.feature,
+            road: column.road.clone(),
             column: column.profile.clone(),
         })
     }
@@ -1099,9 +1130,15 @@ struct Column<'a> {
     // Capture the original mounting plane before excavation lowers the ground.
     feature_y: i32,
     feature: Option<Feature<'a>>,
+    road: Option<Arc<roads::Deck>>,
 }
 
 impl Column<'_> {
+    fn feature(&self) -> Option<Feature<'_>> {
+        self.feature
+            .or_else(|| self.road.as_ref().map(|r| r.feature()))
+    }
+
     fn floor(&self) -> i32 {
         self.profile.as_ref().map_or_else(
             || self.basin.map_or(self.surface.elevation, |b| -b.depth),
@@ -1112,7 +1149,7 @@ impl Column<'_> {
     // Generate the name only for exported data. Collision queries borrow
     // the shared building design without allocating a name per plot.
     fn feature_id(&self) -> Option<String> {
-        self.feature.map(|f| {
+        self.feature().map(|f| {
             if let Some((cell, _)) = self.site {
                 format!("building.{}", homestead::home_id(cell))
             } else {
@@ -1147,7 +1184,7 @@ impl Column<'_> {
         } else {
             usize::from(self.cap_bottom().is_some())
         };
-        ground + self.feature.map_or(0, |f| f.parts.len())
+        ground + self.feature().map_or(0, |f| f.parts.len())
     }
 
     fn append(
@@ -1177,7 +1214,7 @@ impl Column<'_> {
             id: _,
             parts,
             offset: [ox, oz],
-        }) = self.feature
+        }) = self.feature()
         {
             let top = self.feature_y;
             let id = self.feature_id().unwrap();

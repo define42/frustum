@@ -526,7 +526,7 @@ impl World {
                     visible(deck, None);
                     continue;
                 }
-                if let Some(feature) = column.feature {
+                if let Some(feature) = column.feature() {
                     let [ox, oz] = feature.offset;
                     let flights = if matches!(query, Query::Player) {
                         self.flights(feature.id, [px, pz], top)
@@ -665,6 +665,7 @@ impl World {
                     };
                     let indoors =
                         self.lots.contains_key(&[px, pz]) || self.home_at([px, pz]).is_some();
+                    let road = self.road([px, pz]);
                     let floor = if indoors {
                         4 // Every building has a Full foundation.
                     } else if surface.surface_id.is_some()
@@ -680,7 +681,8 @@ impl World {
                     } else {
                         surface.elevation
                     };
-                    let slope = if floor == 0
+                    let slope = if road.is_none()
+                        && floor == 0
                         && self
                             .pack
                             .biome(surface.biome)
@@ -696,8 +698,22 @@ impl World {
                     };
                     for x in candidates(px, near[0]) {
                         for z in candidates(pz, near[1]) {
-                            let y =
-                                f64::from(slope.map_or(base + floor, |s| s.height_at([x, z]))) / 3.;
+                            let height = if let Some(deck) = &road {
+                                let [u, v] = [x, z]
+                                    .map(|n| n.floor() as i64)
+                                    .map(|n| n.rem_euclid(8) as i32);
+                                let covered = deck.feature().parts.iter().any(|part| {
+                                    let [a, _, b] = part.at;
+                                    let brick = BrickId::try_from(part.brick_id).unwrap().decode();
+                                    (a..a + i32::from(brick.studs_x)).contains(&u)
+                                        && (b..b + i32::from(brick.studs_z)).contains(&v)
+                                        && !self.missing_part([px, pz], deck.base, [0, 0], part)
+                                });
+                                deck.heights[(v / 2 * 4 + u / 2) as usize] + i32::from(covered)
+                            } else {
+                                slope.map_or(base + floor, |s| s.height_at([x, z]))
+                            };
+                            let y = f64::from(height) / 3.;
                             let d = (x - near[0]).powi(2) + (z - near[1]).powi(2);
                             // Leave room to pull the door from the new start.
                             if d >= distance

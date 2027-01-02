@@ -349,6 +349,21 @@ fn plots([x, z]: [i32; 2], [w, d]: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
 }
 
 impl World {
+    // Survey proposals before applying mutable edits. Loading a new set of
+    // neighbouring edits must never reroute a street under an existing player.
+    pub(super) fn road_sites(&self, min: [i32; 2], max: [i32; 2]) -> Vec<Home<'_>> {
+        let first = self.sites.cell(min);
+        let last = self.sites.cell(max);
+        (first[1]..=last[1])
+            .flat_map(|z| (first[0]..=last[0]).filter_map(move |x| self.candidate([x, z])))
+            .chain(self.sites.surveyed().filter(|h| {
+                (0..2).all(|axis| {
+                    h.plot[axis] <= max[axis] && h.plot[axis] + (h.size()[axis] - 1) >= min[axis]
+                })
+            }))
+            .collect()
+    }
+
     pub(super) fn initial_home(&self, id: &str) -> Option<Structure> {
         let home = self.proposal_by_cell(home_cell(id)?)?.structure();
         (home.id == id).then_some(home)

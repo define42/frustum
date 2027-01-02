@@ -119,7 +119,10 @@ impl World {
                 if next == *old {
                     continue;
                 }
-                if col.building.is_some() || self.edit(plot).is_some_and(|e| e.paving.is_some()) {
+                if col.building.is_some()
+                    || col.road.is_some()
+                    || self.edit(plot).is_some_and(|e| e.paving.is_some())
+                {
                     return Err(format!(
                         "Plot {plot:?} is reserved by a building, scenery or paving"
                     ));

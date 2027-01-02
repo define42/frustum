@@ -265,8 +265,8 @@ async function verifyFreshWorld() {
     assert.equal(live.generatorVersion,2);
     assert.equal(client.changes.generatorVersion,2);
     for (const [key,value] of Object.entries(profile)) {
-      assert.equal(live[key],value);
-      assert.equal(client.changes[key],value);
+      assert.deepEqual(live[key],value);
+      assert.deepEqual(client.changes[key],value);
     }
     assert.equal(live.editCount,0);
     assert.equal(live.buildingCount,0);

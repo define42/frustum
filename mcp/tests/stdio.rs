@@ -1677,12 +1677,41 @@ fn world_server() -> Server {
 }
 
 #[test]
+fn generated_roads_follow_the_fresh_profile_or_explicit_world_settings() {
+    let mut s = world_server();
+    let query = json!({"chunk":[0,0],"includeChanges":true});
+    let profile = s.run("inspect_chunk", query.clone())["changes"].take();
+    assert_eq!(profile["roads"]["enabled"], true);
+    let create = json!({"roads":{"enabled":true, "pathWidth":6, "maxStepHeight":2}});
+    let custom = s.run("create_world", create);
+    assert_eq!(custom["roads"]["pathWidth"], 6);
+    assert_eq!(custom["roads"]["maxStepHeight"], 2);
+    let save = s.run("inspect_chunk", query)["changes"].take();
+    assert_eq!(custom["roads"], save["roads"]);
+    assert_eq!(
+        s.run("create_world", json!({"changes":profile}))["roads"]["pathWidth"],
+        4
+    );
+    assert_eq!(
+        s.call("create_world", json!({"roads":{"mainRoadWidth":7}}))["isError"],
+        true
+    );
+    assert_eq!(
+        s.call(
+            "create_world",
+            json!({"changes":save,"roads":{"enabled":false}})
+        )["isError"],
+        true
+    );
+}
+
+#[test]
 fn restoring_a_legacy_world_keeps_its_terrain_and_generator_on_save() {
     let mut s = world_server();
     let query = json!({"chunk":[0,0],"details":true,"includeChanges":true});
     let mut save = s.run("inspect_chunk", query.clone())["changes"].take();
     save["seed"] = json!(42);
-    for key in ["biomeScale", "waterScale", "formationScale"] {
+    for key in ["biomeScale", "waterScale", "formationScale", "roads"] {
         save.as_object_mut().unwrap().remove(key);
     }
     save["generatorVersion"] = json!(1);
@@ -1716,7 +1745,7 @@ fn shoreline_validation_shares_support_across_plots_at_different_depths() {
     )["changes"]
         .take();
     save["seed"] = json!(42);
-    for key in ["biomeScale", "waterScale", "formationScale"] {
+    for key in ["biomeScale", "waterScale", "formationScale", "roads"] {
         save.as_object_mut().unwrap().remove(key);
     }
     save["generatorVersion"] = json!(1);

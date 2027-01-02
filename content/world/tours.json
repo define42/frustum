@@ -20,6 +20,15 @@
     "pitch": 8
   },
   {
+    "id": "roads",
+    "label": "Walk Main Street",
+    "biome": "grassland",
+    "world": "roads",
+    "position": [587, 97.75],
+    "yaw": 3,
+    "pitch": 14
+  },
+  {
     "id": "volcano",
     "label": "Visit volcano",
     "biome": "volcanic",

@@ -3,8 +3,9 @@
 use crate::{content, editor::Editor, image, render, Frustum};
 use frustum_content::{FormationKind, Pack, Placement};
 use frustum_world::{
-    chunk_of, elevation, Changes, Input, Paving, Player, Scale, State, Structure, TerrainColumn,
-    World, WorldScales, BEDROCK, DT, GENERATOR_VERSION, PLOTS, PLOT_STUDS, SKY_LIMIT, STUDS,
+    chunk_of, elevation, Changes, Input, Paving, Player, RoadSettings, Scale, State, Structure,
+    TerrainColumn, World, WorldScales, BEDROCK, DT, GENERATOR_VERSION, PLOTS, PLOT_STUDS,
+    SKY_LIMIT, STUDS,
 };
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use schemars::JsonSchema;
@@ -35,6 +36,8 @@ struct Create {
     water_scale: Option<Scale>,
     /// Formation footprints and spacing. Does not scale template bricks.
     formation_scale: Option<Scale>,
+    /// Generated road settings. Omit to use the world profile.
+    roads: Option<RoadSettings>,
     /// Restore the changes returned by inspect_chunk against the same content.
     changes: Option<Changes>,
 }
@@ -304,7 +307,7 @@ fn status(world: &World) -> Value {
     let c = world.changes();
     json!({"seed":c.seed,"generatorVersion":c.generator_version,
         "biomeScale":c.scales.biome_scale,"waterScale":c.scales.water_scale,
-        "formationScale":c.scales.formation_scale,
+        "formationScale":c.scales.formation_scale,"roads":c.scales.roads,
         "contentChecksum":c.content_checksum,"editCount":c.edits.len(),"buildingCount":c.buildings.len()})
 }
 
@@ -462,13 +465,6 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
             cells.push(world.sample([origin[0].saturating_add(x), origin[1].saturating_add(z)]));
         }
     }
-    // Work from sparse edits and the reserved plot index, without generating meshes.
-    let paving: BTreeMap<_, _> = world
-        .changes()
-        .edits
-        .iter()
-        .filter_map(|edit| Some((edit.plot, edit.paving?)))
-        .collect();
     let colors = world.map_colors();
     let mut extra = BTreeMap::new();
     let mut pixels = Vec::with_capacity(3 * w * h * scale * scale);
@@ -485,7 +481,7 @@ fn overview(world: &World, args: Map) -> Result<CallToolResult, String> {
                 (2 * (dx + dz)).clamp(-40, 35) + surface.elevation / 6 - 6
             };
             let plot = [origin[0] + (x - 1) as i32, origin[1] + (z - 1) as i32];
-            let overlay = match paving.get(&plot) {
+            let overlay = match world.paving_at(plot) {
                 Some(Paving::Road) => Some(("road", 0x798798)),
                 Some(Paving::Path) => Some(("path", 0xf4ddae)),
                 Some(Paving::Square) => Some(("square", 0xe9aa88)),
@@ -697,9 +693,12 @@ impl Frustum {
                 && (args.seed.is_some()
                     || args.biome_scale.is_some()
                     || args.water_scale.is_some()
-                    || args.formation_scale.is_some())
+                    || args.formation_scale.is_some()
+                    || args.roads.is_some())
             {
-                return Err("Supply changes alone or a fresh seed with optional scales".into());
+                return Err(
+                    "Supply changes alone or a fresh seed with optional generation settings".into(),
+                );
             }
             let store = e.content.as_ref().ok_or("Missing --content-dir")?;
             let pack_bytes = store.registry().compile()?;
@@ -712,6 +711,7 @@ impl Frustum {
                     biome_scale: args.biome_scale.unwrap_or(defaults.biome_scale),
                     water_scale: args.water_scale.unwrap_or(defaults.water_scale),
                     formation_scale: args.formation_scale.unwrap_or(defaults.formation_scale),
+                    roads: args.roads.unwrap_or(defaults.roads),
                 };
                 World::with_scales(args.seed.unwrap_or(42), pack, GENERATOR_VERSION, scales)?
             };

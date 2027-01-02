@@ -115,6 +115,17 @@
           "maxItems": 2,
           "minItems": 2
         },
+        "roads": {
+          "description": "Land road material and routing rules. Omit to block generated roads.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BiomeRoads"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "scenery": {
           "type": "array",
           "default": [],
@@ -194,6 +205,32 @@
     }
   ],
   "$defs": {
+    "BiomeRoads": {
+      "description": "Local routing and surface rules. The world profile controls road widths.",
+      "type": "object",
+      "properties": {
+        "connectBuildings": {
+          "description": "Request connections to generated building entrances in this biome.",
+          "type": "boolean"
+        },
+        "routingCost": {
+          "description": "Cost of crossing a plot before slope and obstacle checks.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 1
+        },
+        "style": {
+          "$ref": "#/$defs/RoadStyle"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "style",
+        "routingCost",
+        "connectBuildings"
+      ]
+    },
     "BiomeSettings": {
       "type": "object",
       "properties": {
@@ -1031,6 +1068,18 @@
         "at"
       ],
       "unevaluatedProperties": false
+    },
+    "RoadStyle": {
+      "description": "Quad tile finish for roads passing through a land biome.",
+      "type": "string",
+      "enum": [
+        "asphalt",
+        "gravel",
+        "sandstone",
+        "cobblestone",
+        "snow",
+        "basalt"
+      ]
     },
     "SurfaceSettings": {
       "type": "object",

@@ -145,6 +145,24 @@ The [city template](../../content/templates/minas-tirith.json) defines the model
 
 With `"blueprint": true`, put a gzip-compressed Frustum v1 model beside the definition as `templates/<id>.json.gz`. It must contain resolved `parts` without editable groups or minifigures. The lowest part becomes Y = 0. The loader checks both compressed and expanded sizes against the 16 MiB file limit. The compiled pack contains all geometry, so the game needs no external model file or build script.
 
+### Roads between buildings
+
+The [world generation profile](../../content/world/generation.json) enables generated roads for new games. Each land biome that allows roads adds a top-level `roads` object alongside `buildings`. For example, [Grassland](../../content/biomes/grassland.json) requests asphalt and connections to building entrances.
+
+```json
+{
+  "roads": {
+    "style": "asphalt",
+    "routingCost": 1,
+    "connectBuildings": true
+  }
+}
+```
+
+Choose `asphalt`, `gravel`, `sandstone`, `cobblestone`, `snow` or `basalt` for the Quad tile finish. A lower integer `routingCost` (1–100) makes a route through that biome more attractive. Set `connectBuildings` to `false` to allow routes through a biome without requesting paths to its buildings. Omit `roads` to exclude a biome from routing. Water biomes cannot define roads.
+
+The world profile controls widths on both sides of each biome boundary. `mainRoadWidth` accepts 8 or 16 studs including sidewalks. A local street uses one plot (`localRoadWidth` of 8). Set `pathWidth` to 2, 4, 6 or 8 studs and `maxStepHeight` to 1–3 Quad layers. Enable `mergeFlatTiles` to combine adjacent tiles of the same height and finish. Saved worlds carry their own settings. An omitted `roads` field in a save leaves generated roads off.
+
 ### Large scenery templates
 
 Add a template to `scenery`, for example `{"template":"glacier-arch","weight":4}` in [Glacier](../../content/biomes/glacier.json). The engine resolves all nested parts and rotations, rounds the bounds up to whole plots and centers the result. The [ice arch](../../content/templates/glacier-arch.json) fills 24 × 16 studs, or 3 × 2 plots. The limit is 32 × 32 studs (4 × 4 plots). Underwater decorations and surface decks still occupy one plot.
@@ -419,19 +437,19 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v14 stores template placement settings, instance limits and compact blueprint data alongside procedural generators and weighted template lists. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v15 adds road styles and routing rules to each biome. The pack includes template placement settings, instance limits and compact blueprint data alongside procedural generators and weighted template lists. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
-Migrate older JSON libraries and recompile them for FRCP v14. The pack checksum changes even when buildings are disabled. The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade a custom library, work in a fresh directory and keep the original as a backup.
+Recompile v14 libraries for FRCP v15. Add [road rules](#roads-between-buildings) to each land biome where routes are welcome. The pack checksum changes even when roads are disabled. The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade an older custom library, work in a fresh directory and keep the original as a backup.
 
 1. Copy the templates and biomes. For each template part that refers to a brick, replace `"asset": "trunk"` with the corresponding `"brickId": "0x17300001C48CB021"` from the old definition. Keep the keys, coordinates, rotations and nested template references.
 2. In each biome, replace the ground name with the corresponding hexadecimal ID. Move rocks, arches and decorations into `scenery` and set `sceneryChance`. Keep plants in `vegetation` and adjust `density` for plants alone. Replace `houseChance` with `buildingChance`. Convert `world.houseStyles` and `world.doorDesigns` into [building templates](#building-templates), then reference those templates in `buildings`. Replace the old city flag with a [capped building entry](#instance-limits-and-placement) and copy its template and compressed model together. Remove the old fields before validation.
 3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
 4. Replace legacy `type` entries for smoke and steam with [particle rules](#particle-rules) using the `mist` shape. Convert any RGB arrays for particles to hex colors.
-5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v14.
+5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v15.
 
-Remote MCP starts a new workspace in `mcp/content-v14` beside the database and preserves older workspaces. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
+Remote MCP starts a new workspace in `mcp/content-v15` beside the database and preserves older workspaces. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
 
 ## Run checks
 

@@ -1,12 +1,14 @@
 //! A shared 2-stud height field for rendering, mining and walking. Only the
 //! initial targets use local interpolation. Neighbouring plots then constrain
 //! each other's heights, even across a streaming boundary.
-use crate::{chunk_of, grid::COMPACT_ELEVATION, Column, Shore, World, PLOTS};
+use crate::{grid::COMPACT_ELEVATION, Column, Shore, World, PLOTS};
 use frustum_brick::{architecture::Piece, id::BrickId};
 use frustum_content::{Feature, TerrainSmoothing};
 use std::{collections::BTreeMap, sync::Mutex};
 
 const SIDE: usize = PLOTS as usize;
+const ROAD_SIDE: usize = 2 * SIDE;
+const CACHE_PLOTS: usize = 256 * SIDE * SIDE;
 type Heights = [i32; 16];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -30,34 +32,12 @@ impl World {
         if !settings.enabled || settings.min_plate_size == 8 || col.surface.elevation <= 0 {
             return Ok(());
         }
-        let chunk = chunk_of(plot);
-        let [x, z] = plot.map(|p| p.rem_euclid(PLOTS) as usize);
-        let index = z * SIDE + x;
-        let cached = self
-            .slopes
-            .0
-            .lock()
-            .unwrap()
-            .get(&chunk)
-            .map(|patches| patches[index]);
-        let patch = if let Some(patch) = cached {
-            patch
+        // The extra embankment pass often needs a wider margin. Share that
+        // survey among four neighbouring chunks when roads are enabled.
+        let patch = if self.generator.scales.roads.enabled {
+            self.slope_patch::<ROAD_SIDE>(plot)?
         } else {
-            let patches = self.solve_slopes(chunk)?;
-            let patch = patches[index];
-            let mut cache = self.slopes.0.lock().unwrap();
-            if cache.len() >= 256 {
-                // Evict from the far end even when travelling west.
-                if cache.first_key_value().unwrap().0[0].abs_diff(chunk[0])
-                    < cache.last_key_value().unwrap().0[0].abs_diff(chunk[0])
-                {
-                    cache.pop_last();
-                } else {
-                    cache.pop_first();
-                }
-            }
-            cache.insert(chunk, patches);
-            patch
+            self.slope_patch::<SIDE>(plot)?
         };
         let heights = patch.heights;
         if heights[0] == 0 {
@@ -80,22 +60,56 @@ impl World {
         Ok(())
     }
 
-    fn solve_slopes(&self, chunk: [i32; 2]) -> Result<Vec<Patch>, String> {
-        let origin = crate::origin(chunk)?;
+    fn slope_patch<const WIDTH: usize>(&self, plot: [i32; 2]) -> Result<Patch, String> {
+        let block = plot.map(|p| p.div_euclid(WIDTH as i32));
+        let [x, z] = plot.map(|p| p.rem_euclid(WIDTH as i32) as usize);
+        let index = z * WIDTH + x;
+        if let Some(patches) = self.slopes.0.lock().unwrap().get(&block) {
+            return Ok(patches[index]);
+        }
+        let origin = block.map(|n| n * WIDTH as i32);
+        let patches = self.solve_slopes::<WIDTH>(origin)?;
+        let patch = patches[index];
+        let mut cache = self.slopes.0.lock().unwrap();
+        if cache.len() >= CACHE_PLOTS / (WIDTH * WIDTH) && !cache.contains_key(&block) {
+            // Evict from the far end even when travelling west.
+            if cache.first_key_value().unwrap().0[0].abs_diff(block[0])
+                < cache.last_key_value().unwrap().0[0].abs_diff(block[0])
+            {
+                cache.pop_last();
+            } else {
+                cache.pop_first();
+            }
+        }
+        cache.insert(block, patches);
+        Ok(patch)
+    }
+
+    fn solve_slopes<const WIDTH: usize>(&self, origin: [i32; 2]) -> Result<Vec<Patch>, String> {
         let mut margin = 4;
         loop {
-            let side = SIDE + 2 * margin;
+            let side = WIDTH + 2 * margin;
             let mut field = Field::new(self, origin, side, margin)?;
             field.relax();
-            let result = field.interior(margin);
+            field.embankments();
+            let result: Vec<_> = field.interior::<WIDTH>(margin).collect();
             // Even the lowest possible terrain outside the window must not
             // affect the answer. If it can, repeat with more real neighbours.
             // Every plot crossing costs at least one Quad, so this terminates
             // even for an uninterrupted chain of level plant bases.
             field.lower_border();
             field.relax();
-            if result == field.interior(margin) {
-                return Ok(result);
+            field.embankments();
+            if field.interior::<WIDTH>(margin).eq(result.iter().copied()) {
+                // A higher unseen road could also raise these cells. Use
+                // the reverse bound to prove independence of chunk order.
+                if !self.generator.scales.roads.enabled {
+                    return Ok(result);
+                }
+                field.raise_border();
+                if field.interior::<WIDTH>(margin).eq(result.iter().copied()) {
+                    return Ok(result);
+                }
             }
             margin *= 2;
         }
@@ -116,6 +130,8 @@ struct Field {
     // Bucketed shortest paths. Heights only decrease, and an edge costs
     // either zero (one plate), a step, or a plant's clearance above its base.
     queue: Vec<Vec<usize>>,
+    // Fixed road grades can require both a cut and an embankment.
+    roads: Vec<(usize, i32)>,
 }
 
 impl Field {
@@ -132,6 +148,7 @@ impl Field {
         // A zero-height sentinel ring and inactive cells never enter the queue.
         let width = side * 4 + 2;
         let mut field = Self {
+            roads: Vec::new(),
             width,
             cells: vec![Cell::default(); width * width],
             queue: vec![Vec::new(); COMPACT_ELEVATION as usize + 1],
@@ -141,6 +158,21 @@ impl Field {
                 let p = position(x + 1, z + 1);
                 let surface = samples[(z + 1) * stride + x + 1];
                 let settings = world.pack.biome(surface.biome).unwrap().terrain_smoothing;
+                if let Some(deck) = world.generated_road(p) {
+                    let step = i32::from(settings.max_step_height);
+                    for (i, &height) in deck.heights.iter().enumerate() {
+                        let j = (1 + 4 * z + i / 4) * width + 1 + 4 * x + i % 4;
+                        field.cells[j] = Cell {
+                            height,
+                            step,
+                            size: 1,
+                            clearance: i32::MAX,
+                        };
+                        field.roads.push((j, height));
+                        field.queue[height as usize].push(j);
+                    }
+                    continue;
+                }
                 if !settings.enabled
                     || settings.min_plate_size == 8
                     || surface.needs_profile()
@@ -221,52 +253,92 @@ impl Field {
     }
 
     fn relax(&mut self) {
-        let w = self.width;
         for h in 1..self.queue.len() {
             while let Some(i) = self.queue[h].pop() {
-                let cell = self.cells[i];
-                if cell.height != h as i32 {
-                    continue;
-                }
-                let x = i % w - 1;
-                let z = i / w - 1;
-                for (j, edge) in [(i - 1, x), (i + 1, x + 1), (i - w, z), (i + w, z + 1)] {
-                    // A 4-stud plate links its four cells at zero cost. At a
-                    // biome edge the tighter of the two limits wins.
-                    let step = if edge % cell.size == 0 {
-                        cell.step.min(self.cells[j].step)
-                    } else {
-                        0
-                    };
-                    self.lower(j, cell.height + step);
-                }
-                if cell.clearance == 0 {
-                    let start = i - x % 4 - z % 4 * w;
-                    for k in 0..16 {
-                        let j = start + k / 4 * w + k % 4;
-                        self.lower(j, cell.height.saturating_add(self.cells[j].clearance));
-                    }
+                if self.cells[i].height == h as i32 {
+                    self.propagate(i, false);
                 }
             }
         }
     }
 
-    fn interior(&self, margin: usize) -> Vec<Patch> {
-        (0..SIDE * SIDE)
-            .map(|p| {
-                let mut mount = None;
-                let heights = std::array::from_fn(|i| {
-                    let x = 1 + (margin + p % SIDE) * 4 + i % 4;
-                    let z = 1 + (margin + p / SIDE) * 4 + i / 4;
-                    let cell = self.cells[z * self.width + x];
-                    if cell.clearance == 0 {
-                        mount = Some(cell.height);
-                    }
-                    cell.height
-                });
-                Patch { heights, mount }
-            })
-            .collect()
+    fn raise(&mut self, i: usize, h: i32) {
+        if self.cells[i].height != 0 && h > self.cells[i].height {
+            self.cells[i].height = h;
+            self.queue[h as usize].push(i);
+        }
+    }
+
+    fn raise_border(&mut self) {
+        let w = self.width;
+        for i in 1..w - 1 {
+            for j in [w + i, (w - 2) * w + i, i * w + 1, i * w + w - 2] {
+                self.raise(j, COMPACT_ELEVATION);
+            }
+        }
+        self.embankments();
+    }
+
+    fn embankments(&mut self) {
+        for k in 0..self.roads.len() {
+            let (i, h) = self.roads[k];
+            self.raise(i, h);
+        }
+        for h in (1..self.queue.len()).rev() {
+            while let Some(i) = self.queue[h].pop() {
+                if self.cells[i].height == h as i32 {
+                    self.propagate(i, true);
+                }
+            }
+        }
+    }
+
+    // Cutting down from low ground and filling up to a raised road use
+    // opposite directions of the same height constraints.
+    fn propagate(&mut self, i: usize, fill: bool) {
+        let w = self.width;
+        let cell = self.cells[i];
+        let x = i % w - 1;
+        let z = i / w - 1;
+        for (j, edge) in [(i - 1, x), (i + 1, x + 1), (i - w, z), (i + w, z + 1)] {
+            let step = if edge % cell.size == 0 {
+                cell.step.min(self.cells[j].step)
+            } else {
+                0
+            };
+            if fill {
+                self.raise(j, cell.height - step);
+            } else {
+                self.lower(j, cell.height + step);
+            }
+        }
+        if (!fill && cell.clearance == 0) || (fill && cell.clearance != i32::MAX) {
+            let start = i - x % 4 - z % 4 * w;
+            for k in 0..16 {
+                let j = start + k / 4 * w + k % 4;
+                if !fill {
+                    self.lower(j, cell.height.saturating_add(self.cells[j].clearance));
+                } else if self.cells[j].clearance == 0 {
+                    self.raise(j, cell.height - cell.clearance);
+                }
+            }
+        }
+    }
+
+    fn interior<const WIDTH: usize>(&self, margin: usize) -> impl Iterator<Item = Patch> + '_ {
+        (0..WIDTH * WIDTH).map(move |p| {
+            let mut mount = None;
+            let heights = std::array::from_fn(|i| {
+                let x = 1 + (margin + p % WIDTH) * 4 + i % 4;
+                let z = 1 + (margin + p / WIDTH) * 4 + i / 4;
+                let cell = self.cells[z * self.width + x];
+                if cell.clearance == 0 {
+                    mount = Some(cell.height);
+                }
+                cell.height
+            });
+            Patch { heights, mount }
+        })
     }
 }
 
@@ -340,4 +412,27 @@ fn interpolate(mut h: [i32; 9], settings: TerrainSmoothing) -> [i32; 16] {
         let far = blend(h[b as usize], h[(a + b - 4) as usize], x);
         (blend(near, far, z) + scale * scale / 2) / (scale * scale)
     })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn shared_road_survey_matches_four_independent_chunks() {
+    use frustum_content::{Pack, Registry};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+    let bytes = Registry::load(path).unwrap().compile().unwrap();
+    let world = World::configured(201, Pack::from_bytes(&bytes).unwrap()).unwrap();
+    // Visit the southeast chunk first in a block west of the origin.
+    for chunk in [[-1, 1], [-2, 0], [-1, 0], [-2, 1]] {
+        let [x, z] = crate::origin(chunk).unwrap();
+        let reference = world.solve_slopes::<SIDE>([x, z]).unwrap();
+        for (i, expected) in reference.into_iter().enumerate() {
+            let plot = [x + (i % SIDE) as i32, z + (i / SIDE) as i32];
+            assert_eq!(
+                world.slope_patch::<ROAD_SIDE>(plot).unwrap(),
+                expected,
+                "{plot:?}"
+            );
+        }
+    }
+    assert_eq!(world.slopes.0.lock().unwrap().len(), 1);
 }

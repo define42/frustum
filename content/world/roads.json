@@ -1,0 +1,17 @@
+{
+  "seed": 201,
+  "generatorVersion": 2,
+  "contentChecksum": 3273524981,
+  "biomeScale": 0.5,
+  "waterScale": 0.75,
+  "formationScale": 1.0,
+  "roads": {
+    "enabled": true,
+    "mainRoadWidth": 16,
+    "localRoadWidth": 8,
+    "pathWidth": 4,
+    "maxStepHeight": 1,
+    "mergeFlatTiles": true
+  },
+  "edits": []
+}
