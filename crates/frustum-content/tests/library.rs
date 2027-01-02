@@ -4,11 +4,21 @@ use frustum_content::{valid_id, Asset, Pack, Reference, Registry, Store};
 use serde_json::json;
 use std::{fs, path::Path};
 
-fn sample() -> &'static Path {
-    Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/content"
-    ))
+fn game_library() -> Registry {
+    Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")).unwrap()
+}
+
+fn example_templates() -> Registry {
+    Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/content")).unwrap()
+}
+
+fn scenery_biome(template: &str) -> Asset {
+    serde_json::from_value(json!({
+        "kind":"biome", "id":"test-site", "version":1, "ground":"0x173000039BDFB4E7",
+        "temperature":[-50,50], "moisture":[0,100], "density":0,
+        "sceneryChance":100, "scenery":[{"template":template,"weight":1}]
+    }))
+    .unwrap()
 }
 
 fn clay(version: u32) -> Asset {
@@ -63,21 +73,18 @@ fn template_parts_require_one_source_and_preserve_every_bit() {
 
 #[test]
 fn ground_uses_a_hex_string_in_json_and_a_full_id_in_the_pack() {
-    let registry = Registry::load(sample()).unwrap();
+    let registry = game_library();
     let mut biome = serde_json::to_value(registry.get("desert").unwrap()).unwrap();
-    assert_eq!(biome["ground"], "0x173000039BDFB4E7");
     let pack = Pack::from_bytes(&registry.compile().unwrap()).unwrap();
-    assert_eq!(
-        pack.sample_plot("desert", 1, [0; 2]).unwrap().ground,
-        0x1730_0003_9BDF_B4E7
-    );
-    biome["ground"] = json!(0x1730_0003_9BDF_B4E7_u64);
+    let ground = pack.sample_plot("desert", 1, [0; 2]).unwrap().ground;
+    assert_eq!(biome["ground"], format!("0x{ground:016X}"));
+    biome["ground"] = json!(ground);
     assert!(serde_json::from_value::<Asset>(biome).is_err());
 }
 
 #[test]
 fn building_rules_are_opt_in_and_checked_when_compiling_biomes() {
-    let registry = Registry::load(sample()).unwrap();
+    let registry = game_library();
     let compile = |chance| {
         let edited = registry.iter().cloned().map(|mut asset| {
             if let Asset::Biome {
@@ -110,7 +117,7 @@ fn building_rules_are_opt_in_and_checked_when_compiling_biomes() {
 
 #[test]
 fn runtime_reproduces_the_full_draft_and_detects_corruption() {
-    let registry = Registry::load(sample()).unwrap();
+    let registry = game_library();
     let mut reversed: Vec<_> = registry.iter().cloned().collect();
     reversed.reverse();
     let mut bytes = registry.compile().unwrap();
@@ -180,16 +187,15 @@ fn identity_and_layout_checks_precede_writes() {
         "kind":"template","id":"post","version":1,"parts":[["base","clay",[0,0,0],0]]
     });
     assert!(serde_json::from_value::<Asset>(unnamed_part).is_err());
-    let mut biome =
-        serde_json::to_value(Registry::load(sample()).unwrap().get("forest").unwrap()).unwrap();
+    let forest = serde_json::to_value(game_library().get("forest").unwrap()).unwrap();
+    let mut biome = forest.clone();
     biome["vegetation"] = json!([["pine", 1]]);
     assert!(serde_json::from_value::<Asset>(biome).is_err());
     store.create(clay(1)).unwrap();
     assert!(store.create(clay(2)).is_err());
     assert!(store.update(clay(1), 1).is_err());
     assert!(store.update(clay(2), 2).is_err());
-    let mut wrong_kind =
-        serde_json::to_value(Registry::load(sample()).unwrap().get("forest").unwrap()).unwrap();
+    let mut wrong_kind = forest;
     wrong_kind["id"] = json!("clay");
     wrong_kind["version"] = json!(2);
     let wrong_kind = serde_json::from_value(wrong_kind).unwrap();
@@ -213,12 +219,7 @@ fn identity_and_layout_checks_precede_writes() {
 
 #[test]
 fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
-    let registry = Registry::load(sample()).unwrap();
-    let mut desert = serde_json::to_value(registry.get("desert").unwrap()).unwrap();
-    desert["sceneryChance"] = json!(100);
-    desert["vegetation"] = json!([]);
-    desert["scenery"] = json!([{"template":"monument","weight":1}]);
-    desert["buildings"] = json!([]);
+    let registry = example_templates();
     let monument = Asset::Template {
         generator: None,
         id: "monument".into(),
@@ -232,13 +233,13 @@ fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
         registry.get("pier").unwrap().clone(),
         registry.get("gate").unwrap().clone(),
         monument,
-        serde_json::from_value(desert).unwrap(),
+        scenery_biome("monument"),
     ])
     .unwrap();
     let pack = Pack::from_bytes(&assets.compile().unwrap()).unwrap();
     let footprint = pack.footprint("monument").unwrap();
     assert_eq!(footprint.size, [4, 1]);
-    let args = (Some("desert"), 41, [-5, -5], [5, 5]);
+    let args = (Some("test-site"), 41, [-5, -5], [5, 5]);
     let preview = assets.preview(args.0, args.1, args.2, args.3).unwrap();
     assert_eq!(
         preview,
@@ -247,7 +248,7 @@ fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
     assert_eq!(preview.len(), 25 + pack.resolve("monument").unwrap().len());
     let cells = (-5..0)
         .flat_map(|x| (-5..0).map(move |z| [x, z]))
-        .filter_map(|p| pack.scenery_at("desert", 41, p))
+        .filter_map(|p| pack.scenery_at("test-site", 41, p))
         .collect::<Vec<_>>();
     assert_eq!(cells.len(), 4);
     assert!(cells.iter().all(|s| s.plot == cells[0].plot));
@@ -257,10 +258,11 @@ fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
 fn invalidating_a_dependent_biome_aborts_the_whole_update() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let assets = Registry::load(sample()).unwrap();
-    for id in ["pier", "gate", "desert"] {
+    let assets = example_templates();
+    for id in ["pier", "gate"] {
         store.create(assets.get(id).unwrap().clone()).unwrap();
     }
+    store.create(scenery_biome("gate")).unwrap();
     let file = dir.path().join("templates/pier.json");
     let before = fs::read(&file).unwrap();
     // A wider pier is valid by itself, but the nested gate now exceeds 32 studs.
@@ -270,7 +272,7 @@ fn invalidating_a_dependent_biome_aborts_the_whole_update() {
         version: 2,
         parts: vec![Reference::brick("wide", "0x17300003678CB01F", [0; 3], 0)],
     };
-    assert!(store.validate(&invalid).unwrap_err().contains("desert"));
+    assert!(store.validate(&invalid).unwrap_err().contains("test-site"));
     assert!(store.update(invalid, 1).is_err());
     assert_eq!(fs::read(file).unwrap(), before);
     assert_eq!(store.registry().get("pier"), assets.get("pier"));
@@ -378,7 +380,7 @@ fn a_generator_is_an_exclusive_template_source_and_survives_compilation() {
 
 #[test]
 fn removed_house_fields_are_rejected() {
-    let registry = Registry::load(sample()).unwrap();
+    let registry = game_library();
     let base = serde_json::to_value(registry.get("desert").unwrap()).unwrap();
     for (field, value) in [
         ("houseStyles", json!(["classic"])),

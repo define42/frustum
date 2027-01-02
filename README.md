@@ -78,13 +78,15 @@ The example uses Node.js 22 or newer to call the MCP server over stdio. It adds 
 
 <img src="docs/content-region.png" alt="A region of snowy pines, green forest and desert with stone gates" width="520">
 
-The [`frustum-content` workspace crate](crates/frustum-content/README.md) loads reusable templates and biome rules with inline hexadecimal Brick IDs. Use [building templates](crates/frustum-content/README.md#building-templates) to combine hand-built structures and procedurally generated houses, shops and towers in a biome. Edit the [starter library](examples/content) in JSON, preview changes through [MCP](mcp/README.md#manage-a-content-library) and compile a binary pack for a game or WebAssembly client. The geometry crate stays dependency-free.
+The [`frustum-content` workspace crate](crates/frustum-content/README.md) loads reusable templates and biome rules with inline hexadecimal Brick IDs. Use [building templates](crates/frustum-content/README.md#building-templates) to combine hand-built structures and procedurally generated houses, shops and towers in a biome. Edit the [game library](content/) in JSON, preview changes through [MCP](mcp/README.md#manage-a-content-library) and compile a binary pack for a game or WebAssembly client. The geometry crate stays dependency-free.
 
-Run these commands from the repository root to generate a 12 × 12 region. Open `target/region.html` to orbit the model and inspect its layers. The compiler requires a fresh output filename.
+The illustration shows a custom library with snowy pines and stone gates. See the [standalone template examples](examples/content/templates/) for their definitions.
+
+Run these commands from the repository root to generate a 12 × 12 region with the default game library. Open `target/region.html` to orbit the model and inspect its layers. The compiler requires a fresh output filename.
 
 ```sh
-cargo run -p frustum-content -- compile examples/content target/starter.frcp
-cargo run -p frustum-content --example region -- target/starter.frcp 102 > target/region.json
+cargo run -p frustum-content -- compile content target/region.frcp
+cargo run -p frustum-content --example region -- target/region.frcp 102 > target/region.json
 cargo run --example tree -- --input target/region.json --out target/region.glb
 ```
 

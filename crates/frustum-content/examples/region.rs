@@ -1,5 +1,5 @@
-//! Generate a v1 parts blueprint from the starter pack for the Frustum viewer.
-//! Run with: cargo run -p frustum-content --example region -- target/starter.frcp
+//! Generate a v1 parts blueprint from a compiled content pack for the Frustum viewer.
+//! `cargo run -p frustum-content --example region -- target/region.frcp 102 > target/region.json`
 use frustum_brick::id::BrickId;
 use frustum_content::Pack;
 use serde_json::json;

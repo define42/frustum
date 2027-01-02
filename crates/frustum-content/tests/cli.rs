@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
 #[test]
-fn schema_and_cli_match_the_starter_library() {
+fn schema_and_cli_match_the_game_library() {
     let checked_in: Value = serde_json::from_str(include_str!("../asset.schema.json")).unwrap();
     assert_eq!(serde_json::to_value(schema()).unwrap(), checked_in);
     let cli = env!("CARGO_BIN_EXE_frustum-content");
@@ -17,10 +17,7 @@ fn schema_and_cli_match_the_starter_library() {
         serde_json::from_slice::<Value>(&schema.stdout).unwrap(),
         checked_in
     );
-    let root = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/content"
-    ));
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../content"));
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("test.frcp");
     let check = Command::new(cli).arg("check").arg(root).output().unwrap();

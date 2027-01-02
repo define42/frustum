@@ -2,7 +2,7 @@
 
 `frustum-content` is a Rust crate in the Frustum workspace. A **registry** loads working definitions, checks references and expands templates once. A **pack** stores the resulting brick placements and biome rules in a single binary file. A game can load the pack once and use it across many regions.
 
-[Default game library](../../content/) · [Starter library](../../examples/content) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
+[Default game library](../../content/) · [Standalone template examples](../../examples/content/templates/) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
 
 For generated worlds, the [rectangle packer](../frustum-placement/src/merge.rs) considers the largest filled rectangles first, up to 8 × 8 studs. It combines bricks or tiles that share a layer, shape, height, color and finish. When joining whole pieces, the northwest placement keeps its key and orientation. The authored definitions and compiled pack stay intact.
 
@@ -11,22 +11,24 @@ For generated worlds, the [rectangle packer](../frustum-placement/src/merge.rs) 
 - `repack_chunk_bricks` first joins whole opaque pieces and then tries moving the joints in matching courses. For example, a 4 + 8 + 4 stud run can become 8 + 8. The [second pass](../frustum-placement/src/merge/repack.rs) tries bands along both axes and changes the layout only when it needs fewer pieces. It requires a supporting stud on a flat brick for each replacement above the base. Use it for generated buildings before assigning instance IDs. A key can move with a new joint.
 - `pack_cells` lays out each shoreline layer from a mask of 2 × 2 stud cells. If that increases the piece count, `join_cells` finds joins that preserve whole input rectangles. For stepped edges, `sweep_cells` uses the same strip algorithm as buildings along either axis. The shoreline generator keeps a new layout only when it saves pieces.
 
-## Try the starter library
+## Try the default game library
 
-Use a current stable Rust toolchain from the repository root. Start in a fresh directory under `target` to keep edits separate from the examples.
+Use a current stable Rust toolchain from the repository root. Copy `content/` to a new directory under `target` so you can edit the copy without changing the game.
 
 ```sh
 mkdir -p target
-cp -R examples/content target/my-library
+cp -R content target/my-library
 cargo run --locked -p frustum-content -- check target/my-library
-cargo run --locked -p frustum-content -- compile target/my-library target/world-v1.frcp
-cargo run --locked -p frustum-content --example region -- target/world-v1.frcp 102 > target/region.json
+cargo run --locked -p frustum-content -- compile target/my-library target/my-region.frcp
+cargo run --locked -p frustum-content --example region -- target/my-region.frcp 102 > target/region.json
 cargo run --locked --example tree -- --input target/region.json --out target/region.glb
 ```
 
-Open `target/region.html` offline to orbit the model or inspect one layer at a time. The example uses a 12 × 12 area starting at plot `[-6,-6]`. Seed 102 spans all three starter biomes. Try another seed with the same pack. After changing definitions, compile to a fresh filename.
+Open `target/region.html` offline to orbit the model or inspect one layer at a time. The example uses a 12 × 12 area starting at plot `[-6,-6]`. Try replacing seed 102 with another seed using the same pack. After changing definitions, compile to a fresh filename.
 
-[![Snow, forest and desert generated from the starter library](../../docs/content-region.png)](../../docs/content-region.png)
+The illustration below shows a custom library that uses the [standalone template examples](../../examples/content/templates/).
+
+[![Snow, forest and desert generated from a custom library](../../docs/content-region.png)](../../docs/content-region.png)
 
 ## Edit through MCP
 
@@ -35,11 +37,11 @@ Build the [Frustum MCP server](../../mcp/README.md#connect-a-client) and add `--
 | Task | Tool | Arguments |
 | --- | --- | --- |
 | Browse definitions | `list_content` | `{}` |
-| Read a nested template | `get_content` | `{"id":"snow-pine"}` |
-| Render the archway | `preview_template` | `{"id":"gate"}` |
+| Read a nested template | `get_content` | `{"id":"tall-snow-fir"}` |
+| Render the ice arch | `preview_template` | `{"id":"glacier-arch"}` |
 | Render one biome | `preview_biome` | `{"id":"forest","size":[3,3]}` |
 | Preview a 12 × 12 region | `preview_region` | `{"seed":102,"origin":[-6,-6],"size":[12,12],"camera":{"width":1000,"height":750,"pitch":29,"yaw":32}}` |
-| Add one tree to the current model | `insert_content` | `{"id":"snow-pine","name":"tree","at":[0,0,0]}` |
+| Add one tree to the current model | `insert_content` | `{"id":"tall-snow-fir","name":"tree","at":[0,0,0]}` |
 
 Use `get_content_schema` for the file format. Check a proposed change with `validate_content` and an `asset`. Save with `create_content` or `update_content`. An update requires the previous `expectedVersion` and a higher `asset.version`. MCP writes revalidate the library, including dependants, and update the working registry immediately. After editing files directly, call `reload_content`. A failed reload keeps the last valid registry in memory.
 
@@ -54,11 +56,11 @@ Each JSON file contains one definition. The directory matches its kind and the f
 | [templates/pine.json](../../examples/content/templates/pine.json) | Inline Brick IDs with stable keys, grid coordinates and optional rotations. |
 | [templates/snow-pine.json](../../examples/content/templates/snow-pine.json) | A nested pine with a separate cap. |
 | [templates/house-classic.json](../../content/templates/house-classic.json) | A building generator with a palette and door choices. |
-| [biomes/forest.json](../../examples/content/biomes/forest.json) | A ground brick, climate ranges, density and weighted template choices. |
+| [biomes/forest.json](../../content/biomes/forest.json) | A ground brick, climate ranges, density and weighted template choices. |
 
 Each part has exactly one source. Use `brickId` for a brick or `asset` for another template. Both `brickId` and the biome’s `ground` field hold a [Frustum design ID](../../docs/brick-id.md) as a quoted `0x` followed by 16 hexadecimal digits, such as `"0x17300001E995B4E7"`. The string preserves all 64 bits in JavaScript. JSON numbers are rejected.
 
-The snow pine combines the pine template with one extra brick.
+The standalone snow pine combines the [example pine](../../examples/content/templates/pine.json) with one extra brick. The default game library has its own [pine](../../content/templates/pine.json) with different dimensions.
 
 ```json
 {
@@ -358,8 +360,8 @@ use frustum_content::{Pack, Placement};
 
 fn sample(bytes: &[u8]) -> Result<Vec<Placement>, String> {
     let pack = Pack::from_bytes(bytes)?;
-    let gate = pack.resolve("gate")?;
-    assert_eq!(gate.len(), 12);
+    let tree = pack.resolve("tall-snow-fir")?;
+    assert!(!tree.is_empty());
     pack.preview(None, 102, [-6, -6], [12, 12])
 }
 ```
