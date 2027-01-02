@@ -13,7 +13,7 @@ codex mcp add frustum-remote --url https://your-app.example/mcp \
   --bearer-token-env-var FRUSTUM_MCP_TOKEN
 ```
 
-The endpoint exposes all 87 tools, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
+The endpoint exposes the full tool set, including model editing, architecture, minifigures, PNG rendering, prefabs, exports, the content library, draft worlds and the live game. Every client with the token shares one editor and can change the running multiplayer world. Call `get_statistics` before editing a model and `inspect_live_world` before editing the multiplayer world.
 
 The editor remains available across requests and reconnects. Restarting the process clears its model, checkpoints and draft world. Use `render_model` for a remote preview and `export_model` with `"embed": true` to receive the file directly. The browser viewer is local to the stdio process.
 
@@ -72,7 +72,7 @@ The browser connects to the server's own machine at `127.0.0.1`. Its three read-
 
 ## Tool reference
 
-[Multiplayer](#edit-a-live-multiplayer-world) · [Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Buildings](#build-a-street-and-check-access) · [Player](#move-a-player) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
+[Multiplayer](#edit-a-live-multiplayer-world) · [Content](#manage-a-content-library) · [Worlds](#explore-a-world) · [Vehicle routes](#plan-a-vehicle-route) · [Buildings](#build-a-street-and-check-access) · [Player](#move-a-player) · [Architecture](#generate-architecture) · [Minifigures](#pose-a-minifigure) · [Pick and connect](#pick-a-brick-and-inspect-a-connection) · [Groups and prefabs](#reuse-assemblies) · [Views, previews and analysis](#inspect-the-interior-and-try-changes) · [Export](#check-the-result-and-save)
 
 | Tool | Example arguments |
 | --- | --- |
@@ -339,9 +339,25 @@ To find an independent lake in the bundled pack, use `create_world` with `{"seed
 
 In packs with seeded caves, `find_location` accepts `{"formation":"cave"}` and reports the landing as `surface.caveEntrance` in world plots. Use `{"formation":"dry-basin","maxElevation":-1}` to find exposed dry ground below sea level.
 
-`validate_world` checks surface bricks and features for grid collisions and stud connections. It checks all shoreline layers in the chunk together, treating their 8×8 supports as a shared foundation even at different heights. It checks each building touching the chunk once, treating its ground bricks as one foundation and including parts across chunk boundaries. Other plots are independent. The result lists up to four failures with stable placement keys. `checkedPlots` can exceed 64 when a building or large template extends beyond the chunk. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
+`validate_world` checks surface bricks and features for grid collisions and stud connections. It checks all shoreline layers in the chunk together, treating their 8×8 supports as a shared foundation even at different heights. It checks each building touching the chunk once, treating its ground bricks as one foundation and including parts across chunk boundaries. Other plots are independent. Tunnel floor tiles and lintels use the floor and ceiling of the cavity as supports. A bridge girder spanning open water can bear on neighbouring plots. Where a pier exists, the validator checks its connections down to the bed. The result lists up to four failures with stable placement keys. `checkedPlots` can exceed 64 when a building or large template extends beyond the chunk. A chunk can contain up to 100,000 bricks. Validation allows up to 6,000,000 triangles across the checked parts.
 
 `regenerate_chunk` clears plot edits within a chunk and removes every whole building that touches it. To keep the world beyond the session, save the `changes` object returned by `inspect_chunk` with `includeChanges:true`. It includes the seed (default 42), world scales and overrides for up to 4,096 plots and 128 building plans across the whole world. Pass it as `changes` to `create_world` and omit `seed`. Restore requires a matching content checksum and preserves the saved generator version (1 or 2). New worlds and `reset_live_world` use version 2.
+
+### Plan a vehicle route
+
+`vehicle_route` finds a lane between two `[x,z]` plots on [generated streets](../crates/frustum-world/README.md#generated-roads) in the session world. It leaves the player and world unchanged. Try crossing the river bridge with the default game library.
+
+| Tool | Example arguments |
+| --- | --- |
+| `create_world` | `{"seed":201}` |
+| `vehicle_route` | `{"from":[87,58],"to":[87,65]}` |
+
+This trip covers 56 studs on the southbound lane, 8 studs above sea level. The planner snaps both endpoints to lane centres. On two-lane roads it keeps right. Local streets use a shared lane.
+
+- `distanceStuds` is the length of the route through the ordered `waypoints`. Each waypoint is an absolute `[x,y,z]` position in studs with Y relative to sea level.
+- Each entry in `steps` names its routing cell by the northwest plot (`cell`) and gives a zero-based `firstWaypoint` index. The `maneuver` is `straight`, `left`, `right` or `roundabout`. The `bridge`, `tunnel` and `switchback` flags identify special sections.
+
+Footpaths and manually paved streets are outside the network. Editing or removing generated paving can close a routing cell. A disconnected trip or a search exceeding 256 cells returns an error. For other sample trips, see the [viewer’s road tours](../client/README.md#plan-a-vehicle-route).
 
 ### Build a street and check access
 

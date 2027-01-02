@@ -179,6 +179,15 @@ struct Street {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct VehicleTrip {
+    /// Start plot [x,z] on a generated street.
+    from: [i32; 2],
+    /// Destination plot [x,z] on the same road network.
+    to: [i32; 2],
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Route {
     /// Spawn near this [x,z] in absolute studs.
@@ -646,16 +655,42 @@ fn validate_chunk(world: &World, chunk: [i32; 2]) -> Result<Value, String> {
         let (_, triangles) = crate::editor::stats_with_limit(&model, remaining)
             .map_err(|why| format!("Validation stopped at plot {:?}. {why}", plot.coord))?;
         remaining -= triangles;
-        // Shore supports can sit at different heights. Only those supports
-        // share a foundation, even when a brick above is level with one.
         let foundation: Vec<_> = placements
             .iter()
             .enumerate()
-            .filter(|(_, p)| {
+            .filter(|(i, p)| {
+                // Shore supports can sit at different heights. Only those
+                // supports share a foundation, even with other bricks nearby.
                 if plot.shore.is_some() {
-                    p.key.ends_with("/ground")
-                } else {
-                    p.at[1] == bottom
+                    return p.key.ends_with("/ground");
+                }
+                let brick = &model.parts[*i].brick;
+                match plot.feature.as_deref() {
+                    // The implicit terrain joins the surface cap, the floor
+                    // tiles and each lintel touching the cavity ceiling.
+                    Some("paving.tunnel") => {
+                        p.key.ends_with("/ground")
+                            || plot.column.as_ref().is_some_and(|column| {
+                                column.cavities.iter().any(|c| {
+                                    (p.key.contains("/paving.tunnel/road-")
+                                        && p.at[1] == elevation(c.bottom))
+                                        || (p.key.contains("/paving.tunnel/span-")
+                                            && p.at[1] + brick.height_layers() == elevation(c.top))
+                                })
+                            })
+                    }
+                    // A suspended girder bears on adjacent plots. Where a
+                    // pier exists locally, check every joint down to the bed.
+                    Some("paving.bridge") if plot.surface.water.is_some() => {
+                        p.key.ends_with("/ground")
+                            || (p.key.contains("/paving.bridge/span-")
+                                && i32::from(brick.studs_x) == PLOT_STUDS
+                                && i32::from(brick.studs_z) == PLOT_STUDS
+                                && !placements.iter().any(|q| {
+                                    q.at[1] < p.at[1] && q.key.contains("/paving.bridge/span-")
+                                }))
+                    }
+                    _ => p.at[1] == bottom,
                 }
             })
             .map(|(i, _)| i)
@@ -940,6 +975,15 @@ impl Frustum {
             Ok(json!({"from":args.from,"to":args.to,"editCount":world.changes().edits.len()}))
         })
         .await
+    }
+
+    #[tool(
+        description = "Plan a vehicle route between two generated street plots [x,z]. Returns lane waypoints [x,y,z] and distance in studs, with turns, crossings and switchbacks. Does not move the player.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn vehicle_route(&self, Parameters(args): Parameters<VehicleTrip>) -> CallToolResult {
+        self.json(move |e| Ok(json!(active(e)?.world.vehicle_route(args.from, args.to)?)))
+            .await
     }
 
     #[tool(

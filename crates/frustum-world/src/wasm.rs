@@ -546,6 +546,16 @@ fn chunk_tiles(cx: i32, cz: i32, compact: bool, walking: bool, patch: Option<u64
     })
 }
 
+/// Lane-centre waypoints for a route between two road plots.
+#[no_mangle]
+pub extern "C" fn vehicle_route(x: i32, z: i32, to_x: i32, to_z: i32) -> *const u8 {
+    output(|s| {
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        let route = world.vehicle_route([x, z], [to_x, to_z])?;
+        serde_json::to_vec(&route).map_err(|e| e.to_string())
+    })
+}
+
 /// Full-detail world geometry for callers that don't request a level.
 #[no_mangle]
 pub extern "C" fn read_mesh(id: u64) -> *const u8 {

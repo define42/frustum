@@ -60,6 +60,18 @@ pub struct RoadSettings {
     #[schemars(range(min = 1, max = 3))]
     pub max_step_height: u8,
     pub merge_flat_tiles: bool,
+    /// Span short river and lake crossings on full-width main roads.
+    pub bridges: bool,
+    /// Try a longer zigzag when a mountain climb is too steep.
+    pub switchbacks: bool,
+    /// Replace suitable main-road junctions with traffic circles.
+    pub roundabouts: bool,
+    /// Bore through short ridges on full-width main roads.
+    pub tunnels: bool,
+    /// Place emissive lamps beside the road and inside tunnels.
+    pub streetlights: bool,
+    /// Place directional and warning signs beside the road.
+    pub signs: bool,
 }
 
 fn main_widths(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -79,6 +91,12 @@ impl Default for RoadSettings {
             path_width: 4,
             max_step_height: 1,
             merge_flat_tiles: true,
+            bridges: true,
+            switchbacks: true,
+            roundabouts: true,
+            tunnels: true,
+            streetlights: true,
+            signs: true,
         }
     }
 }

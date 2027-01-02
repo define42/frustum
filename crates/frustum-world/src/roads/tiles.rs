@@ -1,5 +1,8 @@
 //! Paint a 32×32 junction in stud coordinates, then pack each 8×8 plot
 //! separately. Sidewalks and stripes replace asphalt at the same elevation.
+mod furniture;
+pub(super) use furniture::furnish;
+
 use super::{Spec, CELL_STUDS};
 use crate::RoadSettings;
 use frustum_brick::{
@@ -41,7 +44,7 @@ pub(super) fn surface(spec: &Spec) -> u32 {
 
 // Sidewalks grow through a taper from a local street to a main road.
 // Once each is four studs wide, all extra width goes to the two lanes.
-fn carriageway(width: i32) -> i32 {
+pub(super) fn carriageway(width: i32) -> i32 {
     width - ((width - 8) / 2).clamp(0, 8)
 }
 
@@ -86,6 +89,35 @@ fn street(spec: &Spec, x: i32, z: i32, road: u32) -> Option<u32> {
     let arms = spec.exits.iter().filter(|&&width| width != 0).count();
     let dx = (x - CENTRE).max(CENTRE - 1 - x);
     let dz = (z - CENTRE).max(CENTRE - 1 - z);
+    if spec.roundabout {
+        // Leave room for a vehicle's outside corners on the unconnected
+        // side of a T, keeping two studs of sidewalk beyond the ring.
+        let r2 = (2 * dx + 1).pow(2) + (2 * dz + 1).pow(2);
+        if r2 < 28 * 28 {
+            // Four counterclockwise arrows on the 8½-stud circulating lane.
+            let across = if dz > dx {
+                if z < CENTRE {
+                    x
+                } else {
+                    LAST - x
+                }
+            } else if x >= CENTRE {
+                z
+            } else {
+                LAST - z
+            };
+            let wing = (dx.max(dz) - 8).abs();
+            return Some(if (10 * 10..12 * 12).contains(&r2) {
+                DASH
+            } else if (wing == 0 && (13..=18).contains(&across))
+                || (wing <= 2 && across == 13 + wing)
+            {
+                CROSSING
+            } else {
+                road
+            });
+        }
+    }
     if arms == 2 {
         if n + s != 0 && e + w != 0 {
             let u = if e != 0 { LAST - x } else { x };
@@ -198,7 +230,20 @@ fn approach(spec: &Spec, x: i32, z: i32, width: u8) -> bool {
             || z >= turn && (a.min(u) - half..a.max(u) + half).contains(&x))
 }
 
-pub(super) fn pave(spec: &Spec, settings: RoadSettings) -> Vec<Placement> {
+pub(super) fn pave(spec: &Spec, settings: RoadSettings, fixtures: &[Placement]) -> Vec<Placement> {
+    // Smooth tiles have no top studs. Split out only the cells immediately
+    // under a fixture and use studded plates there before merging rectangles.
+    let mut mounts = [[false; 8]; 8];
+    for part in fixtures {
+        let [x, y, z] = part.at;
+        if y != spec.heights[(z / 2 * 4 + x / 2) as usize] + 1 {
+            continue;
+        }
+        let brick = BrickId::try_from(part.brick_id).unwrap().decode();
+        for row in &mut mounts[z as usize..(z + i32::from(brick.studs_z)) as usize] {
+            row[x as usize..(x + i32::from(brick.studs_x)) as usize].fill(true);
+        }
+    }
     let road = surface(spec);
     pack(settings, |i, j| {
         let x = spec.origin[0] + i as i32;
@@ -212,7 +257,7 @@ pub(super) fn pave(spec: &Spec, settings: RoadSettings) -> Vec<Placement> {
         street(spec, x, z, road)
             .filter(|&rgb| rgb != WALK || !verge)
             .or_else(|| approach(spec, x, z, settings.path_width).then_some(PATH))
-            .map(|rgb| (spec.heights[j / 2 * 4 + i / 2], rgb))
+            .map(|rgb| (spec.heights[j / 2 * 4 + i / 2], rgb, mounts[j][i]))
     })
 }
 
@@ -220,13 +265,13 @@ pub(super) fn landing(axis: usize, start: i32, end: i32, settings: RoadSettings)
     pack(settings, |i, j| {
         (start..end)
             .contains(&([i, j][axis] as i32))
-            .then_some((0, PATH))
+            .then_some((0, PATH, false))
     })
 }
 
 fn pack(
     settings: RoadSettings,
-    pixel: impl Fn(usize, usize) -> Option<(i32, u32)>,
+    pixel: impl Fn(usize, usize) -> Option<(i32, u32, bool)>,
 ) -> Vec<Placement> {
     let mut cells: [[_; 8]; 8] = std::array::from_fn(|z| std::array::from_fn(|x| pixel(x, z)));
     // Find the largest rectangle anchored at each unused stud. Unmerged
@@ -241,7 +286,7 @@ fn pack(
     let mut parts = Vec::new();
     for z in 0..8 {
         for x in 0..8 {
-            let Some((y, rgb)) = cells[z][x] else {
+            let Some((y, rgb, mount)) = cells[z][x] else {
                 continue;
             };
             let (mut width, mut depth) = (1, 1);
@@ -249,7 +294,7 @@ fn pack(
             for (j, row) in cells[z..limit(z)].iter().enumerate() {
                 span = row[x..x + span]
                     .iter()
-                    .take_while(|&&v| v == Some((y, rgb)))
+                    .take_while(|&&v| v == Some((y, rgb, mount)))
                     .count();
                 if span == 0 {
                     break;
@@ -262,7 +307,9 @@ fn pack(
                 row[x..x + width].fill(None);
             }
             let mut p = Parameters::new(width as u8, depth as u8, rgb);
-            p.shape_type = Shape::Tile as u8;
+            if !mount {
+                p.shape_type = Shape::Tile as u8;
+            }
             p.height = Height::Quad;
             parts.push(Placement {
                 key: format!("road-{x}-{z}"),
@@ -289,6 +336,10 @@ mod tests {
             heights: [0; 16],
             style: RoadStyle::Asphalt,
             transition: None,
+            roundabout: false,
+            bridge: false,
+            tunnel: false,
+            switchback: false,
         }
     }
 
@@ -380,6 +431,106 @@ mod tests {
     }
 
     #[test]
+    fn roundabout_keeps_its_exits_and_a_clear_circulating_lane() {
+        for exits in [[32; 4], [32, 32, 32, 0], [32, 8, 32, 32]] {
+            let mut s = spec(exits);
+            s.roundabout = true;
+            let flat = spec(exits);
+            for along in 0..32 {
+                for (x, z) in [(0, along), (31, along), (along, 0), (along, 31)] {
+                    assert_eq!(street(&s, x, z, 1), street(&flat, x, z, 1));
+                }
+            }
+            for (x, z) in [(13, 7), (7, 18), (18, 24), (24, 13)] {
+                assert_eq!(street(&s, x, z, 1), Some(CROSSING));
+                assert_eq!(street(&flat, x, z, 1), Some(1));
+            }
+            // Sweep a 6×12 vehicle around the full ring, including the
+            // side facing a missing or narrower arm of the junction.
+            for degree in 0..360 {
+                let (sin, cos) = f64::from(degree).to_radians().sin_cos();
+                for side in -3..=3 {
+                    for end in -6..=6 {
+                        let r = 8.5 + f64::from(side);
+                        let t = f64::from(end);
+                        let x = (16. + r * cos - t * sin).floor() as i32;
+                        let z = (16. + r * sin + t * cos).floor() as i32;
+                        assert!(matches!(street(&s, x, z, 1), Some(1 | DASH | CROSSING)));
+                        assert!((2 * x - LAST).pow(2) + (2 * z - LAST).pow(2) >= 64);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lamps_and_signs_stand_on_their_own_tile_and_clear_the_footway() {
+        for (exits, roundabout, switchback) in [
+            ([32; 4], true, false),
+            ([32, 32, 0, 0], false, true),
+            ([32, 8, 32, 0], false, false),
+            ([0, 0, 32, 0], false, false),
+            ([24, 0, 24, 0], false, false),
+            ([0, 32, 0, 32], false, false),
+            ([8; 4], false, false),
+        ] {
+            let mut s = spec(exits);
+            s.roundabout = roundabout;
+            s.switchback = switchback;
+            if exits == [0, 32, 0, 32] {
+                s.heights = std::array::from_fn(|i| (i % 4) as i32);
+            }
+            for flags in 0..4 {
+                let settings = RoadSettings {
+                    streetlights: flags & 1 != 0,
+                    signs: flags & 2 != 0,
+                    ..RoadSettings::default()
+                };
+                let (mut lamps, mut signs, mut island) = (0, false, false);
+                for ox in [0, 8, 16, 24] {
+                    for oz in [0, 8, 16, 24] {
+                        s.origin = [ox, oz];
+                        let mut fixtures = Vec::new();
+                        furnish(&s, settings, &mut fixtures);
+                        let mut parts = pave(&s, settings, &fixtures);
+                        parts.extend(fixtures);
+                        let mut cells = std::collections::BTreeSet::new();
+                        for p in &parts {
+                            let id = BrickId::try_from(p.brick_id).unwrap();
+                            let design = id.decode();
+                            let [x, y, z] = p.at;
+                            lamps += usize::from(design.emission == 6);
+                            signs |= p.key.starts_with("sign-");
+                            island |= p.key.starts_with("island-");
+                            let floor = s.heights[(z / 2 * 4 + x / 2) as usize];
+                            if p.key.starts_with("island-") {
+                                assert!(y > floor);
+                            } else if !p.key.starts_with("road-") && y <= floor + 18 {
+                                assert_eq!([design.studs_x, design.studs_z], [1, 1]);
+                                assert_eq!(street(&s, ox + x, oz + z, 0), Some(WALK));
+                                assert!(cells.contains(&[x, y - 1, z]));
+                            }
+                            for u in x..x + i32::from(design.studs_x) {
+                                for v in z..z + i32::from(design.studs_z) {
+                                    assert!((0..8).contains(&u) && (0..8).contains(&v));
+                                    for h in y..y + id.brick().unwrap().height_layers() {
+                                        assert!(cells.insert([u, h, v]), "{p:?}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                assert_eq!(island, roundabout);
+                let main = exits.iter().filter(|&&w| w >= 24).count();
+                assert_eq!(lamps, if settings.streetlights { main } else { 0 });
+                let straight = exits == [24, 0, 24, 0] || exits == [0, 32, 0, 32];
+                assert_eq!(signs, settings.signs && main > 0 && !straight);
+            }
+        }
+    }
+
+    #[test]
     fn grade_and_paint_survive_packing_without_overlap() {
         let mut s = spec([32, 8, 32, 0]);
         s.transition = Some((RoadStyle::Gravel, 50));
@@ -394,7 +545,7 @@ mod tests {
         for origin in (0..4).flat_map(|x| (0..4).map(move |z| [8 * x, 8 * z])) {
             s.origin = origin;
             let mut mask = [[false; 8]; 8];
-            for tile in pave(&s, RoadSettings::default()) {
+            for tile in pave(&s, RoadSettings::default(), &[]) {
                 let [x, y, z] = tile.at;
                 let p = BrickId::try_from(tile.brick_id).unwrap().decode();
                 assert_eq!(p.height, Height::Quad);
@@ -425,9 +576,9 @@ mod tests {
         assert!(approach(&s, 16, 16, 4));
         assert_eq!(street(&s, 3, 16, 1), Some(DASH));
         s.origin = [0, 16];
-        let with_path = pave(&s, RoadSettings::default());
+        let with_path = pave(&s, RoadSettings::default(), &[]);
         s.approach = None;
-        assert_eq!(with_path, pave(&s, RoadSettings::default()));
+        assert_eq!(with_path, pave(&s, RoadSettings::default(), &[]));
 
         // A two-stud path would miss the centre of a rounded bend.
         let mut narrow = spec([2, 2, 0, 0]);
@@ -449,7 +600,7 @@ mod tests {
     fn level_streets_merge_only_when_requested() {
         let mut lane = spec([32, 0, 32, 0]);
         lane.origin = [0, 0];
-        let merged = pave(&lane, RoadSettings::default());
+        let merged = pave(&lane, RoadSettings::default(), &[]);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].at, [0, 0, 0]);
         assert_eq!(merged[1].at, [4, 0, 0]);
@@ -459,7 +610,8 @@ mod tests {
                 RoadSettings {
                     merge_flat_tiles: false,
                     ..Default::default()
-                }
+                },
+                &[]
             )
             .len(),
             16

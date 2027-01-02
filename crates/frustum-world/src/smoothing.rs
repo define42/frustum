@@ -159,6 +159,11 @@ impl Field {
                 let surface = samples[(z + 1) * stride + x + 1];
                 let settings = world.pack.biome(surface.biome).unwrap().terrain_smoothing;
                 if let Some(deck) = world.generated_road(p) {
+                    // Preserve the hillside above a bore and the channel below
+                    // a bridge. Neither is an embankment at the driving grade.
+                    if deck.id == "paving.tunnel" || surface.water.is_some() {
+                        continue;
+                    }
                     let step = i32::from(settings.max_step_height);
                     for (i, &height) in deck.heights.iter().enumerate() {
                         let j = (1 + 4 * z + i / 4) * width + 1 + 4 * x + i % 4;

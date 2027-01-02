@@ -12,6 +12,7 @@ struct Frame {
     orbit: vec4f, // solar direction, cloud occlusion
     cycle: vec4f, // day, twilight, night, direct strength
     liquid: vec4f, // mode (sea, dry, pool), pool top and bottom
+    road_lights: array<vec4f,8>, // chunk-relative lamp XYZ, power
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow: texture_depth_2d;
@@ -353,6 +354,24 @@ fn daylight(n: vec3f, sun: f32) -> vec3f {
     return ambient*ambient_tint() + beam*sun;
 }
 
+// Warm downlights have a finite reach and no separate shadow pass.
+// The uniform list is empty in daylight outside tunnels.
+fn road_light(p: vec3f, n: vec3f) -> vec3f {
+    if frame.road_lights[0].w == 0.0 || p.y < 0.0 { return vec3f(0.0); }
+    var power = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let lamp = frame.road_lights[i];
+        if lamp.w == 0.0 { break; }
+        let delta = lamp.xyz - p;
+        let r2 = dot(delta,delta);
+        let fade = max(0.0,1.0-r2/(24.0*24.0));
+        let down = clamp(delta.y*0.25,0.0,1.0);
+        let incidence = max(0.0,dot(n,delta));
+        power += lamp.w * down * fade * fade * incidence * (30.0/(128.0+r2));
+    }
+    return vec3f(1.0,0.72,0.38) * min(power,1.35);
+}
+
 fn environment(ray: vec3f) -> vec3f {
     let ground = vec3f(0.12,0.085,0.06)*ambient_tint();
     return mix(ground,sky_color(ray),smoothstep(-0.40,0.18,ray.y));
@@ -528,7 +547,7 @@ fn lit_surface(v: Surface, bits: u32) -> vec4f {
     let n = finish.normal;
     let visibility = geometry_light(v.point + face*0.09)*cloud_light(v.point,to_eye)*frame.cycle.w;
     let sun = max(dot(n,sunlight),0.0) * visibility;
-    var color = v.albedo * daylight(n,sun);
+    var color = v.albedo * (daylight(n,sun) + road_light(v.point,n));
     if v.material.z == COLUMN {
         color *= courses(v.point,face,max(px.x,px.y));
     }

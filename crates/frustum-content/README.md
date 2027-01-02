@@ -163,6 +163,19 @@ Choose `asphalt`, `gravel`, `sandstone`, `cobblestone`, `snow` or `basalt` for t
 
 The world profile controls widths on both sides of each biome boundary. `mainRoadWidth` accepts 8, 16, 24 or 32 studs including sidewalks. The default 32-stud street has two 12-stud lanes and 4-stud sidewalks. A 24-stud street has two 8-stud lanes and the same sidewalks. A 16-stud street has two 6-stud lanes and 2-stud sidewalks. An 8-stud street omits sidewalks. A local street is 8 studs wide (`localRoadWidth` of 8). Set `pathWidth` to 2, 4, 6 or 8 studs and `maxStepHeight` to 1–3 Quad layers. Enable `mergeFlatTiles` to combine adjacent tiles of the same height and finish. Saved worlds carry their own settings. An omitted `roads` field in a save leaves generated roads off.
 
+The following switches belong in the world profile's `roads` object. All six default to `true` when roads are enabled.
+
+| Setting | Effect |
+| --- | --- |
+| `bridges` | Allow level crossings over sea-level rivers and lakes. |
+| `switchbacks` | Let the route climb steeper slopes by turning back on itself. |
+| `roundabouts` | Place a traffic island and circulation arrows at suitable junctions. |
+| `tunnels` | Allow level passages through dry ridges. |
+| `streetlights` | Add roadside lamps, bridge lights and tunnel lighting. |
+| `signs` | Add yield signs, bend chevrons, junction and dead-end signs. |
+
+The first four features require 32-stud main roads. Roadside lights and signs need at least a 24-stud street. The [route generator](../frustum-world/README.md#generated-roads) chooses crossings between dry approaches. A river or lake can pass under a bridge without having a road style.
+
 ### Large scenery templates
 
 Add a template to `scenery`, for example `{"template":"glacier-arch","weight":4}` in [Glacier](../../content/biomes/glacier.json). The engine resolves all nested parts and rotations, rounds the bounds up to whole plots and centers the result. The [ice arch](../../content/templates/glacier-arch.json) fills 24 × 16 studs, or 3 × 2 plots. The limit is 32 × 32 studs (4 × 4 plots). Underwater decorations and surface decks still occupy one plot.

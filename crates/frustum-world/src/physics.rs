@@ -648,7 +648,8 @@ impl World {
                         continue;
                     };
                     let surface = self.sample([px, pz]);
-                    if surface.water.is_some()
+                    let road = self.road([px, pz]);
+                    if (surface.water.is_some() && road.is_none())
                         || surface
                             .surface_id
                             .is_some_and(|id| !self.pack.surface(id).unwrap().allow_spawn)
@@ -665,7 +666,6 @@ impl World {
                     };
                     let indoors =
                         self.lots.contains_key(&[px, pz]) || self.home_at([px, pz]).is_some();
-                    let road = self.road([px, pz]);
                     let floor = if indoors {
                         4 // Every building has a Full foundation.
                     } else if surface.surface_id.is_some()
@@ -703,7 +703,11 @@ impl World {
                                     .map(|n| n.floor() as i64)
                                     .map(|n| n.rem_euclid(8) as i32);
                                 let covered = deck.feature().parts.iter().any(|part| {
-                                    let [a, _, b] = part.at;
+                                    let [a, y, b] = part.at;
+                                    // A girder, post or overhead light is not a paving tile.
+                                    if y + deck.base != deck.heights[(v / 2 * 4 + u / 2) as usize] {
+                                        return false;
+                                    }
                                     let brick = BrickId::try_from(part.brick_id).unwrap().decode();
                                     (a..a + i32::from(brick.studs_x)).contains(&u)
                                         && (b..b + i32::from(brick.studs_z)).contains(&v)

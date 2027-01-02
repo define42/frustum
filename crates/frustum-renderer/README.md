@@ -161,7 +161,9 @@ For ordinary opaque plastic with standard IOR, the instance material is `-1 - ro
 
 The [chunk packer](../../client/chunks.mjs) and [Rust ID module](../../rust/id.rs) pack special finishes into the same float using `-128 - bits`. Bits 0–3 carry roughness, 4–6 IOR, 7 metalness, 8–10 emission, 11–13 transmission and 14–16 opacity. The renderer reserves bit 17 for shader studs and bit 18 for wrapped coordinates on transparent pages.
 
-Metal reflects the environment through the brick's color. Emission adds the linear paint color scaled by twice the emission code divided by seven. Emissive pieces stay bright at night without lighting nearby geometry.
+Metal reflects the environment through the brick's color. Emission adds the linear paint color scaled by twice the emission code divided by seven. Emissive pieces stay bright at night.
+
+The browser also gives up to eight nearby road fixtures a warm downlight. The viewer finds the lenses (tiles with emission 6) in rendered paving and sends their chunk-relative positions to the shader. Street and bridge lamps fade in at dusk. Tunnel lamps remain on through the day. Their diffuse light falls off within 24 studs and casts no additional shadows. Headless views retain the lenses' emission alone.
 
 Opacity zero skips the piece. Lower opacity or positive transmission sends any shape to the blended pass after water. It tests depth without writing it, leaves studs underneath visible and stays out of the shadow map. Transmission reveals the existing scene with more tint on rough or grazing surfaces. This approximation keeps straight sight lines through windows and requires no refraction texture.
 

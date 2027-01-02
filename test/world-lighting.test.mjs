@@ -5,9 +5,10 @@ import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../client/lighting.mjs',import.meta.url),'utf8');
+const chunks = readFileSync(new URL('../client/chunks.mjs',import.meta.url),'utf8');
 
 function viewer({multiplayer=false, search='', settings=new Map()} = {}) {
-  let time = 0, tick, shadows;
+  let time = 0, tick, shadows, lamps;
   const requests = [];
   const controls = {sunShadows:{id:'sunShadows'},cloudShadows:{id:'cloudShadows'}};
   const scope = {
@@ -17,13 +18,16 @@ function viewer({multiplayer=false, search='', settings=new Map()} = {}) {
     renderer:{
       setSolarTick(t) { tick = t; },
       setShadows(sun,cloud) { shadows = [sun,cloud]; },
+      setRoadLights(lights) { lamps = Array.from(lights); },
     },
     fetch:(path,options)=>new Promise(resolve=>requests.push({path,options,resolve})),
   };
-  const light = runInNewContext(source + '\nsetupLighting(multiplayer)',scope);
+  const light = runInNewContext(chunks + source + '\nsetupLighting(multiplayer)',scope);
   return {
     controls, requests, resync:light.resync, motion:scope.reducedMotion,
     get shadows() { return shadows; },
+    get lamps() { return lamps; },
+    roadLights:light.roadLights,
     update(now) {
       time = now;
       tick = undefined;
@@ -39,6 +43,39 @@ function viewer({multiplayer=false, search='', settings=new Map()} = {}) {
     },
   };
 }
+
+// Opaque 3×1 Quad plate, emission 6. Use the same ID decoder as chunk packing.
+const lens = (7n<<56n) | (6n<<48n) | (1n<<10n) | 2n;
+test('only visible road lenses light the world, relative to their chunk and actual mount', () => {
+  const v = viewer();
+  const road = {feature:'paving.road',elevation:18,parts:[
+    [lens,1,30,3], [lens-(1n<<48n),1,30,2], [lens-(7n<<56n),1,30,4],
+  ]};
+  const tile = {feature:'paving.tunnel',featureY:6,elevation:120,parts:[[lens|(1n<<45n),0,24,1]]};
+  const chunk = {x:-200000001,z:2,tiles:[road,{...road,feature:'building.house'},
+    ...Array(7).fill({}),tile]};
+  const cache = new Map([['west',chunk]]);
+  v.roadLights(cache,chunk.x+1,2,[-60,0,4]);
+  assert.deepEqual(v.lamps,[-61.5,16,3.5,1, -55.5,10,10.5,-1]);
+  v.roadLights(cache,chunk.x,2,[10,0,10]);
+  assert.deepEqual(v.lamps,[8.5,10,10.5,-1, 2.5,16,3.5,1]);
+  chunk.tiles = [];
+  chunk.roadLights = undefined;
+  v.roadLights(cache,chunk.x,2,[10,0,10]);
+  assert.deepEqual(v.lamps,[]);
+});
+
+test('road lighting caps and fades nearby lamps, then clears on leaving the district', () => {
+  const v = viewer();
+  const tile = {feature:'paving.bridge',featureY:12,basin:{depth:20},parts:[[lens,0,12,0]]};
+  const cache = new Map([['center',{x:0,z:0,tiles:Array(16).fill(tile)}]]);
+  v.roadLights(cache,0,0,[1.5,0,.5]);
+  assert.equal(v.lamps.length,8*4);
+  assert.deepEqual(v.lamps.slice(0,4),[1.5,8,.5,1]);
+  assert.ok(v.lamps.at(-1) < 1 && v.lamps.at(-1) > 0);
+  v.roadLights(cache,2,0,[0,0,0]);
+  assert.deepEqual(v.lamps,[]);
+});
 
 test('offline daylight advances only on a new tick and reduced motion allows idle frames', () => {
   const v = viewer();

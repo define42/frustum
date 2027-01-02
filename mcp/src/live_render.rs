@@ -434,7 +434,20 @@ impl Scene {
                 if let Some(spring) = basin.spring {
                     self.waterfall(at, spring, water)?;
                 }
-                return self.cuboid([at[0], -1. / 3., at[2]], [side, 1. / 3., side], water, BOX);
+                self.cuboid([at[0], -1. / 3., at[2]], [side, 1. / 3., side], water, BOX)?;
+                // Omit submerged reefs, but keep the bridge above the waterline.
+                if let Some(f) = tile.feature().filter(|f| f.id == "paving.bridge") {
+                    let coverage = world.stud_coverage_at(plot, &f);
+                    self.feature_parts(
+                        world,
+                        plot,
+                        f,
+                        &coverage.parts,
+                        [x, tile.feature_y, z],
+                        None,
+                    )?;
+                }
+                return Ok(());
             }
             // A diver sees the underside of the surface at sea level.
             self.check(2)?;

@@ -54,6 +54,7 @@ pub use frustum_content::{MAX_ELEVATION, MIN_ELEVATION};
 pub use frustum_physics::{Input, Player, State, DT, RADIUS as PLAYER_RADIUS};
 pub use grid::{LOCAL_REACH, PAGE_CHUNKS, PLOTS, PLOT_STUDS, STUDS};
 pub use landscape::{Landscape, LANDSCAPE_DRIFT, LANDSCAPE_REACH};
+pub use roads::*;
 pub use scale::{RoadSettings, Scale, WorldScales};
 pub use settlement::{DoorLeaf, Paving, Structure, MAX_BUILDINGS};
 pub use shore_layers::{ShoreBrick, ShoreLayers};
@@ -564,7 +565,7 @@ impl World {
         }
         let mut surface = self.surface_at(plot, self.home_at(plot)).0;
         if let Some(deck) = self.road(plot) {
-            surface.elevation = deck.base;
+            surface.elevation = deck.terrain_height(surface.elevation, surface.water.is_some());
         }
         surface
     }
@@ -784,10 +785,7 @@ impl World {
         let mut column = self.ground(coord, surface)?;
         if let Some(deck) = self.road(coord) {
             debug_assert!(home.is_none() && scenery.is_none());
-            column.surface.elevation = deck.base;
-            column.feature_y = deck.base;
-            column.feature = None;
-            column.shore = deck.shore(column.ground, self.generator.scales.roads);
+            deck.install(self, coord, &mut column);
             column.road = Some(deck);
             return Ok(column);
         }

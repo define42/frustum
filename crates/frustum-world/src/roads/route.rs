@@ -1,10 +1,13 @@
 //! Search only pristine terrain. Every candidate has room for a full-width
 //! turn, including the sidewalk on the outside of a bend.
+mod passes;
+
 use super::{terrain, Entrance, Home, Point, World, CELL_PLOTS, CELL_STUDS, DIRECTIONS, SIDE};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
 const HALF_TREADS: i32 = CELL_STUDS / 4;
+const CUT_FILL: i32 = 10;
 const N: usize = SIDE as usize;
 const CELLS: usize = N * N;
 type Grid = Vec<Node>;
@@ -13,7 +16,11 @@ type Grid = Vec<Node>;
 pub(super) struct Node {
     cost: i32, // Zero marks a blocked site.
     natural: i32,
-    level: i32,
+    pub level: i32,
+    pub bridge: bool,
+    pub tunnel: bool,
+    pub switchback: bool,
+    pub roundabout: bool,
     border: bool,
     pub door: Option<Entrance>,
     pub exits: [u8; 4],
@@ -28,7 +35,15 @@ fn neighbor(i: usize, d: usize) -> Option<usize> {
     }
 }
 
+fn rim(i: usize) -> bool {
+    i.is_multiple_of(N) || i % N == N - 1 || !(N..CELLS - N).contains(&i)
+}
+
 impl Node {
+    fn fixed(&self) -> bool {
+        self.border || self.door.is_some() || self.bridge || self.tunnel
+    }
+
     // A disconnected border cap or an offset doorway may approach an
     // unrelated sidewalk at a different height. Keep a grass verge there.
     pub(super) fn verges(&self, nodes: &[Node], i: usize, path_width: u8) -> [bool; 4] {
@@ -71,7 +86,7 @@ impl Node {
     // One level junction or bend, or a straight with seven 2-stud treads on
     // either side of its two centre rows. Keep landings and border pairs fixed.
     fn run(&self) -> i32 {
-        if self.border || self.door.is_some() {
+        if self.fixed() {
             return 0;
         }
         match self.exits.map(|n| n != 0) {
@@ -107,10 +122,17 @@ pub(super) fn passable(world: &World, p: Point) -> bool {
 fn terrain_cost(world: &World, at: Point) -> Option<(i32, i32)> {
     let s = world.generated_surface(at);
     if s.water.is_some()
-        || s.surface_id.is_some()
-        || s.needs_profile()
         || s.elevation <= 0
         || terrain::shoreline(world.generator, at, s, &world.pack).is_some()
+    {
+        return None;
+    }
+    Some((s.elevation, land_cost(world, at, s)?))
+}
+
+fn land_cost(world: &World, at: Point, s: terrain::Surface<&str>) -> Option<i32> {
+    if s.surface_id.is_some()
+        || s.needs_profile()
         || world
             .pack
             .scenery_at_scale(
@@ -124,7 +146,7 @@ fn terrain_cost(world: &World, at: Point) -> Option<(i32, i32)> {
         return None;
     }
     let rule = world.pack.biome(s.biome)?.roads?;
-    Some((s.elevation, i32::from(rule.routing_cost)))
+    Some(i32::from(rule.routing_cost))
 }
 
 fn survey(world: &World, homes: &[Home<'_>], doors: &[Entrance], p: Point) -> Option<Node> {
@@ -297,8 +319,6 @@ fn attach(nodes: &mut Grid, start: usize, targets: &[bool; CELLS], width: u8, st
             if dest.cost == 0 || (!targets[j] && (dest.door.is_some() || dest.border)) {
                 continue;
             }
-            let rim =
-                |k: usize| k.is_multiple_of(N) || k % N == N - 1 || !(N..CELLS - N).contains(&k);
             if width > 8 && rim(j) && (!dest.border || rim(i)) {
                 continue;
             }
@@ -329,11 +349,7 @@ fn grade(nodes: &mut [Node], step: i32) -> bool {
     let mut pending = [false; CELLS];
     for (i, node) in nodes.iter().enumerate().filter(|(_, n)| n.used()) {
         let y = node.natural;
-        let adjustment = if node.border || node.door.is_some() {
-            0
-        } else {
-            10
-        };
+        let adjustment = if node.fixed() { 0 } else { CUT_FILL };
         bounds[i] = [(y - adjustment).max(1), y + adjustment, y, y];
         queue.push_back(i);
         pending[i] = true;
@@ -409,20 +425,112 @@ pub(super) fn network(
         }
     }
     let mut targets = [false; CELLS];
+    let mut passes = None;
+    let step = i32::from(settings.max_step_height);
     for (i, width) in connections {
-        attach(
-            &mut nodes,
-            i,
-            &targets,
-            width,
-            i32::from(settings.max_step_height),
-        );
+        if !attach(&mut nodes, i, &targets, width, step)
+            && width == CELL_STUDS as u8
+            && targets.contains(&true)
+            && (settings.bridges || settings.tunnels || settings.switchbacks)
+        {
+            let terrain =
+                passes.get_or_insert_with(|| passes::survey(world, origin, homes, &nodes));
+            passes::attach(&mut nodes, terrain, i, &targets, settings);
+        }
         targets[i] = true;
         for (j, node) in nodes.iter().enumerate() {
-            if node.used() && !node.border {
+            if node.used() && !node.border && !node.bridge && !node.tunnel {
                 targets[j] = true;
             }
         }
     }
+    for node in &mut nodes {
+        node.roundabout = settings.roundabouts
+            && !node.border
+            && node.door.is_none()
+            && node
+                .exits
+                .iter()
+                .filter(|&&w| w == CELL_STUDS as u8)
+                .count()
+                >= 3;
+    }
     nodes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WorldScales;
+    use frustum_content::{Pack, Registry};
+    use std::{path::Path, sync::LazyLock};
+
+    fn world(scales: WorldScales) -> World {
+        static CONTENT: LazyLock<Vec<u8>> = LazyLock::new(|| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+            Registry::load(path).unwrap().compile().unwrap()
+        });
+        World::with_scales(201, Pack::from_bytes(&CONTENT).unwrap(), 2, scales).unwrap()
+    }
+
+    #[test]
+    fn optional_routes_respect_their_switches_and_width() {
+        let configured = |change: fn(&mut crate::RoadSettings)| {
+            let mut profile = WorldScales::configured().unwrap();
+            change(&mut profile.roads);
+            world(profile)
+        };
+        let features = |w: World| {
+            [
+                w.road_node([86, 58]).bridge,
+                w.road_node([214, 182]).tunnel,
+                w.road_node([34, -18]).switchback,
+                w.road_node([82, 122]).roundabout,
+            ]
+        };
+        assert_eq!(features(configured(|_| {})), [true; 4]);
+        assert_eq!(features(configured(|s| s.main_road_width = 24)), [false; 4]);
+        let w = configured(|s| s.bridges = false);
+        assert!(!w.road_node([86, 58]).bridge);
+        let w = configured(|s| s.tunnels = false);
+        assert!(!w.road_node([214, 182]).tunnel);
+        let w = configured(|s| s.switchbacks = false);
+        assert!(!w.road_node([34, -18]).switchback);
+        let w = configured(|s| s.roundabouts = false);
+        assert!(!w.road_node([82, 122]).roundabout);
+        assert_eq!(w.road_node([82, 122]).exits, [32; 4]);
+    }
+
+    #[test]
+    fn mountain_routes_have_reciprocal_graded_approaches_and_level_spans() {
+        let w = world(WorldScales::configured().unwrap());
+        for p in [[86, 58], [214, 182], [34, -18], [-82, -90]] {
+            let origin = super::super::district(p).unwrap();
+            let entry = w.road_entry(origin);
+            let nodes = &entry.graph(&w, origin).nodes;
+            for (i, n) in nodes.iter().enumerate().filter(|(_, n)| n.used()) {
+                if n.bridge || n.tunnel {
+                    assert!(matches!(n.exits, [0, 32, 0, 32] | [32, 0, 32, 0]));
+                    assert_eq!(n.run(), 0);
+                    assert!(!n.bridge || n.level >= 18);
+                }
+                for (d, &width) in n.exits.iter().enumerate().filter(|(_, w)| **w > 0) {
+                    let [dx, dz] = DIRECTIONS[d];
+                    let next = [
+                        origin[0] + (i as i32 % SIDE + dx) * CELL_PLOTS,
+                        origin[1] + (i as i32 / SIDE + dz) * CELL_PLOTS,
+                    ];
+                    let other = w.road_node(next);
+                    assert_eq!(other.exits[(d + 2) % 4], width);
+                    assert!((n.level - other.level).abs() <= n.run() + 1 + other.run());
+                    if (n.bridge && other.bridge)
+                        || (n.tunnel && other.tunnel)
+                        || neighbor(i, d).is_none()
+                    {
+                        assert_eq!(n.level, other.level);
+                    }
+                }
+            }
+        }
+    }
 }

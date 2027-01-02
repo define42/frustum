@@ -9,6 +9,10 @@ The [`content/world/`](../content/world/) directory holds bundled saves and [tou
 | Tour or save | What to try |
 | --- | --- |
 | [Walk Main Street](../content/world/roads.json) | Walk along the 4-stud sidewalk and cross the two 12-stud lanes by the houses on seed 201. Open the viewer with `#roads` to start on the street. |
+| Cross the river bridge | Open `#bridge` and follow the road south over the river. |
+| Climb the switchback | Open `#switchback` and follow the chevrons around the climbing hairpin. |
+| Explore the forest roundabout | Open `#roundabout` and take the east exit around the planted island. |
+| Walk the alpine tunnel | Open `#tunnel` and head east through the ridge. |
 | [Harbor Row](../content/world/harbor.json) | Walk past the open door, take the stairs on the left and turn right on the landing for a view across the harbor. |
 | [Riverside trail](../content/world/trail.json) | Jump over two granite boulders and cross a chunk boundary. |
 | [Playable cave](../content/world/cave.json) | Walk down a stepped entrance, cross X = 0 underground and swim in a side chamber. |
@@ -17,6 +21,8 @@ The [`content/world/`](../content/world/) directory holds bundled saves and [tou
 | [Swim the reef](../client/README.md#swim-the-reef) | Wade into the sea on seed 42 and dive to the coral. |
 | [Cross the glacier](../client/README.md#cross-the-glacier) | Walk across the frozen lake on seed 2622 to the timber refuge placed in [glacier.json](../content/world/glacier.json). |
 | [Riverbank village](../content/world/riverbank.json) | Inspect 15 plots edited through MCP. |
+
+The five road tours share [seed 201](../content/world/roads.json). Open **? → Plan a vehicle route → Plan route** on any of them to see directions for the sample trip. The minimap traces the lane in cyan. Add `?time=21` before the hash to try the lights after dark.
 
 The [default game library](../content/) stores [Brick IDs](brick-id.md) directly in template parts and biome ground fields. Nested templates refer to each other by name. [Grassland](../content/biomes/grassland.json) uses a weighted list of [building templates](../crates/frustum-content/README.md#building-templates) to choose between three house designs and a shop. See [Customize the world](../client/README.md#customize-the-world) to edit the library or regenerate trees with [grow-trees.mjs](../tools/content/grow-trees.mjs).
 

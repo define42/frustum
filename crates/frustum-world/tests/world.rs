@@ -1094,10 +1094,17 @@ fn roads_keep_their_grade_across_biomes_and_districts_in_either_load_order() {
                 let plot = world.visible_plot(p).unwrap();
                 let feature = plot.feature().unwrap();
                 assert_eq!(info.feature.as_deref(), Some(feature.id));
-                for part in feature.parts {
+                for part in feature
+                    .parts
+                    .iter()
+                    .filter(|part| part.key.starts_with("road-"))
+                {
                     let tile = BrickId::try_from(part.brick_id).unwrap().decode();
                     let [x, y, z] = part.at;
-                    assert_eq!(tile.shape_type, Shape::Tile as u8);
+                    assert!(
+                        tile.shape_type == Shape::Tile as u8
+                            || tile.shape_type == Shape::Brick as u8
+                    );
                     assert_eq!(tile.height, Height::Quad);
                     for v in z..z + i32::from(tile.studs_z) {
                         for u in x..x + i32::from(tile.studs_x) {
@@ -1147,7 +1154,13 @@ fn roads_keep_both_sidewalks_at_a_district_crossing_beside_a_local_street() {
         for x in 22..26 {
             let plot = world.visible_plot([x, z]).unwrap();
             let mut strip = [None; 8];
-            for part in plot.feature().unwrap().parts {
+            for part in plot
+                .feature()
+                .unwrap()
+                .parts
+                .iter()
+                .filter(|part| part.key.starts_with("road-"))
+            {
                 let [u, _, v] = part.at;
                 let tile = BrickId::try_from(part.brick_id).unwrap().decode();
                 if (v..v + i32::from(tile.studs_z)).contains(&edge) {
@@ -1204,6 +1217,89 @@ fn roads_support_walking_from_the_front_path_up_a_sloped_street() {
         "{end:?}"
     );
     assert_eq!(world.paving_at([76, 32]), Some(Paving::Road));
+}
+
+#[test]
+fn roads_keep_the_water_below_a_bridge_and_the_hill_above_a_tunnel() {
+    use frustum_world::{absolute_y, Input};
+    let world = World::configured(201, pack()).unwrap();
+    let bridge = world.visible_plot([87, 61]).unwrap();
+    assert_eq!(bridge.feature().unwrap().id, "paving.bridge");
+    assert!(bridge.basin.is_some() && bridge.feature_y >= 18);
+    assert!(world.water_at([698., -0.5, 490.]).is_some());
+    assert!(world.water_at([698., 1., 490.]).is_none());
+    let on_deck = world.spawn_player([698., 490.]).unwrap().state();
+    assert_eq!(
+        on_deck.position,
+        [698., f64::from(bridge.feature_y + 1) / 3., 490.]
+    );
+
+    let tunnel = world.visible_plot([218, 183]).unwrap();
+    assert_eq!(tunnel.feature().unwrap().id, "paving.tunnel");
+    let profile = world.terrain_at([1750, 1466]).unwrap();
+    let base = absolute_y(tunnel.feature_y).unwrap();
+    assert_eq!(profile.clearance(base + 1), Some((base, Some(base + 30))));
+    assert!(profile.is_solid(base + 30) && profile.top >= base + 35);
+
+    // Cross both portals and both banks without jumping.
+    for (start, movement, ticks, axis, beyond) in [
+        ([698., 450.], [0., 1.], 600, 2, 528.),
+        ([1698., 1466.], [1., 0.], 1080, 0, 1840.),
+    ] {
+        let mut player = world.spawn_player(start).unwrap();
+        for _ in 0..ticks {
+            player.step(
+                &world,
+                Input {
+                    movement,
+                    ..Input::default()
+                },
+            );
+        }
+        let end = player.state();
+        assert!(
+            end.grounded && end.respawns == 0 && end.position[axis] > beyond,
+            "{end:?}"
+        );
+    }
+}
+
+#[test]
+fn roads_place_structures_and_furniture_without_overlapping_paving() {
+    let world = World::configured(201, pack()).unwrap();
+    let restored = World::restore(world.changes().clone(), pack()).unwrap();
+    for (x, z, width, depth, kind) in [
+        (86, 58, 4, 8, "paving.bridge"),
+        (214, 182, 16, 4, "paving.tunnel"),
+        (82, 122, 4, 4, "paving.roundabout"),
+        (34, -18, 12, 4, "paving.switchback"),
+    ] {
+        let mut found = false;
+        for coord in (z..z + depth).flat_map(|v| (x..x + width).map(move |u| [u, v])) {
+            let plot = world.visible_plot(coord).unwrap();
+            let Some(feature) = plot.feature().filter(|f| f.id == kind) else {
+                continue;
+            };
+            found = true;
+            assert_eq!(world.paving_at(coord), Some(Paving::Road));
+            assert_eq!(world.plot(coord).unwrap(), restored.plot(coord).unwrap());
+            let mut used = BTreeSet::new();
+            for part in feature.parts {
+                let brick = BrickId::try_from(part.brick_id).unwrap().decode();
+                let [u, y, v] = part.at;
+                let height = if brick.height == Height::Quad { 1 } else { 4 };
+                for i in u..u + i32::from(brick.studs_x) {
+                    for j in v..v + i32::from(brick.studs_z) {
+                        assert!((0..8).contains(&i) && (0..8).contains(&j));
+                        for k in y..y + height {
+                            assert!(used.insert([i, k, j]), "overlap at {coord:?} on {part:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found, "missing {kind}");
+    }
 }
 
 #[test]

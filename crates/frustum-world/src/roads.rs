@@ -1,7 +1,11 @@
 //! A district owns 12×12 routing cells. Neighbours independently survey the same pair
 //! of cells at each boundary, including the shared road width and elevation.
 //! Only the plan is cached. Edits can cut a route without moving its neighbours.
+mod navigation;
+pub use navigation::*;
 mod route;
+mod structures;
+use structures::Structure;
 mod tiles;
 
 use crate::{homestead::Home, terrain, RoadSettings, Shore, World};
@@ -19,6 +23,7 @@ const DIRECTIONS: [Point; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
 #[derive(Debug)]
 pub(super) struct Deck {
+    structure: Structure,
     pub base: i32,
     pub heights: [i32; 16],
     pub color: u32,
@@ -171,6 +176,10 @@ impl World {
 
 // Rasterize the junction one normal 8×8 terrain plot at a time.
 struct Spec {
+    roundabout: bool,
+    bridge: bool,
+    tunnel: bool,
+    switchback: bool,
     origin: Point,
     exits: [u8; 4],
     verges: [bool; 4],
@@ -290,6 +299,7 @@ fn grade_landing(out: &mut District, door: Entrance, origin: Point, world: &Worl
         out.insert(
             p,
             Arc::new(Deck {
+                structure: Structure::Ground,
                 base: door.height,
                 heights: [door.height; 16],
                 color: tiles::PATH,
@@ -330,21 +340,32 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
             for dx in 0..CELL_PLOTS {
                 let p = [corner[0] + dx, corner[1] + dz];
                 let surface = world.generated_surface(p);
-                let style = world
-                    .pack
-                    .biome(surface.biome)
-                    .unwrap()
-                    .roads
-                    .unwrap()
-                    .style;
-                let transition =
-                    terrain::transition(world.generator, p, &world.pack, surface.biome)
-                        .and_then(|(id, w)| Some((world.pack.biome(id)?.roads?.style, w)));
+                let (style, transition) = if node.bridge || node.tunnel {
+                    // A span has a single finish even across water biomes
+                    // that do not permit roads on the underlying terrain.
+                    (RoadStyle::Asphalt, None)
+                } else {
+                    let style = world
+                        .pack
+                        .biome(surface.biome)
+                        .unwrap()
+                        .roads
+                        .unwrap()
+                        .style;
+                    let transition =
+                        terrain::transition(world.generator, p, &world.pack, surface.biome)
+                            .and_then(|(id, w)| Some((world.pack.biome(id)?.roads?.style, w)));
+                    (style, transition)
+                };
                 let heights = std::array::from_fn(|j| {
                     node.height(nodes, i, dx * 4 + j as i32 % 4, dz * 4 + j as i32 / 4)
                 });
                 let base = *heights.iter().min().unwrap();
                 let spec = Spec {
+                    roundabout: node.roundabout,
+                    bridge: node.bridge,
+                    tunnel: node.tunnel,
+                    switchback: node.switchback,
                     origin: [dx * 8, dz * 8],
                     exits: node.exits,
                     verges,
@@ -354,18 +375,39 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
                     style,
                     transition,
                 };
-                let parts = tiles::pave(&spec, settings);
+                let mut fixtures = Vec::new();
+                let (structure, id) = if node.bridge || node.tunnel {
+                    let bed = surface.water.map_or(0, |kind| {
+                        -terrain::water_profile(world.generator, p, kind).depth - base
+                    });
+                    structures::build(&spec, &mut fixtures, bed, settings.streetlights);
+                    if node.bridge {
+                        (Structure::Bridge, "paving.bridge")
+                    } else {
+                        (Structure::Tunnel, "paving.tunnel")
+                    }
+                } else {
+                    tiles::furnish(&spec, settings, &mut fixtures);
+                    let id = if node.roundabout {
+                        "paving.roundabout"
+                    } else if node.switchback {
+                        "paving.switchback"
+                    } else if hub < 8 {
+                        "paving.path"
+                    } else {
+                        "paving.road"
+                    };
+                    (Structure::Ground, id)
+                };
+                let mut parts = tiles::pave(&spec, settings, &fixtures);
                 if parts.is_empty() {
                     continue;
                 }
-                let id = if hub < 8 {
-                    "paving.path"
-                } else {
-                    "paving.road"
-                };
+                parts.extend(fixtures);
                 out.insert(
                     p,
                     Arc::new(Deck {
+                        structure,
                         base,
                         heights,
                         color: tiles::surface(&spec),

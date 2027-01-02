@@ -11,7 +11,13 @@
     "localRoadWidth": 8,
     "pathWidth": 4,
     "maxStepHeight": 1,
-    "mergeFlatTiles": true
+    "mergeFlatTiles": true,
+    "bridges": true,
+    "switchbacks": true,
+    "roundabouts": true,
+    "tunnels": true,
+    "streetlights": true,
+    "signs": true
   },
   "edits": []
 }

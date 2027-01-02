@@ -114,10 +114,19 @@ dl{display:grid;grid-template-columns:90px auto;gap:12px 0;font-size:13px;line-h
 dt,h3{font-weight:600}
 dd,.load span{margin:0;color:var(--soft)}
 h3{margin:22px 0 10px;font-size:14px}
-#jump,.load{display:flex;align-items:center;gap:10px}
-#jump label{flex:1;display:flex;align-items:center;gap:6px;color:var(--soft)}
-#jump input{width:100%;min-width:0;background:#ffffff13;border-radius:9px;padding:10px;color:white}
-#jump button,.load button{background:var(--green);color:#142324;font-weight:650;border-radius:9px;padding:9px 14px;min-height:38px;white-space:nowrap}
+#jump,.load,#routePlan div{display:flex;align-items:center;gap:10px}
+#jump label,#routePlan label{flex:1;display:flex;align-items:center;gap:6px;color:var(--soft)}
+#jump input,#routePlan input{width:100%;min-width:0;background:#ffffff13;border-radius:9px;padding:10px;color:white}
+#jump button,.load button,#routePlan button{background:var(--green);color:#142324;font-weight:650;border-radius:9px;padding:9px 14px;min-height:38px;white-space:nowrap}
+#vehicle{background:#ffffff0b;border-radius:12px;padding:12px}
+#vehicle summary{cursor:pointer;color:var(--green);font-weight:600}
+#routePlan{display:block;font-size:13px;color:var(--soft);line-height:1.45}
+#routePlan strong{width:3em}
+#routePlan label{min-width:0}
+#routePlan div{margin-top:8px}
+#routePlan #routeClear{background:#314644;color:white}
+#routeSummary:empty,#routeSteps:empty{display:none}
+#routeSteps{padding-left:22px;margin-bottom:0;max-height:24vh;overflow:auto}
 .load{margin-top:22px;border-top:1px solid #ffffff30;padding-top:19px;font-size:12px;line-height:1.45}
 .load button{background:#314644;color:white}
 #village,#tours button,#buildingDestinations button{width:100%;margin-top:12px;background:#314644;font-weight:600;min-height:40px;border-radius:10px;overflow-wrap:anywhere}
@@ -164,6 +173,8 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
   .walking #readout{position:static;padding:7px 10px}
   .walking #readout h1{font-size:14px}
   .walking #stats,.walking #mapView{display:none}
+  .walking #mapView.routing{display:block}
+  .walking #mapView.routing #radar{width:72px;height:72px}
   .walking nav{bottom:165px}
   #stick,#leap,#dive,#mine{border-radius:50%;touch-action:none;pointer-events:auto;display:grid;place-items:center;box-shadow:0 3px 14px #03221f30}
   #stick{width:110px;height:110px;background:#10252778;border:2px solid #fff9}
@@ -217,7 +228,7 @@ body:not(.walking) .onFoot,.walking .hints:not(.onFoot),.walking #reticle,.touch
 @media(max-width:379px){#cameraMode svg{display:none}}
 @media(any-pointer:coarse),(max-width:740px){
   /* iPadOS zooms the page when focusing smaller form fields. */
-  #seed,#jump input{font-size:16px}
+  #seed,#jump input,#routePlan input{font-size:16px}
   #entrance{bottom:calc(120px + max(24px,env(safe-area-inset-bottom)))}
   #entrance button{min-height:44px;font-size:13px;padding:0 10px}
   #entrance kbd{display:none}

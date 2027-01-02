@@ -582,7 +582,7 @@ impl World {
                 )?;
             }
             // Distant water is opaque. Reefs only appear in the near scene.
-            if col.basin.is_some() {
+            if col.basin.is_some() && col.road.is_none() {
                 continue;
             }
             let Some(f) = col.feature() else { continue };

@@ -2,6 +2,7 @@
 use glam::{Mat4, Vec3};
 
 pub const DAY: u32 = 20 * 60 * 8;
+pub(super) type RoadLights = [[f32; 4]; 8];
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -17,6 +18,25 @@ fn ramp(a: f32, b: f32, x: f32) -> f32 {
 }
 
 impl Lighting {
+    // Keep lit sources contiguous so the fragment loop can stop at its
+    // first zero. A negative input marks a tunnel lamp that's on at noon.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn road_lights(&self, sources: &RoadLights) -> RoadLights {
+        let mut lights = RoadLights::default();
+        let mut dst = lights.iter_mut();
+        for &[x, y, z, gain] in sources {
+            let power = if gain < 0. {
+                -gain
+            } else {
+                gain * (1. - self.cycle[0])
+            };
+            if power > 0. {
+                *dst.next().unwrap() = [x, y, z, power];
+            }
+        }
+        lights
+    }
+
     pub fn new(tick: u32, shadows: bool, clouds: bool) -> Self {
         let tick = tick % DAY;
         // Repeat exactly the same arc for the moon. A half day later a cached
@@ -53,6 +73,20 @@ impl Lighting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streetlights_follow_dusk_while_tunnels_stay_lit() {
+        let mut sources = RoadLights::default();
+        sources[0] = [1., 10., 4., 1.];
+        sources[1] = [7., 8., 4., -0.75];
+        let lamps = |tick| Lighting::new(tick, true, true).road_lights(&sources);
+        assert_eq!(lamps(DAY / 4)[0], [7., 8., 4., 0.75]);
+        assert_eq!(lamps(DAY / 4)[1], [0.; 4]);
+        let dusk = lamps(DAY / 2 - 300);
+        assert!(dusk[0][3] > 0. && dusk[0][3] < 1.);
+        assert_eq!(dusk[1], [7., 8., 4., 0.75]);
+        assert_eq!(lamps(3 * DAY / 4)[0], sources[0]);
+    }
 
     #[test]
     fn east_to_west_orbit_and_moon() {

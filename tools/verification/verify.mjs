@@ -540,8 +540,33 @@ try {
     const across = output(wasm.step_player(0,1,false,false,200));
     assert.ok(across.grounded && !across.respawns);
     assert.ok(across.position[2] >= 588 && across.position[2] < 592);
+    for (const [chunk,kind] of [
+      [[10,7],'bridge'],[[11,7],'bridge'],[[27,22],'tunnel'],[[27,23],'tunnel'],
+      [[10,15],'roundabout'],[[27,-33],'switchback'],
+    ]) {
+      const plots = await compare(chunk,town);
+      assert.ok(plots.some(tile => tile.feature === 'paving.'+kind));
+      const validation = await call('validate_world',{chunk});
+      assert.ok(validation.valid,JSON.stringify(validation.failures));
+    }
+    for (const {id,position,destination:to} of tours.filter(t => t.destination)) {
+      const from = position.map(v => Math.floor(v/8));
+      const {position:[x,,z],grounded} = output(wasm.spawn_player(...position));
+      assert.ok(grounded);
+      assert.deepEqual([x,z],position);
+      const trip = output(wasm.vehicle_route(...from,...to));
+      const native = await call('vehicle_route',{from,to});
+      assert.ok(trip.distanceStuds > 0 && Math.abs(trip.distanceStuds-native.distanceStuds) < 1e-6);
+      assert.deepEqual(trip.steps,native.steps);
+      assert.equal(trip.waypoints.length,native.waypoints.length);
+      for (const [i,point] of trip.waypoints.entries()) {
+        assert.ok(point.every((v,j) => Math.abs(v-native.waypoints[i][j]) < 1e-6));
+      }
+      if (id !== 'roads') assert.ok(trip.steps.some(step => step[id] || step.maneuver === id),id);
+    }
+    assert.throws(() => output(wasm.vehicle_route(76,37,77,34)),/not a generated street/);
   }
-  console.log('The road junction, graded approaches and front path match across MCP and Wasm.');
+  console.log('Road surfaces, structures and vehicle directions match across MCP and Wasm.');
 
   // The original generator retains its authored coordinates.
   const legacy = {...nativeScale, generatorVersion:1};

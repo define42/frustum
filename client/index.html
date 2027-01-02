@@ -120,6 +120,23 @@
 <dialog id="guide">
   <button id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
   <h2>Explore the world</h2>
+  <details id="vehicle" hidden>
+    <summary>Plan a vehicle route</summary>
+    <form id="routePlan">
+      <p>Enter two street plots. Directions start and end on the nearest lane. Road tours fill in a sample trip.</p>
+      <div><strong>From</strong>
+        <label>X <input id="fromX" type="number" aria-label="Start X" required></label>
+        <label>Z <input id="fromZ" type="number" aria-label="Start Z" required></label>
+      </div>
+      <div><strong>To</strong>
+        <label>X <input id="toX" type="number" aria-label="Destination X" required></label>
+        <label>Z <input id="toZ" type="number" aria-label="Destination Z" required></label>
+      </div>
+      <div><button>Plan route</button><button type="button" id="routeClear" hidden>Clear</button></div>
+      <p role="status" id="routeSummary"></p>
+      <ol id="routeSteps"></ol>
+    </form>
+  </details>
   <div id="tours"></div>
   <button id="harbor" hidden>Play Harbor Row</button>
   <dl><dt>Camera</dt><dd>Press V to cycle between chase, first person and explorer. Drag to look around.</dd>

@@ -4,7 +4,7 @@ use self::timing::{Pass, Reporting};
 use crate::{
     avatar::{self, Player},
     gait::AvatarGait,
-    lighting::{Lighting, DAY},
+    lighting::{Lighting, RoadLights, DAY},
     page,
     pipeline::{self, Frame, OverlayKind, Pipelines, Targets},
     scene::{
@@ -443,6 +443,7 @@ pub struct Renderer {
     shadow_center: Option<Vec3>,
     shadow_extent: f32,
     solar_tick: u32,
+    road_lights: RoadLights,
     sun_shadows: bool,
     cloud_shadows: bool,
     poses: Option<Poses>,
@@ -583,6 +584,7 @@ impl Renderer {
             shadow_center: None,
             shadow_extent: 110.,
             solar_tick: DAY / 4,
+            road_lights: RoadLights::default(),
             sun_shadows: true,
             cloud_shadows: true,
             poses: None,
@@ -716,6 +718,16 @@ impl Renderer {
         self.sun_shadows = sun;
         self.cloud_shadows = clouds;
         self.update_lighting();
+    }
+
+    /// Chunk-relative street and tunnel lamps from the current window.
+    #[wasm_bindgen(js_name = setRoadLights)]
+    pub fn set_road_lights(&mut self, lamps: &[f32]) {
+        self.road_lights = RoadLights::default();
+        for (out, &lamp) in self.road_lights.iter_mut().zip(lamps.as_chunks::<4>().0) {
+            *out = lamp;
+        }
+        self.frame.road_lights = self.frame.lighting.road_lights(&self.road_lights);
     }
 
     /// Trace visible triangles using the scene's existing depth buffer.
@@ -1452,6 +1464,7 @@ impl Renderer {
             self.shadow_center = None;
         }
         self.frame.lighting = light;
+        self.frame.road_lights = light.road_lights(&self.road_lights);
     }
 
     fn shadow_refresh(&self) -> Option<Vec3> {

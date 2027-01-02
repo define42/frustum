@@ -21,11 +21,27 @@ The opening view, seed field and shuffle button use **generator version 2**. Che
 
 The default seed is **201**. New worlds use half-width climate regions, 75% water scale and full-size terrain formations. In Explore, use **? → Jump to a plot** to visit the lake shore at `[0,-5]`, the ocean at `[-24,-30]`, the desert at `[-31,41]` or a snowy summit at `[-160,-50]`.
 
-Select **? → Walk Main Street** or open the viewer with `#roads` to follow the [generated roads](../crates/frustum-world/README.md#generated-roads) along a 32-stud street in Grassland. In Explore, jump to plot `[-78,35]` to see the paving change between Volcanic and Forest terrain. The [tour](../content/world/roads.json) uses seed 201 and contains no manual edits.
+Try a [road tour](#plan-a-vehicle-route) to follow the 32-stud main street through Grassland. In Explore, jump to plot `[-78,35]` to see the paving change between Volcanic and Forest terrain.
 
 Open **?** for shortcuts to buildings with [instance limits](../crates/frustum-content/README.md#instance-limits-and-placement). On the default seed, **View Minas Tirith** takes the camera to the southern entrance in Alpine. In multiplayer your character stays in place.
 
 **Swim the reef** and **Walk the grassland** use generator version 1. **Visit volcano** and **Cross the glacier** use version 2. Plants and buildings depend on your pack. Tours require their biome in the active pack. Saved worlds such as Harbor Row and [Cross the glacier](../content/world/glacier.json) also require the pack used to author their edits.
+
+## Plan a vehicle route
+
+In the offline viewer, choose a road tour under **?** or append its fragment to the viewer URL. Each tour opens the [unedited road world](../content/world/roads.json) on seed 201 and fills in a sample trip. Reopen **? → Plan a vehicle route** and select **Plan route**.
+
+| Tour | Fragment | From plot | To plot |
+| --- | --- | --- | --- |
+| Walk Main Street | `#roads` | `[11,70]` | `[37,72]` |
+| Cross the river bridge | `#bridge` | `[87,56]` | `[87,68]` |
+| Climb the switchback | `#switchback` | `[220,-262]` | `[231,-257]` |
+| Explore the forest roundabout | `#roundabout` | `[83,120]` | `[88,124]` |
+| Walk the alpine tunnel | `#tunnel` | `[212,183]` | `[230,184]` |
+
+In any world with [generated roads](../crates/frustum-world/README.md#generated-roads) enabled, enter **From** and **To** as whole X and Z plot coordinates on connected streets. The [planner](navigation.mjs) snaps each end to a lane and shows the distance in studs and directions by plot. Planning leaves your minifigure in place. Close the guide to follow the cyan line on the minimap. White marks the start and green marks the destination. On short landscape screens, switch to Explore to see the minimap.
+
+Use **Clear** to remove the directions and line. If terrain edits clear the route, choose **Plan route** again. The same [vehicle routing tool](../mcp/README.md#plan-a-vehicle-route) is available in MCP.
 
 ## Multiplayer
 
@@ -100,7 +116,7 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 
 ## Offline tours and surface effects
 
-[Tour definitions](../content/world/tours.json) supply the offline help buttons and URL fragments. Each entry selects a seed and generator version or a saved world, plus a biome, position in studs and camera angles. The build skips tours whose biome is absent or whose save uses another pack. The radar and particle renderer read the active pack’s [surface settings](../crates/frustum-content/README.md#formations-and-surfaces). The health panel shows the current damage rate in HP per second.
+[Tour definitions](../content/world/tours.json) supply the offline help buttons and URL fragments. Each entry selects a seed and generator version or a saved world, plus a biome, position in studs and camera angles. Road tours also set `destination` to an `[x,z]` plot for the planner. The build skips tours whose biome is absent or whose save uses another pack. The radar and particle renderer read the active pack’s [surface settings](../crates/frustum-content/README.md#formations-and-surfaces). The health panel shows the current damage rate in HP per second.
 
 Choose **? → Explore the cave** to walk down from the surface into a dry tunnel and a pool chamber. The same save works on a local multiplayer server. [Cave route and server setup](../docs/world-tours.md#walk-through-the-cave)
 

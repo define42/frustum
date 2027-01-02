@@ -8,7 +8,7 @@ const home = { ...view };
 const overview = () => $('mapView').getAttribute('aria-pressed') === 'true';
 const decoder = new TextDecoder();
 let api, pack, finishes, renderer, landscape, preload, lighting, anchor, current, chunkEdits, previousView, message;
-let frameReport, trace, mapColors;
+let frameReport, trace, mapColors, routePlanner;
 let width, height, dirty = true, stopped = false;
 
 function parseBytes(encoded) {
@@ -105,6 +105,7 @@ function refreshRegion(next, content, save) {
   }
   chunkEdits = edits;
   current = next;
+  routePlanner?.refresh(changed);
   if ($('guide').open) showBuildingDestinations();
   $('generator').textContent = current.generatorVersion;
   $('worldScales').textContent = `Biomes ${current.biomeScale ?? 1}× · Water ${current.waterScale ?? 1}× · Formations ${current.formationScale ?? 1}×`;
@@ -140,6 +141,7 @@ function openWorld(seed, changes) {
 
 function radarColor(t) {
   if (t.surfaceId) return 'rgb(' + mapColors.surfaces[t.surfaceId].mapColor.join(',') + ')';
+  if (t.feature === 'paving.bridge') return '#f4ddae';
   if (t.water) {
     const base = mapColors.water[t.water] ?? mapColors.biomes[t.biome];
     const rgb = t.basin?.depth <= 3 ? base.map(c => Math.round(c + (255-c)*.22)) : base;
@@ -385,6 +387,7 @@ function stream(cx, cz, radius, lod, eye) {
             }
             cached.cutShore = cached.tiles.some(t => t.shoreSolids || t.shoreFoundation || t.shoreFloor != null);
             cached.emitters = undefined;
+            cached.roadLights = undefined;
             cached.repack = (cached.repack ?? 0n) | cached.patch;
             cached.patch = 0n;
           }
@@ -409,6 +412,7 @@ function stream(cx, cz, radius, lod, eye) {
     landscape.move(cx,cz,lod === 3);
     trace?.phase('chunksMs');
   }
+  lighting?.roadLights?.(cache,cx,cz,eye);
   anchor.x = eye[0];
   anchor.z = eye[2];
   if ((moved || anchor.flowChanged) && (flowCells.size || flowSurfaces.size)) refreshFlowSurfaces();
@@ -476,7 +480,9 @@ function location(x, z, yaw) {
       plot.beach || plot.water ? 'beach' : [plot.biome,plot.formation].filter(Boolean).join(' '));
   const site = plot.buildingTemplate ? plot.buildingTemplate
     : plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
-    : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
+    : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath',
+        'paving.bridge':'Bridge','paving.tunnel':'Tunnel','paving.switchback':'Switchback',
+        'paving.roundabout':'Roundabout' }[plot.feature];
   $('biome').textContent = site ? buildingName(site) : name[0].toUpperCase()+name.slice(1);
   $('coords').textContent = 'Plot ' + x + ', ' + z;
   const wet = player && (pool || (y < 0 && naturalWater));
@@ -509,7 +515,7 @@ function updateRadar(x,z,yaw) {
     $('compass').firstElementChild.style.transform = 'rotate(' + view.yaw + 'deg)';
     anchor.heading = yaw;
   }
-  if (player && compactControls.matches) {
+  if (player && compactControls.matches && !routePlanner?.active) {
     anchor.radar = null;
     return;
   }
@@ -564,6 +570,7 @@ function paintRadarTerrain(x,z,width,height) {
       ctx.fillRect(i-.5,j-.5,1.08,1.08);
     }
   }
+  routePlanner?.draw(ctx,x,z,scale);
   ctx.restore();
   return {x,z,px,pz};
 }
@@ -839,6 +846,7 @@ $('help').onclick = () => {
   $('z').value = Math.floor(view.z/8);
   releaseControls();
   showBuildingDestinations();
+  routePlanner.show();
   $('guide').showModal();
 };
 $('jump').onsubmit = e => {
@@ -1058,6 +1066,7 @@ try {
   mining = createMining();
   const multiplayer = document.documentElement.hasAttribute('data-multiplayer');
   lighting = setupLighting(multiplayer);
+  routePlanner = createRoutePlanner();
   footsteps = setupFootsteps();
   if (multiplayer) {
     setupWalking();
@@ -1082,6 +1091,7 @@ function startOffline(payload) {
       enterWalk(...tour.position,tour.firstPerson);
       view.yaw = tour.yaw;
       view.pitch = tour.pitch;
+      routePlanner.load(tour.destination);
     };
     $('tours').append(button);
     if (window.location.hash === '#' + tour.id) selected = button.onclick;

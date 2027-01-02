@@ -23,6 +23,7 @@ pub(super) struct Frame {
     pub(super) brick_origin: [f32; 4],
     pub(super) lighting: crate::lighting::Lighting,
     pub(super) liquid: [f32; 4],
+    pub(super) road_lights: crate::lighting::RoadLights,
 }
 
 pub const DEPTH: w::TextureFormat = w::TextureFormat::Depth24Plus;

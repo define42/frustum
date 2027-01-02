@@ -1440,6 +1440,7 @@ fn content_server() -> Server {
         "set_door",
         "pave_street",
         "check_route",
+        "vehicle_route",
         "edit_terrain",
         "edit_section",
         "regenerate_chunk",

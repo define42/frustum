@@ -24,9 +24,50 @@
     "label": "Walk Main Street",
     "biome": "grassland",
     "world": "roads",
-    "position": [83, 562.25],
+    "position": [94, 562.25],
+    "destination": [37, 72],
     "yaw": -96,
     "pitch": 17
+  },
+  {
+    "id": "bridge",
+    "label": "Cross the river bridge",
+    "biome": "grassland",
+    "world": "roads",
+    "position": [698, 450],
+    "destination": [87, 68],
+    "yaw": -178,
+    "pitch": 12
+  },
+  {
+    "id": "switchback",
+    "label": "Climb the switchback",
+    "biome": "grassland",
+    "world": "roads",
+    "position": [1766, -2090],
+    "destination": [231, -257],
+    "yaw": -13,
+    "pitch": 13
+  },
+  {
+    "id": "roundabout",
+    "label": "Explore the forest roundabout",
+    "biome": "forest",
+    "world": "roads",
+    "position": [666, 961.75],
+    "destination": [88, 124],
+    "yaw": -172,
+    "pitch": 22
+  },
+  {
+    "id": "tunnel",
+    "label": "Walk the alpine tunnel",
+    "biome": "alpine",
+    "world": "roads",
+    "position": [1698, 1466],
+    "destination": [230, 184],
+    "yaw": -90,
+    "pitch": 5
   },
   {
     "id": "volcano",
