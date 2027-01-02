@@ -1219,7 +1219,7 @@ mod tests {
     use tokio::sync::oneshot::error::TryRecvError;
 
     fn game() -> Game {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
         let pack = || Pack::from_bytes(&bytes).unwrap();
         let mut world = World::new(17427, pack()).unwrap();
@@ -2313,7 +2313,7 @@ mod tests {
 
     #[test]
     fn a_remote_anchor_or_edit_can_change_the_visible_end_of_an_arch() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
         let pack = || Pack::from_bytes(&bytes).unwrap();
         let mut world = World::new(80, pack()).unwrap();
@@ -2336,7 +2336,7 @@ mod tests {
 
     #[test]
     fn an_edit_outside_the_streamed_region_suppresses_the_entire_building() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
         let pack = || Pack::from_bytes(&bytes).unwrap();
         let mut world = World::new(80, pack()).unwrap();
@@ -2419,7 +2419,7 @@ mod tests {
 
     #[test]
     fn surface_damage_is_authoritative_and_only_saves_safe_checkpoints() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
         let world = World::new(17427, Pack::from_bytes(&bytes).unwrap()).unwrap();
         let mut game = Game::open(
@@ -2472,7 +2472,7 @@ mod tests {
 
     #[test]
     fn diving_does_not_replace_the_last_dry_checkpoint() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
         // The reef south of this spawn belongs to the original seed 42 map.
         let world = World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap();

@@ -12,7 +12,8 @@
 !mcp/src/**
 !examples/tree/**
 !examples/world/**
-examples/world/content/.frustum
+!content/**
+content/.frustum
 !web/inter.woff2
 !web/Inter-LICENSE.txt
 !web/index.html

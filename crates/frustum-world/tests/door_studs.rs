@@ -11,7 +11,7 @@ use std::path::Path;
 const APPROACH: [i32; 2] = [1, 3];
 
 fn house(door_layout: DoorLayout, elevation: i32, template: &str) -> World {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let mut assets: Vec<_> = Registry::load(path).unwrap().iter().cloned().collect();
     for (name, shape, w, d, direction) in [
         ("narrow-step", Shape::Brick, 2, 6, 0),

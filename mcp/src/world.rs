@@ -1004,8 +1004,7 @@ mod tests {
 
     #[test]
     fn validates_empty_bedrock_and_features_without_a_ground_piece() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/world/content");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content");
         let bytes = frustum_content::Registry::load(path)
             .unwrap()
             .compile()

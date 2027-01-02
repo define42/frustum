@@ -23,7 +23,7 @@ try {
   }
   cargo('run', '--locked', '-p', 'frustum-bindgen', '--', join(wasmDir, 'frustum_renderer.wasm'), staging);
   cargo('run', '--locked', '-p', 'frustum-content', '--', 'compile',
-    process.argv[2] ?? 'examples/world/content', join(staging, 'world.frcp'));
+    process.argv[2] ?? 'content', join(staging, 'world.frcp'));
   const wasm = b64(join(wasmDir, 'frustum_world.wasm'));
   const renderer = b64(join(staging, 'renderer_bg.wasm'));
   const pack = b64(join(staging, 'world.frcp'));

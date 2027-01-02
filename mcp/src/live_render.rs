@@ -918,8 +918,7 @@ mod tests {
     use std::time::Duration;
 
     fn world() -> World {
-        let library =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/world/content");
+        let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content");
         let bytes = Registry::load(library).unwrap().compile().unwrap();
         World::new_with_version(42, Pack::from_bytes(&bytes).unwrap(), 1).unwrap()
     }

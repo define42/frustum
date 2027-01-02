@@ -31,7 +31,7 @@ fn inspect(bytes: &[u8]) -> Result<(), String> {
 }
 ```
 
-Add both crates from the `crates` directory as local path dependencies. Build a pack from the repository root with `cargo run -p frustum-content -- compile examples/world/content target/my-world.frcp`. Choose a fresh output filename.
+Add both crates from the `crates` directory as local path dependencies. Build a pack from the repository root with `cargo run -p frustum-content -- compile content target/my-world.frcp`. Choose a fresh output filename.
 
 ## World scale
 
@@ -147,9 +147,9 @@ The terrain generator uses the local center elevation for mesas and terraces. Ca
 
 Biome edges, shores and overrides can interrupt them. With the bundled pack and seed 17427, look at the crater at plot `[9,-10]`, the channel at `[7,-5]` and the lower basin at `[10,0]`. Each reports its own `formation` and the same `surfaceId` of `lava`.
 
-The volcanic example has a crest at plot `[10,-18]` at layer 56. The crater floor supports lava tiles at layer 7, so the top of the lava is at layer 8. The 48-layer drop is 16 studs. Change `world.formations` in [volcanic.json](../../examples/world/content/biomes/volcanic.json) to set `depth` independently of `rimHeight`.
+The volcanic example has a crest at plot `[10,-18]` at layer 56. The crater floor supports lava tiles at layer 7, so the top of the lava is at layer 8. The 48-layer drop is 16 studs. Change `world.formations` in [volcanic.json](../../content/biomes/volcanic.json) to set `depth` independently of `rimHeight`.
 
-On seed 80, [Glacier](../../examples/world/content/biomes/glacier.json) has a frozen basin at plot `[12,1]` connected to a channel at `[12,-3]`. The player can spawn on the basin and walk north across the chunk boundary into the channel. Both shapes report `surfaceId` of `ice` and have no water volume.
+On seed 80, [Glacier](../../content/biomes/glacier.json) has a frozen basin at plot `[12,1]` connected to a channel at `[12,-3]`. The player can spawn on the basin and walk north across the chunk boundary into the channel. Both shapes report `surfaceId` of `ice` and have no water volume.
 
 A named surface adds a solid tile layer one Quad above the original terrain elevation. The player stands on this layer. The surface definition controls spawn eligibility, contact damage, particles and map color. Generated buildings skip these plots. Replacing the layer with ordinary terrain clears its effects. Regenerating the chunk restores them. Placing a registered surface template by hand activates its rules even outside its source biome.
 
@@ -241,7 +241,7 @@ The minimum corner of a landmark part determines its owner. Rectangular decks sp
 
 ## Generated buildings
 
-Set `buildingChance` from 0 to 100 for one attempt per 8 × 8 plot cell. The [Grassland biome](../../examples/world/content/biomes/grassland.json) considers a site in 48% of eligible cells and selects a [template](../frustum-content/README.md#building-templates) from its weighted `buildings` list. Three house designs and a shop share that list. The [Glacier biome](../../examples/world/content/biomes/glacier.json) uses the same system for a refuge defined brick by brick.
+Set `buildingChance` from 0 to 100 for one attempt per 8 × 8 plot cell. The [Grassland biome](../../content/biomes/grassland.json) considers a site in 48% of eligible cells and selects a [template](../frustum-content/README.md#building-templates) from its weighted `buildings` list. Three house designs and a shop share that list. The [Glacier biome](../../content/biomes/glacier.json) uses the same system for a refuge defined brick by brick.
 
 World generator 1 aligns the grid with chunks. Version 2 can shift it by half a chunk on either axis. A single building can span up to four chunks and keeps the same `home-<cellX>x<cellZ>` ID across them. The generator leaves the starting chunk `[0,0]` clear of buildings.
 

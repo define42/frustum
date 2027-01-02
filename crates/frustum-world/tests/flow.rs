@@ -8,7 +8,7 @@ use std::{path::Path, sync::OnceLock};
 fn pack() -> Pack {
     static DATA: OnceLock<Vec<u8>> = OnceLock::new();
     Pack::from_bytes(DATA.get_or_init(|| {
-        Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content"))
+        Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"))
             .unwrap()
             .compile()
             .unwrap()

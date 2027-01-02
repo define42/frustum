@@ -2,7 +2,7 @@
 
 `frustum-content` is a Rust crate in the Frustum workspace. A **registry** loads working definitions, checks references and expands templates once. A **pack** stores the resulting brick placements and biome rules in a single binary file. A game can load the pack once and use it across many regions.
 
-[Starter library](../../examples/content) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
+[Default game library](../../content/) · [Starter library](../../examples/content) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
 
 For generated worlds, the [rectangle packer](../frustum-placement/src/merge.rs) considers the largest filled rectangles first, up to 8 × 8 studs. It combines bricks or tiles that share a layer, shape, height, color and finish. When joining whole pieces, the northwest placement keeps its key and orientation. The authored definitions and compiled pack stay intact.
 
@@ -53,7 +53,7 @@ Each JSON file contains one definition. The directory matches its kind and the f
 | --- | --- |
 | [templates/pine.json](../../examples/content/templates/pine.json) | Inline Brick IDs with stable keys, grid coordinates and optional rotations. |
 | [templates/snow-pine.json](../../examples/content/templates/snow-pine.json) | A nested pine with a separate cap. |
-| [templates/house-classic.json](../../examples/world/content/templates/house-classic.json) | A building generator with a palette and door choices. |
+| [templates/house-classic.json](../../content/templates/house-classic.json) | A building generator with a palette and door choices. |
 | [biomes/forest.json](../../examples/content/biomes/forest.json) | A ground brick, climate ranges, density and weighted template choices. |
 
 Each part has exactly one source. Use `brickId` for a brick or `asset` for another template. Both `brickId` and the biome’s `ground` field hold a [Frustum design ID](../../docs/brick-id.md) as a quoted `0x` followed by 16 hexadecimal digits, such as `"0x17300001E995B4E7"`. The string preserves all 64 bits in JavaScript. JSON numbers are rejected.
@@ -81,7 +81,7 @@ The native loader accepts 10,000 definitions, 16 MiB per file and 64 MiB total. 
 
 ### Building templates
 
-Give each template either a nonempty `parts` list or a `generator`. For example, [Glacier's refuge](../../examples/world/content/templates/glacier-refuge.json) defines the bricks individually. [Grassland's classic house](../../examples/world/content/templates/house-classic.json) uses the [architecture generator](../frustum-architecture/README.md).
+Give each template either a nonempty `parts` list or a `generator`. For example, [Glacier's refuge](../../content/templates/glacier-refuge.json) defines the bricks individually. [Grassland's classic house](../../content/templates/house-classic.json) uses the [architecture generator](../frustum-architecture/README.md).
 
 ```json
 {
@@ -100,11 +100,11 @@ Choose `house`, `shop` or `tower` for `type` and `classic` (default), `coastal` 
 
 For a building made from parts, face the entrance south (+Z). It can have an open passage, one [door](../../docs/brick-id.md#door-ids) or a pair of adjacent doors. Use direction 0 for a left hinge and 2 for a right hinge. Place a double entrance’s right leaf four studs east of its left leaf at the same Y and Z. The template must fit within 32 × 32 studs.
 
-Save the template under `templates/<id>.json`. Add its ID and a positive integer weight to the biome’s `buildings` list and set `buildingChance`. For example, [Grassland](../../examples/world/content/biomes/grassland.json) tries a building in 48% of eligible 8 × 8 plot cells. Its three house weights add up to 90 and its shop weight is 10, so one in ten attempts selects a shop. [Site checks](../frustum-world/README.md#generated-buildings) can still rule out an attempt.
+Save the template under `templates/<id>.json`. Add its ID and a positive integer weight to the biome’s `buildings` list and set `buildingChance`. For example, [Grassland](../../content/biomes/grassland.json) tries a building in 48% of eligible 8 × 8 plot cells. Its three house weights add up to 90 and its shop weight is 10, so one in ten attempts selects a shop. [Site checks](../frustum-world/README.md#generated-buildings) can still rule out an attempt.
 
 ### Large scenery templates
 
-Add a template to `scenery`, for example `{"template":"glacier-arch","weight":4}` in [Glacier](../../examples/world/content/biomes/glacier.json). The engine resolves all nested parts and rotations, rounds the bounds up to whole plots and centers the result. The [ice arch](../../examples/world/content/templates/glacier-arch.json) fills 24 × 16 studs, or 3 × 2 plots. The limit is 32 × 32 studs (4 × 4 plots). Underwater decorations and surface decks still occupy one plot.
+Add a template to `scenery`, for example `{"template":"glacier-arch","weight":4}` in [Glacier](../../content/biomes/glacier.json). The engine resolves all nested parts and rotations, rounds the bounds up to whole plots and centers the result. The [ice arch](../../content/templates/glacier-arch.json) fills 24 × 16 studs, or 3 × 2 plots. The limit is 32 × 32 studs (4 × 4 plots). Underwater decorations and surface decks still occupy one plot.
 
 Each 5 × 5 plot cell gets one chance at a large site. The seed determines the template and its position inside the cell. Single-plot scenery uses a separate draw on each plot. Both use `sceneryChance`, with weights relative to other entries in the same size class.
 
@@ -112,7 +112,7 @@ Each 5 × 5 plot cell gets one chance at a large site. The seed determines the t
 
 ## World biome settings
 
-Frustum World discovers biome IDs in the pack. A playable world needs at least one land biome and exactly one biome with `world.water`. The library also accepts standalone assets for editing and flat previews. The [bundled library](../../examples/world/content/biomes) has six land biomes and one water biome.
+Frustum World discovers biome IDs in the pack. A playable world needs at least one land biome and exactly one biome with `world.water`. The library also accepts standalone assets for editing and flat previews. The default game library includes [six land biomes and one water biome](../../content/biomes/).
 
 To add another biome, save the following as `biomes/jungle.json` in a copy of the bundled library, or send the object as `asset` to MCP `create_content`. The new biome wins the warm, wet part of the existing forest range. The ground ID stays a string so JavaScript preserves all 64 bits.
 
@@ -189,7 +189,7 @@ The limit applies to continuous smoothed land. Shores, water, caves, buildings a
 
 ### Formations and surfaces
 
-In a land biome, put terrain shapes in `world.formations` and name the material on each shape in `world.surfaces`. Omit `surface` to sculpt the ground alone. This fragment of the [volcanic biome](../../examples/world/content/biomes/volcanic.json) goes inside `world`.
+In a land biome, put terrain shapes in `world.formations` and name the material on each shape in `world.surfaces`. Omit `surface` to sculpt the ground alone. This fragment of the [volcanic biome](../../content/biomes/volcanic.json) goes inside `world`.
 
 ```json
 {
@@ -251,7 +251,7 @@ The standalone [salt flats pack](../../examples/world/salt-flats) uses an ice ba
 | `lake` | One [independent lake profile](#independent-lakes) per land biome. A profile can generate many lakes. |
 | `dry-basin` | Set `radius` to 6–64 plots and `depth` to 1–32,748 Quads below sea level. |
 | `terrace` | Concentric level shelves. Set `radius`, `height` and `steps` (2–16, at most the radius and height). |
-| `arch` | Specify a multi-plot `template` such as [sandstone-arch](../../examples/world/content/templates/sandstone-arch.json). The engine checks the entire site, levels it and uses the template's actual collision geometry. |
+| `arch` | Specify a multi-plot `template` such as [sandstone-arch](../../content/templates/sandstone-arch.json). The engine checks the entire site, levels it and uses the template's actual collision geometry. |
 
 For the linear shapes, `length` is 5–64 plots and `width` is 1–16 plots. Mesa and terrace radii are 1–64 plots. Set `height` or `depth` to 1–65,535 Quad layers. Relief tapers toward shorelines and stops at bedrock or the sky. Dry cuts below sea level stay dry. Arches follow their own spacing regardless of the biome's vegetation density. The author supplies the piers and span in the template.
 
@@ -263,11 +263,11 @@ Each surface needs an RGB `mapColor` and 1–16 template choices. Each template 
 
 `damagePerSecond` is an integer from 0 to 6000, default 0. `allowSpawn` defaults to false and may only be enabled when damage is zero. Surfaces are solid. Use water settings for swimming and currents.
 
-The [Glacier biome](../../examples/world/content/biomes/glacier.json) starts with an independent `basin` and sets `source` to `"basin"` on its channel. Both shapes use the `ice` surface. Its three tile patterns allow spawning and use the default of zero damage. Translucent ice appears in separate scenery templates such as the [ice pinnacle](../../examples/world/content/templates/glacier-pinnacle.json).
+The [Glacier biome](../../content/biomes/glacier.json) starts with an independent `basin` and sets `source` to `"basin"` on its channel. Both shapes use the `ice` surface. Its three tile patterns allow spawning and use the default of zero damage. Translucent ice appears in separate scenery templates such as the [ice pinnacle](../../content/templates/glacier-pinnacle.json).
 
 ### Independent lakes
 
-Add a `lake` entry to a land biome’s `world.formations` array. The [Forest](../../examples/world/content/biomes/forest.json) and [Karst](../../examples/world/karst/biomes/karst.json) examples both include lake caves.
+Add a `lake` entry to a land biome’s `world.formations` array. The [Forest](../../content/biomes/forest.json) and [Karst](../../examples/world/karst/biomes/karst.json) examples both include lake caves.
 
 ```json
 {
@@ -293,7 +293,7 @@ Water volumes are fixed during generation. Editing a wall does not simulate drai
 
 A biome can have up to four rules in `world.particles`. Each named surface can have up to four more in `world.surfaces.<id>.particles`. The client reads both from the published pack. An empty array disables emission for that group. Particles are visual effects and have no collision or contact damage.
 
-For snowfall, add this array to the biome's `world` object. The [Glacier example](../../examples/world/content/biomes/glacier.json) uses this effect. For rain, choose `streak`, reduce `wind` and give Y a larger negative velocity.
+For snowfall, add this array to the biome's `world` object. The [Glacier example](../../content/biomes/glacier.json) uses this effect. For rain, choose `streak`, reduce `wind` and give Y a larger negative velocity.
 
 ```json
 {
@@ -329,11 +329,11 @@ The four required fields are `shape`, `color`, `size` and `lifetime`. Use at mos
 | `opacity`, `emissive` | Peak opacity (0–1, default 1). Set `emissive` to true for full brightness at night. It casts no light onto surrounding bricks. |
 | `time` | `always` (default), `day` or `night`. Brightness changes gradually at sunrise and sunset. |
 
-Use [Forest](../../examples/world/content/biomes/forest.json) for maple leaves, [Grassland](../../examples/world/content/biomes/grassland.json) for night fireflies and [Volcanic](../../examples/world/content/biomes/volcanic.json) for glowing sparks, smoke and steam. All three use the same renderer. The client keeps up to 480 visible sprites in one instanced draw, culls paths outside the view and fades distant sources out by 112 studs. Reduced motion freezes the animation. Mesh diagnostics omit particles.
+Use [Forest](../../content/biomes/forest.json) for maple leaves, [Grassland](../../content/biomes/grassland.json) for night fireflies and [Volcanic](../../content/biomes/volcanic.json) for glowing sparks, smoke and steam. All three use the same renderer. The client keeps up to 480 visible sprites in one instanced draw, culls paths outside the view and fades distant sources out by 112 studs. Reduced motion freezes the animation. Mesh diagnostics omit particles.
 
 ### Water and shorelines
 
-The [ocean example](../../examples/world/content/biomes/ocean.json) defines the settings shared by oceans, lakes and rivers. The water biome supplies the water brick color. Set `beachBiome` to the land biome supplying sand and `reclaimedLand` to the biome for raised water plots. Both references are required, even for an all-dry world.
+The [ocean example](../../content/biomes/ocean.json) defines the settings shared by oceans, lakes and rivers. The water biome supplies the water brick color. Set `beachBiome` to the land biome supplying sand and `reclaimedLand` to the biome for raised water plots. Both references are required, even for an all-dry world.
 
 In `world.water.terrain`, arrays use ocean, lake, river order.
 
@@ -347,7 +347,7 @@ In `world.water.terrain`, arrays use ocean, lake, river order.
 
 `world.water.underwater` holds up to 64 rules in priority order. Each rule requires a `template`, a `habitat` of `any`, `ocean`, `lake` or `river`, an inclusive `depth` range in layers (2–54), a `patch` noise range (−1024 to 1024) and a `chance` threshold (0–100). The first matching rule wins. Rules share one seeded integer roll from 0 to 99 per plot. For example, a threshold of 6 followed by 34 gives the second rule rolls 6–33 where both rules qualify. Omitting the list leaves beds bare.
 
-Underwater templates keep their X and Z positions inside the 8 × 8 plot. They start at Y = 0 on the bed and must leave at least two Quad layers clear at the shallowest configured depth. See [coral](../../examples/world/content/templates/coral.json), [kelp](../../examples/world/content/templates/kelp.json) and [rocks](../../examples/world/content/templates/rocks.json).
+Underwater templates keep their X and Z positions inside the 8 × 8 plot. They start at Y = 0 on the bed and must leave at least two Quad layers clear at the shallowest configured depth. See [coral](../../content/templates/coral.json), [kelp](../../content/templates/kelp.json) and [rocks](../../content/templates/rocks.json).
 
 ## Load a pack in Rust
 

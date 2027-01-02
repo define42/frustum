@@ -121,8 +121,7 @@ fn split_caps_hide_only_touching_opaque_cells_at_the_right_layer() {
 }
 
 fn world() -> World {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let bytes = Registry::load(path).unwrap().compile().unwrap();
     World::new_with_version(201, Pack::from_bytes(&bytes).unwrap(), 2).unwrap()
 }

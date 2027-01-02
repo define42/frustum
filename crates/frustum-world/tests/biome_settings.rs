@@ -339,7 +339,7 @@ fn invalid_world_settings_fail_before_publication() {
 }
 
 fn regional(size: u8, width: u8) -> World {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let source = Registry::load(path).unwrap();
     let edited = source.iter().cloned().map(|mut asset| {
         if let Asset::Biome {
@@ -793,7 +793,7 @@ fn an_arch_is_one_walkable_site_even_if_the_biome_has_no_vegetation() {
     ]);
     assets.push(
         serde_json::from_str(include_str!(
-            "../../../examples/world/content/templates/sandstone-arch.json"
+            "../../../content/templates/sandstone-arch.json"
         ))
         .unwrap(),
     );

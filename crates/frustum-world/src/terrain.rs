@@ -613,7 +613,7 @@ mod tests {
     fn pack() -> &'static Pack {
         static PACK: OnceLock<Pack> = OnceLock::new();
         PACK.get_or_init(|| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
             let registry = Registry::load(path).unwrap();
             Pack::from_bytes(&registry.compile().unwrap()).unwrap()
         })

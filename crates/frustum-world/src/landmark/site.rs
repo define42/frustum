@@ -127,8 +127,7 @@ fn survey(generator: terrain::Generator, pack: &Pack) -> Option<Site> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn default_site_is_dry_alpine_before_grading() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let registry = frustum_content::Registry::load(path).unwrap();
     let pack = Pack::from_bytes(&registry.compile().unwrap()).unwrap();
     let generator = terrain::Generator::new(201, 2, pack.water_biome().unwrap().1.terrain);

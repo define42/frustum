@@ -5,7 +5,7 @@ use std::path::Path;
 
 fn pack() -> Pack {
     static DATA: LazyLock<Vec<u8>> = LazyLock::new(|| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         Registry::load(path).unwrap().compile().unwrap()
     });
     Pack::from_bytes(&DATA).unwrap()

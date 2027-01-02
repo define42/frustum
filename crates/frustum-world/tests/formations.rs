@@ -11,8 +11,7 @@ use frustum_world::{chunk_of, World};
 use std::path::Path;
 
 fn registry() -> Registry {
-    Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content"))
-        .unwrap()
+    Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")).unwrap()
 }
 
 fn world() -> World {

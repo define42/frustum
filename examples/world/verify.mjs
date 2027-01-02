@@ -206,7 +206,7 @@ assert.throws(() => output(wasm.read_figure_lod(brick, 0)), /Expected a minifigu
 assert.throws(() => output(wasm.read_mesh_lod(brick, 3)), /Invalid mesh detail level/);
 
 const server = spawn('mcp/target/debug/frustum-mcp', [
-  '--content-dir', 'examples/world/content', '--no-preview',
+  '--content-dir', 'content', '--no-preview',
 ], { stdio: ['pipe', 'pipe', 'inherit'] });
 const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
 let sequence = 0;

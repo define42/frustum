@@ -458,13 +458,13 @@ mod tests {
     fn cancelled_seed_leaves_the_next_source_in_control() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("content");
-        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-        let pending = Store::prepare(&root, examples.join("world/content")).unwrap();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pending = Store::prepare(&root, repo.join("content")).unwrap();
         assert!(!root.exists());
         drop(pending);
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 
-        let source = examples.join("content");
+        let source = repo.join("examples/content");
         let store = Store::open_or_seed(&root, &source).unwrap();
         let expected = Registry::load(source).unwrap();
         assert!(store.registry().iter().eq(expected.iter()));
@@ -475,7 +475,7 @@ mod tests {
     fn seeding_preserves_the_graph_and_never_resets_drafts_or_releases() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("mcp/content");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let original = Registry::load(&source).unwrap();
         let mut store = Store::open_or_seed(&root, &source).unwrap();
         assert!(store.registry().iter().eq(original.iter()));

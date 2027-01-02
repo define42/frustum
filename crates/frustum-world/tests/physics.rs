@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 fn registry() -> Registry {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     Registry::load(path).unwrap()
 }
 

@@ -74,7 +74,7 @@ fn player<'a>(snapshot: &'a Value, id: &Value) -> Option<&'a Value> {
 }
 
 fn server_command(dir: &Path) -> Command {
-    let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let assets = dir.join("assets");
     fs::create_dir(&assets).unwrap();
     fs::write(
@@ -82,7 +82,7 @@ fn server_command(dir: &Path) -> Command {
         r#"<html lang="en"><head><meta name="frustum-version" content="1700000000000-0123456789abcdef"></head><body>data-multiplayer</body></html>"#,
     )
     .unwrap();
-    let pack = Registry::load(world.join("content"))
+    let pack = Registry::load(repo.join("content"))
         .unwrap()
         .compile()
         .unwrap();
@@ -96,7 +96,7 @@ fn server_command(dir: &Path) -> Command {
         .arg("--assets")
         .arg(assets)
         .arg("--world")
-        .arg(world.join("harbor.json"))
+        .arg(repo.join("examples/world/harbor.json"))
         .args(["--spawn", "4", "36"]);
     command
 }
@@ -125,11 +125,11 @@ async fn startup_error(dir: &Path, content: &Path) -> String {
 #[tokio::test]
 async fn rejected_database_does_not_seed_remote_content() {
     let dir = tempfile::tempdir().unwrap();
-    let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let db = rusqlite::Connection::open(dir.path().join("game.sqlite")).unwrap();
     db.execute_batch("PRAGMA user_version=999").unwrap();
     drop(db);
-    let error = startup_error(dir.path(), &world.join("content")).await;
+    let error = startup_error(dir.path(), &repo.join("content")).await;
     assert!(error.contains("unsupported schema version"), "{error}");
     assert!(!dir.path().join("mcp/content-v13").exists());
 }

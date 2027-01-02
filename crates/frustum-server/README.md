@@ -95,7 +95,7 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 | `--seed` | `201` | Create pristine terrain from an unsigned 32-bit seed. Mutually exclusive with `--world` |
 | `--spawn X Z` | `4 36` by default, `4 4` with an explicit `--world` or `--seed` | Find a dry starting point near these coordinates in studs |
 | `--token-file` | `frustum-data/live.token` | Private token for the local MCP client, generated on first use |
-| `--mcp-content` | `examples/world/content` | JSON library to copy into a new remote MCP workspace on first use |
+| `--mcp-content` | [`content`](../../content/) | JSON library to copy into a new remote MCP workspace on first use |
 
 Fresh worlds and `reset_live_world` use generator version 2 with the [world scales](../frustum-world/README.md#world-scale) compiled from [generation.json](../../examples/world/generation.json). A restart preserves the saved scales, seed, generator version and edits. Imported saves without scale fields use 1 for each multiplier. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
 

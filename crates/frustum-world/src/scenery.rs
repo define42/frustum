@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn all_bundled_ground_templates_have_unique_anchors() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
         let world = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
         for (name, entry) in world.pack().index() {

@@ -57,7 +57,7 @@ const DEFAULT_SEED: u32 = 201;
 const HELP: &str = "frustum-server [--bind 127.0.0.1:8080] [--assets target/world]
     [--db frustum-data/world.sqlite3] [--token-file frustum-data/live.token]
     [--world FILE | --seed N] [--spawn X Z]
-    [--mcp-content examples/world/content]
+    [--mcp-content content]
 
 Run npm run world for the viewer and npm run studio for optional Brick Studio at /studio.
 An existing database retains its world.
@@ -89,7 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bind = "127.0.0.1:8080".to_owned();
     let mut assets = PathBuf::from("target/world");
     let mut db = PathBuf::from("frustum-data/world.sqlite3");
-    let mut mcp_content = PathBuf::from("examples/world/content");
+    let mut mcp_content = PathBuf::from("content");
     let mut token = PathBuf::from("frustum-data/live.token");
     let (mut world, mut seed, mut spawn) = (None::<PathBuf>, None, None);
     let mut args = env::args().skip(1);

@@ -10,7 +10,7 @@ use std::{path::Path, sync::OnceLock};
 fn pack() -> Pack {
     static DATA: OnceLock<Vec<u8>> = OnceLock::new();
     Pack::from_bytes(DATA.get_or_init(|| {
-        Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content"))
+        Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"))
             .unwrap()
             .compile()
             .unwrap()
@@ -683,8 +683,7 @@ fn mining_keeps_features_and_shores_intact() {
 fn generated_grassland_uses_the_same_grid_at_different_elevations() {
     // Unit relief produces consecutive Quad heights, including partial courses.
     let registry =
-        Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content"))
-            .unwrap();
+        Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")).unwrap();
     let mut assets: Vec<_> = registry.iter().cloned().collect();
     for asset in &mut assets {
         if let frustum_content::Asset::Biome { id, world, .. } = asset {

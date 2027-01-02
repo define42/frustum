@@ -292,7 +292,7 @@ All previews accept an optional `camera` with the same fields as `render_model`.
 
 ### Explore a world
 
-For stdio, start with `--content-dir /absolute/path/to/frustum/examples/world/content` to try the [sample library](../examples/world/content). The world discovers biome IDs automatically. Include at least one land biome and exactly one biome defining [`world.water`](../crates/frustum-content/README.md#water-and-shorelines). Each `create_world` takes a snapshot of the loaded library and replaces the session’s previous world on success. Later library changes take effect when you create another world. World edits leave the open model, its revision and undo history unchanged.
+For stdio, start with `--content-dir /absolute/path/to/frustum/content` to use the [default game library](../content/). The world discovers biome IDs automatically. Include at least one land biome and exactly one biome defining [`world.water`](../crates/frustum-content/README.md#water-and-shorelines). Each `create_world` takes a snapshot of the loaded library and replaces the session’s previous world on success. Later library changes take effect when you create another world. World edits leave the open model, its revision and undo history unchanged.
 
 New worlds use the [generation profile](../examples/world/generation.json). For a different map, supply any of the three scales to `create_world`. For example, `{"seed":201,"biomeScale":0.5,"waterScale":1,"formationScale":1}` halves the climate spacing and keeps the original water and formation scales. The [multipliers](../crates/frustum-world/README.md#world-scale) accept 0.50 through 2.00 in steps of 0.01. When restoring a save, pass only `changes`. Its scale fields take precedence over the fresh-world defaults and omitted scales in a save mean 1.
 
@@ -372,7 +372,7 @@ Buildings reserve their plots and require a site free of other buildings and plo
 
 ### Move a player
 
-With `--content-dir` and the [sample world library](../examples/world/content), try this short jump. The MCP session controls one player independently of the web explorer and the editable brick model. Only `step_player` advances the simulation.
+With `--content-dir` and the [default game library](../content/), try this short jump. The MCP session controls one player independently of the web explorer and the editable brick model. Only `step_player` advances the simulation.
 
 | Tool | Example arguments |
 | --- | --- |

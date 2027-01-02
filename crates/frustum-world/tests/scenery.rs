@@ -6,8 +6,7 @@ use frustum_world::{chunk_of, Input, Paving, Plan, Structure, World, STUDS};
 use std::path::Path;
 
 fn library() -> Registry {
-    Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content"))
-        .unwrap()
+    Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")).unwrap()
 }
 
 fn pack() -> Pack {

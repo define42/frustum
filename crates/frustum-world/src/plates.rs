@@ -134,8 +134,7 @@ mod tests {
     use frustum_content::{Feature, Pack, Placement, Registry};
 
     fn test_world() -> World {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
         World::new_with_version(201, Pack::from_bytes(&bytes).unwrap(), 2).unwrap()
     }

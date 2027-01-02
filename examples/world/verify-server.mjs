@@ -570,7 +570,8 @@ async function compareChunks(client,forestGround,expected = ['alpine','desert','
     verifyTerrain(tiles,read(wasm.read_scene_chunk(...chunk, false)));
     const native = (await call('inspect_live_world',{chunk})).chunk;
     assert.equal(native.brickCount,tiles.reduce((sum,t) => sum+t.count,0));
-    assert.deepEqual(native.plots,tiles.map(({count,feature,ground,tone,plates,layers,parts,basin,beach,shore,column,faces,...surface},i) => {
+    // verifyTerrain checks the feature and shore offsets separately from the native surface.
+    assert.deepEqual(native.plots,tiles.map(({count,feature,featureY,ground,tone,plates,layers,parts,basin,beach,shore,shoreFloor,column,faces,...surface},i) => {
       biomes.add(surface.biome);
       if (forestGround && surface.biome === 'forest' && !beach) assert.equal(ground,forestGround);
       return {coord:[chunk[0]*8+i%8,chunk[1]*8+Math.floor(i/8)],partCount:count,feature,basin,beach,shore,surface,
@@ -701,7 +702,7 @@ try {
   assert.equal((await remoteRpc('initialize',init)).protocolVersion,init.protocolVersion);
   await remoteRpc('notifications/initialized',{},true);
   mcp = spawn('mcp/target/debug/frustum-mcp',['--no-preview','--live-server',url.origin,
-    '--live-token-file',tokenFile,'--content-dir','examples/world/content'],{stdio:['pipe','pipe','inherit'],env});
+    '--live-token-file',tokenFile,'--content-dir','content'],{stdio:['pipe','pipe','inherit'],env});
   lines = createInterface({input:mcp.stdout})[Symbol.asyncIterator]();
   await rpc('initialize',init);
   await rpc('notifications/initialized',{},true);

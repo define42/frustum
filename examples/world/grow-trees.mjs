@@ -1,4 +1,4 @@
-// Regenerate the sample woodland assets with node examples/world/grow-trees.mjs.
+// Run node examples/world/grow-trees.mjs to regenerate woodland trees in content/templates/.
 // The runtime consumes ordinary JSON. Coordinates are in studs, Y is in Quads.
 import { writeFileSync } from 'node:fs';
 import {
@@ -22,7 +22,7 @@ function template(id, parts, version = 1) {
     const turn = direction ? `, "direction": ${direction}` : '';
     return `    {"key": "${key}", ${source}, "at": [${at.join(', ')}]${turn}}`;
   });
-  writeFileSync(new URL(`./content/templates/${id}.json`, import.meta.url), `{
+  writeFileSync(new URL(`../../content/templates/${id}.json`, import.meta.url), `{
   "kind": "template",
   "id": "${id}",
   "version": ${version},

@@ -6,7 +6,7 @@ use std::{path::Path, sync::OnceLock};
 fn world(seed: u32, version: u32) -> World {
     static PACK: OnceLock<Vec<u8>> = OnceLock::new();
     let bytes = PACK.get_or_init(|| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         Registry::load(path).unwrap().compile().unwrap()
     });
     World::new_with_version(seed, Pack::from_bytes(bytes).unwrap(), version).unwrap()

@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, path::Path};
 
 #[test]
 fn each_trunk_layer_is_one_centered_full_brick() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let registry = Registry::load(path).unwrap();
     let timber = 0x1730_0002_450C_B021;
     let bark = 0x1730_0001_D40C_A021;
@@ -40,7 +40,7 @@ fn each_trunk_layer_is_one_centered_full_brick() {
 
 #[test]
 fn woodland_templates_leave_walking_room_below_the_canopy() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let registry = Registry::load(path).unwrap();
     for name in [
         "tall-oak",

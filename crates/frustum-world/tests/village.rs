@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 fn pack() -> Pack {
     static PACK: OnceLock<Vec<u8>> = OnceLock::new();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/content");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     Pack::from_bytes(PACK.get_or_init(|| Registry::load(path).unwrap().compile().unwrap())).unwrap()
 }
 
