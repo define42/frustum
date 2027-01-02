@@ -1856,6 +1856,17 @@ def exercise(page, args, backend):
         page.wait_for_function("document.querySelector('#fps').textContent === '0 FPS (idle)'")
         assert page.locator("#throughput").inner_text() == "0 tri/frame"
         shot("seed")
+        # Destination labels and plots come from this seed's building survey.
+        page.locator("#seed").fill("201")
+        page.locator("#seed").press("Enter")
+        page.locator("#help").click()
+        city = page.locator("#buildingDestinations button", has_text="View Minas Tirith")
+        approach = city.inner_text().split(" · ")[1]
+        city.click()
+        page.wait_for_function(
+            "p => document.querySelector('#coords').textContent === p", arg="Plot " + approach
+        )
+        camera("Explorer")
         page.locator("#help").click()
         page.locator("#harbor").click()
         camera("Chase")

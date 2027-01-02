@@ -111,6 +111,8 @@ fn manual_site_round_trips_as_one_edit_and_reserves_all_plots() {
 #[test]
 fn shaped_beam_needs_a_site_that_keeps_it_whole() {
     let template = Asset::Template {
+        blueprint: Default::default(),
+        placement: Default::default(),
         generator: None,
         id: "incline".into(),
         version: 1,
@@ -146,6 +148,8 @@ fn shaped_beam_needs_a_site_that_keeps_it_whole() {
 fn signed_rotated_beam_keeps_its_finish_masks_and_incoming_collision() {
     let lib = library();
     let template = Asset::Template {
+        blueprint: Default::default(),
+        placement: Default::default(),
         generator: None,
         id: "beam".into(),
         version: 1,
@@ -191,6 +195,8 @@ fn signed_rotated_beam_keeps_its_finish_masks_and_incoming_collision() {
 #[test]
 fn rejects_duplicate_anchors_after_expansion_or_a_chunk_cut() {
     let template = |id: &str, parts| Asset::Template {
+        blueprint: Default::default(),
+        placement: Default::default(),
         generator: None,
         id: id.into(),
         version: 1,

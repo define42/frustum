@@ -107,6 +107,51 @@ pub(super) fn tree(mesh: &mut Mesh, feature: Feature<'_>, [x, y, z]: [i32; 3], s
     }
 }
 
+// A wide building supplies plot-sized roofs directly to the terrain
+// mesher. Keep the same outline across near and distant chunk groups.
+fn wide(size: [i32; 2]) -> bool {
+    size.into_iter().any(|n| n > PLOTS / 2)
+}
+
+pub(super) fn has_skyline(world: &World, chunk: [i32; 2]) -> bool {
+    let saved = world.changes().buildings.iter().any(|b| {
+        let size = world.lots[&b.plot].size;
+        if !wide(size) {
+            return false;
+        }
+        let start = crate::chunk_of(b.plot);
+        let end = crate::chunk_of(std::array::from_fn(|i| b.plot[i] + (size[i] - 1)));
+        (0..2).all(|i| (start[i]..=end[i]).contains(&chunk[i]))
+    });
+    saved || world.has_wide_home(chunk)
+}
+
+pub(super) fn roof(world: &World, p: [i32; 2]) -> Option<(i32, u32)> {
+    let (g, y, size) = if let Some(lot) = world.lots.get(&p) {
+        (&lot.geometry, lot.elevation, lot.size)
+    } else {
+        let h = world.home_at(p)?;
+        (h.geometry(p), h.elevation, h.size())
+    };
+    if !wide(size) {
+        return None;
+    }
+    g.owned
+        .iter()
+        .chain(&g.incoming)
+        .filter_map(|part| {
+            let id = BrickId::try_from(part.brick_id).unwrap();
+            let finish = id.decode();
+            (finish.opacity != 0).then(|| {
+                (
+                    y + part.at[1] + id.brick().unwrap().height_layers(),
+                    finish.color,
+                )
+            })
+        })
+        .max_by_key(|&(h, _)| h)
+}
+
 pub(super) fn buildings(mesh: &mut Mesh, world: &World, chunk: [i32; 2], heights: &[[i32; 8]; 8]) {
     let [ox, oz] = crate::origin(chunk).expect("validated chunk");
     let homes: Vec<_> = world.homes_in_chunk(chunk).map(|h| h.structure()).collect();
@@ -114,10 +159,10 @@ pub(super) fn buildings(mesh: &mut Mesh, world: &World, chunk: [i32; 2], heights
         // Cull distant saves before converting plot offsets to stud units.
         let x = b.plot[0].saturating_sub(ox);
         let z = b.plot[1].saturating_sub(oz);
-        if !(-3..PLOTS).contains(&x) || !(-3..PLOTS).contains(&z) {
+        let [w, d] = world.building_size(&b.id).expect("registered building");
+        if wide([w, d]) || !(1 - w..PLOTS).contains(&x) || !(1 - d..PLOTS).contains(&z) {
             continue;
         }
-        let [w, d] = world.building_size(&b.id).expect("registered building");
         let (x0, x1) = (x.max(0), (x + w).min(PLOTS));
         let (z0, z1) = (z.max(0), (z + d).min(PLOTS));
         if x1 <= x0 || z1 <= z0 {

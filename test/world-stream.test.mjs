@@ -51,7 +51,7 @@ function viewer() {
     },
   };
   const stream = runInNewContext(source+'\ncreateLandscape({})',scope);
-  function reset() { stream.reset(current.seed,new Uint8Array(),new Uint8Array()); }
+  function reset() { stream.reset(current.seed,new Uint8Array([9]),new Uint8Array([1])); }
   function respond(failedPage) {
     const {generation,sky,skyVersion,pages} = pending;
     pending=null;
@@ -76,8 +76,27 @@ function viewer() {
     assert.ok(!pending);
   }
   reset();
-  return {stream, reset, respond, settle, patches, current, live, uploads, evictions, offsets, sky, canvas, warnings};
+  return {stream, reset, respond, settle, patches, current, live, uploads, evictions, offsets, sky, canvas, warnings,
+    pending:()=>pending};
 }
+
+test('region edits keep the worker pack and retain queued content across a world change', () => {
+  const {stream,reset,settle,current,pending} = viewer();
+  stream.move(0,0,true);
+  assert.deepEqual(pending().init.content,new Uint8Array([9]));
+  settle();
+  current.edits = [{plot:[0,0],elevation:19}];
+  reset();
+  stream.move(0,0,true);
+  assert.equal(pending().init.content,null);
+  settle();
+  current.seed++;
+  reset();
+  current.edits = [];
+  reset();
+  stream.move(0,0,true);
+  assert.deepEqual(pending().init.content,new Uint8Array([9]));
+});
 
 test('walking reuses GPU pages, shifts the skyline and evicts old pages', () => {
   const {stream,settle,live,uploads,evictions,offsets,sky,canvas} = viewer();

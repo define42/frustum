@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod biome;
+mod blueprint;
 mod formation;
 mod pack;
 mod particle;
@@ -16,8 +17,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+use std::sync::Arc;
 
-pub use biome::{Feature, Footprint, Sample, Scenery, MAX_SCENERY_PLOTS};
+pub use biome::{Feature, Footprint, Sample, Scenery, MAX_BUILDING_PLOTS, MAX_SCENERY_PLOTS};
+pub use blueprint::Blueprint;
 pub use formation::{Formation, FormationGroup, FormationKind, LakeCave, SurfaceSettings};
 pub use frustum_placement::{
     join_cells, merge_bricks, merge_chunk_bricks, pack_cells, repack_chunk_bricks, sweep_cells,
@@ -118,6 +121,77 @@ pub struct Weighted {
     pub weight: u16,
 }
 
+/// A template is either in the weighted cell draw or capped per biome.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildingChoice {
+    #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
+    pub template: String,
+    #[serde(default = "one")]
+    #[schemars(range(min = 1))]
+    pub weight: u16,
+    /// Survey up to this many suitable sites independently of buildingChance.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 64))]
+    pub max_instances: Option<u16>,
+}
+
+fn one() -> u16 {
+    1
+}
+
+/// Placement requirements shared by all biomes using a building template.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildingPlacement {
+    /// Maximum relief in Quad layers at candidate sites.
+    pub max_elevation_difference: u16,
+    /// Allow grading to the entrance height. Otherwise require flat ground.
+    pub flatten_terrain: bool,
+    /// Distance in plots over which to blend the foundation into terrain.
+    #[schemars(range(max = 16))]
+    pub blend_radius: u8,
+    /// South entrance's X coordinate in the template's authored studs.
+    #[schemars(range(min = -32800, max = 32800))]
+    pub entrance_x: Option<i32>,
+}
+
+impl Default for BuildingPlacement {
+    fn default() -> Self {
+        Self {
+            max_elevation_difference: 6,
+            flatten_terrain: true,
+            blend_radius: 0,
+            entrance_x: None,
+        }
+    }
+}
+
+impl BuildingPlacement {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn check_entrance(&self, id: &str, biomes: &biome::Biomes) -> Result<(), String> {
+        if let (Some(x), Some(bounds)) = (self.entrance_x, biomes.footprints.get(id)) {
+            if !(0..bounds.size[0] * biome::TILE).contains(&(x + bounds.offset[0])) {
+                return Err(format!("{id}: entranceX outside building footprint"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.blend_radius > 16 {
+            return Err("blendRadius must be 0..16 plots".into());
+        }
+        if self.entrance_x.is_some_and(|x| x.unsigned_abs() > 32800) {
+            return Err("entranceX must be within ±32800 studs".into());
+        }
+        Ok(())
+    }
+}
+
 // Serde also accepts positional arrays for structs. In the authoring format
 // require named fields, even inside lists. Postcard uses its own wire types.
 fn objects<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
@@ -195,13 +269,25 @@ impl Generator {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Asset {
-    #[schemars(extend("oneOf" = [{"required":["parts"]}, {"required":["generator"]}]))]
+    #[schemars(extend("oneOf" = [{"required":["parts"]}, {"required":["generator"]}, {"required":["blueprint"]}]))]
     Template {
         #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))]
         id: String,
         #[schemars(range(min = 1, max = u32::MAX))]
         version: u32,
-        /// Supply either explicit parts or a building generator.
+        /// Terrain requirements when this template is used as a building.
+        #[serde(default, skip_serializing_if = "BuildingPlacement::is_default")]
+        placement: BuildingPlacement,
+        /// Read the adjacent `<id>.json.gz` resolved model as the template's source.
+        #[serde(
+            default,
+            deserialize_with = "blueprint::flag",
+            serialize_with = "blueprint::write_flag",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "bool", extend("const" = true))]
+        blueprint: Option<Blueprint>,
+        /// Supply exactly one of parts, generator or blueprint.
         #[serde(
             default,
             deserialize_with = "template_parts",
@@ -237,7 +323,7 @@ pub enum Asset {
         /// Percentage chance of planting vegetation on each plot.
         #[schemars(range(min = 0, max = 100))]
         density: u8,
-        /// Percentage of 8×8 plot cells to consider for a building in this biome.
+        /// Percentage of cells to consider for a repeating building in this biome.
         /// Frustum World also checks slope, water, entrance clearance and edits.
         #[serde(
             default,
@@ -255,7 +341,7 @@ pub enum Asset {
         #[serde(default, deserialize_with = "objects")]
         vegetation: Vec<Weighted>,
         #[serde(default, deserialize_with = "objects")]
-        buildings: Vec<Weighted>,
+        buildings: Vec<BuildingChoice>,
     },
 }
 
@@ -302,6 +388,11 @@ impl Asset {
                 self.id()
             ));
         }
+        if let Self::Template { placement, .. } = self {
+            placement
+                .validate()
+                .map_err(|why| format!("{}: {why}", self.id()))?;
+        }
         if self.version() == 0 {
             return Err(format!("{} needs a positive version", self.id()));
         }
@@ -310,7 +401,7 @@ impl Asset {
 }
 
 type Assets = BTreeMap<String, Asset>;
-type Resolved = BTreeMap<String, Vec<Placement>>;
+type Resolved = BTreeMap<String, Arc<[Placement]>>;
 
 /// Immutable, validated graph of authoring definitions and their expanded placements.
 #[derive(Debug, Default)]
@@ -335,6 +426,11 @@ impl Registry {
         }
         let resolved = resolve::resolve(&assets)?;
         let biomes = biome::prepare(&assets, &resolved)?;
+        for (id, asset) in &assets {
+            if let Asset::Template { placement, .. } = asset {
+                placement.check_entrance(id, &biomes)?;
+            }
+        }
         Ok(Self {
             assets,
             resolved,
@@ -359,7 +455,7 @@ impl Registry {
     pub fn resolve(&self, id: &str) -> Result<&[Placement], String> {
         self.resolved
             .get(id)
-            .map(Vec::as_slice)
+            .map(AsRef::as_ref)
             .ok_or_else(|| format!("Unknown template {id:?}"))
     }
 

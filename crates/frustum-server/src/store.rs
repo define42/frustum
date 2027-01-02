@@ -515,7 +515,6 @@ mod tests {
             generator_version: GENERATOR_VERSION,
             content_checksum: 123,
             scales: Default::default(),
-            skip_minas_tirith: false,
             edits: vec![],
             mined: vec![],
             removed: vec![],

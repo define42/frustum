@@ -1,13 +1,26 @@
+function worldIdentity(changes) {
+  return [changes.seed, changes.generatorVersion, changes.contentChecksum,
+    changes.biomeScale, changes.waterScale, changes.formationScale].join(',');
+}
+
+// For updates to the same world, send only the region. Decoding the pack
+// again for every edit is particularly expensive for large buildings.
+function loadSnapshot(world, seed, content, save, region) {
+  const size = content?.length ?? 0;
+  const ptr = world.reserve_input(size + save.length);
+  if (!ptr) throw Error('World content is too large');
+  const input = new Uint8Array(world.memory.buffer, ptr, size + save.length);
+  if (content) input.set(content);
+  input.set(save, size);
+  if (!content) return world.replace_region();
+  return region ? world.init_region(seed, size) : world.init_world(seed, size);
+}
+
 // The offline HTML has no worker URL or network dependency. Share the
 // compiled world module, but give the landscape its own Wasm memory/cache.
-function workerWorld({module, seed, content, save}) {
-  const world = new WebAssembly.Instance(module).exports;
-  const ptr = world.reserve_input(content.length + save.length);
-  if (!ptr) throw Error('World content is too large');
-  const input = new Uint8Array(world.memory.buffer, ptr, content.length + save.length);
-  input.set(content);
-  input.set(save, content.length);
-  const result = world.init_region(seed, content.length);
+function workerWorld({module, seed, content, save}, previous) {
+  const world = previous ?? new WebAssembly.Instance(module).exports;
+  const result = loadSnapshot(world, seed, content, save, true);
   const json = new Uint8Array(world.memory.buffer, result, world.output_len());
   const {error} = JSON.parse(new TextDecoder().decode(json));
   if (error) throw Error(error);
@@ -15,7 +28,7 @@ function workerWorld({module, seed, content, save}) {
 }
 
 function worldWorker(script) {
-  const source = new Blob([workerWorld.toString(), '\n', script], {type:'text/javascript'});
+  const source = new Blob([loadSnapshot.toString(), '\n', workerWorld.toString(), '\n', script], {type:'text/javascript'});
   const url = URL.createObjectURL(source);
   try {
     return new Worker(url);
@@ -27,7 +40,7 @@ function worldWorker(script) {
 function landscapeWorker() {
   let world;
   self.onmessage = ({data: {init, generation, sky, skyVersion, pages}}) => {
-    if (init) world = workerWorld(init);
+    if (init) world = workerWorld(init,world);
     const copy = ptr => new Uint8Array(world.memory.buffer, ptr, world.output_len()).slice();
     if (sky) {
       const bytes = copy(world.read_landscape(sky.cx, sky.cz));
@@ -75,23 +88,30 @@ function walkingPages(cx, cz, width, reach) {
   return pages.sort((a,b) => a.distance - b.distance);
 }
 
-// Building and scenery templates span up to four plots. Any edit can also suppress a
-// generated site extending three plots in the opposite direction.
-function pageEdits(changes, width, border = 0) {
-  border = Math.max(border, 3);
+// Edits can suppress scenery (up to four plots) and generated buildings.
+// Refresh an entire surveyed site only when the edit intersects it.
+function pageEdits(changes, width, {sizes = [], margin = 3, surveyed = []} = {}) {
+  const border = Math.max(margin, 3);
   const edits = new Map();
   const floor = p => Math.floor(p/(8*width))*width;
-  for (const item of [...changes.edits, ...(changes.buildings ?? [])]) {
+  function record(item, [w,d]) {
     const [x,z] = item.plot;
-    const extent = item.template ? 3 : item.plan ? 2 : 0;
-    for (let v=floor(z-border); v<=floor(z+extent+border); v+=width) {
-      for (let u=floor(x-border); u<=floor(x+extent+border); u+=width) {
+    let left=x, top=z, right=x+w, bottom=z+d;
+    for (const [[u,v],[sx,sz]] of surveyed) {
+      if (x >= u+sx || z >= v+sz || x+w <= u || z+d <= v) continue;
+      left=Math.min(left,u); top=Math.min(top,v);
+      right=Math.max(right,u+sx); bottom=Math.max(bottom,v+sz);
+    }
+    for (let v=floor(top-border); v<=floor(bottom-1+border); v+=width) {
+      for (let u=floor(left-border); u<=floor(right-1+border); u+=width) {
         const key = u+','+v;
         if (!edits.has(key)) edits.set(key,[]);
         edits.get(key).push(item);
       }
     }
   }
+  for (const edit of changes.edits) record(edit,edit.template ? [4,4] : [1,1]);
+  changes.buildings?.forEach((building,i) => record(building,sizes[i] ?? [3,3]));
   for (const [key,items] of edits) edits.set(key,JSON.stringify(items));
   return edits;
 }
@@ -273,10 +293,9 @@ function createLandscape(module) {
   }
 
   return {
-    reset(seed, content, save, delta = miningDelta(previous,current)) {
-      const next = [seed, current.generatorVersion, current.contentChecksum, current.skipMinasTirith,
-        current.biomeScale, current.waterScale, current.formationScale].join(',');
-      const updated = pageEdits(current, width);
+    reset(seed, content, save, delta = miningDelta(previous,current), extents) {
+      const next = worldIdentity(current);
+      const updated = pageEdits(current, width, extents);
       const structural = identity !== next || edits.size !== updated.size ||
         [...updated].some(([key,value]) => edits.get(key) !== value);
       if (structural) {
@@ -304,6 +323,9 @@ function createLandscape(module) {
         }
       }
       previous = {removed:current.removed, mined:current.mined};
+      // If the worker has yet to receive a changed pack, keep it attached
+      // even when a newer edit replaces the queued snapshot.
+      if (identity === next && !init?.content && save.length) content = null;
       identity = next;
       edits = updated;
       init = {module, seed, content, save};

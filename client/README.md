@@ -21,6 +21,8 @@ The opening view, seed field and shuffle button use **generator version 2**. Che
 
 The default seed is **201**. New worlds use half-width climate regions, 75% water scale and full-size terrain formations. In Explore, use **? → Jump to a plot** to visit the lake shore at `[0,-5]`, the ocean at `[-24,-30]`, the desert at `[-31,41]` or a snowy summit at `[-160,-50]`.
 
+Open **?** for shortcuts to buildings with [instance limits](../crates/frustum-content/README.md#instance-limits-and-placement). On the default seed, **View Minas Tirith** takes the camera to the southern entrance in Alpine. In multiplayer your character stays in place.
+
 **Swim the reef** and **Walk the grassland** use generator version 1. **Visit volcano** and **Cross the glacier** use version 2. Plants and buildings depend on your pack. Tours require their biome in the active pack. Saved worlds such as Harbor Row and [Cross the glacier](../content/world/glacier.json) also require the pack used to author their edits.
 
 ## Multiplayer

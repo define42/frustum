@@ -287,6 +287,29 @@ try {
   assert.deepEqual(init(complete), complete);
   assert.equal(init(region).buildings[0].plan.open, false);
   assert.deepEqual(init(region, wasm.init_region), region);
+  assert.deepEqual(output(wasm.building_extents()).sizes, [[3,3]]);
+
+  // The main viewer and both workers retain their compiled templates on
+  // streamed edits. A different world must go through full initialization.
+  const replaceRegion = changes => {
+    const bytes = Buffer.from(JSON.stringify(changes));
+    const ptr = wasm.reserve_input(bytes.length);
+    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+    return output(wasm.replace_region());
+  };
+  assert.deepEqual(replaceRegion(meadow), meadow);
+  assert.deepEqual(output(wasm.building_extents()).sizes, []);
+  assert.throws(() => replaceRegion({...meadow, seed:meadow.seed+1}));
+  assert.deepEqual(replaceRegion(region), region);
+  const alpine = {...init(),seed:201};
+  init(alpine, wasm.init_region);
+  const destinations = output(wasm.building_destinations());
+  const city = destinations.filter(([id]) => id === 'minas-tirith');
+  assert.equal(city.length,1);
+  assert.equal(city[0][1].length,2);
+  assert.ok(city[0][1].every(Number.isInteger));
+  assert.deepEqual(replaceRegion(alpine), alpine);
+  assert.deepEqual(output(wasm.building_destinations()), destinations);
 
   // Crosshair bounds and local removal must agree after each save reload.
   for (const elevation of [18,19]) {

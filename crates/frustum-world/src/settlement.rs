@@ -198,8 +198,7 @@ impl World {
                 return Err("Building outside the signed plot grid".into());
             };
             let coord = [x, z];
-            if self.landmark_reserved(coord)
-                || self.placed.contains_key(&coord)
+            if self.placed.contains_key(&coord)
                 || self.edit(coord).is_some()
                 || (self.has_sparse_formations && self.generated_surface(coord).sparse())
                 || self.lots.get(&coord).is_some_and(|lot| lot.id() != id)

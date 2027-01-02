@@ -21,6 +21,7 @@ function viewer() {
     memory, reserve_input(size) { length = size; return 8; },
     init_world() { return 8; }, output_len() { return length; },
     read_map_colors:()=>reply({biomes:{},water:{}}),
+    building_extents:()=>reply(wasm.extents ?? {}),
     toggle_door:()=>reply({id:'house'}), saved_buildings:()=>reply(wasm.plans),
   };
   function reply(value) {
@@ -70,6 +71,29 @@ test('a moved edit invalidates both footprints and the river across the signed b
   assert.equal(v.cache.size,22);
   for (const key of ['-1,0','0,0','1,1']) assert.ok(!v.cache.has(key));
   assert.equal(v.templates.size,1);
+});
+
+test('a saved building refreshes its full rotated footprint on placement and removal', () => {
+  const v = viewer();
+  v.wasm.extents = {sizes:[[52,3]]};
+  const building = {id:'hall',template:'long-hall',plot:[-44,2],plan:{direction:1}};
+  for (const buildings of [[building], []]) {
+    v.populate();
+    v.load({...initial, buildings});
+    for (const key of ['-2,0','0,0','1,0']) assert.ok(!v.cache.has(key));
+    for (const key of ['0,1','2,0']) assert.ok(v.cache.has(key));
+  }
+});
+
+test('only an overlapping edit refreshes the far side of a surveyed building', () => {
+  const v = viewer();
+  v.wasm.extents = {surveyed:[[[0,-5],[50,22]]]};
+  for (const [plot, hit] of [[[50,0],false],[[49,0],true],[[50,0],true]]) {
+    v.populate();
+    v.load({...initial, edits:[{plot,elevation:0}]});
+    assert.equal(v.cache.has('0,0'), !hit);
+    assert.ok(v.cache.has('-2,0'));
+  }
 });
 
 test('multi-plot scenery keeps distinct parts and masks and invalidates every touched chunk', () => {

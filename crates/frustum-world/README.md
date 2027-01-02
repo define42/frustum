@@ -133,7 +133,7 @@ A single-plot tree or other template can stay in place above a tunnel. Edits tha
 
 ## Large scenery
 
-`World::scenery_at(plot)` returns the same northwest anchor, template ID and size for every plot of a [large template](../frustum-content/README.md#large-scenery-templates). Generated sites require dry ground in one biome above beach height, with at most six Quad layers of relief. They avoid formations, special surfaces, building foundations and entrances, landmarks, saved buildings and edits. The ground levels to the anchor height. Editing any part suppresses the entire generated site until the conflicting edit is removed.
+`World::scenery_at(plot)` returns the same northwest anchor, template ID and size for every plot of a [large template](../frustum-content/README.md#large-scenery-templates). Generated sites require dry ground in one biome above beach height, with at most six Quad layers of relief. They avoid formations, special surfaces, building foundations and entrances, saved buildings and edits. The ground levels to the anchor height. Editing any part suppresses the entire generated site until the conflicting edit is removed.
 
 `place_structure` uses the requested plot as the northwest anchor. It can span different land biomes and grades. An explicit site takes one save edit and reserves the entire rectangle. Replace or clear it at the anchor. Regenerating any intersecting chunk removes the whole placement.
 
@@ -229,27 +229,28 @@ The [generator](src/landscape.rs) starts with 8-stud plots, then groups them int
 
 The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carries three little-endian signed 16-bit positions (X and Z in relative studs, Y in Quad layers relative to street level), two signed bytes for the tile's chunk offsets from the center, three signed normalized normal bytes, one flag byte (2 for a tile spanning 2 × 2 chunks), three sRGB bytes and a surface code (0 ocean, 1 lake, 2 river, 3–9 surface emission levels 1–7, 255 ordinary land).
 
-## Minas Tirith in Alpine
-
-Version 2 looks for one dry 7 × 7 chunk square entirely in Alpine. The seed, scales and pack determine the site. The world levels the footprint at the southern approach, blends the edges into the hills and clears vegetation. The city's 404 × 310 stud model comes from an [editable JSON blueprint](../../tools/landmarks/minas-tirith/README.md#multiplayer-blueprint). The Rust build packs the IDs and positions and computes a skyline for distant views. The detailed geometry and collision index are shared across world snapshots and initialized on first use.
-
-Use **? → View Minas Tirith** to move the explorer camera to the approach. On seed 201 the bundled scales place the approach at `[-384, -690]`. With all scales set to 1 it is at `[-32, 238]`. Walk north through the Great Gate and turn east to climb the outer wall. In multiplayer, the camera shortcut leaves the player in place. For a local test near the gate, start a separate server with `--db :memory: --seed 201 --spawn -3066 -5516`.
-
-`World::minas_tirith_approach()` returns the destination or `None` if no suitable site is found, the world uses version 1 or an older save has conflicting edits. When a saved plot or structure overlaps the graded area the existing work takes priority. The `skipMinasTirith` flag carries this decision to regions that cannot see the edit. The city consumes no save slots. Its occupied plots and approach are reserved against new edits.
-
-The minimum corner of a landmark part determines its owner. Rectangular decks split at chunk boundaries and into sections no larger than 8 × 8. Shaped parts such as roofs stay intact across seams. Queries for collision include incoming parts from neighboring plots and chunks. To export a complete landmark, include all its owning chunks.
-
 ## Generated buildings
 
-Set `buildingChance` from 0 to 100 for one attempt per 8 × 8 plot cell. The [Grassland biome](../../content/biomes/grassland.json) considers a site in 48% of eligible cells and selects a [template](../frustum-content/README.md#building-templates) from its weighted `buildings` list. Three house designs and a shop share that list. The [Glacier biome](../../content/biomes/glacier.json) uses the same system for a refuge defined brick by brick.
+Every biome selects [building templates](../frustum-content/README.md#building-templates) through its top-level `buildings` list. All generated buildings use the same plot ownership, collision checks, editing and save format. Use `World::building_at` on any plot of a building and `World::building_size` to get its dimensions after rotation.
 
-World generator 1 aligns the grid with chunks. Version 2 can shift it by half a chunk on either axis. A single building can span up to four chunks and keeps the same `home-<cellX>x<cellZ>` ID across them. The generator leaves the starting chunk `[0,0]` clear of buildings.
+- **Weighted entries** use `buildingChance` from 0 to 100. [Grassland](../../content/biomes/grassland.json) considers 48% of eligible cells and draws from three house designs and a shop. [Glacier](../../content/biomes/glacier.json) uses a refuge defined brick by brick. The seed determines the position and rotation. The shared cell grid starts at 8 × 8 plots and grows in whole chunks to accommodate the largest repeating design, its blending area and a two-plot approach. Generator 2 can shift it by half a chunk on either axis.
+- **Entries with `maxInstances`** use a bounded search in generator 2. The survey works outwards from spawn through a radius of 96 chunks. Sites face south, align to chunks and must fit entirely inside the selected dry biome. Each template has a separate limit in each biome. Capped entries leave the weighted grid spacing unchanged.
 
-The seed determines the template, position and rotation. The generator checks the rotated footprint for dry land within six Quads of the entrance height and looks for a clear approach two plots deep outside the entrance. It levels the foundation to meet the approach. A house occupies 3 × 3 plots, a shop 3 × 2 before rotation and a tower 2 × 2. For templates with explicit parts, the engine derives the footprint from their bounds. Use `World::building_at` to inspect a building from any occupied plot and `World::building_size` to get its dimensions after rotation.
+The survey rejects water, obstructed approaches, unsuitable relief and overlapping sites. [Placement settings](../frustum-content/README.md#instance-limits-and-placement) control grading. A 3 × 3 plot house, a 3 × 2 shop and a 2 × 2 tower use the default six-Quad elevation allowance. Explicit models can span up to 128 × 128 plots. The northwest plot determines the owning cell and the generated ID `home-<cellX>x<cellZ>`.
+
+Large buildings use plot-sized roof silhouettes on the horizon. A part belongs to the plot containing its minimum corner. Large rectangular decks split at chunk boundaries and into pieces no larger than 8 × 8 studs. Shaped parts such as roofs stay intact across seams. Collision queries include incoming parts from neighboring plots and chunks. To export a whole building, include all its owning chunks.
 
 The [house plan](../frustum-architecture/README.md#house-styles) generates the furnishings along with the shell. Walk straight between the bookcase and sofa to the kitchen or move left just inside the entrance to climb the stairs. The landing leads to a bedroom and bathroom. The furniture rotates with the house, uses the same collision checks as other bricks and takes no extra space in the save.
 
 Generated buildings take no save slots until modified. Changing a door stores the plan, and returning it to its original state frees the slot. An edit on an unmodified site replaces the entire generated building. To clear a saved building, use `remove_building` first. Removing a generated building leaves one terrain edit to keep the site clear. Regenerating that chunk restores the original building.
+
+### Minas Tirith in Alpine
+
+[Alpine](../../content/biomes/alpine.json) requests a maximum of one [Minas Tirith](../../content/templates/minas-tirith.json). Its [offline generator](../../tools/buildings/minas-tirith/README.md#multiplayer-blueprint) creates a 404 × 310 stud model. The game infers a 51 × 39 plot footprint and blends the occupied plots into the hills over three plots. The city shares the same creation and removal rules as other generated buildings.
+
+Use **? → View Minas Tirith** to move the explorer camera to the approach. On seed 201 the bundled scales place it at `[-386, -689]`. With all scales set to 1 it is at `[-42, 215]`. Walk north through the Great Gate and turn east to climb the outer wall. In multiplayer, the camera shortcut leaves the player in place. For a local test near the gate, start a separate server with `--db :memory: --seed 201 --spawn -3086 -5508`.
+
+`World::building_destinations()` returns the template ID and approach plot for each active capped building. The help menu uses these locations. If an edit suppresses a building, the server includes the conflict in streamed snapshots so all clients agree on its absence.
 
 ## Multi-plot construction
 
@@ -315,7 +316,7 @@ World saves include terrain, paving, building plans and door states. Player and 
 
 `World::new` creates a version 2 world. To reproduce version 1 terrain for a seed, use `World::new_with_version(seed, pack, 1)`. `World::restore` reads the generator version from the save before applying edits. Share the generator version and content pack along with a seed so other players can visit the same locations.
 
-[Version 2](src/terrain/regions.rs) places climate centers about 1,070 studs apart and warps their boundaries with two scales of noise. With the bundled settings, neighboring biomes share ground colors and vegetation across a band roughly 160 studs wide. Each plot keeps a single biome ID. Cold regions lift connected mountain ridges and keep snow across the valleys between peaks. The optional biome setting `world.peakBoost` raises high ground above layer 80. The extra height tapers toward neighboring biomes with a lower boost. Landmark placement checks the underlying slope and grades the entrance to meet the final terrain. Large ocean and lake basins retain 2 × 2 stud detail along the shore. A deterministic translation seeks dry starting ground without moving individual shorelines.
+[Version 2](src/terrain/regions.rs) places climate centers about 1,070 studs apart and warps their boundaries with two scales of noise. With the bundled settings, neighboring biomes share ground colors and vegetation across a band roughly 160 studs wide. Each plot keeps a single biome ID. Cold regions lift connected mountain ridges and keep snow across the valleys between peaks. The optional biome setting `world.peakBoost` raises high ground above layer 80. The extra height tapers toward neighboring biomes with a lower boost. For capped buildings, the survey checks the underlying slope and grades the foundation to meet the final entrance height. Large ocean and lake basins retain 2 × 2 stud detail along the shore. A deterministic translation seeks dry starting ground without moving individual shorelines.
 
 Both versions use integer coordinates. A plot uses the same inputs regardless of which neighboring chunks have loaded. The pack supplies all [biome IDs and settings](../frustum-content/README.md#world-biome-settings), including ground Brick IDs, climate ranges, terrain variation and weighted templates. A template can supply explicit parts with hexadecimal `brickId` values or name a building generator. Explicit parts can also reference other templates by name. One biome defines `world.water` for all water types. A land template starts at Y = 0 and occupies either one plot or a [larger site](#large-scenery).
 

@@ -188,6 +188,7 @@ function createPreload(module, source) {
       // A touched prediction invalidates its shared water halo as well.
       if (!changed || [...changed].some(k => ready.has(k) || pending.has(k) || replies.has(k))) clear();
       else if (changed.size) preparedFor = undefined;
+      if (changed && !init?.content && save.length) content = null;
       init = {module,seed,content,save,finishes};
     },
     clear,

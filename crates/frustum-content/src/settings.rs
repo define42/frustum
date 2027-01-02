@@ -60,8 +60,6 @@ pub struct BiomeSettings {
     pub green_tint: bool,
     /// Keep peaks when sampling the distant landscape.
     pub preserve_peaks: bool,
-    /// Allow the shared city landmark on suitable sites in this biome.
-    pub landmark: bool,
     /// Percentage of root formation cells to try, including linked shapes.
     #[schemars(range(max = 100))]
     pub formation_chance: u8,
@@ -90,7 +88,6 @@ impl Default for BiomeSettings {
             peak_boost: 0,
             green_tint: false,
             preserve_peaks: false,
-            landmark: false,
             formation_chance: 100,
             formations: Vec::new(),
             particles: Vec::new(),

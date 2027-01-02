@@ -24,7 +24,6 @@ impl LakeSites {
         &self,
         world: &'a World,
         caves: &CaveSites,
-        landmark: Option<crate::landmark::Site>,
         plot: [i32; 2],
         surface: &mut Surface<&'a str>,
     ) {
@@ -80,7 +79,7 @@ impl LakeSites {
             .map(|s| s.accepted);
         let accepted = cached.unwrap_or_else(|| {
             let inspect = |p| {
-                if landmark.is_some_and(|l| l.index(p).is_some()) {
+                if world.sites.surveyed_at(p).is_some() {
                     return false;
                 }
                 let mut base = sample(world.generator, p, &world.pack);

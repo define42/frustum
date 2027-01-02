@@ -23,6 +23,17 @@ struct Session {
 }
 
 impl Session {
+    fn install(&mut self, mut world: World) -> Result<Vec<u8>, String> {
+        let result = serde_json::to_vec(world.changes()).map_err(|e| e.to_string())?;
+        if let Some(previous) = &mut self.world {
+            world.reuse_shores(previous);
+        }
+        self.world = Some(world);
+        self.landscape = None;
+        self.player = None;
+        Ok(result)
+    }
+
     fn reset_camera(&mut self) {
         self.chase = Default::default();
         self.steps = Default::default();
@@ -70,6 +81,17 @@ pub extern "C" fn init_region(seed: u32, pack_len: usize) -> *const u8 {
     initialize(seed, pack_len, World::restore_region)
 }
 
+/// Apply another snapshot of the same world without decoding all templates again.
+#[no_mangle]
+pub extern "C" fn replace_region() -> *const u8 {
+    output(|s| {
+        let previous = s.world.as_ref().ok_or("Missing world")?;
+        let changes = serde_json::from_slice(&s.input).map_err(|e| e.to_string())?;
+        let world = previous.replace_region(changes)?;
+        s.install(world)
+    })
+}
+
 fn initialize(
     seed: u32,
     pack_len: usize,
@@ -78,7 +100,7 @@ fn initialize(
     output(|s| {
         let (bytes, save) = s.input.split_at_checked(pack_len).ok_or("Missing pack")?;
         let pack = Pack::from_bytes(bytes)?;
-        let mut world = if save.is_empty() {
+        let world = if save.is_empty() {
             World::configured(seed, pack)?
         } else {
             restore(
@@ -86,14 +108,7 @@ fn initialize(
                 pack,
             )?
         };
-        let result = serde_json::to_vec(world.changes()).map_err(|e| e.to_string())?;
-        if let Some(previous) = &mut s.world {
-            world.reuse_shores(previous);
-        }
-        s.world = Some(world);
-        s.landscape = None;
-        s.player = None;
-        Ok(result)
+        s.install(world)
     })
 }
 
@@ -118,12 +133,33 @@ pub extern "C" fn read_map_colors() -> *const u8 {
     })
 }
 
-/// Explorer destination in plot coordinates, or null when the site is absent.
+/// Surveyed building IDs and approach plots for the explorer.
 #[no_mangle]
-pub extern "C" fn minas_tirith_approach() -> *const u8 {
+pub extern "C" fn building_destinations() -> *const u8 {
     output(|s| {
-        let plot = s.world.as_ref().and_then(World::minas_tirith_approach);
-        serde_json::to_vec(&plot).map_err(|e| e.to_string())
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        serde_json::to_vec(&world.building_destinations()).map_err(|e| e.to_string())
+    })
+}
+
+/// Extents in plots for invalidating the viewer's cached chunks and pages.
+/// Include suppressed sites so restoring their terrain refreshes all parts.
+#[no_mangle]
+pub extern "C" fn building_extents() -> *const u8 {
+    output(|s| {
+        let world = s.world.as_ref().ok_or("Missing world")?;
+        let sizes = world
+            .changes()
+            .buildings
+            .iter()
+            .map(|building| world.building_size(&building.id).ok_or("Missing building"))
+            .collect::<Result<Vec<_>, _>>()?;
+        serde_json::to_vec(&serde_json::json!({
+            "sizes": sizes,
+            "margin": world.repeating_building_margin(),
+            "surveyed": world.surveyed_footprints().collect::<Vec<_>>(),
+        }))
+        .map_err(|e| e.to_string())
     })
 }
 

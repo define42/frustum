@@ -113,15 +113,34 @@ impl<'a> Resolver<'a> {
                 self.stack.join(" -> ")
             ));
         }
-        let (parts, generator) = match assets.get(id) {
+        let (parts, generator, blueprint) = match assets.get(id) {
             Some(Asset::Template {
-                parts, generator, ..
-            }) => (parts, generator),
+                parts,
+                generator,
+                blueprint,
+                ..
+            }) => (parts, generator, blueprint),
             Some(Asset::Biome { .. }) => return Err(format!("cannot place biome {id}")),
             None => return Err(format!("unknown template {id}")),
         };
         if self.stack.len() >= MAX_DEPTH {
             return Err(format!("template depth exceeds {MAX_DEPTH} at {id}"));
+        }
+        if let Some(model) = blueprint {
+            if generator.is_some() || !parts.is_empty() {
+                return Err(format!(
+                    "{id}: specify exactly one of parts, generator or blueprint"
+                ));
+            }
+            if model.parts.is_empty() {
+                return Err(format!("{id}: load the blueprint from a content directory"));
+            }
+            for p in model.parts.iter() {
+                self.budget.charge(p)?;
+            }
+            self.cache.insert(id.to_owned(), model.parts.clone());
+            self.depth.insert(id, 1);
+            return Ok(1);
         }
         if let Some(generator) = generator {
             if !parts.is_empty() {
@@ -136,7 +155,7 @@ impl<'a> Resolver<'a> {
                 p.key = format!("p{i:05}");
                 self.budget.charge(p)?;
             }
-            self.cache.insert(id.to_owned(), out);
+            self.cache.insert(id.to_owned(), out.into());
             self.depth.insert(id, 1);
             return Ok(1);
         }
@@ -174,7 +193,7 @@ impl<'a> Resolver<'a> {
                     if child.len() > MAX_PARTS - out.len() {
                         return Err(too_many());
                     }
-                    for leaf in child {
+                    for leaf in child.iter() {
                         let p = nested(part, leaf).map_err(context)?;
                         self.budget.charge(&p)?;
                         out.push(p);
@@ -184,7 +203,7 @@ impl<'a> Resolver<'a> {
         }
         self.stack.pop();
         out.sort_unstable_by(|a, b| a.key.cmp(&b.key));
-        self.cache.insert(id.to_owned(), out);
+        self.cache.insert(id.to_owned(), out.into());
         self.depth.insert(id, depth);
         Ok(depth)
     }
@@ -216,6 +235,8 @@ mod tests {
     fn template(id: &str, parts: Vec<Reference>) -> Asset {
         Asset::Template {
             generator: None,
+            placement: Default::default(),
+            blueprint: None,
             id: id.into(),
             version: 1,
             parts,

@@ -25,6 +25,8 @@ fn scenery_biome(template: &str) -> Asset {
 fn clay(version: u32) -> Asset {
     Asset::Template {
         generator: None,
+        placement: Default::default(),
+        blueprint: None,
         id: "clay".into(),
         version,
         parts: vec![Reference::brick("base", "0x17300003678CB001", [0; 3], 0)],
@@ -103,13 +105,13 @@ fn building_rules_are_opt_in_and_checked_when_compiling_biomes() {
         Registry::new(edited)?.compile()
     };
     let plain = compile(0).unwrap();
-    assert!(plain.starts_with(b"FRCP\x0D"));
+    assert!(plain.starts_with(b"FRCP\x0E"));
     assert_eq!(
         Pack::from_bytes(&plain).unwrap().building_chance("forest"),
         0
     );
     let bytes = compile(48).unwrap();
-    assert!(bytes.starts_with(b"FRCP\x0D"));
+    assert!(bytes.starts_with(b"FRCP\x0E"));
     let updated = Pack::from_bytes(&bytes).unwrap();
     assert_eq!(updated.building_chance("forest"), 48);
     assert_eq!(updated.building_chance("desert"), 0);
@@ -172,6 +174,8 @@ fn identity_and_layout_checks_precede_writes() {
         assert!(!valid_id(id));
         let bad = Asset::Template {
             generator: None,
+            placement: Default::default(),
+            blueprint: None,
             id: id.into(),
             version: 1,
             parts: vec![Reference::brick("base", "0x17300003678CB001", [0; 3], 0)],
@@ -223,6 +227,8 @@ fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
     let registry = template_fixtures();
     let monument = Asset::Template {
         generator: None,
+        placement: Default::default(),
+        blueprint: None,
         id: "monument".into(),
         version: 1,
         parts: vec![
@@ -269,6 +275,8 @@ fn invalidating_a_dependent_biome_aborts_the_whole_update() {
     // A wider pier is valid by itself, but the nested gate now exceeds 32 studs.
     let invalid = Asset::Template {
         generator: None,
+        placement: Default::default(),
+        blueprint: None,
         id: "pier".into(),
         version: 2,
         parts: vec![Reference::brick("wide", "0x17300003678CB01F", [0; 3], 0)],
@@ -394,4 +402,164 @@ fn removed_house_fields_are_rejected() {
     let mut old = base;
     old["houseChance"] = json!(50);
     assert!(serde_json::from_value::<Asset>(old).is_err());
+}
+
+#[test]
+fn large_templates_use_the_same_building_pool_and_separate_instance_limits() {
+    let registry = |entries: serde_json::Value, entrance: i32| {
+        let span: Asset = serde_json::from_value(json!({
+            "kind":"template", "id":"market", "version":1,
+            "parts":[
+                {"key":"west","brickId":"0x17300003678CB001","at":[-34,0,0]},
+                {"key":"east","brickId":"0x17300003678CB001","at":[44,0,0]}
+            ],
+            "placement":{"entranceX":entrance, "maxElevationDifference":42,
+                         "flattenTerrain":false, "blendRadius":5}
+        }))
+        .unwrap();
+        let town = serde_json::from_value(json!({
+            "kind":"biome", "id":"town", "version":1, "ground":"0x173000039BDFB4E7",
+            "temperature":[-50,50], "moisture":[0,100], "density":0,
+            "buildingChance":70, "buildings":entries
+        }))
+        .unwrap();
+        Registry::new([span, clay(1), town])
+    };
+    let entries = json!([{"template":"market","maxInstances":2},{"template":"clay"}]);
+    let draft = registry(entries.clone(), -21).unwrap();
+    let pack = Pack::from_bytes(&draft.compile().unwrap()).unwrap();
+    assert_eq!(pack.footprint("market").unwrap().size, [10, 1]);
+    let rules = pack.placement("market");
+    assert_eq!(rules.entrance_x, Some(-21));
+    assert_eq!(rules.max_elevation_difference, 42);
+    assert!(!rules.flatten_terrain);
+    assert_eq!(rules.blend_radius, 5);
+    assert_eq!(pack.placement("clay"), Default::default());
+    assert!(pack.repeating_building_templates().eq(["clay"]));
+    assert!(pack.limited_buildings().eq([("town", "market", 2)]));
+    assert!(pack.building_templates().eq(["clay", "market"]));
+    for n in 0..10 {
+        assert_eq!(pack.building("town", n), Some("clay"));
+    }
+    let repeat = registry(json!([{"template":"market","weight":2}]), -21).unwrap();
+    assert_eq!(
+        Pack::from_bytes(&repeat.compile().unwrap())
+            .unwrap()
+            .building("town", 0),
+        Some("market")
+    );
+    assert!(Registry::new([
+        draft.get("market").unwrap().clone(),
+        scenery_biome("market")
+    ])
+    .unwrap_err()
+    .contains("32×32"));
+    assert!(registry(entries, 46).unwrap_err().contains("entranceX"));
+    for choices in [
+        json!([{"template":"market","maxInstances":0}]),
+        json!([{"template":"market","maxInstances":65}]),
+        json!([{"template":"market","maxInstances":2,"weight":4}]),
+        json!([{"template":"market","maxInstances":2},{"template":"market"}]),
+        json!([{"template":"market"},{"template":"market","maxInstances":2}]),
+        json!([{"template":"market","maxInstances":1},{"template":"market","maxInstances":2}]),
+    ] {
+        assert!(registry(choices, 10).is_err());
+    }
+}
+
+#[test]
+fn placement_and_instance_rules_are_scoped_to_their_sources() {
+    let mut definition = serde_json::to_value(clay(1)).unwrap();
+    definition["placement"] = json!({"blendRadius":17});
+    let asset: Asset = serde_json::from_value(definition.clone()).unwrap();
+    assert!(Registry::new([asset]).unwrap_err().contains("blendRadius"));
+    definition["placement"] = json!({"maxInstances":1});
+    assert!(serde_json::from_value::<Asset>(definition).is_err());
+    let mut site = serde_json::to_value(scenery_biome("clay")).unwrap();
+    site["scenery"][0]["maxInstances"] = json!(1);
+    assert!(serde_json::from_value::<Asset>(site).is_err());
+}
+
+fn compressed_blueprint(data: serde_json::Value) -> Vec<u8> {
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    serde_json::to_writer(&mut gzip, &data).unwrap();
+    gzip.finish().unwrap()
+}
+
+#[test]
+fn blueprint_is_a_normal_template_in_drafts_seeds_and_published_packs() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let templates = source.join("templates");
+    fs::create_dir_all(&templates).unwrap();
+    let model = |x| {
+        compressed_blueprint(json!({
+            "version":1,"name":"Plinth","parts":[
+                {"instanceId":2,"brickId":"0x17300003678CB001","at":[x,-5,8]},
+                {"brickId":"0x17300003678CB001","at":[x,-1,8]}
+            ]
+        }))
+    };
+    let definition = json!({"kind":"template","id":"plinth","version":1,"blueprint":true});
+    fs::write(templates.join("plinth.json"), definition.to_string()).unwrap();
+    assert!(Registry::load(&source).is_err());
+    fs::write(templates.join("plinth.json.gz"), model(11)).unwrap();
+    fs::write(templates.join("unused.json.gz"), "unrelated").unwrap();
+    let root = dir.path().join("draft");
+    let mut store = Store::open_or_seed(&root, &source).unwrap();
+    let path = root.join("templates/plinth.json.gz");
+    assert_eq!(fs::read(&path).unwrap(), model(11));
+    assert!(!root.join("templates/unused.json.gz").exists());
+    let draft = store.registry();
+    assert_eq!(
+        serde_json::to_value(draft.get("plinth").unwrap()).unwrap(),
+        definition
+    );
+    let rebuilt = Registry::new(draft.iter().cloned()).unwrap();
+    let parts = rebuilt.resolve("plinth").unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].at, [11, 4, 8]);
+    assert_eq!(parts[1].at, [11, 0, 8]);
+    let release = store.publish().unwrap();
+    fs::write(&path, model(15)).unwrap();
+    assert!(store.publish().unwrap_err().contains("changed on disk"));
+    store.reload().unwrap();
+    let updated = store.publish().unwrap();
+    fs::remove_file(&path).unwrap();
+    let old = store.release(release).unwrap();
+    let new = store.release(updated).unwrap();
+    assert_ne!(old.checksum(), new.checksum());
+    assert_eq!(old.resolve("plinth").unwrap(), parts);
+    assert_eq!(new.resolve("plinth").unwrap()[1].at, [15, 0, 8]);
+}
+
+#[test]
+fn malformed_or_ambiguous_blueprints_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("templates");
+    fs::create_dir_all(&path).unwrap();
+    let mut tpl = json!({"kind":"template","id":"hall","version":1,"blueprint":true});
+    fs::write(path.join("hall.json"), tpl.to_string()).unwrap();
+    let part = json!({"instanceId":3,"brickId":"0x17300003678CB001","at":[0,-1,0]});
+    let file = path.join("hall.json.gz");
+    for invalid in [
+        json!({"version":2,"parts":[part]}),
+        json!({"version":1,"parts":[]}),
+        json!({"version":1,"parts":[part,part]}),
+        json!({"version":1,"parts":[{"brickId":"bad","at":[0,0,0]}]}),
+        json!({"version":1,"parts":[{"brickId":"0x17300003678CB001","at":[0,-2147483648,0]}]}),
+    ] {
+        fs::write(&file, compressed_blueprint(invalid)).unwrap();
+        assert!(Registry::load(root).is_err());
+    }
+    let data = compressed_blueprint(json!({"version":1,"parts":[part]}));
+    fs::write(&file, &data[..data.len() - 1]).unwrap();
+    assert!(Registry::load(root).is_err());
+    fs::write(&file, &data).unwrap();
+    tpl["generator"] = json!({"type":"shop"});
+    fs::write(path.join("hall.json"), tpl.to_string()).unwrap();
+    assert!(Registry::load(root).is_err());
+    tpl["blueprint"] = json!(false);
+    assert!(serde_json::from_value::<Asset>(tpl).is_err());
 }

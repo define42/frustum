@@ -32,7 +32,7 @@ impl World {
         let [dx, dz] = terrain::waterfall(self.generator, [x, z], &self.pack)?;
         let source = [x.checked_add(dx)?, z.checked_add(dz)?];
         // Don't pour water out of a newly built wall or an edited bank.
-        if self.landmark_reserved(source)
+        if self.blending_home(source).is_some()
             || self.edit(source).is_some()
             || self.lots.contains_key(&source)
             || self.home_at(source).is_some()

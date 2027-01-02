@@ -9,8 +9,8 @@ use frustum_content::Pack;
 use frustum_mcp::live_render::{Figure, Snapshot};
 use frustum_world::live::{ControllerId, Edit, Inspect, Operation, Walk};
 use frustum_world::{
-    chunk_of, origin, Changes, Input, Player, State, WaterSimulation, World, WorldAction,
-    WorldBrickId, LOCAL_REACH, STUDS,
+    origin, Changes, Input, Player, State, WaterSimulation, World, WorldAction, WorldBrickId,
+    LOCAL_REACH, PLOTS, STUDS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -295,29 +295,41 @@ impl Region {
     // generator and pack, so a pristine chunk costs no network bandwidth.
     fn changes(self, world: &World) -> Changes {
         let all = world.changes();
+        let first = self.center.map(|c| (c - self.radius).saturating_mul(PLOTS));
+        let last = self.center.map(|c| {
+            (c + self.radius)
+                .saturating_mul(PLOTS)
+                .saturating_add(PLOTS - 1)
+        });
         let intersects = |plot: [i32; 2], size: [i32; 2]| {
-            let first = chunk_of(plot);
-            let last = chunk_of(std::array::from_fn(|i| plot[i].saturating_add(size[i] - 1)));
-            (0..2).all(|i| {
-                first[i] <= self.center[i] + self.radius && last[i] >= self.center[i] - self.radius
-            })
+            (0..2).all(|i| plot[i] <= last[i] && plot[i] + (size[i] - 1) >= first[i])
         };
-        let relevant = |plot: [i32; 2], size: [i32; 2]| {
-            if intersects(plot, size) {
+        let margin = world
+            .repeating_building_margin()
+            .max(frustum_content::MAX_SCENERY_PLOTS - 1);
+        let mut surveyed: Vec<_> = world.surveyed_buildings().collect();
+        let mut relevant = |plot: [i32; 2], size: [i32; 2]| {
+            let end: [i32; 2] = std::array::from_fn(|i| plot[i] + (size[i] - 1));
+            // The explorer lists destinations even outside the camera region.
+            // One conflicting change per surveyed building suffices to hide
+            // it everywhere. An edit in its blend alone doesn't displace it.
+            let before = surveyed.len();
+            surveyed.retain(|(site, extent)| {
+                (0..2).any(|i| end[i] < site[i] || plot[i] >= site[i] + extent[i])
+            });
+            if before != surveyed.len() || intersects(plot, size) {
                 return true;
             }
-            let margin = frustum_content::MAX_SCENERY_PLOTS - 1;
-            if !intersects(
-                plot.map(|p| p.saturating_sub(margin)),
-                size.map(|n| n + 2 * margin),
-            ) {
-                return false;
-            }
             // A neighbouring edit can displace the part of a natural site
-            // that would otherwise be regenerated inside this region.
-            (0..size[1]).any(|z| {
-                (0..size[0]).any(|x| {
-                    let p = [plot[0] + x, plot[1] + z];
+            // that would otherwise be regenerated inside this region. Clip
+            // large saved buildings before checking individual plots.
+            let nearby = |i: usize| {
+                plot[i].max(first[i].saturating_sub(margin))
+                    ..=end[i].min(last[i].saturating_add(margin))
+            };
+            nearby(1).any(|z| {
+                nearby(0).any(|x| {
+                    let p = [x, z];
                     world
                         .building_proposal(p)
                         .is_some_and(|(anchor, size)| intersects(anchor, size))
@@ -1215,7 +1227,7 @@ impl Game {
 mod tests {
     use super::*;
     use frustum_content::{Pack, Registry};
-    use frustum_world::Paving;
+    use frustum_world::{chunk_of, Paving};
     use tokio::sync::oneshot::error::TryRecvError;
 
     fn game() -> Game {
@@ -2357,6 +2369,81 @@ mod tests {
         let hidden = World::restore(view.changes(&world), pack()).unwrap();
         assert!(hidden.building_at(visible).is_none());
         assert_eq!(hidden.plot(visible).unwrap(), world.plot(visible).unwrap());
+    }
+
+    fn wide_building_pack(choice: Value) -> Vec<u8> {
+        let assets: Vec<frustum_content::Asset> = serde_json::from_value(json!([
+            {"kind":"biome","id":"plain","version":1,"ground":"0x1730000159D3B4E7",
+             "temperature":[-50,50],"moisture":[0,100],"density":0,
+             "world":{"roughness":0,"elevationOffset":12},
+             "buildingChance":100,"buildings":[choice]},
+            {"kind":"biome","id":"sea","version":1,"ground":"0x17300000C8F3B4E7",
+             "temperature":[-50,50],"moisture":[0,100],"density":0,
+             "world":{"water":{"beachBiome":"plain","reclaimedLand":"plain",
+                 "terrain":{"oceans":false,"lakes":false,"riverWidth":0}}}},
+            {"kind":"template","id":"hall","version":1,
+             "placement":{"blendRadius":3,"maxElevationDifference":48},
+             "parts":[
+                {"key":"west","brickId":"0x1730000159D3B4E7","at":[0,0,0]},
+                {"key":"east","brickId":"0x1730000159D3B4E7","at":[88,0,0]}
+             ]}
+        ]))
+        .unwrap();
+        Registry::new(assets).unwrap().compile().unwrap()
+    }
+
+    #[test]
+    fn an_edit_at_the_far_end_of_a_repeating_building_hides_its_visible_blend() {
+        let bytes = wide_building_pack(json!({"template":"hall","weight":1}));
+        let pack = || Pack::from_bytes(&bytes).unwrap();
+        let mut world = World::new(80, pack()).unwrap();
+        let building = (24..48)
+            .find_map(|z| (24..48).find_map(|x| world.building_at([x, z])))
+            .unwrap();
+        let size = world.building_size(&building.id).unwrap();
+        let long = usize::from(size[1] > size[0]);
+        let mut far = building.plot;
+        far[long] += size[long] - 1;
+        let mut blend = building.plot;
+        blend[long] -= 3;
+        let view = Region {
+            center: chunk_of(blend),
+            radius: 0,
+        };
+        assert!(!view.contains(chunk_of(far)));
+        world.edit_terrain(far, 32).unwrap();
+        world.edit_terrain([0, 0], 24).unwrap();
+        let changes = view.changes(&world);
+        assert_eq!(changes.edits.len(), 1);
+        assert_eq!(changes.edits[0].plot, far);
+        let hidden = World::restore(changes, pack()).unwrap();
+        assert!(hidden.building_at(building.plot).is_none());
+        assert_eq!(hidden.plot(blend).unwrap(), world.plot(blend).unwrap());
+    }
+
+    #[test]
+    fn only_one_distant_change_is_needed_to_suppress_an_explorer_destination() {
+        let bytes = wide_building_pack(json!({"template":"hall","maxInstances":1}));
+        let pack = || Pack::from_bytes(&bytes).unwrap();
+        let mut world = World::new(80, pack()).unwrap();
+        let (plot, size) = world.surveyed_buildings().next().unwrap();
+        let view = Region {
+            center: [0; 2],
+            radius: 0,
+        };
+        assert!(!view.contains(chunk_of(plot)));
+        world.edit_terrain([plot[0] - 1, plot[1]], 24).unwrap();
+        assert_eq!(world.building_destinations().len(), 1);
+        assert!(view.changes(&world).edits.is_empty());
+        world.edit_terrain(plot, 30).unwrap();
+        world
+            .edit_terrain([plot[0] + size[0] - 1, plot[1]], 32)
+            .unwrap();
+        let changes = view.changes(&world);
+        assert_eq!(changes.edits.len(), 1);
+        assert_eq!(changes.edits[0].plot, plot);
+        let hidden = World::restore(changes, pack()).unwrap();
+        assert!(hidden.building_destinations().is_empty());
     }
 
     #[test]

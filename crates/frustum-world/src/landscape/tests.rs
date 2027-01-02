@@ -168,7 +168,14 @@ fn roof_pitch_and_coverage_survive_rotation_and_four_chunk_clipping() {
 #[test]
 fn white_tower_keeps_its_height_across_all_skyline_resolutions() {
     let world = world(201, crate::GENERATOR_VERSION);
-    let center = world.landmark.unwrap().origin.map(|p| p / PLOTS + 3);
+    let [x, z] = world.building_destinations()[0].1;
+    let city = world.building_at([x, z - 1]).unwrap();
+    let [u, v] = world
+        .pack()
+        .footprint(city.template.as_deref().unwrap())
+        .unwrap()
+        .offset;
+    let center = crate::chunk_of([city.plot[0] + u / PLOT_STUDS, city.plot[1] + v / PLOT_STUDS]);
     let peak = |mesh: &Mesh| mesh.vertices.iter().map(|v| v.point[1]).max().unwrap();
     let tower = peak(&tile(&world, center, 1).unwrap());
     assert!(tower > 255);

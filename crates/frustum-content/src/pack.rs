@@ -8,14 +8,19 @@ use frustum_brick::id::BrickId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"FRCP\x0D";
+const MAGIC: &[u8] = b"FRCP\x0E";
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 // Postcard uses numeric enum tags. Keep this layout separate from the
 // internally tagged JSON schema. Bump MAGIC when changing the wire layout.
 #[derive(Serialize, Deserialize)]
-enum Entry {
-    Template(Vec<Placement>, Option<crate::Generator>),
+enum Entry<'a> {
+    Template(
+        Vec<Placement>,
+        Option<crate::Generator>,
+        crate::BuildingPlacement,
+    ),
+    Blueprint(#[serde(borrow)] &'a [u8], crate::BuildingPlacement),
     Biome {
         ground: u64,
         world: Box<crate::BiomeSettings>,
@@ -26,11 +31,11 @@ enum Entry {
         scenery_chance: u8,
         scenery: Vec<Weighted>,
         vegetation: Vec<Weighted>,
-        buildings: Vec<Weighted>,
+        buildings: Vec<crate::BuildingChoice>,
     },
 }
 
-type Entries = BTreeMap<String, (u32, Entry)>;
+type Entries<'a> = BTreeMap<String, (u32, Entry<'a>)>;
 
 impl Registry {
     /// Compile validated definitions to a deterministic, versioned Postcard pack.
@@ -39,9 +44,17 @@ impl Registry {
         for asset in self.iter() {
             let id = asset.id();
             let entry = match asset {
-                Asset::Template { generator, .. } => {
-                    Entry::Template(self.resolved[id].clone(), generator.clone())
-                }
+                Asset::Template {
+                    generator,
+                    placement,
+                    blueprint,
+                    ..
+                } => match blueprint {
+                    Some(source) => Entry::Blueprint(&source.data, *placement),
+                    None => {
+                        Entry::Template(self.resolved[id].to_vec(), generator.clone(), *placement)
+                    }
+                },
                 Asset::Biome {
                     ground,
                     world,
@@ -96,6 +109,7 @@ pub struct Pack {
     resolved: Resolved,
     biomes: biome::Biomes,
     generators: BTreeMap<String, crate::Generator>,
+    placements: BTreeMap<String, crate::BuildingPlacement>,
 }
 
 impl Pack {
@@ -121,18 +135,27 @@ impl Pack {
         let mut index = BTreeMap::new();
         let mut resolved = Resolved::new();
         let mut definitions = Assets::new();
+        let mut placements = BTreeMap::new();
 
         for (id, (version, entry)) in entries {
             if !valid_id(&id) || version == 0 {
                 return Err(format!("Invalid pack entry {id:?}"));
             }
             let kind = match &entry {
-                Entry::Template(..) => "template",
+                Entry::Template(_, _, placement) | Entry::Blueprint(_, placement) => {
+                    placement.validate()?;
+                    placements.insert(id.clone(), *placement);
+                    "template"
+                }
                 Entry::Biome { .. } => "biome",
             };
             index.insert(id.clone(), Metadata { kind, version });
             let parts = match entry {
-                Entry::Template(parts, generator) => {
+                Entry::Blueprint(data, _) => {
+                    resolved.insert(id, crate::Blueprint::unpack(data)?);
+                    continue;
+                }
+                Entry::Template(parts, generator, placement) => {
                     if let Some(generator) = generator {
                         generator.validate()?;
                         definitions.insert(
@@ -141,6 +164,8 @@ impl Pack {
                                 id: id.clone(),
                                 version,
                                 generator: Some(generator),
+                                blueprint: None,
+                                placement,
                                 parts: Vec::new(),
                             },
                         );
@@ -194,9 +219,12 @@ impl Pack {
                     .brick()
                     .map_err(|e| e.to_string())?;
             }
-            resolved.insert(id, parts);
+            resolved.insert(id, parts.into());
         }
         let biomes = biome::prepare(&definitions, &resolved)?;
+        for (name, placement) in &placements {
+            placement.check_entrance(name, &biomes)?;
+        }
         let generators = definitions
             .into_iter()
             .filter_map(|(id, asset)| match asset {
@@ -209,6 +237,7 @@ impl Pack {
         Ok(Self {
             checksum: actual,
             generators,
+            placements,
             index,
             resolved,
             biomes,
@@ -272,6 +301,20 @@ impl Pack {
         self.biomes.building_templates()
     }
 
+    /// Building templates eligible for an uncapped cell draw.
+    pub fn repeating_building_templates(&self) -> impl Iterator<Item = &str> {
+        self.biomes.repeating_building_templates()
+    }
+
+    /// Biome, template and maximum count for each independent site survey.
+    pub fn limited_buildings(&self) -> impl Iterator<Item = (&str, &str, u16)> {
+        self.biomes.limited_buildings()
+    }
+
+    pub fn placement(&self, id: &str) -> crate::BuildingPlacement {
+        self.placements.get(id).copied().unwrap_or_default()
+    }
+
     pub fn generator(&self, id: &str) -> Option<&crate::Generator> {
         self.generators.get(id)
     }
@@ -326,6 +369,9 @@ impl Pack {
     }
 
     pub fn footprint(&self, id: &str) -> Result<crate::Footprint, String> {
+        if let Some(bounds) = self.biomes.footprints.get(id) {
+            return Ok(*bounds);
+        }
         biome::footprint(self.resolve(id)?)
     }
 
@@ -352,7 +398,15 @@ impl Pack {
     pub fn resolve(&self, id: &str) -> Result<&[Placement], String> {
         self.resolved
             .get(id)
-            .map(Vec::as_slice)
+            .map(AsRef::as_ref)
+            .ok_or_else(|| format!("Unknown template {id:?}"))
+    }
+
+    /// Share a resolved template with caches that outlive a pack snapshot.
+    pub fn shared_parts(&self, id: &str) -> Result<std::sync::Arc<[Placement]>, String> {
+        self.resolved
+            .get(id)
+            .cloned()
             .ok_or_else(|| format!("Unknown template {id:?}"))
     }
 

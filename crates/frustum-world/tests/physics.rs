@@ -251,6 +251,8 @@ fn rotated_cottage_roof_and_walls_exclude_spawn_on_occupied_ground() {
 fn seated_figures_reach_past_both_plot_edges_after_rotation() {
     let mut assets: Vec<_> = registry().iter().cloned().collect();
     assets.push(Asset::Template {
+        blueprint: Default::default(),
+        placement: Default::default(),
         generator: None,
         id: "pair".into(),
         version: 1,

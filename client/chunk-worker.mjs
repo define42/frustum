@@ -13,7 +13,7 @@ function geometry({meshId}, detail = 0, hidden) {
 
 self.onmessage = ({data:{init, generation, jobs}}) => {
   if (init) {
-    api = workerWorld(init);
+    api = workerWorld(init,api);
     finishes = init.finishes;
     designs.clear();
     templates.clear();

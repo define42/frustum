@@ -537,6 +537,7 @@ name = "frustum-content"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "flate2",
  "frustum-architecture",
  "frustum-brick",
  "frustum-placement",
@@ -626,7 +627,6 @@ dependencies = [
 name = "frustum-world"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "frustum-architecture",
  "frustum-brick",
  "frustum-camera",

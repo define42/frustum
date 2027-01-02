@@ -255,11 +255,11 @@ To reapply a previous release, repeat step 4 with its number and the current liv
 
 Remote MCP starts with a private copy of the game’s source library. For stdio, add `--content-dir /absolute/path/to/content` to enable these tools. The directory holds editable JSON definitions in `templates/` and `biomes/`, each named after its asset ID. Changes persist across sessions independently of model undo.
 
-If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v13` beside the game database and leaves earlier workspaces intact.
+If you used a previous pack format, [upgrade your library](../crates/frustum-content/README.md#upgrade-a-library) before starting MCP. A remote server seeds a new working copy in `mcp/content-v14` beside the game database and leaves earlier workspaces intact.
 
 In a template with explicit `parts`, give each part a unique `key`, its grid position `at` and either a `brickId` for one brick or an `asset` naming another template. Optional `direction` adds clockwise quarter turns. A biome’s `ground` holds the Brick ID of a studded 8 × 8 Quad brick. Write [Brick IDs](../docs/brick-id.md) as hex strings so all 64 bits survive JSON round trips.
 
-For a [procedural building template](../crates/frustum-content/README.md#building-templates), supply a `generator` such as `{"type":"shop","palette":"coastal","doorDesigns":[0,3]}` and omit `parts`. Pass the template ID to `preview_template`. To generate buildings in a biome, add their template IDs and weights to `buildings` and set `buildingChance`.
+For a [procedural building template](../crates/frustum-content/README.md#building-templates), supply a `generator` such as `{"type":"shop","palette":"coastal","doorDesigns":[0,3]}` and omit `parts`. Pass the template ID to `preview_template`. For repeated buildings, add template IDs and weights to `buildings` and set `buildingChance`. Use `maxInstances` on an entry to [limit its count](../crates/frustum-content/README.md#instance-limits-and-placement) independently of the weighted draw. A template with `"blueprint":true` loads its parts from the adjacent `<id>.json.gz` in the content directory.
 
 Try these calls in an empty library. Create the post first, then place it in a meadow and change its top brick.
 

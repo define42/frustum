@@ -779,7 +779,7 @@ impl Frustum {
     }
 
     #[tool(
-        description = "Place a template on dry land at its northwest plot. Building templates create an interactive building. The footprint is inferred up to 4 × 4 plots (32 × 32 studs) and leveled to the anchor. The active model is unchanged.",
+        description = "Place a template on dry land at its northwest plot. Building templates create an interactive building. The footprint is inferred and leveled to the anchor. Buildings can span up to 128 × 128 plots. Scenery can span up to 4 × 4 plots. The active model is unchanged.",
         annotations(open_world_hint = false)
     )]
     async fn place_structure(&self, Parameters(args): Parameters<Place>) -> CallToolResult {

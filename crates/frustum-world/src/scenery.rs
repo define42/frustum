@@ -1,10 +1,9 @@
 //! Large scenery uses the same ownership, contact masks and incoming
 //! colliders as architecture. The site, not a loaded chunk, owns placement.
 use super::{
-    building_parts::{partition, BuildingPlot},
-    terrain, Edit, World, MAX_FEATURE_PARTS, PLOTS, PLOT_STUDS,
+    building_parts::{check_parts, partition, split, BuildingPlot},
+    terrain, Edit, World, PLOTS, PLOT_STUDS, STUDS,
 };
-use frustum_brick::{architecture::Piece, id::BrickId, Shape};
 use frustum_content::{Footprint, Placement, Scenery, MAX_SCENERY_PLOTS};
 use std::sync::{Mutex, OnceLock};
 
@@ -31,16 +30,6 @@ pub(super) struct Design {
     variants: [[OnceLock<Result<Vec<BuildingPlot>, String>>; SIDE]; SIDE],
 }
 
-fn extent(p: &Placement, offset: [i32; 2]) -> ([i32; 2], [i32; 2], Shape) {
-    let brick = BrickId::try_from(p.brick_id).unwrap().brick().unwrap();
-    let [x, _, z] = p.at;
-    (
-        [x + offset[0], z + offset[1]],
-        Piece::new(p.at, brick).footprint(),
-        brick.shape,
-    )
-}
-
 impl Design {
     pub(super) fn cached_plots(&self) -> impl Iterator<Item = &BuildingPlot> {
         self.variants
@@ -52,30 +41,15 @@ impl Design {
     }
 
     pub(super) fn new(bounds: Footprint, parts: &[Placement]) -> Result<Self, String> {
-        let mut blocked = [[false; SIDE]; 2];
-        // Count all touching parts, including beams whose owner may change
-        // after cutting. This bounds both exports and collision lookups.
-        let mut counts = [[0; SIDE]; SIDE];
-        for part in parts {
-            let (start, size, shape) = extent(part, bounds.offset);
-            let first = start.map(|s| (s / PLOT_STUDS) as usize);
-            let last: [usize; 2] =
-                std::array::from_fn(|i| ((start[i] + size[i] - 1) / PLOT_STUDS) as usize);
-            for row in &mut counts[first[1]..=last[1]] {
-                for n in &mut row[first[0]..=last[0]] {
-                    *n += 1;
-                    if *n > MAX_FEATURE_PARTS {
-                        return Err("scenery exceeds the world feature limit".into());
-                    }
-                }
-            }
-            if !matches!(shape, Shape::Brick | Shape::Tile) {
-                for i in 0..2 {
-                    blocked[i][first[i] + 1..last[i] + 1].fill(true);
-                }
-            }
+        if bounds.size.iter().any(|&n| n > MAX_SCENERY_PLOTS) {
+            return Err("Scenery templates must fit within 32×32 studs".into());
         }
-        crate::world_brick::check_unique(parts)?;
+        let mut blocked = [[false; SIDE]; 2];
+        check_parts(bounds, parts, |first, last| {
+            for i in 0..2 {
+                blocked[i][first[i] + 1..last[i] + 1].fill(true);
+            }
+        })?;
         Ok(Self {
             bounds,
             blocked,
@@ -99,68 +73,28 @@ impl Design {
         !self.blocked[0][x] && !self.blocked[1][z]
     }
 
-    /// Cut only rectangular parts along chunk boundaries. Buildings and
-    /// scenery must use identical brick IDs and anchors on either side.
-    pub(super) fn split(
-        &self,
-        parts: &[Placement],
-        anchor: [i32; 2],
-    ) -> Result<Vec<Placement>, String> {
-        if !self.fits(anchor) {
-            return Err("Shaped template part crosses a chunk edge".into());
-        }
-        let [x, z] = self.joints(anchor);
-        let cuts = [x, z].map(|n| n as i32 * PLOT_STUDS);
-        let mut pieces = Vec::with_capacity(parts.len());
-        for part in parts {
-            let ([u, v], [w, d], _) = extent(part, self.bounds.offset);
-            // Keep authored joints across plots. Only split rectangles
-            // where a chunk must be exportable on its own.
-            let split = |a: i32, n: i32, cut: i32| (cut > a && cut < a + n).then_some(cut);
-            let sx = split(u, w, cuts[0]);
-            let sz = split(v, d, cuts[1]);
-            if sx.is_none() && sz.is_none() {
-                pieces.push(Placement {
-                    at: [u, part.at[1], v],
-                    ..part.clone()
-                });
-                continue;
-            }
-            let xs = [u, sx.unwrap_or(u + w), u + w];
-            let zs = [v, sz.unwrap_or(v + d), v + d];
-            for &[z, b] in zs.array_windows() {
-                for &[x, r] in xs.array_windows() {
-                    if x == r || z == b {
-                        continue;
-                    }
-                    let mut id = BrickId::try_from(part.brick_id).unwrap().decode();
-                    let mut dimensions = [(r - x) as u8, (b - z) as u8];
-                    if id.direction % 2 == 1 {
-                        dimensions.swap(0, 1);
-                    }
-                    [id.studs_x, id.studs_z] = dimensions;
-                    pieces.push(Placement {
-                        at: [x, part.at[1], z],
-                        brick_id: BrickId::encode(id).unwrap().raw(),
-                        key: format!("{}@{x},{z}", part.key),
-                        swing: 0,
-                    });
-                }
-            }
-        }
-        if x != 0 || z != 0 {
-            crate::world_brick::check_unique(&pieces)?;
-        }
-        Ok(pieces)
-    }
-
     // Validate the actual split pieces. A collision on one chunk boundary
     // must not invalidate an uncut site or a different boundary.
     fn variant(&self, parts: &[Placement], anchor: [i32; 2]) -> Result<&[BuildingPlot], String> {
         let [x, z] = self.joints(anchor);
         self.variants[z][x]
             .get_or_init(|| {
-                let pieces = self.split(parts, anchor)?;
+                if !self.fits(anchor) {
+                    return Err("Shaped scenery part crosses a chunk edge".into());
+                }
+                let shifted = parts.iter().cloned().map(|mut p| {
+                    p.at[0] += self.bounds.offset[0];
+                    p.at[2] += self.bounds.offset[1];
+                    p
+                });
+                // Keep authored sizes unless a chunk edge crosses the part.
+                let pieces = if x == 0 && z == 0 {
+                    shifted.collect()
+                } else {
+                    let pieces = split(shifted, anchor, STUDS)?;
+                    crate::world_brick::check_unique(&pieces)?;
+                    pieces
+                };
                 Ok(partition(self.bounds.size.map(|n| n * PLOT_STUDS), pieces))
             })
             .as_deref()
@@ -310,7 +244,6 @@ impl World {
                 && s.formation.is_none()
                 && s.surface_id.is_none()
                 && s.elevation > i32::from(self.generator.water.beach_height)
-                && !self.landmark_reserved(at)
                 && !self.building_reserves(at)
         });
         let elevation = valid.then_some(anchor);
@@ -353,8 +286,7 @@ impl World {
             footprint,
         };
         for p in site.plots() {
-            if self.landmark_reserved(p)
-                || self.lots.contains_key(&p)
+            if self.lots.contains_key(&p)
                 || self.building_reserves(p)
                 || self.placed.get(&p).is_some_and(|&owner| owner != plot)
                 || self.has_mining(p)
@@ -402,8 +334,17 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let bytes = Registry::load(path).unwrap().compile().unwrap();
         let world = World::new(42, Pack::from_bytes(&bytes).unwrap()).unwrap();
-        for (name, entry) in world.pack().index() {
-            if entry.kind == "template" && world.pack().footprint(name).is_ok() {
+        for name in world.pack().index().keys() {
+            if let Ok(bounds) = world.pack().footprint(name) {
+                if bounds
+                    .size
+                    .iter()
+                    .any(|&n| n > frustum_content::MAX_SCENERY_PLOTS)
+                {
+                    assert!(world.design(name).is_err());
+                    crate::world_brick::check_unique(world.pack().resolve(name).unwrap()).unwrap();
+                    continue;
+                }
                 let Some(design) = world.design(name).unwrap_or_else(|e| panic!("{name}: {e}"))
                 else {
                     continue;

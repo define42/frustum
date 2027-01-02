@@ -1,7 +1,7 @@
 {
   "kind": "biome",
   "id": "alpine",
-  "version": 4,
+  "version": 5,
   "ground": "0x173000037EFEB4E7",
   "world": {
     "particles": [
@@ -17,8 +17,7 @@
     "elevationOffset": 0,
     "roughness": 100,
     "peakBoost": 72,
-    "preservePeaks": true,
-    "landmark": true
+    "preservePeaks": true
   },
   "temperature": [-50, 0],
   "moisture": [0, 100],
@@ -30,5 +29,8 @@
   "scenery": [
     {"template": "granite", "weight": 4},
     {"template": "fieldstones", "weight": 3}
+  ],
+  "buildings": [
+    {"template": "minas-tirith", "maxInstances": 1}
   ]
 }

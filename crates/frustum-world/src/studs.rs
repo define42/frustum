@@ -45,7 +45,6 @@ impl World {
                 .lots
                 .get(&plot)
                 .map(|lot| &lot.geometry)
-                .or_else(|| self.landmark_geometry(plot))
                 .or_else(|| self.home_at(plot).map(|home| home.geometry(plot)));
             if let Some(g) = geometry.filter(|g| g.matches(feature)) {
                 return Cow::Borrowed(&g.coverage);
@@ -60,8 +59,6 @@ impl World {
         if feature.id.starts_with(crate::homestead::NATURAL) {
             let geometry = if feature.id == crate::homestead::NATURAL {
                 self.sites.cached_plots().find(|g| g.matches(feature))
-            } else if feature.id == crate::landmark::FEATURE {
-                crate::landmark::cached_geometry().find(|g| g.matches(feature))
             } else {
                 self.lots
                     .values()

@@ -12,7 +12,7 @@ From the repository root, use stable Rust and Python 3.12 with the [MCP Python S
 cargo build --release --locked --manifest-path mcp/Cargo.toml
 python3 -m venv target/city-env
 target/city-env/bin/python -m pip install mcp==1.29.0
-target/city-env/bin/python tools/landmarks/minas-tirith/build.py mcp/target/release/frustum-mcp target/whitecity --verify
+target/city-env/bin/python tools/buildings/minas-tirith/build.py mcp/target/release/frustum-mcp target/whitecity --verify
 ```
 
 Choose a new output directory on each run. The two generated pages work offline in a browser with WebGL 2 and gzip decompression. Keep them together so the City walk link works.
@@ -24,7 +24,7 @@ The viewers simplify distant geometry. The output folder also contains the full 
 
 ## Multiplayer blueprint
 
-The same build writes `minas-tirith.json.gz`, a compressed Frustum v1 JSON model with the demonstration minifigure removed. It retains all 85,426 scenery parts and their instance IDs. To update the [Alpine landmark](../../../crates/frustum-world/README.md#minas-tirith-in-alpine), run the verified build above and copy `target/whitecity/minas-tirith.json.gz` into [`content/landmarks/`](../../../content/landmarks/). Rebuild both the Rust server and the browser client. A normal world build reads the checked-in blueprint and requires no Python or MCP session.
+The same build writes `minas-tirith.json.gz`, a compressed Frustum v1 JSON model with the demonstration minifigure removed. It retains all 85,426 building parts and their instance IDs. To update the [Alpine building](../../../crates/frustum-world/README.md#minas-tirith-in-alpine), run the verified build above and copy `target/whitecity/minas-tirith.json.gz` into [`content/templates/`](../../../content/templates/). The adjacent [template definition](../../../content/templates/minas-tirith.json) provides the entrance and grading rules. Recompile the content pack and rebuild the browser bundle. A normal game build reads the checked-in blueprint and requires no Python or MCP session.
 
 ## How the paths work
 

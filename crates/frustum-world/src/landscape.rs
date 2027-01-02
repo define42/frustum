@@ -134,7 +134,7 @@ impl Landscape {
 }
 
 struct Vertex {
-    // Landmark roofs can exceed 255 Quad layers. Match the packed grid.
+    // Building roofs can exceed 255 Quad layers. Match the packed grid.
     point: Point,
     attributes: [u8; 8],
 }
@@ -322,10 +322,10 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
     let mut mesh = Mesh::default();
     if size > PLOTS {
         // Keep the paired cell's ownership and bounds even when just one
-        // of its four chunks needs the fine silhouette of a landmark.
+        // of its four chunks needs the fine silhouette of a large building.
         let members =
             [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dz]| [chunk[0] + dx, chunk[1] + dz]);
-        if members.iter().any(|&c| world.landmark_chunk(c)) {
+        if members.iter().any(|&c| features::has_skyline(world, c)) {
             for c in members {
                 let mut part = tile(world, c, PLOTS)?;
                 for v in &mut part.vertices {
@@ -372,15 +372,15 @@ fn tile(world: &World, chunk: [i32; 2], size: i32) -> Result<Mesh, String> {
     let mut heights = [[0; SIDE]; SIDE];
     let mut paint = [[(0, 0); SIDE]; SIDE];
     // Feed the roofline directly into the terrain mesher. It drops interior
-    // walls and joins equal tops, without loading the landmark's brick meshes.
-    let landmark = world.landmark_chunk(chunk);
-    let size = if landmark { 1 } else { size };
+    // walls and joins equal tops, including when one building spans many chunks.
+    let skyline = features::has_skyline(world, chunk);
+    let size = if skyline { 1 } else { size };
     let stride = size as usize;
     for z in (0..SIDE).step_by(stride) {
         for x in (0..SIDE).step_by(stride) {
             let plot = [ox + x as i32, oz + z as i32];
-            if landmark {
-                if let Some((top, rgb)) = world.landmark_roof(plot) {
+            if skyline {
+                if let Some((top, rgb)) = features::roof(world, plot) {
                     heights[z][x] = top;
                     paint[z][x] = (rgb, 255);
                     continue;

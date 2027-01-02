@@ -6,6 +6,11 @@
     {
       "type": "object",
       "properties": {
+        "blueprint": {
+          "description": "Read the adjacent `<id>.json.gz` resolved model as the template's source.",
+          "type": "boolean",
+          "const": true
+        },
         "generator": {
           "$ref": "#/$defs/Generator"
         },
@@ -18,13 +23,17 @@
           "const": "template"
         },
         "parts": {
-          "description": "Supply either explicit parts or a building generator.",
+          "description": "Supply exactly one of parts, generator or blueprint.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Reference"
           },
           "maxItems": 100000,
           "minItems": 1
+        },
+        "placement": {
+          "description": "Terrain requirements when this template is used as a building.",
+          "$ref": "#/$defs/BuildingPlacement"
         },
         "version": {
           "type": "integer",
@@ -44,6 +53,11 @@
           "required": [
             "generator"
           ]
+        },
+        {
+          "required": [
+            "blueprint"
+          ]
         }
       ],
       "required": [
@@ -56,7 +70,7 @@
       "type": "object",
       "properties": {
         "buildingChance": {
-          "description": "Percentage of 8×8 plot cells to consider for a building in this biome.\nFrustum World also checks slope, water, entrance clearance and edits.",
+          "description": "Percentage of cells to consider for a repeating building in this biome.\nFrustum World also checks slope, water, entrance clearance and edits.",
           "type": "integer",
           "format": "uint8",
           "maximum": 100,
@@ -66,7 +80,7 @@
           "type": "array",
           "default": [],
           "items": {
-            "$ref": "#/$defs/Weighted"
+            "$ref": "#/$defs/BuildingChoice"
           }
         },
         "density": {
@@ -148,7 +162,6 @@
             "formationChance": 100,
             "formations": [],
             "greenTint": false,
-            "landmark": false,
             "mapColor": null,
             "particles": [],
             "peakBoost": 0,
@@ -211,11 +224,6 @@
         },
         "greenTint": {
           "description": "Use the greener low-frequency ground tint.",
-          "type": "boolean",
-          "default": false
-        },
-        "landmark": {
-          "description": "Allow the shared city landmark on suitable sites in this biome.",
           "type": "boolean",
           "default": false
         },
@@ -317,6 +325,77 @@
             }
           ],
           "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "BuildingChoice": {
+      "description": "A template is either in the weighted cell draw or capped per biome.",
+      "type": "object",
+      "properties": {
+        "maxInstances": {
+          "description": "Survey up to this many suitable sites independently of buildingChance.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 64,
+          "minimum": 1
+        },
+        "template": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "weight": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "template"
+      ]
+    },
+    "BuildingPlacement": {
+      "description": "Placement requirements shared by all biomes using a building template.",
+      "type": "object",
+      "properties": {
+        "blendRadius": {
+          "description": "Distance in plots over which to blend the foundation into terrain.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 16,
+          "minimum": 0
+        },
+        "entranceX": {
+          "description": "South entrance's X coordinate in the template's authored studs.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null,
+          "maximum": 32800,
+          "minimum": -32800
+        },
+        "flattenTerrain": {
+          "description": "Allow grading to the entrance height. Otherwise require flat ground.",
+          "type": "boolean",
+          "default": true
+        },
+        "maxElevationDifference": {
+          "description": "Maximum relief in Quad layers at candidate sites.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 6,
+          "maximum": 65535,
+          "minimum": 0
         }
       },
       "additionalProperties": false

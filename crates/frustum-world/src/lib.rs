@@ -12,7 +12,6 @@ mod door;
 mod flow;
 mod grid;
 mod homestead;
-mod landmark;
 mod landscape;
 pub mod live;
 mod mining;
@@ -171,9 +170,6 @@ pub struct Changes {
     pub content_checksum: u32,
     #[serde(flatten, skip_serializing_if = "WorldScales::is_unit")]
     pub scales: WorldScales,
-    /// Preserve player work if an older save already occupies the city site.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub skip_minas_tirith: bool,
     #[schemars(length(max = MAX_EDITS))]
     pub edits: Vec<Edit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -195,7 +191,7 @@ pub struct Plot {
     pub feature: Option<String>,
     /// Owned bricks followed by the feature. X and Z relative to this plot.
     /// A shore or building brick belongs to its minimum corner and can extend
-    /// into another plot in the same chunk. A landmark roof or arch can
+    /// into another plot in the same chunk. A building roof or arch can
     /// also extend from a neighboring chunk. Collision queries include both.
     pub parts: Vec<Placement>,
 }
@@ -277,7 +273,6 @@ pub struct World {
     placed: BTreeMap<[i32; 2], [i32; 2]>,
     sites: Arc<homestead::Sites>,
     surveys: Arc<scenery::Surveys>,
-    landmark: Option<landmark::Site>,
     caves: Option<Arc<terrain::CaveSites>>,
     has_sparse_formations: bool,
     water_color: u32,
@@ -327,7 +322,6 @@ impl World {
             generator_version: version,
             content_checksum: pack.checksum(),
             scales,
-            skip_minas_tirith: false,
             edits: Vec::new(),
             mined: Vec::new(),
             removed: Vec::new(),
@@ -353,15 +347,13 @@ impl World {
             pack.biomes()
                 .any(|(_, b)| b.formations.iter().any(|f| f.kind == kind))
         };
-        let landmark = landmark::select(generator, &pack);
         let lakes = has_formation(Lake);
-        let caves = (has_formation(Cave) || lakes)
-            .then(|| Arc::new(terrain::CaveSites::new(landmark, lakes)));
+        let caves =
+            (has_formation(Cave) || lakes).then(|| Arc::new(terrain::CaveSites::new(lakes)));
         let has_sparse_formations = caves.is_some() || has_formation(DryBasin);
         let world = Self {
-            sites: Arc::new(homestead::Sites::new(&pack, seed, version)?),
+            sites: Arc::new(homestead::Sites::new(&pack, generator)?),
             generator,
-            landmark,
             caves,
             has_sparse_formations,
             pack: Arc::new(pack),
@@ -377,7 +369,16 @@ impl World {
         };
         for (name, _) in world.pack.biomes() {
             for template in world.pack.biome_templates(name)? {
-                world.design(template)?;
+                if !world.sites.includes(template)
+                    || world
+                        .pack
+                        .footprint(template)?
+                        .size
+                        .into_iter()
+                        .all(|n| n <= frustum_content::MAX_SCENERY_PLOTS)
+                {
+                    world.design(template)?;
+                }
             }
         }
         Ok(world)
@@ -411,20 +412,62 @@ impl World {
         if changes.content_checksum != pack.checksum() {
             return Err("The save requires a different content pack".into());
         }
-        if changes.edits.len() > MAX_EDITS {
-            return Err(format!("Save exceeds {MAX_EDITS} plot edits"));
-        }
-        let mut world = Self::with_scales(
+        let world = Self::with_scales(
             changes.seed,
             pack,
             changes.generator_version,
             changes.scales,
         )?;
-        let site = world.landmark.take();
+        world.apply_region(changes)
+    }
+
+    // Reuse immutable template geometry and surveys when a peer receives a
+    // different set of edits for the same world. Rebuild only mutable indexes.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn replace_region(&self, changes: Changes) -> Result<Self, String> {
+        let c = self.changes();
+        if (
+            changes.seed,
+            changes.generator_version,
+            changes.scales,
+            changes.content_checksum,
+        ) != (c.seed, c.generator_version, c.scales, c.content_checksum)
+        {
+            return Err("Region belongs to a different world".into());
+        }
+        let world = Self {
+            generator: self.generator,
+            pack: self.pack.clone(),
+            templates: self.templates.clone(),
+            changes: Changes {
+                edits: vec![],
+                buildings: vec![],
+                mined: vec![],
+                removed: vec![],
+                ..*c
+            },
+            shore_cache: Default::default(),
+            slopes: self.slopes.clone(),
+            flow: Default::default(),
+            lots: BTreeMap::new(),
+            placed: BTreeMap::new(),
+            sites: self.sites.clone(),
+            surveys: self.surveys.clone(),
+            caves: self.caves.clone(),
+            has_sparse_formations: self.has_sparse_formations,
+            water_color: self.water_color,
+        };
+        world.apply_region(changes)
+    }
+
+    fn apply_region(mut self, changes: Changes) -> Result<Self, String> {
+        if changes.edits.len() > MAX_EDITS {
+            return Err(format!("Save exceeds {MAX_EDITS} plot edits"));
+        }
         let mut edits = changes.edits;
         edits.sort_unstable_by_key(|e| e.plot);
         for edit in edits {
-            if world
+            if self
                 .changes
                 .edits
                 .last()
@@ -432,21 +475,20 @@ impl World {
             {
                 return Err("Duplicate plot in save".into());
             }
-            world.check_edit(&edit)?;
-            world.index_scenery(&edit);
-            world.changes.edits.push(edit);
+            self.check_edit(&edit)?;
+            self.index_scenery(&edit);
+            self.changes.edits.push(edit);
         }
         if changes.buildings.len() > MAX_BUILDINGS {
             return Err("Too many buildings in save".into());
         }
         for building in changes.buildings {
-            if world.structure(&building.id).is_some() {
+            if self.structure(&building.id).is_some() {
                 return Err("Duplicate building in save".into());
             }
-            world.install_building(building)?;
+            self.install_building(building)?;
         }
-        world.restore_landmark(site, changes.skip_minas_tirith);
-        world.load_mining(changes.mined)?;
+        self.load_mining(changes.mined)?;
         let mut removed = changes.removed;
         removed.sort_unstable();
         for id in &removed {
@@ -455,8 +497,8 @@ impl World {
         if removed.windows(2).any(|p| p[0] == p[1]) {
             return Err("Duplicate removed brick".into());
         }
-        world.changes.removed = removed;
-        Ok(world)
+        self.changes.removed = removed;
+        Ok(self)
     }
 
     pub fn changes(&self) -> &Changes {
@@ -525,7 +567,7 @@ impl World {
             }
             site
         });
-        if let Some(site) = self.landmark {
+        if let Some(site) = home.or_else(|| self.blending_home(plot)) {
             surface.elevation = site.grade(plot, surface.elevation);
         }
         if let Some(y) = self
@@ -533,14 +575,13 @@ impl World {
             .get(&plot)
             .map(|lot| lot.elevation)
             .or_else(|| self.edit(plot).and_then(Edit::height))
-            .or_else(|| home.map(|h| h.elevation))
         {
             surface.elevation = y;
             if surface.water.take().is_some() && surface.lake_level.is_none() {
                 surface.biome = &self.water_rules().reclaimed_land;
             }
         }
-        // Edits, saved buildings and landmarks replace the natural deck.
+        // Edits and buildings replace the natural deck.
         if let Some(edit) = self.edit(plot) {
             surface.surface_id = edit
                 .template
@@ -554,9 +595,7 @@ impl World {
                 surface.cave_water = None;
                 surface.lake_level = None;
             }
-        } else if surface.formation.is_some()
-            && (self.lots.contains_key(&plot) || home.is_some() || self.landmark_reserved(plot))
-        {
+        } else if surface.formation.is_some() && (self.lots.contains_key(&plot) || home.is_some()) {
             surface.surface_id = None;
             surface.formation = None;
             surface.formation_id = None;
@@ -571,9 +610,6 @@ impl World {
     fn check_edit(&self, edit: &Edit) -> Result<(), String> {
         if self.has_mining(edit.plot) {
             return Err("Restore mined cells before replacing terrain".into());
-        }
-        if self.landmark_reserved(edit.plot) {
-            return Err("Plot is reserved by Minas Tirith".into());
         }
         if let Some(lot) = self.lots.get(&edit.plot) {
             return Err(format!("Plot is reserved by {}", lot.feature().id));
@@ -731,9 +767,6 @@ impl World {
             column.feature_y = -basin.depth;
             column.basin = Some(basin);
             column.feature = self.reef(coord, kind, basin.depth);
-        } else if let Some(geometry) = self.landmark_geometry(coord) {
-            column.feature = Some(geometry.feature(landmark::FEATURE));
-            column.building = Some(geometry);
         } else if let Some(lot) = self.lots.get(&coord) {
             column.feature = Some(lot.feature());
             column.building = Some(&lot.geometry);
@@ -766,7 +799,6 @@ impl World {
             && column.surface.surface_id.is_none()
             && self.edit(coord).is_none()
             && column.profile.is_none()
-            && !self.landmark_reserved(coord)
             && column.basin.is_none_or(|b| b.spring.is_none())
         {
             if let Some((kind, heights)) =
@@ -875,7 +907,7 @@ impl World {
         } else if surface.water.is_some()
             || surface.sparse()
             || beach
-            || self.landmark_reserved(coord)
+            || self.blending_home(coord).is_some()
         {
             None
         } else {

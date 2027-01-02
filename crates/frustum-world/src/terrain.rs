@@ -65,7 +65,7 @@ impl Generator {
         generator
     }
 
-    /// Survey the original slope independently of a biome's summit height.
+    /// Measure the underlying slope before the biome adds high peaks.
     pub(super) fn base_relief(self) -> Self {
         Self {
             boost_peaks: false,
@@ -732,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn seeded_landmarks_are_stable_across_plot_and_lattice_boundaries() {
+    fn seeded_samples_are_stable_across_plot_and_lattice_boundaries() {
         // Check the natural relief independently of deliberate cliff drops.
         let natural = |plot| {
             let site = super::Site::new(legacy(17_427), plot);

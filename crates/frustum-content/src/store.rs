@@ -70,6 +70,38 @@ fn read_sources(root: &Path, replacing: Option<&str>) -> Result<(Vec<Asset>, usi
     read_sources_into(root, replacing, None)
 }
 
+// A sidecar is selected only by a validated template ID. Never accept a
+// path from a definition or copy unreferenced models into a seeded library.
+fn attach_blueprint(
+    root: &Path,
+    asset: &mut Asset,
+    remaining: usize,
+    staging: Option<&Path>,
+) -> Result<usize, String> {
+    asset.check()?;
+    let Asset::Template {
+        id,
+        blueprint: Some(source),
+        ..
+    } = asset
+    else {
+        return Ok(0);
+    };
+    let dir = root.join("templates");
+    directory(&dir, false)?;
+    let name = format!("{id}.json.gz");
+    let path = dir.join(&name);
+    let bytes = read(&path, MAX_FILE)?;
+    *source = crate::Blueprint::read(&bytes, MAX_FILE.min(remaining))
+        .map_err(|why| format!("{}: {why}", path.display()))?;
+    if let Some(staging) = staging {
+        let dest = staging.join("templates");
+        directory(&dest, true)?;
+        install(&dest.join(name), &bytes, false)?;
+    }
+    Ok(source.source_size)
+}
+
 fn read_sources_into(
     root: &Path,
     replacing: Option<&str>,
@@ -106,7 +138,7 @@ fn read_sources_into(
             }
             let bytes = read(&path, MAX_FILE.min(remaining))?;
             remaining -= bytes.len();
-            let asset: Asset =
+            let mut asset: Asset =
                 serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             if asset.kind() != kind || path.file_stem().and_then(|s| s.to_str()) != Some(asset.id())
             {
@@ -115,8 +147,10 @@ fn read_sources_into(
                     path.display()
                 ));
             }
+            let model_size = attach_blueprint(root, &mut asset, remaining, staging)?;
+            remaining -= model_size;
             if Some(asset.id()) == replacing {
-                replaced_bytes = bytes.len();
+                replaced_bytes = bytes.len() + model_size;
             }
             if let Some(staging) = staging {
                 let dest = staging.join(format!("{kind}s"));
@@ -268,18 +302,20 @@ impl Store {
     }
 
     fn candidate(&self, asset: &Asset) -> Result<Registry, String> {
-        asset.check()?;
         if let Some(old) = self.registry.get(asset.id()) {
             if asset.kind() != old.kind() {
                 return Err(format!("Cannot change kind of {}", asset.id()));
             }
         }
+        let mut asset = asset.clone();
+        attach_blueprint(&self.root, &mut asset, MAX_INPUT, None)?;
+        let id = asset.id().to_owned();
         Registry::new(
             self.registry
                 .iter()
-                .filter(|a| a.id() != asset.id())
-                .chain([asset])
-                .cloned(),
+                .filter(|a| a.id() != id)
+                .cloned()
+                .chain([asset]),
         )
     }
 
@@ -320,7 +356,14 @@ impl Store {
         if disk.iter().ne(self.registry.iter()) {
             return Err("Content changed on disk. Reload before writing.".into());
         }
-        if used + bytes.len() > MAX_INPUT {
+        let model_size = match next.get(asset.id()) {
+            Some(Asset::Template {
+                blueprint: Some(model),
+                ..
+            }) => model.source_size,
+            _ => 0,
+        };
+        if used + bytes.len() + model_size > MAX_INPUT {
             return Err("Library exceeds 64 MiB".into());
         }
         directory(&dir, true)?;

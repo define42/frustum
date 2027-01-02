@@ -1,13 +1,16 @@
-//! One deterministic building proposal per 8×8 plot cell. Cells have a
-//! seed-dependent offset from render chunks, so a site may cross two seams.
+//! Weighted and instance-limited buildings share designs, terrain grading,
+//! generated IDs and edit semantics. Only the search for a site differs.
+mod survey;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 use crate::building_parts::{partition, BuildingPlot};
 use crate::{
     chunk_of, door::StreetDoor, origin, template_building, terrain, Structure, World, PLOTS,
     PLOT_STUDS,
 };
 use frustum_architecture::Plan;
-use frustum_content::Pack;
-use std::sync::{Mutex, OnceLock};
+use frustum_content::{BuildingPlacement, Pack};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 const OUTWARD: [[i32; 2]; 4] = [[0, 1], [-1, 0], [0, -1], [1, 0]];
 pub(super) const NATURAL: &str = "building.";
@@ -28,6 +31,10 @@ fn home_cell(id: &str) -> Option<[i32; 2]> {
 #[derive(Debug)]
 pub(super) struct Sites {
     offset: [i32; 2],
+    stride: i32,
+    repeating_margin: i32,
+    repeating_blend: bool,
+    limited: Vec<Site>,
     surveys: [Mutex<Option<Candidate>>; 32],
     templates: Vec<Blueprint>,
 }
@@ -37,7 +44,8 @@ struct Blueprint {
     name: String,
     size: [i32; 2],
     default_plan: Plan,
-    variants: Vec<OnceLock<Result<Box<Design>, String>>>,
+    placement: BuildingPlacement,
+    variants: Vec<OnceLock<Result<Arc<Design>, String>>>,
 }
 
 #[derive(Debug)]
@@ -63,18 +71,26 @@ pub(super) struct Home<'a> {
     design: &'a Design,
 }
 
+// A survey needs the entrance and extent. Only a viewer approaching the
+// site or a collision query needs the individual plot masks and colliders.
+type Lots = LazyLock<Vec<BuildingPlot>, Box<dyn FnOnce() -> Vec<BuildingPlot> + Send + Sync>>;
+
 #[derive(Debug)]
 struct Design {
     plan: Plan,
     size: [i32; 2],
     door: [i32; 2],
     leaves: Vec<StreetDoor>,
-    lots: Vec<BuildingPlot>,
+    lots: Lots,
+    height: i32,
+    radius: i32,
+    weights: OnceLock<Vec<u8>>,
 }
 
 impl Sites {
-    pub fn new(pack: &Pack, seed: u32, version: u32) -> Result<Self, String> {
-        let phase = if version == 1 {
+    pub fn new(pack: &Pack, generator: terrain::Generator) -> Result<Self, String> {
+        let seed = generator.seed;
+        let phase = if !generator.regional {
             0
         } else {
             terrain::hash(seed, 0, 0, 75)
@@ -97,14 +113,36 @@ impl Sites {
                 name: name.into(),
                 size,
                 default_plan,
-                variants: (0..16 * count).map(|_| OnceLock::new()).collect(),
+                placement: pack.placement(name),
+                // The last variant has the authored orientation and a
+                // chunk-aligned anchor, independent of the local cell grid.
+                variants: (0..=16 * count).map(|_| OnceLock::new()).collect(),
             });
         }
-        Ok(Self {
+        let mut sites = Self {
             offset,
             templates,
+            limited: vec![],
+            stride: PLOTS,
+            repeating_margin: 0,
+            repeating_blend: false,
             surveys: Default::default(),
-        })
+        };
+        // Keep a two-plot approach and any blend within the proposal cell.
+        // Round to whole chunks so each jitter always has the same seams.
+        for id in pack.repeating_building_templates() {
+            let b = &sites.templates[sites.index(id).unwrap()];
+            let width = b.size[0].max(b.size[1]);
+            let radius = i32::from(b.placement.blend_radius);
+            sites.repeating_blend |= radius != 0;
+            sites.repeating_margin = sites.repeating_margin.max(width - 1 + radius);
+            let required = width + 2 * radius.max(2);
+            sites.stride = sites.stride.max((required + PLOTS - 1) / PLOTS * PLOTS);
+        }
+        if generator.regional {
+            sites.survey_limited(generator, pack)?;
+        }
+        Ok(sites)
     }
 
     fn index(&self, name: &str) -> Option<usize> {
@@ -118,7 +156,7 @@ impl Sites {
     }
 
     fn cell(&self, p: [i32; 2]) -> [i32; 2] {
-        std::array::from_fn(|i| p[i].saturating_sub(self.offset[i]).div_euclid(PLOTS))
+        std::array::from_fn(|i| p[i].saturating_sub(self.offset[i]).div_euclid(self.stride))
     }
 
     pub fn cached_plots(&self) -> impl Iterator<Item = &BuildingPlot> {
@@ -127,7 +165,8 @@ impl Sites {
             .flat_map(|t| &t.variants)
             .filter_map(OnceLock::get)
             .filter_map(|v| v.as_ref().ok())
-            .flat_map(|d| &d.lots)
+            .filter_map(|d| LazyLock::get(&d.lots))
+            .flatten()
     }
 
     fn home(&self, cell: [i32; 2], site: Site) -> Home<'_> {
@@ -147,21 +186,68 @@ impl Sites {
 }
 
 impl Design {
-    fn new(pack: &Pack, name: &str, plan: Plan, plot: [i32; 2]) -> Result<Box<Self>, String> {
+    fn new(pack: &Pack, name: &str, plan: Plan, plot: [i32; 2]) -> Result<Arc<Self>, String> {
         let model = template_building::model(pack, Some(name), &plan, plot)?;
         let leaves = model
             .parts
             .iter()
             .filter_map(|part| StreetDoor::from_part(&plan, part, [0; 2], 0))
             .collect();
-        let lots = partition(model.size, model.parts);
-        Ok(Box::new(Self {
+        let height = model
+            .parts
+            .iter()
+            .map(|p| {
+                let id = frustum_brick::id::BrickId::try_from(p.brick_id).unwrap();
+                p.at[1] + id.brick().unwrap().height_layers()
+            })
+            .max()
+            .unwrap();
+        Ok(Arc::new(Self {
             plan,
             size: model.size.map(|s| s / PLOT_STUDS),
             door: model.door,
             leaves,
-            lots,
+            height,
+            lots: LazyLock::new(Box::new(move || partition(model.size, model.parts))),
+            radius: i32::from(pack.placement(name).blend_radius),
+            weights: OnceLock::new(),
         }))
+    }
+
+    // Spread the grading around occupied plots. Empty corners of an
+    // irregular footprint can keep their natural elevation. A breadth-first
+    // pass visits each plot at most once regardless of the blend radius.
+    fn grading(&self) -> Vec<u8> {
+        let r = self.radius;
+        let [w, d] = self.size.map(|n| n + 2 * r);
+        let mut weights = vec![0; (w * d) as usize];
+        let mut queue = std::collections::VecDeque::new();
+        for (i, g) in self.lots.iter().enumerate() {
+            if g.owned.is_empty() && g.incoming.is_empty() {
+                continue;
+            }
+            let x = i as i32 % self.size[0] + r;
+            let z = i as i32 / self.size[0] + r;
+            weights[(z * w + x) as usize] = (r + 1) as u8;
+            queue.push_back((x, z));
+        }
+        while let Some((x, z)) = queue.pop_front() {
+            let next = weights[(z * w + x) as usize] - 1;
+            if next == 0 {
+                continue;
+            }
+            // All sources lie at least r plots inside the expanded bounds.
+            for j in z - 1..=z + 1 {
+                for i in x - 1..=x + 1 {
+                    let weight = &mut weights[(j * w + i) as usize];
+                    if *weight == 0 {
+                        *weight = next;
+                        queue.push_back((i, j));
+                    }
+                }
+            }
+        }
+        weights
     }
 
     // Clear both sides of entrances straddling a plot boundary. Each
@@ -195,6 +281,30 @@ impl<'a> Home<'a> {
         (0..2).all(|i| p[i] >= self.plot[i] && p[i].abs_diff(self.plot[i]) < self.size()[i] as u32)
     }
 
+    fn footprint(self) -> ([i32; 2], [i32; 2]) {
+        let r = self.design.radius;
+        (self.plot.map(|p| p - r), self.size().map(|n| n + 2 * r))
+    }
+
+    fn distance(self, p: [i32; 2]) -> u32 {
+        (0..2)
+            .map(|i| p[i].abs_diff(p[i].clamp(self.plot[i], self.plot[i] + (self.size()[i] - 1))))
+            .max()
+            .unwrap()
+    }
+
+    pub(super) fn grade(self, p: [i32; 2], natural: i32) -> i32 {
+        let r = self.design.radius;
+        if r == 0 {
+            return self.elevation;
+        }
+        let x = p[0] - self.plot[0] + r;
+        let z = p[1] - self.plot[1] + r;
+        let weights = self.design.weights.get_or_init(|| self.design.grading());
+        let weight = weights[(z * (self.size()[0] + 2 * r) + x) as usize];
+        natural + (self.elevation - natural) * i32::from(weight) / (r + 1)
+    }
+
     pub fn size(self) -> [i32; 2] {
         self.design.size
     }
@@ -226,13 +336,21 @@ impl<'a> Home<'a> {
     }
 }
 
+fn relief(placement: BuildingPlacement) -> i32 {
+    if placement.flatten_terrain {
+        i32::from(placement.max_elevation_difference)
+    } else {
+        0
+    }
+}
+
 fn plots([x, z]: [i32; 2], [w, d]: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
     (0..d).flat_map(move |v| (0..w).map(move |u| [x + u, z + v]))
 }
 
 impl World {
     pub(super) fn initial_home(&self, id: &str) -> Option<Structure> {
-        let home = self.candidate(home_cell(id)?)?.structure();
+        let home = self.proposal_by_cell(home_cell(id)?)?.structure();
         (home.id == id).then_some(home)
     }
 
@@ -241,16 +359,46 @@ impl World {
     }
 
     pub(super) fn home_for_id(&self, id: &str) -> Option<Home<'_>> {
-        let home = self.home_in(home_cell(id)?, None)?;
+        let home = self.active(self.proposal_by_cell(home_cell(id)?)?)?;
         (home_id(home.cell) == id).then_some(home)
     }
 
     pub(super) fn home_at(&self, plot: [i32; 2]) -> Option<Home<'_>> {
+        if let Some(home) = self.sites.surveyed_at(plot) {
+            return home.contains(plot).then(|| self.active(home)).flatten();
+        }
         self.home_in(self.sites.cell(plot), Some(plot))
     }
 
     pub(super) fn nearby_home(&self, plot: [i32; 2]) -> Option<Home<'_>> {
+        if let Some(home) = self.sites.surveyed_at(plot) {
+            return self.active(home);
+        }
         self.home_in(self.sites.cell(plot), None)
+    }
+
+    pub(super) fn blending_home(&self, plot: [i32; 2]) -> Option<Home<'_>> {
+        let home = self.sites.surveyed_at(plot).or_else(|| {
+            self.sites
+                .repeating_blend
+                .then(|| self.candidate(self.sites.cell(plot)))
+                .flatten()
+        })?;
+        if home.distance(plot) > home.design.radius as u32 {
+            return None;
+        }
+        self.existing_home(home)
+    }
+
+    pub(super) fn has_wide_home(&self, chunk: [i32; 2]) -> bool {
+        let wide = |h: Home| h.size().into_iter().any(|n| n > PLOTS / 2) && h.intersects(chunk);
+        if self.sites.repeating_margin >= PLOTS / 2 {
+            self.homes_in_chunk(chunk).any(wide)
+        } else {
+            self.sites
+                .surveyed()
+                .any(|h| wide(h) && self.active(h).is_some())
+        }
     }
 
     pub(super) fn homes_in_chunk(&self, chunk: [i32; 2]) -> impl Iterator<Item = Home<'_>> {
@@ -259,17 +407,40 @@ impl World {
         let last = self.sites.cell(start.map(|v| v + (PLOTS - 1)));
         (first[1]..=last[1])
             .flat_map(move |z| (first[0]..=last[0]).filter_map(move |x| self.home_in([x, z], None)))
+            .chain(
+                self.sites
+                    .surveyed()
+                    .filter(move |h| h.intersects(chunk))
+                    .filter_map(|h| self.active(h)),
+            )
+    }
+
+    fn proposal_by_cell(&self, cell: [i32; 2]) -> Option<Home<'_>> {
+        self.sites
+            .surveyed()
+            .find(|h| h.cell == cell)
+            .or_else(|| self.candidate(cell))
     }
 
     // Include edits suppressing a neighbouring site's visible half when streaming.
     pub fn building_proposal(&self, p: [i32; 2]) -> Option<([i32; 2], [i32; 2])> {
-        let home = self.candidate(self.sites.cell(p))?;
-        home.contains(p).then(|| (home.plot, home.size()))
+        let home = self
+            .sites
+            .surveyed_at(p)
+            .or_else(|| self.candidate(self.sites.cell(p)))?;
+        home.contains(p).then(|| home.footprint())
+    }
+
+    pub fn repeating_building_margin(&self) -> i32 {
+        self.sites.repeating_margin
     }
 
     pub(super) fn building_reserves(&self, p: [i32; 2]) -> bool {
-        self.candidate(self.sites.cell(p))
-            .is_some_and(|home| home.contains(p) || home.design.approach(home.plot).any(|q| q == p))
+        self.sites.surveyed_at(p).is_some()
+            || self.candidate(self.sites.cell(p)).is_some_and(|home| {
+                home.distance(p) <= home.design.radius as u32
+                    || home.design.approach(home.plot).any(|q| q == p)
+            })
     }
 
     pub(super) fn home_in(&self, cell: [i32; 2], only: Option<[i32; 2]>) -> Option<Home<'_>> {
@@ -277,12 +448,54 @@ impl World {
         if only.is_some_and(|p| !home.contains(p)) {
             return None;
         }
-        if (!self.lots.is_empty() || !self.changes.edits.is_empty())
-            && plots(home.plot, home.size()).any(|p| {
-                self.lots.contains_key(&p) || self.edit(p).is_some() || self.placed.contains_key(&p)
-            })
-        {
-            return None;
+        self.active(home)
+    }
+
+    // A changed door stores the building as a plan. Its surroundings
+    // and destination remain in place while the same building is there.
+    fn existing_home<'a>(&self, home: Home<'a>) -> Option<Home<'a>> {
+        if let Some(lot) = self.lots.get(&home.plot) {
+            let saved = self.structure(lot.id())?;
+            return (saved.id == home_id(home.cell)
+                && saved.template.as_deref() == Some(home.name)
+                && saved.plot == home.plot
+                && saved.elevation == home.elevation
+                && saved.plan.direction == home.design.plan.direction)
+                .then_some(home);
+        }
+        self.active(home)
+    }
+
+    fn active<'a>(&self, home: Home<'a>) -> Option<Home<'a>> {
+        // For a large footprint, check sparse changes instead of looking up
+        // thousands of empty plots on every collision or mesh query.
+        if !self.lots.is_empty() || !self.changes.edits.is_empty() {
+            let [w, d] = home.size();
+            let occupied = if w * d > 16 {
+                let end = [home.plot[0] + (w - 1), i32::MAX];
+                let range = [home.plot[0], i32::MIN]..=end;
+                self.lots
+                    .range(range.clone())
+                    .any(|(&p, _)| home.contains(p))
+                    || self.placed.range(range).any(|(&p, _)| home.contains(p))
+                    || {
+                        let edits = &self.changes.edits;
+                        let start = edits.partition_point(|e| e.plot[0] < home.plot[0]);
+                        edits[start..]
+                            .iter()
+                            .take_while(|e| e.plot[0] <= end[0])
+                            .any(|e| home.contains(e.plot))
+                    }
+            } else {
+                plots(home.plot, home.size()).any(|p| {
+                    self.lots.contains_key(&p)
+                        || self.edit(p).is_some()
+                        || self.placed.contains_key(&p)
+                })
+            };
+            if occupied {
+                return None;
+            }
         }
         Some(home)
     }
@@ -308,15 +521,20 @@ impl World {
     }
 
     fn survey(&self, cell: [i32; 2], bits: u64) -> Option<Site> {
-        let base = origin(cell).ok()?;
-        let offset = self.sites.offset;
-        // Reject partial cells at the extreme signed edges.
+        let stride = self.sites.stride;
+        let mut start = [0; 2];
         for i in 0..2 {
-            base[i].checked_add(offset[i] + PLOTS - 1)?;
+            start[i] = cell[i]
+                .checked_mul(stride)?
+                .checked_add(self.sites.offset[i])?;
+            start[i].checked_add(stride - 1)?;
         }
-        let start: [i32; 2] = std::array::from_fn(|i| base[i] + offset[i]);
+        if self.sites.surveyed().any(|h| h.cell == cell) {
+            return None;
+        }
+        let middle = stride / 2 - 1;
         let jitter = [bits as i32 & 1, (bits >> 1) as i32 & 1];
-        let centre = self.generated_surface(std::array::from_fn(|i| start[i] + 3 + jitter[i]));
+        let centre = self.generated_surface(std::array::from_fn(|i| start[i] + middle + jitter[i]));
         if (bits >> 16) % 100 >= u64::from(self.pack.building_chance(centre.biome)) {
             return None;
         }
@@ -340,7 +558,7 @@ impl World {
                 && s.surface_id.is_none()
                 && !s.sparse()
                 && chunk_of(p) != [0, 0]
-                && !self.landmark_chunk(chunk_of(p)))
+                && self.sites.surveyed_at(p).is_none())
             .then_some(s)
         };
         for turn in 0..4 {
@@ -350,10 +568,18 @@ impl World {
                 size.swap(0, 1);
             }
             // Leave room for the two-plot approach on every possible side.
+            let radius = i32::from(blueprint.placement.blend_radius);
+            let pad = radius.max(2);
             let plot = std::array::from_fn(|i| {
-                let centre = 3 + jitter[i];
-                start[i] + (centre - size[i] / 2).clamp(2, PLOTS - 2 - size[i])
+                let centre = middle + jitter[i];
+                start[i] + (centre - size[i] / 2).clamp(pad, stride - pad - size[i])
             });
+            if radius > 0
+                && !plots(plot.map(|p| p - radius), size.map(|n| n + 2 * radius))
+                    .all(|p| suitable(p).is_some())
+            {
+                continue;
+            }
             let Some((low, high)) =
                 plots(plot, size).try_fold((i32::MAX, i32::MIN), |(low, high), p| {
                     let y = suitable(p)?.elevation;
@@ -366,7 +592,7 @@ impl World {
             // two possible cuts, determined by that axis's jitter bit.
             let mut seam = 0;
             for i in 0..2 {
-                if offset[i] != 0 && size[i] > 1 {
+                if (self.sites.offset[i] != 0 || stride > PLOTS) && size[i] > 1 {
                     seam |= (jitter[i] as usize) << i;
                 }
             }
@@ -382,8 +608,9 @@ impl World {
                     return false;
                 };
                 let y = *height.get_or_insert(s.elevation);
-                high - y <= 6
-                    && y - low <= 6
+                let limit = relief(blueprint.placement);
+                high - y <= limit
+                    && y - low <= limit
                     && s.elevation.abs_diff(y) <= 4
                     && self
                         .natural(p, s)
@@ -392,7 +619,7 @@ impl World {
                 continue;
             }
             let elevation = height?;
-            if !self.template_fits(name, elevation) {
+            if elevation + design.height > crate::MAX_ELEVATION {
                 continue;
             }
             return Some(Site {

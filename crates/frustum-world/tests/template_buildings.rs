@@ -196,3 +196,57 @@ fn an_open_passage_has_no_door_action_or_procedural_stairs() {
     assert!(world.set_door(&hall.id, true).is_err());
     assert!(Player::spawn(&world, [4., y, 9.]).is_ok());
 }
+
+#[test]
+fn multiple_limited_buildings_share_a_biome_with_weighted_buildings_and_keep_door_state() {
+    let source = json!([
+        {"kind":"biome","id":"coast","version":1,"ground":"0x1730000159D3B4E7",
+         "temperature":[-50,50],"moisture":[0,100],"density":0,"buildingChance":100,
+         "buildings":[{"template":"outpost","maxInstances":2},{"template":"fort","maxInstances":1},{"template":"baker","weight":3}],
+         "world":{"roughness":0,"elevationOffset":6}},
+        {"kind":"biome","id":"sea","version":1,"ground":"0x17300000C8F3B4E7",
+         "temperature":[-50,50],"moisture":[0,100],"density":0,
+         "world":{"water":{"beachBiome":"coast","reclaimedLand":"coast",
+                          "terrain":{"oceans":false,"lakes":false,"riverWidth":0}}}},
+        {"kind":"template","id":"fort","version":1,"placement":{"flattenTerrain":false,"entranceX":3},
+         "parts":[{"key":"west","brickId":"0x1730000159D3B4E7","at":[0,0,0]},
+                  {"key":"east","brickId":"0x1730000159D3B4E7","at":[72,0,0]}]},
+        {"kind":"template","id":"outpost","version":1,"generator":{"type":"tower"},
+         "placement":{"blendRadius":2,"maxElevationDifference":0}},
+        {"kind":"template","id":"baker","version":1,"generator":{"type":"shop"}}
+    ]);
+    let defs: Vec<Asset> = serde_json::from_value(source).unwrap();
+    let bytes = Registry::new(defs).unwrap().compile().unwrap();
+    let pack = || Pack::from_bytes(&bytes).unwrap();
+    let mut w = World::new(80, pack()).unwrap();
+    let destinations = |world: &World| {
+        world
+            .building_destinations()
+            .into_iter()
+            .map(|(name, p)| (name.to_owned(), p))
+            .collect::<Vec<_>>()
+    };
+    let sites = destinations(&w);
+    assert_eq!(
+        sites.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["fort", "outpost", "outpost"]
+    );
+    let [x, z] = sites[0].1;
+    let fort = w.building_at([x, z - 1]).unwrap();
+    assert_eq!(fort.plot, [x, z - 1]);
+    assert_eq!(w.building_size(&fort.id), Some([10, 1]));
+    assert_eq!(w.building_at([x + 9, z - 1]), Some(fort.clone()));
+    let [u, v] = sites[1].1;
+    let tower = w.building_at([u, v - 1]).unwrap();
+    w.set_door(&tower.id, !tower.plan.open).unwrap();
+    assert_eq!(destinations(&w), sites);
+    assert_eq!(w.changes().buildings.len(), 1);
+    let mut restored = World::restore(w.changes().clone(), pack()).unwrap();
+    assert_eq!(destinations(&restored), sites);
+    restored.remove_building(&fort.id).unwrap();
+    assert_eq!(destinations(&restored), sites[1..]);
+    assert_eq!(restored.building_at([x + 9, z - 1]), None);
+    assert!((-32..32).any(|x| (-32..32).any(|z| restored
+        .building_at([x, z])
+        .is_some_and(|b| b.template.as_deref() == Some("baker")))));
+}

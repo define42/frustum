@@ -26,7 +26,7 @@ fn pack() -> Pack {
 }
 
 #[test]
-fn world_scale_is_validated_saved_and_used_by_the_landmark_survey() {
+fn world_scale_is_validated_saved_and_used_by_the_building_survey() {
     use frustum_world::WorldScales;
     use serde_json::{from_value, json, to_value};
     for bad in [0., -1., 0.49, 2.01, 0.555] {
@@ -41,10 +41,10 @@ fn world_scale_is_validated_saved_and_used_by_the_landmark_survey() {
     let scales = from_value(json!({"biomeScale":0.5,"waterScale":0.75})).unwrap();
     assert!(World::with_scales(201, pack(), 1, scales).is_err());
     let mut world = World::with_scales(201, pack(), 2, scales).unwrap();
-    assert!(world.minas_tirith_approach().is_some());
+    assert_eq!(world.building_destinations().len(), 1);
     assert_ne!(
-        world.minas_tirith_approach(),
-        native.minas_tirith_approach()
+        world.building_destinations(),
+        native.building_destinations()
     );
     world.edit_terrain([0, 0], 24).unwrap();
     let save = to_value(world.changes()).unwrap();
@@ -52,8 +52,8 @@ fn world_scale_is_validated_saved_and_used_by_the_landmark_survey() {
     let restored = World::restore(from_value(save).unwrap(), pack()).unwrap();
     assert_eq!(restored.changes(), world.changes());
     assert_eq!(
-        restored.minas_tirith_approach(),
-        world.minas_tirith_approach()
+        restored.building_destinations(),
+        world.building_destinations()
     );
     assert_eq!(restored.sample([0, 0]).elevation, 24);
     for p in [[-8, 7], [8, -9], [i32::MIN, i32::MAX], [i32::MAX, i32::MIN]] {
@@ -65,6 +65,8 @@ fn world_scale_is_validated_saved_and_used_by_the_landmark_survey() {
 fn seeded_and_explicit_features_share_merged_parts_without_changing_the_pack() {
     // The pair straddles the template's origin but fits inside one centered plot.
     let pair = |id: &str| Asset::Template {
+        blueprint: Default::default(),
+        placement: Default::default(),
         generator: None,
         id: id.into(),
         version: 1,

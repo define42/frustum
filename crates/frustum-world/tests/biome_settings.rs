@@ -216,7 +216,7 @@ fn no_builtin_names_needed_for_land_water_houses_or_saves() {
         let s = world.sample(p);
         assert_eq!((s.biome, s.elevation, s.water), ("jungle", 26, None));
     }
-    assert!(world.minas_tirith_approach().is_none());
+    assert!(world.building_destinations().is_empty());
     let house = world.building_at([11, 3]).unwrap();
     assert_eq!(house.plan.palette, Palette::Coastal);
     assert_eq!(house.plan.door_design, 3);
@@ -346,11 +346,12 @@ fn regional(size: u8, width: u8) -> World {
             id,
             world,
             building_chance,
+            buildings,
             ..
         } = &mut asset
         {
             *building_chance = 0;
-            world.landmark = false;
+            buildings.clear();
             if id == "forest" {
                 world.region_size = size;
             }

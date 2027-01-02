@@ -81,7 +81,6 @@ impl World {
             && a.generator_version == b.generator_version
             && a.content_checksum == b.content_checksum
             && a.scales == b.scales
-            && a.skip_minas_tirith == b.skip_minas_tirith
             && a.edits == b.edits
             && a.buildings == b.buildings
         {

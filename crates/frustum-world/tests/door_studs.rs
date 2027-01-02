@@ -28,6 +28,8 @@ fn house(door_layout: DoorLayout, elevation: i32, template: &str) -> World {
         p.shape_type = shape as u8;
         let brick_id = BrickId::encode(p).unwrap().to_string();
         assets.push(Asset::Template {
+            blueprint: Default::default(),
+            placement: Default::default(),
             generator: None,
             id: name.into(),
             version: 1,

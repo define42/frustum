@@ -56,6 +56,7 @@ Each JSON file contains one definition. The directory matches its kind and the f
 | [templates/pine.json](../../tests/fixtures/content/templates/pine.json) | Inline Brick IDs with stable keys, grid coordinates and optional rotations. |
 | [templates/snow-pine.json](../../tests/fixtures/content/templates/snow-pine.json) | A nested pine with a separate cap. |
 | [templates/house-classic.json](../../content/templates/house-classic.json) | A building generator with a palette and door choices. |
+| [templates/minas-tirith.json](../../content/templates/minas-tirith.json) | A compressed model with a south entrance and foundation settings. |
 | [biomes/forest.json](../../content/biomes/forest.json) | A ground brick, climate ranges, density and weighted template choices. |
 
 Each part has exactly one source. Use `brickId` for a brick or `asset` for another template. Both `brickId` and the biome’s `ground` field hold a [Frustum design ID](../../docs/brick-id.md) as a quoted `0x` followed by 16 hexadecimal digits, such as `"0x17300001E995B4E7"`. The string preserves all 64 bits in JavaScript. JSON numbers are rejected.
@@ -83,7 +84,7 @@ The native loader accepts 10,000 definitions, 16 MiB per file and 64 MiB total. 
 
 ### Building templates
 
-Give each template either a nonempty `parts` list or a `generator`. For example, [Glacier's refuge](../../content/templates/glacier-refuge.json) defines the bricks individually. [Grassland's classic house](../../content/templates/house-classic.json) uses the [architecture generator](../frustum-architecture/README.md).
+Give each template one source. Choose a nonempty `parts` list, a `generator` or `"blueprint": true`. For example, [Glacier's refuge](../../content/templates/glacier-refuge.json) defines the bricks individually. [Grassland's classic house](../../content/templates/house-classic.json) uses the [architecture generator](../frustum-architecture/README.md).
 
 ```json
 {
@@ -100,9 +101,49 @@ Give each template either a nonempty `parts` list or a `generator`. For example,
 
 Choose `house`, `shop` or `tower` for `type` and `classic` (default), `coastal` or `orchard` for `palette`. The optional `doorDesigns` list takes 1–64 entries. Indices 0–4 select Classic, Panelled, French, Porthole and Cottage. World generator 2 selects each design with equal probability by default. Repeat an index to increase its weight. Static previews and world generator 1 use the first design.
 
-For a building made from parts, face the entrance south (+Z). It can have an open passage, one [door](../../docs/brick-id.md#door-ids) or a pair of adjacent doors. Use direction 0 for a left hinge and 2 for a right hinge. Place a double entrance’s right leaf four studs east of its left leaf at the same Y and Z. The template must fit within 32 × 32 studs.
+For a building made from parts, face the entrance south (+Z). It can have an open passage, one [door](../../docs/brick-id.md#door-ids) or a pair of adjacent doors. Use direction 0 for a left hinge and 2 for a right hinge. Place a double entrance’s right leaf four studs east of its left leaf at the same Y and Z. The engine infers the footprint from the resolved geometry and rounds it up to whole plots. Each axis can span up to 128 plots (1,024 studs).
 
-Save the template under `templates/<id>.json`. Add its ID and a positive integer weight to the biome’s `buildings` list and set `buildingChance`. For example, [Grassland](../../content/biomes/grassland.json) tries a building in 48% of eligible 8 × 8 plot cells. Its three house weights add up to 90 and its shop weight is 10, so one in ten attempts selects a shop. [Site checks](../frustum-world/README.md#generated-buildings) can still rule out an attempt.
+Save the template under `templates/<id>.json`. For repeated buildings, add the template ID and a positive integer weight (default 1) to the biome’s `buildings` list and set `buildingChance`. For example, [Grassland](../../content/biomes/grassland.json) tries a building in 48% of eligible 8 × 8 plot cells. Its three house weights add up to 90 and its shop weight is 10, so one in ten attempts selects a shop. [Site checks](../frustum-world/README.md#generated-buildings) can still rule out an attempt.
+
+#### Instance limits and placement
+
+For a fixed upper limit, use `maxInstances` in the same list. [Alpine](../../content/biomes/alpine.json) requests one city with this fragment.
+
+```json
+{
+  "buildings": [
+    {"template": "minas-tirith", "maxInstances": 1}
+  ]
+}
+```
+
+Generator 2 surveys suitable sites independently of `buildingChance`. The cap is 1–64 instances per template in that biome across the whole world. Fewer can appear if there is insufficient space. You can mix capped entries and weighted entries in a biome. Use each capped template only once in the list and omit its weight.
+
+The [city template](../../content/templates/minas-tirith.json) defines the model and its terrain requirements.
+
+```json
+{
+  "kind": "template",
+  "id": "minas-tirith",
+  "version": 1,
+  "blueprint": true,
+  "placement": {
+    "entranceX": -26,
+    "maxElevationDifference": 48,
+    "flattenTerrain": true,
+    "blendRadius": 3
+  }
+}
+```
+
+| Template placement field | Effect |
+| --- | --- |
+| `entranceX` | X in authored studs for an open passage on the south edge. The default is the center. A modeled door determines its own entrance. |
+| `maxElevationDifference` | Maximum difference in Quad layers from the entrance grade, default 6. The survey for capped buildings measures base relief before peak boosts. |
+| `flattenTerrain` | Defaults to true. False requires an already level site at the final entrance height. |
+| `blendRadius` | Blend the occupied plots into the hills over 0–16 surrounding plots, default 0. |
+
+With `"blueprint": true`, put a gzip-compressed Frustum v1 model beside the definition as `templates/<id>.json.gz`. It must contain resolved `parts` without editable groups or minifigures. The lowest part becomes Y = 0. The loader checks both compressed and expanded sizes against the 16 MiB file limit. The compiled pack contains all geometry, so the game needs no external model file or build script.
 
 ### Large scenery templates
 
@@ -144,13 +185,13 @@ To add another biome, save the following as `biomes/jungle.json` in a copy of th
 }
 ```
 
-The three template lists use independent percentages from 0 to 100. Weights must be positive integers. A zero chance or an empty list disables that category. If a plant and a rock both qualify for a plot, the rock takes priority.
+The three template lists use independent percentages from 0 to 100. Weights must be positive integers. A zero chance disables weighted draws. Capped buildings remain eligible. If a plant and a rock both qualify for a plot, the rock takes priority.
 
 | Category | Placement |
 | --- | --- |
 | `vegetation` | `density` per plot for plants that fit within 8 × 8 studs, including trees and flowers. |
 | `scenery` | `sceneryChance` per plot for rocks and per 5 × 5 cell for [large scenery](#large-scenery-templates). Defaults to 0. |
-| `buildings` | `buildingChance` per 8 × 8 plot cell for [building templates](#building-templates). Defaults to 0. |
+| `buildings` | `buildingChance` per cell for weighted [building templates](#building-templates), default 0. Use [instance limits](#instance-limits-and-placement) for a bounded count. |
 | `world.formations` | `world.formationChance` per cell of each independent [terrain rule](#formations-and-surfaces), including arches. Defaults to 100. |
 
 All land settings in `world` are optional. Generator 2 samples regional centers from −7 to 32 °C and 10 to 63% moisture. Choose ranges that intersect those values. A biome might be far from the spawn point for a given seed. Generator 1 samples a local climate for each plot. With the bundled library and the example above, try generator 2, seed 42, plot `[-52,-22]` to visit the jungle.
@@ -163,7 +204,7 @@ All land settings in `world` are optional. Generator 2 samples regional centers 
 | `transitionWidth` | Half-width of the generator 2 ground and vegetation blend in grid units of roughly 3.58 studs. Range 0–60, default 22. Adjacent regions average their widths. Zero on either side makes the boundary sharp. |
 | `elevationOffset`, `roughness` | Add −32,768 to 32,767 Quads to street level and scale relief by 0–400%. Defaults are 0 and 100. With zero roughness and no boost, the regional inland plateau is at absolute height `32768 + elevationOffset`. Shorelines taper to meet the water. |
 | `peakBoost` | Add 0–32,643 Quad layers to summits, up to the sky limit. The default is 0. The lift increases linearly from zero at base layer 80 to the full amount at 144. The generator applies it after shore shaping and before formations. Alpine uses 72 (24 studs) and Glacier uses 64 (21⅓ studs). |
-| `greenTint`, `preservePeaks`, `landmark` | Enable greener ground variation, preserve peaks on the horizon, or allow the city landmark at suitable sites. Each defaults to false. |
+| `greenTint`, `preservePeaks` | Enable greener ground variation or preserve peaks on the horizon. Both default to false. |
 
 ### Adaptive terrain smoothing
 
@@ -234,7 +275,7 @@ For example, the following list defines two sizes of dune and a linked pair of f
 
 Set `spacing` to 12–65,535 plots on independent entries. Allow room for the complete shape, banks, center variation and any outlet. Links inherit their source's grid and orientation. The first matching terrain profile takes priority where footprints overlap. Set `surface` to apply a named deck to the sculpted ground. Arches use the Brick IDs of a [large scenery template](#large-scenery-templates) for materials and leave the opening clear.
 
-The [Karst test pack](../../tests/fixtures/world/karst) puts `lake` and `cave` formations in a cool limestone biome and `dry-basin` formations in a warmer salt-pan biome. A seed chooses the location and orientation. Each cave has a surface landing, a stepped descent and a covered passage. Its entire footprint must fit in the same dry biome, clear of shores, landmarks and other formations. A dry basin cuts dry land down below sea level. The usual hydrology rules still decide where rivers, lakes and oceans begin.
+The [Karst test pack](../../tests/fixtures/world/karst) puts `lake` and `cave` formations in a cool limestone biome and `dry-basin` formations in a warmer salt-pan biome. A seed chooses the location and orientation. Each cave has a surface landing, a stepped descent and a covered passage. Its entire footprint must fit in the same dry biome, clear of shores, surveyed buildings and other formations. A dry basin cuts dry land down below sea level. The usual hydrology rules still decide where rivers, lakes and oceans begin.
 
 The [salt flats test pack](../../tests/fixtures/world/salt-flats) uses an ice basin to feed a channel of damaging brine. Run `npm run world -- tests/fixtures/world/salt-flats` from the repository root to build the viewer with this pack, then open `target/world/index.html`. Run `npm run world` to rebuild the bundled game.
 
@@ -282,7 +323,7 @@ Add a `lake` entry to a land biome’s `world.formations` array. The default [Fo
 }
 ```
 
-The seed selects a waterline from the inclusive elevation range, in Quads relative to the ocean. Set both limits equal for a fixed level. The regional `water.terrain.lakeLevel` still controls the footprint of sea-level lakes. Independent lakes use the land biome’s formation grid. Each site needs room for its entire bank and entrance in one biome, clear of regional water, landmarks, and other formations.
+The seed selects a waterline from the inclusive elevation range, in Quads relative to the ocean. Set both limits equal for a fixed level. The regional `water.terrain.lakeLevel` still controls the footprint of sea-level lakes. Independent lakes use the land biome’s formation grid. Each site needs room for its entire bank and entrance in one biome, clear of regional water, surveyed buildings, and other formations.
 
 - `radius` is 4–12 plots before scaling. The generator keeps at least four plots after scaling, adds a two-plot bank and places its lip three Quads above the waterline. `maxDepth` is the positive centre depth in Quads. A dive shaft extends below the bed.
 - Omit `cave` for a simple lake. Otherwise set `height` to at least 22 Quads and `minRockThickness` to at least one Quad. The ceiling stays that far below the deepest part of the bed except at a dive entrance.
@@ -378,19 +419,19 @@ To [apply a published release to a running multiplayer world](../../mcp/README.m
 
 Native servers can use `Pack::open_published(root)` to read the selected number and pack even during a broken JSON edit. Pin the release number along with a world's seed and generator version. Use `Pack::open_release(root, number)` for that world on subsequent loads. Existing in-memory packs remain unchanged until the consumer reloads. Preserve numbered packs while worlds reference them.
 
-The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v13 stores procedural template generators and separate vegetation, scenery and building pools. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
+The CLI `compile` command writes one standalone pack and leaves the published pointer untouched. FRCP uses a versioned header, a CRC32 checksum and a Postcard payload. FRCP v14 stores template placement settings, instance limits and compact blueprint data alongside procedural generators and weighted template lists. It stores placements and biome ground as 64-bit IDs along with biome settings, named formation links, surfaces, particle emitters and underwater rules. The runtime index contains only templates and biomes. The checksum detects accidental damage. Load packs only from trusted publishers. The maximum pack size is 128 MiB.
 
 ## Upgrade a library
 
-Migrate older JSON libraries and recompile them for FRCP v13. The pack checksum changes even when buildings are disabled. The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade a custom library, work in a fresh directory and keep the original as a backup.
+Migrate older JSON libraries and recompile them for FRCP v14. The pack checksum changes even when buildings are disabled. The bundled libraries are already converted. Loading or seeding a library fails if it still contains `bricks/*.json`. To upgrade a custom library, work in a fresh directory and keep the original as a backup.
 
 1. Copy the templates and biomes. For each template part that refers to a brick, replace `"asset": "trunk"` with the corresponding `"brickId": "0x17300001C48CB021"` from the old definition. Keep the keys, coordinates, rotations and nested template references.
-2. In each biome, replace the ground name with the corresponding hexadecimal ID. Move rocks, arches and decorations into `scenery` and set `sceneryChance`. Keep plants in `vegetation` and adjust `density` for plants alone. Replace `houseChance` with `buildingChance`. Convert `world.houseStyles` and `world.doorDesigns` into [building templates](#building-templates), then reference those templates in `buildings`. Remove the old fields before validation.
+2. In each biome, replace the ground name with the corresponding hexadecimal ID. Move rocks, arches and decorations into `scenery` and set `sceneryChance`. Keep plants in `vegetation` and adjust `density` for plants alone. Replace `houseChance` with `buildingChance`. Convert `world.houseStyles` and `world.doorDesigns` into [building templates](#building-templates), then reference those templates in `buildings`. Replace the old city flag with a [capped building entry](#instance-limits-and-placement) and copy its template and compressed model together. Remove the old fields before validation.
 3. For a playable world, add [water settings](#water-and-shorelines) to one biome and copy any referenced templates. Existing inline Brick IDs need no conversion.
 4. Replace legacy `type` entries for smoke and steam with [particle rules](#particle-rules) using the `mist` shape. Convert any RGB arrays for particles to hex colors.
-5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v13.
+5. Run `cargo run --locked -p frustum-content -- check NEW_DIR` and compile or publish a fresh pack. Readers for this release accept only FRCP v14.
 
-Remote MCP starts a new workspace in `mcp/content-v13` beside the database and preserves older workspaces including `mcp/content-v12`. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
+Remote MCP starts a new workspace in `mcp/content-v14` beside the database and preserves older workspaces. To seed a converted library, pass `--mcp-content NEW_DIR` on first startup. A server using an older custom pack pinned in SQLite needs a separate migration before upgrading. Saved worlds require a [matching pack](../frustum-world/README.md#pack-checksums).
 
 ## Run checks
 

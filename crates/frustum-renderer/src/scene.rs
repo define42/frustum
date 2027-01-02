@@ -163,7 +163,7 @@ impl Landscape {
             let chunk = IVec2::new(i32::from(group[0][6] as i8), i32::from(group[0][7] as i8));
             // Two-chunk skyline cells share the tag of their northwest chunk.
             let span = if group[0][11] == 2 { 128. } else { 64. };
-            // A landmark can rise well above a mountain. Cache each cell's
+            // A building can rise well above a mountain. Cache each cell's
             // true top once so the frustum and occlusion tests see its towers.
             let (low, high) = group
                 .as_flattened()

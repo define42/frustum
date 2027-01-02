@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 pub(crate) const TILE: i32 = 8;
 pub const MAX_SCENERY_PLOTS: i32 = 4;
+pub const MAX_BUILDING_PLOTS: i32 = 128;
 
 /// Smallest plot rectangle enclosing the rotated, resolved template.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,11 +70,20 @@ pub(crate) fn footprint(parts: &[Placement]) -> Result<Footprint, String> {
         }
     }
     let size = std::array::from_fn(|i| (hi[i] - lo[i] + TILE - 1) / TILE);
-    if size.iter().any(|&n| n > MAX_SCENERY_PLOTS) {
-        return Err("template must fit within 32×32 studs (4×4 plots)".into());
+    if size.iter().any(|&n| n > MAX_BUILDING_PLOTS) {
+        return Err(format!(
+            "template must fit within {MAX_BUILDING_PLOTS} plots on each axis"
+        ));
     }
     let offset = std::array::from_fn(|i| (size[i] * TILE - (hi[i] - lo[i])) / 2 - lo[i]);
     Ok(Footprint { size, offset })
+}
+
+fn check_scenery(bounds: Footprint) -> Result<(), String> {
+    if bounds.size.iter().any(|&n| n > MAX_SCENERY_PLOTS) {
+        return Err("scenery must fit within 32×32 studs (4×4 plots)".into());
+    }
+    Ok(())
 }
 
 // A surface deck is one continuous contact surface. Check the actual rotated
@@ -119,6 +129,7 @@ fn surface_deck(parts: &[Placement]) -> Result<(), String> {
 #[derive(Debug, Default)]
 pub(crate) struct Biomes {
     zones: Vec<Zone>,
+    pub(crate) footprints: BTreeMap<String, Footprint>,
     surface_zones: BTreeMap<String, usize>,
     water: Option<usize>,
     climate: OnceLock<Box<[OnceLock<usize>]>>,
@@ -140,6 +151,7 @@ struct Zone {
     small_scenery: Vec<Choice>,
     large_scenery: Vec<Choice>,
     buildings: Vec<Choice>,
+    limited_buildings: Vec<(Choice, u16)>,
     groups: Vec<crate::FormationGroup>,
     arches: Vec<Arch>,
 }
@@ -161,6 +173,29 @@ struct Choice {
 fn draw(pool: &[Choice], roll: u64) -> Option<&Choice> {
     let value = roll % pool.last()?.end;
     Some(&pool[pool.partition_point(|c| c.end <= value)])
+}
+
+fn pool<'a>(
+    id: &str,
+    entries: impl Iterator<Item = (&'a str, u16, Option<u16>)>,
+) -> Result<BTreeMap<&'a str, (u64, Option<u16>)>, String> {
+    let mut weights = BTreeMap::new();
+    for (name, weight, limit) in entries {
+        if weight == 0 {
+            return Err(format!("{id}: weight for {name} must be positive"));
+        }
+        if limit.is_some_and(|max| !(1..=64).contains(&max)) {
+            return Err(format!("{id}: maxInstances must be 1..64"));
+        }
+        let (total, previous) = weights.entry(name).or_insert((0, limit));
+        if *previous != limit || (limit.is_some() && (*total != 0 || weight != 1)) {
+            return Err(format!(
+                "{id}: use a single unweighted maxInstances entry for {name}"
+            ));
+        }
+        *total += u64::from(weight);
+    }
+    Ok(weights)
 }
 
 pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, String> {
@@ -245,6 +280,7 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                     .get(name)
                     .ok_or_else(|| format!("{id}: missing arch template {name}"))?;
                 let bounds = footprint(parts).map_err(|e| format!("{id}/{name}: {e}"))?;
+                check_scenery(bounds).map_err(|e| format!("{id}/{name}: {e}"))?;
                 if bounds.size == [1, 1] {
                     return Err(format!("{id}: arch {name} requires a multi-plot template"));
                 }
@@ -294,7 +330,7 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                     .get(name)
                     .ok_or_else(|| format!("{id}: unknown underwater template {name}"))?;
                 center(parts).map_err(|e| format!("{id}/{name}: {e}"))?;
-                for part in parts {
+                for part in parts.iter() {
                     let [x, y, z] = part.at;
                     let b = brick(part)?;
                     let top = y + b.height_layers();
@@ -321,20 +357,26 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
         let mut small_scenery = Vec::new();
         let mut large_scenery = Vec::new();
         let mut structures = Vec::new();
+        let mut limited_buildings = Vec::new();
+        fn weights(entries: &[crate::Weighted]) -> impl Iterator<Item = (&str, u16, Option<u16>)> {
+            entries
+                .iter()
+                .map(|entry| (entry.template.as_str(), entry.weight, None))
+        }
         for (category, entries) in [
-            (Category::Vegetation, vegetation),
-            (Category::Scenery, scenery),
-            (Category::Building, buildings),
+            (Category::Vegetation, pool(id, weights(vegetation))?),
+            (Category::Scenery, pool(id, weights(scenery))?),
+            (
+                Category::Building,
+                pool(
+                    id,
+                    buildings
+                        .iter()
+                        .map(|b| (b.template.as_str(), b.weight, b.max_instances)),
+                )?,
+            ),
         ] {
-            let mut weights = BTreeMap::<&str, u64>::new();
-            for w in entries {
-                let name = w.template.as_str();
-                if w.weight == 0 {
-                    return Err(format!("{id}: weight for {name} must be positive"));
-                }
-                *weights.entry(name).or_default() += u64::from(w.weight);
-            }
-            for (name, weight) in weights {
+            for (name, (weight, limit)) in entries {
                 if !matches!(category, Category::Building) {
                     require_static(name)?;
                 }
@@ -347,6 +389,9 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                     }
                     Entry::Occupied(slot) => *slot.get(),
                 };
+                if matches!(category, Category::Scenery) {
+                    check_scenery(footprint).map_err(|e| format!("{id}/{name}: {e}"))?;
+                }
                 let pool = match (&category, footprint.size) {
                     (Category::Vegetation, [1, 1]) => &mut plants,
                     (Category::Vegetation, _) => {
@@ -359,7 +404,20 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
                         ))
                     }
                     (Category::Scenery, _) => &mut large_scenery,
-                    (Category::Building, _) => &mut structures,
+                    (Category::Building, _) => {
+                        if let Some(limit) = limit {
+                            limited_buildings.push((
+                                Choice {
+                                    template: name.to_owned(),
+                                    footprint,
+                                    end: 0,
+                                },
+                                limit,
+                            ));
+                            continue;
+                        }
+                        &mut structures
+                    }
                 };
                 pool.push(Choice {
                     template: name.to_owned(),
@@ -385,6 +443,7 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             small_scenery,
             large_scenery,
             buildings: structures,
+            limited_buildings,
             groups,
             arches,
         });
@@ -406,6 +465,12 @@ pub(crate) fn prepare(assets: &Assets, resolved: &Resolved) -> Result<Biomes, St
             && (z.settings.region_size != 100 || z.settings.transition_width > 22)
     });
     Ok(Biomes {
+        // Reuse measured bounds when sizing building cells and validating
+        // entrances. Some designs contain tens of thousands of parts.
+        footprints: offsets
+            .into_iter()
+            .map(|(id, bounds)| (id.to_owned(), bounds))
+            .collect(),
         surface_zones,
         water: water_index,
         variable_regions,
@@ -458,6 +523,7 @@ impl Zone {
             .chain(&self.small_scenery)
             .chain(&self.large_scenery)
             .chain(&self.buildings)
+            .chain(self.limited_buildings.iter().map(|(c, _)| c))
     }
 
     fn choose(&self, seed: u32, x: i64, z: i64) -> Option<&Choice> {
@@ -639,6 +705,19 @@ impl Biomes {
     }
 
     pub(crate) fn building_templates(&self) -> impl Iterator<Item = &str> {
+        self.repeating_building_templates()
+            .chain(self.limited_buildings().map(|(_, template, _)| template))
+    }
+
+    pub(crate) fn limited_buildings(&self) -> impl Iterator<Item = (&str, &str, u16)> {
+        self.zones.iter().flat_map(|z| {
+            z.limited_buildings
+                .iter()
+                .map(|(c, max)| (z.id.as_str(), c.template.as_str(), *max))
+        })
+    }
+
+    pub(crate) fn repeating_building_templates(&self) -> impl Iterator<Item = &str> {
         self.zones
             .iter()
             .flat_map(|z| &z.buildings)

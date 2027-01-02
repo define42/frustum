@@ -1,0 +1,12 @@
+{
+  "kind": "template",
+  "id": "minas-tirith",
+  "version": 1,
+  "blueprint": true,
+  "placement": {
+    "entranceX": -26,
+    "maxElevationDifference": 48,
+    "flattenTerrain": true,
+    "blendRadius": 3
+  }
+}

@@ -63,13 +63,8 @@ function read(ptr) {
 
 function loadRegion(seed, changes, content = pack) {
   const save = changes ? new TextEncoder().encode(JSON.stringify(changes)) : new Uint8Array();
-  const ptr = api.reserve_input(content.length + save.length);
-  if (!ptr) throw new Error('Content is too large');
-  const bytes = new Uint8Array(api.memory.buffer, ptr, content.length + save.length);
-  bytes.set(content);
-  bytes.set(save, content.length);
-  const init = online ? api.init_region : api.init_world;
-  const result = init(seed, content.length);
+  const reuse = online && current && changes && worldIdentity(current) === worldIdentity(changes);
+  const result = loadSnapshot(api,seed,reuse ? null : content,save,online);
   const next = read(result);
   // Workers must receive the corrected poses when importing an older save.
   const snapshot = !online && changes
@@ -83,13 +78,11 @@ function refreshRegion(next, content, save) {
   // catches removed plans and the old footprint of a moved building.
   // An edited spring source can reshape the next plot's bed. A support
   // bordering that plot also depends on the new bed height.
-  const edits = pageEdits(next, 1, 2);
+  const extents = next.edits.length || next.buildings?.length ? read(api.building_extents()) : undefined;
+  const edits = pageEdits(next, 1, extents);
   const delta = miningDelta(current,next,cache);
   let changed;
-  if (!current || current.seed !== next.seed || current.generatorVersion !== next.generatorVersion ||
-      current.biomeScale !== next.biomeScale || current.waterScale !== next.waterScale ||
-      current.formationScale !== next.formationScale ||
-      current.contentChecksum !== next.contentChecksum || current.skipMinasTirith !== next.skipMinasTirith) {
+  if (!current || worldIdentity(current) !== worldIdentity(next)) {
     cache.clear();
     templates.clear();
     anchor = null;
@@ -112,10 +105,11 @@ function refreshRegion(next, content, save) {
   }
   chunkEdits = edits;
   current = next;
+  if ($('guide').open) showBuildingDestinations();
   $('generator').textContent = current.generatorVersion;
   $('worldScales').textContent = `Biomes ${current.biomeScale ?? 1}× · Water ${current.waterScale ?? 1}× · Formations ${current.formationScale ?? 1}×`;
   preload?.reset(current.seed, content, save, changed);
-  landscape.reset(current.seed, content, save, delta);
+  landscape.reset(current.seed, content, save, delta, extents);
   // A distant edit can require new pages even when stream() won't run.
   if (anchor && !anchor.stale) landscape.move(anchor.cx, anchor.cz, anchor.lod === 3);
   dirty = true;
@@ -449,6 +443,10 @@ function stream(cx, cz, radius, lod, eye) {
   if (moved) $('stats').textContent = bricks.toLocaleString('en-US') + ' bricks · ' + cache.size + ' chunks';
 }
 
+function buildingName(id) {
+  return id.replaceAll(/[-_]+/g,' ').replace(/\b\w/g,l=>l.toUpperCase());
+}
+
 function location(x, z, yaw) {
   const plot = tile(x,z);
   if (!plot) return;
@@ -479,7 +477,7 @@ function location(x, z, yaw) {
   const site = plot.buildingTemplate ? plot.buildingTemplate
     : plot.feature?.startsWith('building.') ? plot.feature.slice('building.'.length)
     : { 'paving.square':'Market Square', 'paving.road':'High Street','paving.path':'Footpath' }[plot.feature];
-  $('biome').textContent = site ? site.replaceAll(/[-_]/g,' ').replace(/\b\w/g,l=>l.toUpperCase()) : name[0].toUpperCase()+name.slice(1);
+  $('biome').textContent = site ? buildingName(site) : name[0].toUpperCase()+name.slice(1);
   $('coords').textContent = 'Plot ' + x + ', ' + z;
   const wet = player && (pool || (y < 0 && naturalWater));
   const depth = pool ? pool.top - pool.bottom : -bed;
@@ -815,23 +813,33 @@ $('full').onclick = async () => {
     else await document.documentElement.requestFullscreen();
   } catch (e) { notify(e.message); }
 };
+let displayedDestinations;
+function showBuildingDestinations() {
+  const destinations = current ? read(api.building_destinations()) : [];
+  // Keep the focused button when an unrelated multiplayer edit arrives.
+  const key = JSON.stringify(destinations);
+  if (key === displayedDestinations) return;
+  displayedDestinations = key;
+  $('buildingDestinations').replaceChildren(...destinations.map(([template, approach]) => {
+    const button = document.createElement('button');
+    button.textContent = 'View ' + buildingName(template) + ' · ' + approach.join(', ');
+    button.onclick = () => {
+      jump(...approach);
+      Object.assign(view, {yaw:0, pitch:36, span:165});
+      $('mapView').setAttribute('aria-pressed','false');
+      $('guide').close();
+    };
+    return button;
+  }));
+}
+
 $('help').onclick = () => {
   frameReport?.log.pause();
   $('x').value = Math.floor(view.x/8);
   $('z').value = Math.floor(view.z/8);
   releaseControls();
-  const approach = current && read(api.minas_tirith_approach());
-  $('minas').hidden = !approach;
-  if (approach) $('minas').textContent = 'View Minas Tirith · ' + approach.join(', ');
+  showBuildingDestinations();
   $('guide').showModal();
-};
-$('minas').onclick = () => {
-  const approach = read(api.minas_tirith_approach());
-  if (!approach) return;
-  jump(...approach);
-  Object.assign(view, {yaw:0, pitch:36, span:165});
-  $('mapView').setAttribute('aria-pressed','false');
-  $('guide').close();
 };
 $('jump').onsubmit = e => {
   e.preventDefault();
