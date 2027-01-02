@@ -36,7 +36,7 @@ In the offline viewer, choose a road tour under **?** or append its fragment to 
 | Walk Main Street | `#roads` | `[11,70]` | `[37,72]` |
 | Cross the river bridge | `#bridge` | `[87,56]` | `[87,68]` |
 | Climb the switchback | `#switchback` | `[220,-262]` | `[231,-257]` |
-| Explore the forest roundabout | `#roundabout` | `[83,120]` | `[88,124]` |
+| Explore the forest roundabout | `#roundabout` | `[83,118]` | `[89,124]` |
 | Walk the alpine tunnel | `#tunnel` | `[212,183]` | `[230,184]` |
 
 In any world with [generated roads](../crates/frustum-world/README.md#generated-roads) enabled, enter **From** and **To** as whole X and Z plot coordinates on connected streets. The [planner](navigation.mjs) snaps each end to a lane and shows the distance in studs and directions by plot. Planning leaves your minifigure in place. Close the guide to follow the cyan line on the minimap. White marks the start and green marks the destination. On short landscape screens, switch to Explore to see the minimap.

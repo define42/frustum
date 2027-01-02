@@ -1283,6 +1283,49 @@ fn roads_keep_the_water_below_a_bridge_and_the_hill_above_a_tunnel() {
 }
 
 #[test]
+fn roundabouts_span_eight_plots_and_keep_one_lamp_per_approach() {
+    let world = World::configured(201, pack()).unwrap();
+    // Both a four-way junction and a T whose island straddles a chunk boundary.
+    for ([x, z], arms) in [([80, 120], 4), ([-408, 412], 3)] {
+        let level = world.visible_plot([x + 3, z + 3]).unwrap().feature_y;
+        let (mut lamps, mut signs) = (0, 0);
+        // Include all four shortened approaches when counting fixtures.
+        for dz in -2..10 {
+            for dx in -2..10 {
+                let coord = [x + dx, z + dz];
+                let plot = world.visible_plot(coord).unwrap();
+                let inside = (0..8).contains(&dx) && (0..8).contains(&dz);
+                let corner = matches!(dx, 0 | 7) && matches!(dz, 0 | 7);
+                let feature = plot.feature();
+                let ring = feature
+                    .as_ref()
+                    .is_some_and(|f| f.id == "paving.roundabout");
+                assert_eq!(ring, inside && !corner, "{coord:?}");
+                if ring {
+                    assert_eq!(plot.feature_y, level);
+                }
+                if corner {
+                    assert_eq!(world.paving_at(coord), None);
+                }
+                if let Some(f) = feature {
+                    for part in f.parts {
+                        if part.key.starts_with("streetlight-") && part.at[1] == 1 {
+                            assert!(ring);
+                            lamps += 1;
+                        }
+                        if part.key.starts_with("sign-") && part.at[1] == 21 {
+                            assert!(ring);
+                            signs += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!((lamps, signs), (arms, arms));
+    }
+}
+
+#[test]
 fn roads_place_structures_and_furniture_without_overlapping_paving() {
     let world = World::configured(201, pack()).unwrap();
     let restored = World::restore(world.changes().clone(), pack()).unwrap();
@@ -1290,7 +1333,7 @@ fn roads_place_structures_and_furniture_without_overlapping_paving() {
     for (x, z, width, depth, kind) in [
         (86, 58, 4, 8, "paving.bridge"),
         (214, 182, 16, 4, "paving.tunnel"),
-        (82, 122, 4, 4, "paving.roundabout"),
+        (80, 120, 8, 8, "paving.roundabout"),
         (34, -18, 12, 4, "paving.switchback"),
     ] {
         let mut found = false;

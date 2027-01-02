@@ -16,9 +16,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Point = [i32; 2];
-// Each junction reserves four plots per axis, even for narrow side streets.
+// The routing grid stays 32 studs wide even when a junction spans several cells.
 const CELL_PLOTS: i32 = 4;
 const CELL_STUDS: i32 = CELL_PLOTS * crate::PLOT_STUDS;
+const ROUNDABOUT_STUDS: i32 = 2 * CELL_STUDS;
+const ROUNDABOUT_PLOTS: i32 = ROUNDABOUT_STUDS / crate::PLOT_STUDS;
+const RING_MARGIN: i32 = (ROUNDABOUT_PLOTS - CELL_PLOTS) / 2;
+const ISLAND_RADIUS: i32 = 8;
+const RING_LANE_RADIUS: f64 = 17.;
 const SIDE: i32 = 12;
 const PLOTS: i32 = SIDE * CELL_PLOTS;
 const DIRECTIONS: [Point; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
@@ -318,6 +323,13 @@ fn inside(origin: Point, p: Point) -> bool {
     (0..2).all(|a| p[a] >= origin[a] && p[a].abs_diff(origin[a]) < PLOTS as u32)
 }
 
+// A roundabout extends half a cell past each edge of its logical junction.
+fn in_roundabout(corner: Point, plot: Point) -> bool {
+    (0..2).all(|a| {
+        (-RING_MARGIN..CELL_PLOTS + RING_MARGIN).contains(&plot[a].saturating_sub(corner[a]))
+    })
+}
+
 fn plan(world: &World, origin: Point, graph: &Graph) -> District {
     let settings = world.generator.scales.roads;
     let mut out = District::new();
@@ -348,9 +360,21 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
         // either axis, including across district boundaries and world zero.
         let [cx, cz] = corner.map(|v| v.div_euclid(CELL_PLOTS));
         let alternate_side = (cx ^ cz) & 1 != 0;
-        for dz in 0..CELL_PLOTS {
-            for dx in 0..CELL_PLOTS {
+        let margin = if node.roundabout { RING_MARGIN } else { 0 };
+        let extent = -margin..CELL_PLOTS + margin;
+        for dz in extent.clone() {
+            for dx in extent.clone() {
                 let p = [corner[0] + dx, corner[1] + dz];
+                let local = [dx, dz].map(|v| (v + margin) * crate::PLOT_STUDS);
+                // Only the junction owns the inner half of each approach.
+                // The four corners of its bounding square stay natural.
+                if node.roundabout {
+                    if !tiles::roundabout_plot(local) {
+                        continue;
+                    }
+                } else if node.ring.is_some_and(|c| in_roundabout(c, p)) {
+                    continue;
+                }
                 let surface = world.generated_surface(p);
                 let (style, transition) = if node.bridge || node.tunnel {
                     // A span has a single finish even across water biomes
@@ -369,9 +393,13 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
                             .and_then(|(id, w)| Some((world.pack.biome(id)?.roads?.style, w)));
                     (style, transition)
                 };
-                let heights = std::array::from_fn(|j| {
-                    node.height(nodes, i, dx * 4 + j as i32 % 4, dz * 4 + j as i32 / 4)
-                });
+                let heights = if node.roundabout {
+                    [node.level; 16]
+                } else {
+                    std::array::from_fn(|j| {
+                        node.height(nodes, i, dx * 4 + j as i32 % 4, dz * 4 + j as i32 / 4)
+                    })
+                };
                 let base = *heights.iter().min().unwrap();
                 let spec = Spec {
                     curve: node.curve,
@@ -380,7 +408,7 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
                     bridge: node.bridge,
                     tunnel: node.tunnel,
                     switchback: node.curve.map_or(node.switchback, |c| c.switchback),
-                    origin: [dx * 8, dz * 8],
+                    origin: local,
                     exits: node.exits,
                     verges,
                     hub,
@@ -401,7 +429,11 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
                         (Structure::Tunnel, "paving.tunnel")
                     }
                 } else {
-                    tiles::furnish(&spec, settings, &mut fixtures);
+                    // Yield signs and lamps on the new rim replace any
+                    // straight-road lamp at the same seam.
+                    if node.ring.is_none() || node.roundabout {
+                        tiles::furnish(&spec, settings, &mut fixtures);
+                    }
                     let id = if node.roundabout {
                         "paving.roundabout"
                     } else if spec.switchback {

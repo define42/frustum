@@ -1,6 +1,9 @@
 //! Sidewalk fixtures and the raised traffic island. Each fixture and its
 //! supporting tile belong to the same 8×8 plot, even at a district seam.
-use super::{approach, pack, street, Placement, RoadSettings, Spec, CELL_STUDS, LAST, WALK};
+use super::{
+    approach, pack, ring_radius_squared, span, street, Placement, RoadSettings, Spec, CELL_STUDS,
+    ISLAND_RADIUS, LAST, RING_CENTRE, WALK,
+};
 use frustum_brick::{
     id::{BrickId, Parameters},
     Height, Shape,
@@ -26,45 +29,88 @@ fn add(parts: &mut Vec<Placement>, name: &str, at: [i32; 3], design: Parameters)
 
 fn island(spec: &Spec, settings: RoadSettings, parts: &mut Vec<Placement>) {
     let [ox, oz] = spec.origin;
-    if !(8..24).contains(&ox) || !(8..24).contains(&oz) {
+    let c = RING_CENTRE;
+    if !spec
+        .origin
+        .iter()
+        .all(|n| (c - ISLAND_RADIUS..c + ISLAND_RADIUS).contains(n))
+    {
         return;
     }
-    // A level four-stud radius planter. Compute its footprint in half
-    // studs like the ring so all four quadrants agree at their seams.
+    // Mirror one quadrant of the raised garden into the four central
+    // plots. Give each 2×2 shrub its own studded mounting surface.
+    let shrubs = [[0, 0], [1, 4], [4, 1]].map(|offset| {
+        std::array::from_fn(|i| {
+            if spec.origin[i] < c {
+                6 - offset[i]
+            } else {
+                offset[i]
+            }
+        })
+    });
     let y = spec.heights[0] + 1;
     let rim = pack(settings, |i, j| {
-        let r2 = (2 * (ox + i as i32) - LAST).pow(2) + (2 * (oz + j as i32) - LAST).pow(2);
-        let planter = (14..18).contains(&(ox + i as i32)) && (14..18).contains(&(oz + j as i32));
-        (r2 < 64).then_some((y, if r2 < 36 { 0x83a948 } else { WHITE }, planter))
+        let (x, z) = (i as i32, j as i32);
+        let r2 = ring_radius_squared(ox + x, oz + z);
+        let planter = shrubs
+            .iter()
+            .any(|&[u, v]| (u..u + 2).contains(&x) && (v..v + 2).contains(&z));
+        let color = if r2 < (2 * (ISLAND_RADIUS - 1)).pow(2) {
+            0x83a948
+        } else {
+            WHITE
+        };
+        (r2 < (2 * ISLAND_RADIUS).pow(2)).then_some((y, color, planter))
     });
     for mut tile in rim {
         let [x, _, z] = tile.at;
         tile.key = format!("island-rim-{x}-{z}");
         parts.push(tile);
     }
-    let [x, z] = spec.origin.map(|n| if n == 8 { 6 } else { 0 });
-    add(
-        parts,
-        "island",
-        [x, y + 1, z],
-        Parameters::new(2, 2, 0x347351),
-    );
-    let flower = Parameters {
-        height: Height::Quad,
-        shape_type: Shape::RoundBrick as u8,
-        ..Parameters::new(1, 1, if x == z { AMBER } else { RED })
-    };
-    add(parts, "island", [x + 1, y + 5, z], flower);
+    for (i, [x, z]) in shrubs.into_iter().enumerate() {
+        add(
+            parts,
+            "island",
+            [x, y + 1, z],
+            Parameters::new(2, 2, 0x347351),
+        );
+        let mut top = y + 5;
+        if i == 0 {
+            add(
+                parts,
+                "island",
+                [x, top, z],
+                Parameters::new(2, 2, 0x50964a),
+            );
+            top += 4;
+        }
+        let color = match i {
+            0 => WHITE,
+            1 => AMBER,
+            _ => RED,
+        };
+        let flower = Parameters {
+            height: Height::Quad,
+            shape_type: Shape::RoundBrick as u8,
+            ..Parameters::new(1, 1, color)
+        };
+        add(
+            parts,
+            "island",
+            [x + i32::from(ox < c), top, z + i32::from(oz < c)],
+            flower,
+        );
+    }
 }
 
 // A north approach faces south. Rotate the post, its sign and its lamp
 // together to the right-hand sidewalk of each approaching lane.
-fn rotate(direction: usize, x: i32, z: i32, w: i32, d: i32) -> [i32; 4] {
+fn rotate(size: i32, direction: usize, x: i32, z: i32, w: i32, d: i32) -> [i32; 4] {
     match direction {
         0 => [x, z, w, d],
-        1 => [CELL_STUDS - z - d, x, d, w],
-        2 => [CELL_STUDS - x - w, CELL_STUDS - z - d, w, d],
-        _ => [z, CELL_STUDS - x - w, d, w],
+        1 => [size - z - d, x, d, w],
+        2 => [size - x - w, size - z - d, w, d],
+        _ => [z, size - x - w, d, w],
     }
 }
 
@@ -124,12 +170,13 @@ pub(in crate::roads) fn furnish(spec: &Spec, settings: RoadSettings, parts: &mut
     if spec.roundabout {
         island(spec, settings, parts);
     }
+    let size = span(spec);
     let mut mount = |d: usize, across: i32, along: i32, icon: Option<Sign>| {
         let icon = icon.filter(|_| settings.signs);
         if icon.is_none() && !settings.streetlights {
             return;
         }
-        let [x, z, _, _] = rotate(d, across, along, 1, 1);
+        let [x, z, _, _] = rotate(size, d, across, along, 1, 1);
         let [ox, oz] = spec.origin;
         // A curved sidewalk can continue into a different routing cell.
         // Keep the entire four-stud bracket and sign with the post.
@@ -146,7 +193,7 @@ pub(in crate::roads) fn furnish(spec: &Spec, settings: RoadSettings, parts: &mut
         let y = spec.heights[((z - oz) / 2 * 4 + (x - ox) / 2) as usize] + 1;
         let mut place =
             |name, [u, h, v]: [i32; 3], [w, depth]: [i32; 2], shape: Shape, height, color| {
-                let [x, z, w, depth] = rotate(d, across + u, along + v, w, depth);
+                let [x, z, w, depth] = rotate(size, d, across + u, along + v, w, depth);
                 let design = Parameters {
                     height,
                     shape_type: shape as u8,
@@ -234,7 +281,7 @@ pub(in crate::roads) fn furnish(spec: &Spec, settings: RoadSettings, parts: &mut
                 let side = if right == left { 15.5 } else { -15.5 };
                 let [x, z] = curve.point(along, side).map(|p| p.floor() as i32);
                 let d = if right { arm } else { (arm + 2) % 4 };
-                let [u, v, _, _] = rotate((4 - d) % 4, x, z, 1, 1);
+                let [u, v, _, _] = rotate(size, (4 - d) % 4, x, z, 1, 1);
                 mount(d, u, v, icon);
             };
             // Share the two approach lamps with any chevrons. On the
@@ -256,7 +303,7 @@ pub(in crate::roads) fn furnish(spec: &Spec, settings: RoadSettings, parts: &mut
         if width < 24 {
             continue;
         }
-        let across = (CELL_STUDS - i32::from(width)) / 2;
+        let across = (size - i32::from(width)) / 2;
         let bend = arms == 2 && spec.exits[(d + 2) % 4] == 0;
         if arms == 2 && !spec.switchback && spec.exits.iter().all(|&w| w == 0 || w == width) {
             if bend {

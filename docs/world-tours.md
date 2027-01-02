@@ -11,7 +11,7 @@ The [`content/world/`](../content/world/) directory holds bundled saves and [tou
 | [Walk Main Street](../content/world/roads.json) | Walk along the 4-stud sidewalk and cross the two 12-stud lanes by the houses on seed 201. Open the viewer with `#roads` to start on the street. |
 | Cross the river bridge | Open `#bridge` and follow the road south over the river. |
 | Climb the switchback | Open `#switchback` and follow the chevrons around the climbing hairpin. |
-| Explore the forest roundabout | Open `#roundabout` and take the east exit around the planted island. |
+| Explore the forest roundabout | Open `#roundabout` on the north approach to the 64 × 64-stud roundabout. Follow the arrows around the planted island to the east exit. |
 | Walk the alpine tunnel | Open `#tunnel` and head east through the ridge. |
 | [Harbor Row](../content/world/harbor.json) | Walk past the open door, take the stairs on the left and turn right on the landing for a view across the harbor. |
 | [Riverside trail](../content/world/trail.json) | Jump over two granite boulders and cross a chunk boundary. |

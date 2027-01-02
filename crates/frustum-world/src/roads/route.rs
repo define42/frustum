@@ -23,6 +23,8 @@ pub(super) struct Node {
     pub tunnel: bool,
     pub switchback: bool,
     pub roundabout: bool,
+    // NW plot of the logical junction that occupies part of this cell.
+    pub ring: Option<Point>,
     pub curve: Option<Curve>,
     border: bool,
     pub door: Option<Entrance>,
@@ -105,7 +107,30 @@ impl Node {
         if self.run() == 0 {
             return self.level;
         }
-        let (axis, positive) = if self.exits[0] > 0 { (z, 2) } else { (x, 1) };
+        let axis = if self.exits[0] > 0 { z } else { x };
+        if let Some(corner) = self.ring {
+            let centre = super::index(corner);
+            // The ring takes the inner eight treads. Ramp the remaining
+            // eight from the rim to the unchanged far edge of this cell.
+            let k = if i > centre {
+                axis + 1 - HALF_TREADS
+            } else {
+                HALF_TREADS - axis
+            };
+            let y = nodes[centre].level;
+            let tip = self.outer_height(nodes, i, centre);
+            return y + ((tip - y) * k.max(0) + HALF_TREADS / 2).div_euclid(HALF_TREADS);
+        }
+        self.straight_height(nodes, i, axis)
+    }
+
+    fn outer_height(&self, nodes: &[Node], i: usize, centre: usize) -> i32 {
+        let edge = if i > centre { 2 * HALF_TREADS - 1 } else { 0 };
+        self.straight_height(nodes, i, edge)
+    }
+
+    fn straight_height(&self, nodes: &[Node], i: usize, axis: i32) -> i32 {
+        let positive = if self.exits[0] > 0 { 2 } else { 1 };
         let d = if axis < HALF_TREADS {
             (positive + 2) % 4
         } else {
@@ -450,19 +475,95 @@ pub(super) fn network(
             }
         }
     }
-    for node in &mut nodes {
-        node.roundabout = settings.roundabouts
-            && !node.border
-            && node.door.is_none()
-            && node
-                .exits
-                .iter()
-                .filter(|&&w| w == CELL_STUDS as u8)
-                .count()
-                >= 3;
+    if settings.roundabouts && settings.main_road_width == CELL_STUDS as u8 {
+        reserve_roundabouts(world, origin, &mut nodes, homes, doors, step);
     }
     expand_bends(world, origin, &mut nodes, step);
     nodes
+}
+
+// A 64-stud roundabout covers a full junction plus half of each
+// neighbouring cell. Reserve all approaches before fitting wide bends.
+fn reserve_roundabouts(
+    world: &World,
+    origin: Point,
+    nodes: &mut [Node],
+    homes: &[Home<'_>],
+    doors: &[Entrance],
+    step: i32,
+) {
+    use super::{in_roundabout, tiles, RING_MARGIN, ROUNDABOUT_PLOTS};
+    let half_path = i32::from(world.generator.scales.roads.path_width / 2);
+    for i in 0..nodes.len() {
+        let hub = nodes[i];
+        if rim(i) || hub.fixed() || hub.exits.iter().filter(|&&w| w == CELL_STUDS as u8).count() < 3
+        {
+            continue;
+        }
+        let corner = [
+            origin[0] + (i % N) as i32 * CELL_PLOTS,
+            origin[1] + (i / N) as i32 * CELL_PLOTS,
+        ];
+        let cells = || (i - N..=i + N).step_by(N).flat_map(|j| j - 1..=j + 1);
+        // Off-axis cells must be free. Every connected arm must continue
+        // straight and have enough length left to meet the existing grade.
+        if !cells().all(|j| {
+            let site = nodes[j];
+            if site.ring.is_some() || site.door.is_some() || site.bridge || site.tunnel {
+                return false;
+            }
+            if i == j {
+                return true;
+            }
+            let Some(d) = (0..4).find(|&d| neighbor(i, d) == Some(j)) else {
+                return !site.used();
+            };
+            let width = hub.exits[d];
+            if width == 0 {
+                return !site.used();
+            }
+            let straight = if d % 2 == 0 {
+                [width, 0, width, 0]
+            } else {
+                [0, width, 0, width]
+            };
+            if site.exits != straight {
+                return false;
+            }
+            if site.border {
+                (site.level - hub.level).abs() <= step
+            } else {
+                (site.outer_height(nodes, j, i) - hub.level).abs() <= HALF_TREADS * step
+            }
+        }) {
+            continue;
+        }
+        // Survey just the plots that will actually be paved, including the
+        // inside corners that did not belong to the original road network.
+        let fits = (0..ROUNDABOUT_PLOTS).all(|z| {
+            (0..ROUNDABOUT_PLOTS).all(|x| {
+                if !tiles::roundabout_plot([x * crate::PLOT_STUDS, z * crate::PLOT_STUDS]) {
+                    return true;
+                }
+                let p = [corner[0] - RING_MARGIN + x, corner[1] - RING_MARGIN + z];
+                !homes.iter().any(|h| h.contains(p))
+                    && terrain_cost(world, p)
+                        .is_some_and(|(y, _)| (y - hub.level).abs() <= CUT_FILL)
+            })
+        });
+        if !fits
+            || doors.iter().any(|d| {
+                d.landings(half_path)
+                    .any(|(p, _, _)| in_roundabout(corner, p))
+            })
+        {
+            continue;
+        }
+        nodes[i].roundabout = true;
+        for j in cells() {
+            nodes[j].ring = Some(corner);
+        }
+    }
 }
 
 // Keep the surveyed graph for connectivity. Reserve the entire swept area
@@ -507,7 +608,7 @@ fn expand_bends(world: &World, origin: Point, nodes: &mut [Node], step: i32) {
             };
             let fits = curve.cells().all(|cell| {
                 let site = nodes[at(cell)];
-                if site.fixed() || site.curve.is_some() || site.cost == 0 {
+                if site.fixed() || site.ring.is_some() || site.curve.is_some() || site.cost == 0 {
                     return false;
                 }
                 match cell {
@@ -588,6 +689,66 @@ mod tests {
         // for the shortened approaches to meet at the original level.
         let steep = w.road_node([34, -18]);
         assert!(steep.switchback && steep.curve.is_none());
+    }
+
+    #[test]
+    fn roundabouts_leave_obstructed_or_steep_junctions_intact() {
+        let w = world(WorldScales::configured().unwrap());
+        let corner = [82, 122];
+        let origin = super::super::district(corner).unwrap();
+        let entry = w.road_entry(origin);
+        let mut nodes = entry.graph(&w, origin).nodes.clone();
+        let i = super::super::index(corner);
+        assert!(nodes[i].roundabout);
+        for n in &mut nodes {
+            n.ring = None;
+            n.roundabout = false;
+            n.curve = None;
+        }
+        let check = |mut trial: Grid, fits: bool| {
+            reserve_roundabouts(&w, origin, &mut trial, &[], &[], 1);
+            assert_eq!(trial[i].exits, [32; 4]);
+            assert_eq!(trial[i].roundabout, fits);
+            assert_eq!(trial[i + N + 1].ring, fits.then_some(corner));
+        };
+        check(nodes.clone(), true);
+        let mut bridge = nodes.clone();
+        bridge[i - 1].bridge = true;
+        check(bridge, false);
+        let mut street = nodes.clone();
+        street[i + N + 1].exits = [8, 0, 8, 0];
+        check(street, false);
+        // The short approach has just eight steps to reach the original grade.
+        for j in [i - 1, i - 2] {
+            nodes[j].level = nodes[i].level + HALF_TREADS + 1;
+        }
+        check(nodes, false);
+    }
+
+    #[test]
+    fn shortened_approaches_meet_the_ring_and_the_original_outer_tread() {
+        let w = world(WorldScales::configured().unwrap());
+        let corner = [82, 122];
+        let origin = super::super::district(corner).unwrap();
+        let mut nodes = w.road_entry(origin).graph(&w, origin).nodes.clone();
+        let i = super::super::index(corner);
+        let level = nodes[i].level;
+        for d in 0..4 {
+            let j = neighbor(i, d).unwrap();
+            let outer = neighbor(j, d).unwrap();
+            let rise = if d % 2 == 0 { 8 } else { -8 };
+            nodes[j].level = level + rise;
+            nodes[outer].level = level + rise;
+            for k in 0..HALF_TREADS {
+                let t = if j > i {
+                    HALF_TREADS + k
+                } else {
+                    HALF_TREADS - 1 - k
+                };
+                let y = nodes[j].height(&nodes, j, t, t);
+                assert_eq!(y, level + (k + 1) * rise.signum());
+            }
+        }
     }
 
     #[test]

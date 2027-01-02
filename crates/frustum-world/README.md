@@ -245,7 +245,9 @@ Both wide designs keep the two 12-stud lanes and 4-stud sidewalks. The lane cent
 
 If the first dry route cannot meet the grade, a 32-stud main road can try a longer climb, a bridge across a sea-level river or lake, or a tunnel through a dry ridge. A switchback pairs two bends in the same direction with a climb of at least five Quads between them. Chevron signs show the turn. Bridges and tunnels run straight and level for up to 160 studs inside one district. The banks and portals connect to dry land. A bridge leaves the channel open under the deck. Both traffic lanes have 8 full bricks (32 Quads, or 10⅔ studs) of clearance beneath the tunnel lights and 11 studs beneath the bare ceiling.
 
-Interior junctions with at least three full-width arms and no door landing become roundabouts. Traffic enters on the right, yields, then travels counterclockwise around a raised island. [Road settings](../frustum-content/README.md#roads-between-buildings) control the structures, lamps and signs. Try the [road tours](../../docs/world-tours.md) on seed 201.
+Roundabouts span 64 × 64 studs (8 × 8 plots). The generator looks for interior junctions with at least three 32-stud roads and straight approaches. Each approach gives 16 studs to the level circle and keeps its original lane width. If the circle would interfere with another road, a building or water, or the remaining approaches would be too steep, the junction keeps its original shape.
+
+Traffic enters on the right, yields and travels counterclockwise on a 17-stud radius around a raised, 16-stud-wide planted island. [Road settings](../frustum-content/README.md#roads-between-buildings) control the structures, lamps and signs. Try the [road tours](../../docs/world-tours.md) on seed 201.
 
 On straight main roads, streetlights alternate between sidewalks every 32 studs. A wide 90° turn has three lamps and a pair of 45° bends has four. Switchback chevrons share the approach poles. Junctions keep a lamp on each eligible approach.
 

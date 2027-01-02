@@ -1,7 +1,8 @@
 //! Route on the same, reciprocal cell exits used to paint the street.
 //! Lane coordinates use studs; graph coordinates use the NW plot of a cell.
 use super::{
-    district, offset, route::Node, tiles, Point, World, CELL_PLOTS, CELL_STUDS, DIRECTIONS,
+    district, in_roundabout, offset, route::Node, tiles, Point, World, CELL_PLOTS, CELL_STUDS,
+    DIRECTIONS, RING_LANE_RADIUS, RING_MARGIN, ROUNDABOUT_STUDS,
 };
 use crate::PLOT_STUDS;
 use schemars::JsonSchema;
@@ -61,9 +62,14 @@ impl World {
                 return Err(format!("Plot {p:?} is not a generated street"));
             }
             let cell = p.map(|v| v - offset(v, CELL_PLOTS));
+            let node = self.road_node(cell);
+            // Only the inner half of each approach belongs to the ring.
+            if let Some(centre) = node.ring.filter(|&c| in_roundabout(c, p)) {
+                return Ok(centre);
+            }
             // Part of the lane can occupy a previously empty diagonal
             // cell. Both approaches and the inside all share one turn.
-            Ok(self.road_node(cell).curve.map_or(cell, |c| c.corner(cell)))
+            Ok(node.curve.map_or(cell, |c| c.corner(cell)))
         };
         let start = endpoint(from)?;
         let goal = endpoint(to)?;
@@ -90,12 +96,18 @@ impl World {
             };
             let entry = i.checked_sub(1).map(|p| arm(&cells[p]));
             let exit = cells.get(i + 1).map(arm);
+            let ring_arm = node
+                .ring
+                .filter(|&c| blocks(cell, c) == 1)
+                .as_ref()
+                .map(arm);
             let centre = cell.map(|c| f64::from(c) * f64::from(PLOT_STUDS) + HALF);
             let relative = |p: Point| {
                 std::array::from_fn(|a| (f64::from(p[a]) + 0.5) * f64::from(PLOT_STUDS) - centre[a])
             };
-            let (maneuver, samples) = lane(node, entry, exit, relative(from), relative(to))
-                .ok_or("No drivable lane between these plots")?;
+            let (maneuver, samples) =
+                lane(node, entry, exit, ring_arm, relative(from), relative(to))
+                    .ok_or("No drivable lane between these plots")?;
             route.steps.push(VehicleStep {
                 cell,
                 first_waypoint: route.waypoints.len(),
@@ -138,21 +150,29 @@ impl World {
         {
             return false;
         }
-        if let Some(curve) = self.road_node(cell).curve {
+        let node = self.road_node(cell);
+        if let Some(curve) = node.curve {
             // There are no intervening branches. Every trip through any
             // part of this bend visits its logical corner.
             return curve.cell == [0; 2]
                 && curve.cells().any(|[x, z]| {
-                    self.damaged_deck([cell[0] + x * CELL_PLOTS, cell[1] + z * CELL_PLOTS])
+                    self.damaged_deck([cell[0] + x * CELL_PLOTS, cell[1] + z * CELL_PLOTS], None)
                 });
         }
-        self.damaged_deck(cell)
+        self.damaged_deck(cell, node.ring)
     }
 
-    fn damaged_deck(&self, cell: Point) -> bool {
-        for z in cell[1]..=cell[1] + (CELL_PLOTS - 1) {
-            for x in cell[0]..=cell[0] + (CELL_PLOTS - 1) {
+    fn damaged_deck(&self, cell: Point, ring: Option<Point>) -> bool {
+        // Check the whole 8×8-plot junction at its logical centre. A cut
+        // on the remaining straight closes only that approach.
+        let margin = if ring == Some(cell) { RING_MARGIN } else { 0 };
+        let extent = |c| c - margin..=c + (CELL_PLOTS - 1 + margin);
+        for z in extent(cell[1]) {
+            for x in extent(cell[0]) {
                 let plot = [x, z];
+                if ring.is_some_and(|c| c != cell && in_roundabout(c, plot)) {
+                    continue;
+                }
                 let overwritten = self.edit(plot).is_some()
                     || self.lots.contains_key(&plot)
                     || self.placed.contains_key(&plot);
@@ -238,6 +258,7 @@ fn lane(
     node: Node,
     entry: Option<usize>,
     exit: Option<usize>,
+    ring_arm: Option<usize>,
     from: Centre,
     to: Centre,
 ) -> Option<(VehicleManeuver, Vec<Centre>)> {
@@ -249,7 +270,7 @@ fn lane(
             continue;
         }
         for b in 0..4 {
-            if a == b || exit.is_some_and(|d| d != b) {
+            if (a == b && !node.roundabout) || exit.is_some_and(|d| d != b) {
                 continue;
             }
             let (wa, wb) = (node.exits[a], node.exits[b]);
@@ -257,10 +278,11 @@ fn lane(
                 continue;
             }
             let (turn, mut points) = trajectory(node, a, b);
-            // The unconnected half of a terminal cell has only a rounded cap.
-            if wa < 8 {
+            // Before snapping endpoints, exclude a dead-end cap or the
+            // half of a straight already covered by the roundabout.
+            if wa < 8 || ring_arm == Some(a) {
                 points.drain(..points.len() / 2);
-            } else if wb < 8 {
+            } else if wb < 8 || ring_arm == Some(b) {
                 points.truncate(points.len() / 2);
             }
             let closest = |[x, z]: Centre| {
@@ -344,12 +366,8 @@ fn trajectory(node: Node, a: usize, b: usize) -> (VehicleManeuver, Vec<Centre>) 
             .collect();
         return (turn, points);
     }
-    // A right turn directly follows the outer curve at the first exit.
-    if node.roundabout && turn != Right {
-        return (
-            Roundabout,
-            circulate(a, b, incoming, outgoing, turn == Left),
-        );
+    if node.roundabout {
+        return (Roundabout, circulate(a, b, incoming, outgoing));
     }
     let p = on_arm(a, incoming, HALF);
     let q = on_arm(b, -outgoing, HALF);
@@ -391,7 +409,7 @@ fn trajectory(node: Node, a: usize, b: usize) -> (VehicleManeuver, Vec<Centre>) 
             })
             .collect()
     };
-    (if node.roundabout { Roundabout } else { turn }, points)
+    (turn, points)
 }
 
 fn cubic(p: Centre, u: Centre, v: Centre, q: Centre, t: f64) -> Centre {
@@ -401,33 +419,40 @@ fn cubic(p: Centre, u: Centre, v: Centre, q: Centre, t: f64) -> Centre {
     })
 }
 
-// Join the circulating lane at a tangent 22.5° past the entry quadrant.
-// In map coordinates (positive Z south), decreasing angles run anticlockwise.
-fn circulate(a: usize, b: usize, inset: f64, outset: f64, left: bool) -> Vec<Centre> {
-    use std::f64::consts::{FRAC_PI_2, FRAC_PI_8};
-    const R: f64 = 8.5;
-    let (s, c) = FRAC_PI_8.sin_cos();
+// The merge and departure curves meet the circulating lane at 45°.
+// The first exit shares the same tangent. Each further exit adds 90°.
+fn circulate(a: usize, b: usize, inset: f64, outset: f64) -> Vec<Centre> {
+    use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
+    const EDGE: f64 = ROUNDABOUT_STUDS as f64 / 2.;
+    const CONTROL: f64 = 10.;
+    const CORNER: f64 = RING_LANE_RADIUS * FRAC_1_SQRT_2;
+    const OFFSET: f64 = CONTROL * FRAC_1_SQRT_2;
+    const SAMPLES: i32 = 20;
     let merge = |arm, side: f64, sign: f64, i| {
         // Cubic control points lie on the incoming lane and circle tangent.
-        let t = (f64::from(i) + 0.5) / 8.;
+        let t = (f64::from(i) + 0.5) / f64::from(SAMPLES);
         let [x, z] = cubic(
-            [side, HALF],
-            [side, HALF - 4.],
-            [R * c - 4. * s, R * s + 4. * c],
-            [R * c, R * s],
+            [side, EDGE],
+            [side, EDGE - CONTROL],
+            [CORNER - OFFSET, CORNER + OFFSET],
+            [CORNER, CORNER],
             t,
         );
         on_arm(arm, sign * x, z)
     };
-    let n = if left { 12 } else { 4 };
-    let phase = (a as f64 - 2.) * FRAC_PI_2 + FRAC_PI_8;
-    (0..8)
+    let n = ((a + 3 - b) % 4) as i32 * SAMPLES;
+    let phase = (a as f64 - 2.) * FRAC_PI_2 + FRAC_PI_4;
+    (0..SAMPLES)
         .map(|i| merge(a, inset, 1., i))
         .chain((0..n).map(|i| {
-            let angle = phase - (f64::from(i) + 0.5) * FRAC_PI_8 / 2.;
-            [R * angle.cos(), R * angle.sin()]
+            // Decreasing angles run counterclockwise in map coordinates.
+            let angle = phase - (f64::from(i) + 0.5) * FRAC_PI_2 / f64::from(SAMPLES);
+            [
+                RING_LANE_RADIUS * angle.cos(),
+                RING_LANE_RADIUS * angle.sin(),
+            ]
         }))
-        .chain((0..8).rev().map(|i| merge(b, outset, -1., i)))
+        .chain((0..SAMPLES).rev().map(|i| merge(b, outset, -1., i)))
         .collect()
 }
 
@@ -589,21 +614,93 @@ mod tests {
     }
 
     #[test]
-    fn a_left_turn_circulates_counterclockwise_around_the_island() {
+    fn roundabout_routes_join_the_shortened_straights_counterclockwise() {
         let w = world();
-        let r = w.vehicle_route([84, 126], [81, 124]).unwrap();
-        let step = &r.steps[1];
-        assert_eq!(step.cell, [82, 122]);
-        assert_eq!(step.maneuver, VehicleManeuver::Roundabout);
-        let ring = &r.waypoints[step.first_waypoint..r.steps[2].first_waypoint];
-        assert!(ring
-            .iter()
-            .all(|&[x, _, z]| (x - 672.).hypot(z - 992.) > 8.));
-        for w in ring.windows(2) {
-            let [x, _, z] = w[0];
-            let [u, _, v] = w[1];
-            assert!((x - 672.) * (v - 992.) < (z - 992.) * (u - 672.));
-            assert!((x - u).hypot(z - v) < 2.);
+        let arms = [[83, 118], [89, 123], [84, 129], [78, 124]];
+        for from in arms {
+            for to in arms.into_iter().filter(|&p| p != from) {
+                let r = w.vehicle_route(from, to).unwrap();
+                assert_eq!(r.steps.len(), 3);
+                let step = &r.steps[1];
+                assert_eq!(step.cell, [82, 122]);
+                assert_eq!(step.maneuver, VehicleManeuver::Roundabout);
+                let ring = step.first_waypoint..r.steps[2].first_waypoint;
+                for (i, &[x, _, z]) in r.waypoints.iter().enumerate() {
+                    let (u, v) = (x - 672., z - 992.);
+                    assert_eq!(u.abs().max(v.abs()) < 32., ring.contains(&i));
+                    assert!(u.hypot(v) >= RING_LANE_RADIUS - 1e-8);
+                }
+                for pair in r.waypoints.windows(2) {
+                    let [x, y, z] = pair[0];
+                    let [u, h, v] = pair[1];
+                    assert!((x - 672.) * (v - 992.) < (z - 992.) * (u - 672.));
+                    assert!((x - u).hypot(z - v) <= 2.);
+                    assert!((y - h).abs() <= 1. / 3. + 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn roundabout_endpoints_and_cuts_belong_to_their_actual_pavement() {
+        let mut w = world();
+        let centre = [82, 122];
+        let inside = [81, 121]; // Previously outside the junction, off both axes.
+        let approach = [79, 124];
+        let route = w.vehicle_route(inside, [84, 126]).unwrap();
+        assert_eq!(route.steps.len(), 1);
+        assert_eq!(route.steps[0].cell, centre);
+        assert_eq!(route.steps[0].maneuver, VehicleManeuver::Roundabout);
+        // The second cut shares a routing cell with the approach.
+        for cut in [inside, [80, 124]] {
+            let deck = w.road(cut).unwrap();
+            let id = crate::WorldBrickId::mounted(cut, deck.base, [0; 2], &deck.parts[0]);
+            w.changes.removed.push(id);
+            assert!(w.closed_street(centre));
+            assert!(w.vehicle_route(inside, [84, 126]).is_err());
+            assert!(w.vehicle_route(approach, [78, 124]).is_ok());
+            w.changes.removed.clear();
+        }
+        w.edit_terrain(approach, 24).unwrap();
+        assert!(w.closed_street([78, 122]));
+        assert!(!w.closed_street(centre));
+        assert!(w.vehicle_route(inside, [84, 126]).is_ok());
+    }
+
+    #[test]
+    fn a_six_by_twelve_car_clears_the_island_and_curbs_during_every_merge() {
+        use super::super::ISLAND_RADIUS;
+        let c = ROUNDABOUT_STUDS / 2;
+        for exits in [[32; 4], [32, 32, 32, 0], [32, 8, 32, 32]] {
+            for a in 0..4 {
+                for b in 0..4 {
+                    if exits[a] == 0 || exits[b] == 0 {
+                        continue;
+                    }
+                    let points = circulate(a, b, lane_offset(exits[a]), lane_offset(exits[b]));
+                    for step in points.windows(2) {
+                        let [x, z] = step[0];
+                        let [u, v] = step[1];
+                        let d = (u - x).hypot(v - z);
+                        let (dx, dz) = ((u - x) / d, (v - z) / d);
+                        for side in [-3., 3.] {
+                            for end in -6..=6 {
+                                // The straight approach repeats the edge of the mouth.
+                                let stud = |v: f64| (c + v.floor() as i32).clamp(0, 2 * c - 1);
+                                let i = stud(x + f64::from(end) * dx - side * dz);
+                                let j = stud(z + f64::from(end) * dz + side * dx);
+                                let r2 = (2 * (i - c) + 1).pow(2) + (2 * (j - c) + 1).pow(2);
+                                assert!(r2 >= (2 * ISLAND_RADIUS).pow(2));
+                                assert!(
+                                    tiles::roundabout(exits, i, j, 1)
+                                        .is_some_and(|p| p != tiles::WALK),
+                                    "{exits:?} {a} to {b} at {i},{j}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

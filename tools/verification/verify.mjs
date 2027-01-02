@@ -542,7 +542,7 @@ try {
     assert.ok(across.position[2] >= 588 && across.position[2] < 592);
     for (const [chunk,kind] of [
       [[10,7],'bridge'],[[11,7],'bridge'],[[27,22],'tunnel'],[[27,23],'tunnel'],
-      [[10,15],'roundabout'],[[27,-33],'switchback'],
+      [[10,15],'roundabout'],[[-51,51],'roundabout'],[[-51,52],'roundabout'],[[27,-33],'switchback'],
       [[10,23],'road'],[[-21,59],'switchback'],
     ]) {
       const plots = await compare(chunk,town);
@@ -551,9 +551,11 @@ try {
       assert.ok(validation.valid,JSON.stringify(validation.failures));
     }
     const trips = tours.filter(t => t.destination);
-    // Both lanes of the diagonal link and a wide mountain switchback.
+    // Both lanes of the diagonal link, a wide mountain switchback and
+    // the three-way roundabout across the boundary of two chunks.
     for (const [id,x,z,destination] of [
       ['roads',73,188,[84,177]],['roads',84,177,[73,188]],['switchback',-162,476,[-168,469]],
+      ['roundabout',-410,416,[-399,415]],
     ]) {
       trips.push({id,position:[x*8+4,z*8+4],destination});
     }

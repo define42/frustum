@@ -169,7 +169,7 @@ The following switches belong in the world profile's `roads` object. All six def
 | --- | --- |
 | `bridges` | Allow level crossings over sea-level rivers and lakes. |
 | `switchbacks` | Let the route climb steeper slopes by turning back on itself. |
-| `roundabouts` | Place a traffic island and circulation arrows at suitable junctions. |
+| `roundabouts` | Place 64 × 64-stud roundabouts at junctions with at least three full-width approaches and enough clear space. |
 | `tunnels` | Allow level passages through dry ridges. |
 | `streetlights` | Add roadside lamps, bridge lights and tunnel lighting. |
 | `signs` | Add yield signs, bend chevrons, junction and dead-end signs. |

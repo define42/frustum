@@ -54,8 +54,8 @@
     "label": "Explore the forest roundabout",
     "biome": "forest",
     "world": "roads",
-    "position": [666, 961.75],
-    "destination": [88, 124],
+    "position": [666, 945.75],
+    "destination": [89, 124],
     "yaw": -172,
     "pitch": 22
   },

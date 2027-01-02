@@ -1,9 +1,9 @@
-//! Paint a 32×32 junction in stud coordinates, then pack each 8×8 plot
+//! Paint junctions in stud coordinates, then pack each 8×8 plot
 //! separately. Sidewalks and stripes replace asphalt at the same elevation.
 mod furniture;
 pub(super) use furniture::furnish;
 
-use super::{Spec, CELL_STUDS};
+use super::{Spec, CELL_STUDS, ISLAND_RADIUS, RING_LANE_RADIUS, ROUNDABOUT_STUDS};
 use crate::RoadSettings;
 use frustum_brick::{
     id::{BrickId, Parameters},
@@ -13,8 +13,17 @@ use frustum_content::{Placement, RoadStyle};
 
 const CENTRE: i32 = CELL_STUDS / 2;
 const LAST: i32 = CELL_STUDS - 1;
+const RING_CENTRE: i32 = ROUNDABOUT_STUDS / 2;
 
-const WALK: u32 = 0xbfc6cc;
+fn span(spec: &Spec) -> i32 {
+    if spec.roundabout {
+        ROUNDABOUT_STUDS
+    } else {
+        CELL_STUDS
+    }
+}
+
+pub(super) const WALK: u32 = 0xbfc6cc;
 pub(super) const PATH: u32 = 0xe1bb85;
 const DASH: u32 = 0xffc936;
 const CROSSING: u32 = 0xfbf9ee;
@@ -84,7 +93,80 @@ fn bend(u: i32, v: i32, a: i32, b: i32, road: u32) -> Option<u32> {
     }
 }
 
+// Use half studs throughout, sampling the centres of the same pixels
+// for the annulus, island and plot reservations.
+fn ring_radius_squared(x: i32, z: i32) -> i32 {
+    let last = ROUNDABOUT_STUDS - 1;
+    (2 * x - last).pow(2) + (2 * z - last).pow(2)
+}
+
+pub(super) fn roundabout_plot(origin: [i32; 2]) -> bool {
+    // All four approach mouths also lie in plots touched by the circle.
+    let [x, z] = origin.map(|a| RING_CENTRE.clamp(a, a + crate::PLOT_STUDS - 1));
+    ring_radius_squared(x, z) < ROUNDABOUT_STUDS.pow(2)
+}
+
+pub(super) fn roundabout(exits: [u8; 4], x: i32, z: i32, road: u32) -> Option<u32> {
+    let c = RING_CENTRE;
+    let last = ROUNDABOUT_STUDS - 1;
+    let dx = (x - c).max(c - 1 - x);
+    let dz = (z - c).max(c - 1 - z);
+    // Rotate each quadrant to face north. The arrow now points west.
+    let (arm, stripe) = if dz > dx {
+        if z < c {
+            (0, x)
+        } else {
+            (2, last - x)
+        }
+    } else if x >= c {
+        (1, z)
+    } else {
+        (3, last - z)
+    };
+    let across = dx.min(dz);
+    let along = dx.max(dz);
+    let r2 = ring_radius_squared(x, z);
+    let yellow = 2 * (ISLAND_RADIUS + 2);
+    if (yellow.pow(2)..(yellow + 4).pow(2)).contains(&r2) {
+        return Some(DASH);
+    }
+    let lane = RING_LANE_RADIUS as i32;
+    let wing = (along - lane).max(lane - 1 - along);
+    let tip = c - 6;
+    if wing == 0 && (tip..c + 6).contains(&stripe)
+        || wing <= 2 && (tip + wing..tip + wing + 2).contains(&stripe)
+    {
+        return Some(CROSSING);
+    }
+
+    // Keep four studs of sidewalk around the outside. Leave each arm
+    // straight across the zebra crossing, then flare it into the ring.
+    let radius = c - 4;
+    if r2 < (2 * radius).pow(2) {
+        return Some(road);
+    }
+    let width = i32::from(exits[arm]);
+    if width > 0 {
+        let half = carriageway(width) / 2;
+        let flare = (radius - along).max(0) / 2;
+        if across < half + flare {
+            let crossing = width >= 16
+                && (c - 3..c - 1).contains(&along)
+                && across < half - 1
+                && stripe % 2 == 1;
+            return Some(if crossing { CROSSING } else { road });
+        }
+        if across < width / 2 + flare {
+            return Some(WALK);
+        }
+    }
+    (r2 < ROUNDABOUT_STUDS.pow(2)).then_some(WALK)
+}
+
 fn street(spec: &Spec, x: i32, z: i32, road: u32) -> Option<u32> {
+    if spec.roundabout {
+        return roundabout(spec.exits, x, z, road);
+    }
     if let Some(curve) = spec.curve {
         let (distance, dash) = curve.stripe([x, z]);
         return if distance >= f64::from(CELL_STUDS / 2) {
@@ -99,35 +181,6 @@ fn street(spec: &Spec, x: i32, z: i32, road: u32) -> Option<u32> {
     let arms = spec.exits.iter().filter(|&&width| width != 0).count();
     let dx = (x - CENTRE).max(CENTRE - 1 - x);
     let dz = (z - CENTRE).max(CENTRE - 1 - z);
-    if spec.roundabout {
-        // Leave room for a vehicle's outside corners on the unconnected
-        // side of a T, keeping two studs of sidewalk beyond the ring.
-        let r2 = (2 * dx + 1).pow(2) + (2 * dz + 1).pow(2);
-        if r2 < 28 * 28 {
-            // Four counterclockwise arrows on the 8½-stud circulating lane.
-            let across = if dz > dx {
-                if z < CENTRE {
-                    x
-                } else {
-                    LAST - x
-                }
-            } else if x >= CENTRE {
-                z
-            } else {
-                LAST - z
-            };
-            let wing = (dx.max(dz) - 8).abs();
-            return Some(if (10 * 10..12 * 12).contains(&r2) {
-                DASH
-            } else if (wing == 0 && (13..=18).contains(&across))
-                || (wing <= 2 && across == 13 + wing)
-            {
-                CROSSING
-            } else {
-                road
-            });
-        }
-    }
     if arms == 2 {
         if n + s != 0 && e + w != 0 {
             let u = if e != 0 { LAST - x } else { x };
@@ -255,12 +308,13 @@ pub(super) fn pave(spec: &Spec, settings: RoadSettings, fixtures: &[Placement]) 
         }
     }
     let road = surface(spec);
+    let last = span(spec) - 1;
     pack(settings, |i, j| {
         let x = spec.origin[0] + i as i32;
         let z = spec.origin[1] + j as i32;
         // A verge separates unrelated roads. It may trim a sidewalk,
         // never the carriageway or the path to a building entrance.
-        let verge = [z == 0, x == LAST, z == LAST, x == 0]
+        let verge = [z == 0, x == last, z == last, x == 0]
             .into_iter()
             .zip(spec.verges)
             .any(|(edge, verge)| edge && verge);
@@ -496,15 +550,38 @@ mod tests {
         for exits in [[32; 4], [32, 32, 32, 0], [32, 8, 32, 32]] {
             let mut s = spec(exits);
             s.roundabout = true;
-            let flat = spec(exits);
-            for along in 0..32 {
-                for (x, z) in [(0, along), (31, along), (along, 0), (along, 31)] {
-                    assert_eq!(street(&s, x, z, 1), street(&flat, x, z, 1));
+            // Match the exact throat of each approach, including a single
+            // lane or the continuous sidewalk on the closed side of a T.
+            for t in 0..64 {
+                for (i, [x, z]) in [[t, 0], [63, t], [63 - t, 63], [0, 63 - t]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let width = i32::from(exits[i]);
+                    let across = (t - 32).max(31 - t);
+                    let pixel = street(&s, x, z, 1);
+                    assert_eq!(pixel == Some(1), across < carriageway(width) / 2);
+                    if width == 32 {
+                        assert_eq!(pixel == Some(WALK), (12..16).contains(&across));
+                        assert_eq!(pixel.is_some(), across < 16);
+                    }
                 }
             }
-            for (x, z) in [(13, 7), (7, 18), (18, 24), (24, 13)] {
+            for (x, z) in [(26, 14), (49, 26), (37, 49), (14, 37)] {
                 assert_eq!(street(&s, x, z, 1), Some(CROSSING));
-                assert_eq!(street(&flat, x, z, 1), Some(1));
+            }
+            // Two studs of asphalt separate the arrowhead from the yellow circle.
+            assert_eq!(street(&s, 29, 17, 1), Some(CROSSING));
+            assert_eq!(street(&s, 29, 18, 1), Some(1));
+            assert_eq!(street(&s, 30, 19, 1), Some(1));
+            assert_eq!(street(&s, 32, 21, 1), Some(DASH));
+            assert_eq!(street(&s, 21, 2, 1), Some(CROSSING));
+            for ox in (0..64).step_by(8) {
+                for oz in (0..64).step_by(8) {
+                    let used =
+                        (ox..ox + 8).any(|x| (oz..oz + 8).any(|z| street(&s, x, z, 1).is_some()));
+                    assert_eq!(used, roundabout_plot([ox, oz]));
+                }
             }
             // Sweep a 6×12 vehicle around the full ring, including the
             // side facing a missing or narrower arm of the junction.
@@ -512,12 +589,12 @@ mod tests {
                 let (sin, cos) = f64::from(degree).to_radians().sin_cos();
                 for side in -3..=3 {
                     for end in -6..=6 {
-                        let r = 8.5 + f64::from(side);
+                        let r = RING_LANE_RADIUS + f64::from(side);
                         let t = f64::from(end);
-                        let x = (16. + r * cos - t * sin).floor() as i32;
-                        let z = (16. + r * sin + t * cos).floor() as i32;
+                        let x = (32. + r * cos - t * sin).floor() as i32;
+                        let z = (32. + r * sin + t * cos).floor() as i32;
                         assert!(matches!(street(&s, x, z, 1), Some(1 | DASH | CROSSING)));
-                        assert!((2 * x - LAST).pow(2) + (2 * z - LAST).pow(2) >= 64);
+                        assert!(ring_radius_squared(x, z) >= (2 * ISLAND_RADIUS).pow(2));
                     }
                 }
             }
@@ -528,6 +605,8 @@ mod tests {
     fn lamps_and_signs_stand_on_their_own_tile_and_clear_the_footway() {
         for (exits, roundabout, switchback) in [
             ([32; 4], true, false),
+            ([32, 32, 32, 0], true, false),
+            ([32, 8, 32, 32], true, false),
             ([32, 32, 0, 0], false, true),
             ([32, 32, 0, 0], false, false),
             ([24, 0, 0, 24], false, false),
@@ -550,8 +629,8 @@ mod tests {
                     ..RoadSettings::default()
                 };
                 let (mut lamps, mut signs, mut island) = (0, false, false);
-                for ox in [0, 8, 16, 24] {
-                    for oz in [0, 8, 16, 24] {
+                for ox in (0..span(&s)).step_by(8) {
+                    for oz in (0..span(&s)).step_by(8) {
                         s.origin = [ox, oz];
                         let mut fixtures = Vec::new();
                         furnish(&s, settings, &mut fixtures);
