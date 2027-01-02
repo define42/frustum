@@ -5,7 +5,7 @@ edition = "2021"
 description = "Generate Frustum brick, tile, slope and corner triangle meshes and printable STL files"
 repository = "https://github.com/define42/frustum"
 readme = "rust/README.md"
-include = ["rust/**", "examples/*.rs", "examples/tree/**", "tests/mesh.rs", "tests/validation.rs"]
+include = ["rust/**", "examples/*.rs", "examples/tree/**", "tests/tree/**", "tests/mesh.rs", "tests/validation.rs"]
 
 [lib]
 path = "rust/lib.rs"

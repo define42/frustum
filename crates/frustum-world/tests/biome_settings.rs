@@ -166,10 +166,10 @@ fn biome_json_rejects_unwalkable_cave_clearance_and_wet_dry_basins() {
 }
 
 #[test]
-fn example_pack_places_caves_and_dry_basins_in_different_biomes() {
+fn karst_pack_places_caves_and_dry_basins_in_different_biomes() {
     use frustum_content::FormationKind::{Cave, DryBasin};
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/karst");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/world/karst");
     let bytes = Registry::load(path).unwrap().compile().unwrap();
     let world = World::configured(201, Pack::from_bytes(&bytes).unwrap()).unwrap();
     let mut cave = None;
@@ -404,10 +404,10 @@ fn expanding_one_region_increases_its_footprint_and_disabling_transitions_keeps_
 
 fn salt_flats() -> Vec<Value> {
     [
-        include_str!("../../../examples/world/salt-flats/biomes/salt-flats.json"),
-        include_str!("../../../examples/world/salt-flats/biomes/lagoon.json"),
-        include_str!("../../../examples/world/salt-flats/templates/ice-sheet.json"),
-        include_str!("../../../examples/world/salt-flats/templates/brine-crust.json"),
+        include_str!("../../../tests/fixtures/world/salt-flats/biomes/salt-flats.json"),
+        include_str!("../../../tests/fixtures/world/salt-flats/biomes/lagoon.json"),
+        include_str!("../../../tests/fixtures/world/salt-flats/templates/ice-sheet.json"),
+        include_str!("../../../tests/fixtures/world/salt-flats/templates/brine-crust.json"),
     ]
     .map(|s| serde_json::from_str(s).unwrap())
     .into()
@@ -680,7 +680,7 @@ fn profiles_sculpt_an_arbitrary_flat_biome_and_accept_surface_decks() {
         });
         assets.push(
             serde_json::from_str(include_str!(
-                "../../../examples/world/salt-flats/templates/ice-sheet.json"
+                "../../../tests/fixtures/world/salt-flats/templates/ice-sheet.json"
             ))
             .unwrap(),
         );

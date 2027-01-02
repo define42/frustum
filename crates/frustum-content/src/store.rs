@@ -464,7 +464,7 @@ mod tests {
         drop(pending);
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 
-        let source = repo.join("examples/content");
+        let source = repo.join("tests/fixtures/content");
         let store = Store::open_or_seed(&root, &source).unwrap();
         let expected = Registry::load(source).unwrap();
         assert!(store.registry().iter().eq(expected.iter()));

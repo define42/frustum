@@ -1,6 +1,6 @@
 # Frustum JSON blueprints
 
-A blueprint describes a model on the Frustum grid. The Rust demo expands the instructions into individual bricks, sorts them by their bottom layer and builds the 3D model. Start with the four instructions in [sapling.json](../../rust/model/presets/sapling.json) or edit [maple.json](../../rust/model/presets/maple.json). The [JSON Schema](blueprint.schema.json) describes both the editable input and the generated parts list.
+A blueprint describes a model on the Frustum grid. The Rust demo expands the instructions into individual bricks, sorts them by their bottom layer and builds the 3D model. Start with the four instructions in [sapling.json](../../rust/model/presets/sapling.json) or edit [maple.json](../../rust/model/presets/maple.json). The [JSON Schema](../../rust/model/blueprint.schema.json) describes both the editable input and the generated parts list.
 
 The tree demo and MCP server share the [blueprint loader](../../rust/model/blueprint.rs), [model builder](../../rust/model/builder.rs), [GLB exporter](../../rust/model/glb.rs) and [offline viewer](../../rust/model/viewer.html).
 

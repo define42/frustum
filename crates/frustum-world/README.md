@@ -231,7 +231,7 @@ The returned bytes are a triangle list grouped by tile. Each 16-byte vertex carr
 
 ## Minas Tirith in Alpine
 
-Version 2 looks for one dry 7 × 7 chunk square entirely in Alpine. The seed, scales and pack determine the site. The world levels the footprint at the southern approach, blends the edges into the hills and clears vegetation. The city's 404 × 310 stud model comes from an [editable JSON blueprint](../../examples/minas-tirith/README.md#multiplayer-blueprint). The Rust build packs the IDs and positions and computes a skyline for distant views. The detailed geometry and collision index are shared across world snapshots and initialized on first use.
+Version 2 looks for one dry 7 × 7 chunk square entirely in Alpine. The seed, scales and pack determine the site. The world levels the footprint at the southern approach, blends the edges into the hills and clears vegetation. The city's 404 × 310 stud model comes from an [editable JSON blueprint](../../tools/landmarks/minas-tirith/README.md#multiplayer-blueprint). The Rust build packs the IDs and positions and computes a skyline for distant views. The detailed geometry and collision index are shared across world snapshots and initialized on first use.
 
 Use **? → View Minas Tirith** to move the explorer camera to the approach. On seed 201 the bundled scales place the approach at `[-384, -690]`. With all scales set to 1 it is at `[-32, 238]`. Walk north through the Great Gate and turn east to climb the outer wall. In multiplayer, the camera shortcut leaves the player in place. For a local test near the gate, start a separate server with `--db :memory: --seed 201 --spawn -3066 -5516`.
 

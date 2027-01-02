@@ -72,7 +72,7 @@ The example uses Node.js 22 or newer to call the MCP server over stdio. It adds 
 
 ### Walk through Minas Tirith
 
-[The Minas Tirith example](examples/minas-tirith/README.md) builds a city of 85,427 pieces through the MCP server. Replay the 21 construction stages, walk all seven ring walls and enter 136 houses with a minifigure. The Python client generates two offline viewers, an editable blueprint and a GLB. Its optional route tests check the figure's feet and clearance throughout the city.
+[The Minas Tirith generator](tools/landmarks/minas-tirith/README.md) builds a city of 85,427 pieces through the MCP server. Replay the 21 construction stages, walk all seven ring walls and enter 136 houses with a minifigure. The Python client generates two offline viewers, an editable blueprint and a GLB. Its optional route tests check the figure's feet and clearance throughout the city.
 
 ## Generate regions from JSON
 
@@ -80,7 +80,7 @@ The example uses Node.js 22 or newer to call the MCP server over stdio. It adds 
 
 The [`frustum-content` workspace crate](crates/frustum-content/README.md) loads reusable templates and biome rules with inline hexadecimal Brick IDs. Use [building templates](crates/frustum-content/README.md#building-templates) to combine hand-built structures and procedurally generated houses, shops and towers in a biome. Edit the [game library](content/) in JSON, preview changes through [MCP](mcp/README.md#manage-a-content-library) and compile a binary pack for a game or WebAssembly client. The geometry crate stays dependency-free.
 
-The illustration shows a custom library with snowy pines and stone gates. See the [standalone template examples](examples/content/templates/) for their definitions.
+The illustration shows a custom library with snowy pines and stone gates. See the [template fixtures](tests/fixtures/content/templates/) for their definitions.
 
 Run these commands from the repository root to generate a 12 × 12 region with the default game library. Open `target/region.html` to orbit the model and inspect its layers. The compiler requires a fresh output filename.
 
@@ -96,7 +96,7 @@ cargo run --example tree -- --input target/region.json --out target/region.glb
 
 The world explorer and multiplayer server use [`content/`](content/) as their default game library. Edit [`content/biomes/grassland.json`](content/biomes/grassland.json) to change Grassland’s roughness, terrain smoothing or building weights. Browse the [biomes](content/biomes/) and [templates](content/templates/) for other terrain and building options.
 
-Find [generation defaults](content/world/generation.json), [tours](content/world/tours.json) and bundled saves in [`content/world/`](content/world/). The Minas Tirith blueprint lives in [`content/landmarks/`](content/landmarks/).
+Find [generation defaults](content/world/generation.json), [tours](content/world/tours.json) and bundled saves in [`content/world/`](content/world/). The [world tour guide](docs/world-tours.md) covers the bundled routes and optional test packs. The Minas Tirith blueprint lives in [`content/landmarks/`](content/landmarks/).
 
 The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](client/README.md) runs the generator and [wgpu renderer](crates/frustum-renderer) in WebAssembly. Both the offline and multiplayer clients use WebGPU where available and fall back to WebGL 2 through wgpu. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
 

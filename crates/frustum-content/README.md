@@ -2,7 +2,7 @@
 
 `frustum-content` is a Rust crate in the Frustum workspace. A **registry** loads working definitions, checks references and expands templates once. A **pack** stores the resulting brick placements and biome rules in a single binary file. A game can load the pack once and use it across many regions.
 
-[Default game library](../../content/) · [Standalone template examples](../../examples/content/templates/) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
+[Default game library](../../content/) · [Template fixtures](../../tests/fixtures/content/templates/) · [JSON Schema](asset.schema.json) · [MCP calls](../../mcp/README.md#manage-a-content-library) · [Rust region example](examples/region.rs)
 
 For generated worlds, the [rectangle packer](../frustum-placement/src/merge.rs) considers the largest filled rectangles first, up to 8 × 8 studs. It combines bricks or tiles that share a layer, shape, height, color and finish. When joining whole pieces, the northwest placement keeps its key and orientation. The authored definitions and compiled pack stay intact.
 
@@ -26,7 +26,7 @@ cargo run --locked --example tree -- --input target/region.json --out target/reg
 
 Open `target/region.html` offline to orbit the model or inspect one layer at a time. The example uses a 12 × 12 area starting at plot `[-6,-6]`. Try replacing seed 102 with another seed using the same pack. After changing definitions, compile to a fresh filename.
 
-The illustration below shows a custom library that uses the [standalone template examples](../../examples/content/templates/).
+The illustration below shows a custom library that uses the [template fixtures](../../tests/fixtures/content/templates/).
 
 [![Snow, forest and desert generated from a custom library](../../docs/content-region.png)](../../docs/content-region.png)
 
@@ -53,14 +53,14 @@ Each JSON file contains one definition. The directory matches its kind and the f
 
 | File | Contents |
 | --- | --- |
-| [templates/pine.json](../../examples/content/templates/pine.json) | Inline Brick IDs with stable keys, grid coordinates and optional rotations. |
-| [templates/snow-pine.json](../../examples/content/templates/snow-pine.json) | A nested pine with a separate cap. |
+| [templates/pine.json](../../tests/fixtures/content/templates/pine.json) | Inline Brick IDs with stable keys, grid coordinates and optional rotations. |
+| [templates/snow-pine.json](../../tests/fixtures/content/templates/snow-pine.json) | A nested pine with a separate cap. |
 | [templates/house-classic.json](../../content/templates/house-classic.json) | A building generator with a palette and door choices. |
 | [biomes/forest.json](../../content/biomes/forest.json) | A ground brick, climate ranges, density and weighted template choices. |
 
 Each part has exactly one source. Use `brickId` for a brick or `asset` for another template. Both `brickId` and the biome’s `ground` field hold a [Frustum design ID](../../docs/brick-id.md) as a quoted `0x` followed by 16 hexadecimal digits, such as `"0x17300001E995B4E7"`. The string preserves all 64 bits in JavaScript. JSON numbers are rejected.
 
-The standalone snow pine combines the [example pine](../../examples/content/templates/pine.json) with one extra brick. The default game library has its own [pine](../../content/templates/pine.json) with different dimensions.
+The snow pine adds a single brick to the [pine fixture](../../tests/fixtures/content/templates/pine.json). The default game library has its own [pine](../../content/templates/pine.json) with different dimensions.
 
 ```json
 {
@@ -234,9 +234,9 @@ For example, the following list defines two sizes of dune and a linked pair of f
 
 Set `spacing` to 12–65,535 plots on independent entries. Allow room for the complete shape, banks, center variation and any outlet. Links inherit their source's grid and orientation. The first matching terrain profile takes priority where footprints overlap. Set `surface` to apply a named deck to the sculpted ground. Arches use the Brick IDs of a [large scenery template](#large-scenery-templates) for materials and leave the opening clear.
 
-The [Karst example pack](../../examples/world/karst) puts `lake` and `cave` formations in a cool limestone biome and `dry-basin` formations in a warmer salt-pan biome. A seed chooses the location and orientation. Each cave has a surface landing, a stepped descent and a covered passage. Its entire footprint must fit in the same dry biome, clear of shores, landmarks and other formations. A dry basin cuts dry land down below sea level. The usual hydrology rules still decide where rivers, lakes and oceans begin.
+The [Karst test pack](../../tests/fixtures/world/karst) puts `lake` and `cave` formations in a cool limestone biome and `dry-basin` formations in a warmer salt-pan biome. A seed chooses the location and orientation. Each cave has a surface landing, a stepped descent and a covered passage. Its entire footprint must fit in the same dry biome, clear of shores, landmarks and other formations. A dry basin cuts dry land down below sea level. The usual hydrology rules still decide where rivers, lakes and oceans begin.
 
-The standalone [salt flats pack](../../examples/world/salt-flats) uses an ice basin to feed a channel of damaging brine. Run `npm run world -- examples/world/salt-flats` from the repository root to build this example, then open `target/world/index.html`. Run `npm run world` to rebuild the bundled game.
+The [salt flats test pack](../../tests/fixtures/world/salt-flats) uses an ice basin to feed a channel of damaging brine. Run `npm run world -- tests/fixtures/world/salt-flats` from the repository root to build the viewer with this pack, then open `target/world/index.html`. Run `npm run world` to rebuild the bundled game.
 
 | Shape | Settings |
 | --- | --- |
@@ -269,7 +269,7 @@ The [Glacier biome](../../content/biomes/glacier.json) starts with an independen
 
 ### Independent lakes
 
-Add a `lake` entry to a land biome’s `world.formations` array. The [Forest](../../content/biomes/forest.json) and [Karst](../../examples/world/karst/biomes/karst.json) examples both include lake caves.
+Add a `lake` entry to a land biome’s `world.formations` array. The default [Forest biome](../../content/biomes/forest.json) and the [Karst fixture](../../tests/fixtures/world/karst/biomes/karst.json) both include lake caves.
 
 ```json
 {

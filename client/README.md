@@ -98,7 +98,7 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 
 [Tour definitions](../content/world/tours.json) supply the offline help buttons and URL fragments. Each entry selects a seed and generator version or a saved world, plus a biome, position in studs and camera angles. The build skips tours whose biome is absent or whose save uses another pack. The radar and particle renderer read the active pack’s [surface settings](../crates/frustum-content/README.md#formations-and-surfaces). The health panel shows the current damage rate in HP per second.
 
-Choose **? → Explore the cave** to walk down from the surface into a dry tunnel and a pool chamber. The same save works on a local multiplayer server. [Cave route and server setup](../examples/world/README.md#walk-through-the-cave)
+Choose **? → Explore the cave** to walk down from the surface into a dry tunnel and a pool chamber. The same save works on a local multiplayer server. [Cave route and server setup](../docs/world-tours.md#walk-through-the-cave)
 
 ### Find terrain formations
 

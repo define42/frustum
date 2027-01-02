@@ -8,7 +8,7 @@ use frustum_brick::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const FIGURES: &str = include_str!("minifigures.json");
+const FIGURES: &str = include_str!("../../examples/tree/minifigures.json");
 
 #[test]
 fn resolved_ids_keep_all_finish_codes_without_sidecars() {

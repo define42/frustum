@@ -3,6 +3,7 @@
 #[path = "../../rust/model/mod.rs"]
 pub mod model;
 #[cfg(test)]
+#[path = "../../tests/tree/mod.rs"]
 mod tests;
 
 use model::{blueprint::Model, glb, MAPLE};

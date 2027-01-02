@@ -8,8 +8,9 @@ fn game_library() -> Registry {
     Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")).unwrap()
 }
 
-fn example_templates() -> Registry {
-    Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/content")).unwrap()
+fn template_fixtures() -> Registry {
+    Registry::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/content"))
+        .unwrap()
 }
 
 fn scenery_biome(template: &str) -> Asset {
@@ -219,7 +220,7 @@ fn identity_and_layout_checks_precede_writes() {
 
 #[test]
 fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
-    let registry = example_templates();
+    let registry = template_fixtures();
     let monument = Asset::Template {
         generator: None,
         id: "monument".into(),
@@ -258,7 +259,7 @@ fn nested_scenery_uses_its_rotated_footprint_in_packs_and_previews() {
 fn invalidating_a_dependent_biome_aborts_the_whole_update() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let assets = example_templates();
+    let assets = template_fixtures();
     for id in ["pier", "gate"] {
         store.create(assets.get(id).unwrap().clone()).unwrap();
     }
