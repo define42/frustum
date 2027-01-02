@@ -1127,7 +1127,7 @@ fn roads_keep_their_grade_across_biomes_and_districts_in_either_load_order() {
         }
     }
     assert!(grades > 0 && crossings > 0);
-    assert_eq!(seam, 16);
+    assert_eq!(seam, 24);
     let restored = World::restore(world.changes().clone(), pack()).unwrap();
     for c in chunks.into_iter().rev() {
         assert_eq!(restored.chunk(c.coord).unwrap(), c);
@@ -1135,15 +1135,48 @@ fn roads_keep_their_grade_across_biomes_and_districts_in_either_load_order() {
 }
 
 #[test]
-fn roads_support_walking_from_the_front_path_up_to_the_junction() {
+fn roads_keep_both_sidewalks_at_a_district_crossing_beside_a_local_street() {
+    let world = World::configured(201, pack()).unwrap();
+    // East of this north-south road, a much narrower local street uses
+    // part of the neighbouring cell. It must not shave a stud off the curb.
+    for (z, edge) in [(35, 7), (36, 0)] {
+        let mut row = Vec::new();
+        for x in 51..54 {
+            let plot = world.visible_plot([x, z]).unwrap();
+            let mut strip = [None; 8];
+            for part in plot.feature().unwrap().parts {
+                let [u, _, v] = part.at;
+                let tile = BrickId::try_from(part.brick_id).unwrap().decode();
+                if (v..v + i32::from(tile.studs_z)).contains(&edge) {
+                    for i in u..u + i32::from(tile.studs_x) {
+                        assert!(strip[i as usize].replace(tile.color).is_none());
+                    }
+                }
+            }
+            row.extend(strip.map(Option::unwrap));
+        }
+        let (walk, lane) = (row[0], row[4]);
+        assert_ne!(walk, lane);
+        assert_eq!(
+            row,
+            [[walk; 4].as_slice(), &[lane; 16], &[walk; 4]].concat()
+        );
+    }
+}
+
+#[test]
+fn roads_support_walking_from_the_front_path_up_a_sloped_street() {
     use frustum_world::Input;
     let world = World::configured(201, pack()).unwrap();
     assert!(world.building_at([12, 11]).is_some());
-    assert_eq!(world.paving_at([12, 10]), Some(Paving::Path));
+    // Both plots between the front door and the next free cell need paving.
+    for z in [9, 10] {
+        assert_eq!(world.paving_at([12, z]), Some(Paving::Path));
+    }
     let mut player = world.spawn_player([100., 84.]).unwrap();
     let start = player.state().position;
     assert_eq!(start, [100., 19. / 3., 84.]);
-    for (movement, steps) in [([0., -1.], 85), ([-1., 0.], 198)] {
+    for (movement, steps) in [([0., -1.], 170), ([-1., 0.], 198)] {
         for _ in 0..steps {
             player.step(
                 &world,
@@ -1158,17 +1191,17 @@ fn roads_support_walking_from_the_front_path_up_to_the_junction() {
     assert!(end.grounded && end.respawns == 0);
     let [x, y, z] = end.position;
     assert!(
-        (x - 72.).abs() < 1. && (z - 72.).abs() < 1. && y > start[1],
+        (x - 72.).abs() < 1. && (z - 60.).abs() < 1. && y > start[1],
         "{end:?}"
     );
-    assert_eq!(world.paving_at([8, 8]), Some(Paving::Road));
+    assert_eq!(world.paving_at([9, 7]), Some(Paving::Road));
 }
 
 #[test]
 fn roads_can_be_disabled_overridden_and_mined_without_rerouting() {
     let mut world = World::configured(201, pack()).unwrap();
-    let p = [8, 8];
-    let neighbor = world.plot([9, 8]).unwrap();
+    let p = [0, 10];
+    let neighbor = world.plot([1, 10]).unwrap();
     let mut settings = world.changes().clone();
     settings.scales.roads.enabled = false;
     assert_eq!(World::restore(settings, pack()).unwrap().paving_at(p), None);
@@ -1188,21 +1221,21 @@ fn roads_can_be_disabled_overridden_and_mined_without_rerouting() {
     let mined = restored.plot(p).unwrap();
     assert!(!mined.parts.contains(part));
     assert_eq!(mined.parts.len() + 1, original.parts.len());
-    assert_eq!(restored.plot([9, 8]).unwrap(), neighbor);
+    assert_eq!(restored.plot([1, 10]).unwrap(), neighbor);
 
     world.edit_terrain(p, 24).unwrap();
     assert_eq!(world.paving_at(p), None);
-    assert_eq!(world.plot([9, 8]).unwrap(), neighbor);
-    world.regenerate_chunk([1, 1]).unwrap();
+    assert_eq!(world.plot([1, 10]).unwrap(), neighbor);
+    world.regenerate_chunk([0, 1]).unwrap();
     assert_eq!(world.plot(p).unwrap(), original);
 }
 
 #[test]
 fn roads_fill_the_grassland_embankment_beside_a_high_street() {
     let world = World::configured(201, pack()).unwrap();
-    let road = world.visible_plot([4, 52]).unwrap();
-    let land = world.visible_plot([4, 51]).unwrap();
-    assert_eq!(world.paving_at([4, 52]), Some(Paving::Road));
+    let road = world.visible_plot([4, 54]).unwrap();
+    let land = world.visible_plot([4, 53]).unwrap();
+    assert_eq!(world.paving_at([4, 54]), Some(Paving::Road));
     assert_eq!(land.surface.biome, "grassland");
     for i in 0..4 {
         let road_height = road.shore.map_or(road.surface.elevation, |s| s.heights[i]);

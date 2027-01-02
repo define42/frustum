@@ -1,9 +1,10 @@
 //! Search only pristine terrain. Every candidate has room for a full-width
 //! turn, including the sidewalk on the outside of a bend.
-use super::{terrain, Entrance, Home, Point, World, DIRECTIONS, SIDE};
+use super::{terrain, Entrance, Home, Point, World, CELL_PLOTS, CELL_STUDS, DIRECTIONS, SIDE};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
+const HALF_TREADS: i32 = CELL_STUDS / 4;
 const N: usize = SIDE as usize;
 const CELLS: usize = N * N;
 type Grid = Vec<Node>;
@@ -28,11 +29,29 @@ fn neighbor(i: usize, d: usize) -> Option<usize> {
 }
 
 impl Node {
-    // Two unrelated full-width streets can be a stud apart at the outside
-    // of a bend. Their sidewalks must not accidentally form a steep link.
-    pub(super) fn verges(&self, nodes: &[Node], i: usize) -> [bool; 4] {
+    // A disconnected border cap or an offset doorway may approach an
+    // unrelated sidewalk at a different height. Keep a grass verge there.
+    pub(super) fn verges(&self, nodes: &[Node], i: usize, path_width: u8) -> [bool; 4] {
         std::array::from_fn(|d| {
-            self.exits[d] == 0 && neighbor(i, d).is_some_and(|j| nodes[j].used())
+            let Some(j) = neighbor(i, d) else {
+                return false;
+            };
+            let other = nodes[j];
+            if self.exits[d] != 0 || !other.used() {
+                return false;
+            }
+            // A narrower street leaves its own margin. Only an offset
+            // doorway can use that margin all the way up to this sidewalk.
+            self.cap_direction().is_some() && other.exits.contains(&(CELL_STUDS as u8))
+                || other.door.is_some_and(|door| {
+                    let axis = door.across();
+                    let half = i32::from(path_width / 2);
+                    match DIRECTIONS[d][axis] {
+                        1 => door.point[axis] == half,
+                        -1 => door.point[axis] == CELL_STUDS - half,
+                        _ => false,
+                    }
+                })
         })
     }
 
@@ -49,14 +68,14 @@ impl Node {
         self.exits != [0; 4]
     }
 
-    // One level junction or bend, or a straight with three 2-stud treads on
+    // One level junction or bend, or a straight with five 2-stud treads on
     // either side of its two centre rows. Keep landings and border pairs fixed.
     fn run(&self) -> i32 {
         if self.border || self.door.is_some() {
             return 0;
         }
         match self.exits.map(|n| n != 0) {
-            [false, true, false, true] | [true, false, true, false] => 3,
+            [false, true, false, true] | [true, false, true, false] => HALF_TREADS - 1,
             _ => 0,
         }
     }
@@ -66,14 +85,18 @@ impl Node {
             return self.level;
         }
         let (axis, positive) = if self.exits[0] > 0 { (z, 2) } else { (x, 1) };
-        let d = if axis < 4 {
+        let d = if axis < HALF_TREADS {
             (positive + 2) % 4
         } else {
             positive
         };
         let j = neighbor(i, d).expect("interior road");
         let steps = self.run() + 1 + nodes[j].run();
-        let k = if axis < 4 { 3 - axis } else { axis - 4 };
+        let k = if axis < HALF_TREADS {
+            HALF_TREADS - 1 - axis
+        } else {
+            axis - HALF_TREADS
+        };
         (self.level * (steps - k) + nodes[j].level * k + steps / 2) / steps
     }
 }
@@ -109,8 +132,8 @@ fn survey(world: &World, homes: &[Home<'_>], doors: &[Entrance], p: Point) -> Op
     let mut high = 0;
     let mut sum = 0;
     let mut cost = 0;
-    for z in p[1]..=p[1] + 1 {
-        for x in p[0]..=p[0] + 1 {
+    for z in p[1]..=p[1] + CELL_PLOTS - 1 {
+        for x in p[0]..=p[0] + CELL_PLOTS - 1 {
             let at = [x, z];
             if homes.iter().any(|h| h.contains(at)) {
                 return None;
@@ -123,12 +146,13 @@ fn survey(world: &World, homes: &[Home<'_>], doors: &[Entrance], p: Point) -> Op
         }
     }
     let door = doors.iter().find(|e| e.cell == p).copied();
-    if high - low > 18 && door.is_none() {
+    if high - low > 24 && door.is_none() {
         return None;
     }
-    let natural = door.map_or((sum + 2) / 4, |e| e.height);
+    let area = CELL_PLOTS * CELL_PLOTS;
+    let natural = door.map_or((sum + area / 2) / area, |e| e.height);
     Some(Node {
-        cost: cost + high - low,
+        cost: (4 * cost + area / 2) / area + high - low,
         natural,
         level: natural,
         door,
@@ -154,9 +178,13 @@ fn crossing(
         if a.cost == 0 || a.door.is_some() {
             continue;
         }
-        let x = origin[0] + 2 * (i % N) as i32;
-        let z = origin[1] + 2 * (i / N) as i32;
-        let p = [x.checked_add(2 * dx)?, z.checked_add(2 * dz)?];
+        let x = origin[0] + CELL_PLOTS * (i % N) as i32;
+        let z = origin[1] + CELL_PLOTS * (i / N) as i32;
+        let p = [
+            x.checked_add(CELL_PLOTS * dx)?,
+            z.checked_add(CELL_PLOTS * dz)?,
+        ];
+        super::district(p)?;
         let Some(b) = survey(world, homes, doors, p) else {
             continue;
         };
@@ -170,7 +198,10 @@ fn crossing(
         // Reserve one straight approach inside both districts. This
         // keeps unrelated main roads from running flush along a border.
         let near = nodes[neighbor(i, (d + 2) % 4)?];
-        let far_at = [p[0].checked_add(2 * dx)?, p[1].checked_add(2 * dz)?];
+        let far_at = [
+            p[0].checked_add(CELL_PLOTS * dx)?,
+            p[1].checked_add(CELL_PLOTS * dz)?,
+        ];
         let Some(far) = survey(world, homes, doors, far_at) else {
             continue;
         };
@@ -191,6 +222,17 @@ fn crossing(
         }
     }
     best.map(|(_, _, i, y)| (i, y))
+}
+
+// Full-width streets reach both sides of their routing cell. A switchback
+// that doubles back immediately can pinch a sidewalk or leave a cliff in
+// the middle of the pavement. Check each interior pair once, north and east.
+fn touches_unrelated_street(nodes: &[Node]) -> bool {
+    let wide = |node: &Node| !node.border && node.exits.contains(&(CELL_STUDS as u8));
+    nodes.iter().enumerate().any(|(i, node)| {
+        wide(node)
+            && (0..2).any(|d| node.exits[d] == 0 && neighbor(i, d).is_some_and(|j| wide(&nodes[j])))
+    })
 }
 
 // A* joins the closest viable point of an existing network. Manhattan
@@ -231,23 +273,33 @@ fn attach(nodes: &mut Grid, start: usize, targets: &[bool; CELLS], width: u8, st
                 trial[next].exits[(d + 2) % 4] = width;
                 next = j;
             }
+            if width == CELL_STUDS as u8 && touches_unrelated_street(&trial) {
+                continue;
+            }
             if grade(&mut trial, step) {
                 *nodes = trial;
                 return true;
             }
             continue;
         }
+        // Join a main street as soon as the sidewalks meet. Continuing
+        // alongside it would block alternatives with a lower-cost dead end.
+        let alongside = width == CELL_STUDS as u8
+            && (0..4).any(|d| neighbor(i, d).is_some_and(|j| targets[j] && !nodes[j].border));
         for d in 0..4 {
             let Some(j) = neighbor(i, d) else {
                 continue;
             };
+            if alongside && !targets[j] {
+                continue;
+            }
             let dest = &nodes[j];
             if dest.cost == 0 || (!targets[j] && (dest.door.is_some() || dest.border)) {
                 continue;
             }
             let rim =
                 |k: usize| k.is_multiple_of(N) || k % N == N - 1 || !(N..CELLS - N).contains(&k);
-            if width == 16 && rim(j) && (!dest.border || rim(i)) {
+            if width > 8 && rim(j) && (!dest.border || rim(i)) {
                 continue;
             }
             if nodes[i].border && rim(j) || dest.border && rim(i) {
@@ -333,8 +385,8 @@ pub(super) fn network(
     let mut nodes: Grid = (0..CELLS)
         .map(|i| {
             let p = [
-                origin[0] + 2 * (i % N) as i32,
-                origin[1] + 2 * (i / N) as i32,
+                origin[0] + CELL_PLOTS * (i % N) as i32,
+                origin[1] + CELL_PLOTS * (i / N) as i32,
             ];
             survey(world, homes, doors, p).unwrap_or_default()
         })

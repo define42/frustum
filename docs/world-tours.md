@@ -8,7 +8,7 @@ The [`content/world/`](../content/world/) directory holds bundled saves and [tou
 
 | Tour or save | What to try |
 | --- | --- |
-| [Walk Main Street](../content/world/roads.json) | Follow the centre line uphill to the shop and houses on seed 201. Open the viewer with `#roads` to start on the street. |
+| [Walk Main Street](../content/world/roads.json) | Walk along the 4-stud sidewalk and cross the two 8-stud lanes by the houses on seed 201. Open the viewer with `#roads` to start on the street. |
 | [Harbor Row](../content/world/harbor.json) | Walk past the open door, take the stairs on the left and turn right on the landing for a view across the harbor. |
 | [Riverside trail](../content/world/trail.json) | Jump over two granite boulders and cross a chunk boundary. |
 | [Playable cave](../content/world/cave.json) | Walk down a stepped entrance, cross X = 0 underground and swim in a side chamber. |

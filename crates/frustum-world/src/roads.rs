@@ -1,4 +1,4 @@
-//! A district owns 4×4 chunks. Neighbours independently survey the same pair
+//! A district owns 12×12 routing cells. Neighbours independently survey the same pair
 //! of cells at each boundary, including the shared road width and elevation.
 //! Only the plan is cached. Edits can cut a route without moving its neighbours.
 mod route;
@@ -10,8 +10,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Point = [i32; 2];
-const SIDE: i32 = 16;
-const PLOTS: i32 = SIDE * 2;
+// Align the kerbs with plot boundaries. Each junction owns three plots
+// along each axis, even if a particular arm is a narrow neighbourhood street.
+const CELL_PLOTS: i32 = 3;
+const CELL_STUDS: i32 = CELL_PLOTS * crate::PLOT_STUDS;
+const SIDE: i32 = 12;
+const PLOTS: i32 = SIDE * CELL_PLOTS;
 const DIRECTIONS: [Point; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
 #[derive(Debug)]
@@ -67,11 +71,17 @@ struct Graph {
 impl Entry {
     fn graph(&self, world: &World, origin: Point) -> &Graph {
         self.graph.get_or_init(|| {
+            // A crossing checks two cells beyond the border. Include another
+            // cell for offset door landings in the far approach.
+            let margin = 3 * CELL_PLOTS;
             let homes = world.road_sites(
-                origin.map(|n| n.saturating_sub(6)),
-                origin.map(|n| n.saturating_add(PLOTS + 5)),
+                origin.map(|n| n.saturating_sub(margin)),
+                origin.map(|n| n.saturating_add(PLOTS + margin - 1)),
             );
-            let doors: Vec<_> = homes.iter().filter_map(|&h| entrance(world, h)).collect();
+            let doors: Vec<_> = homes
+                .iter()
+                .filter_map(|&h| entrance(world, h, &homes))
+                .collect();
             let nodes = route::network(world, origin, &homes, &doors);
             Graph { nodes, doors }
         })
@@ -81,11 +91,18 @@ impl Entry {
 #[derive(Debug, Default)]
 pub(super) struct Cache(Mutex<BTreeMap<Point, Arc<Entry>>>);
 
-fn district(plot: Point) -> Point {
-    plot.map(|v| v.div_euclid(PLOTS) * PLOTS)
+// Do not survey a partial district at the signed plot limits. Both sides
+// of a crossing use this check before reserving any road surface.
+fn district(plot: Point) -> Option<Point> {
+    let start = |v: i32| {
+        let n = v.div_euclid(PLOTS).checked_mul(PLOTS)?;
+        n.checked_add(PLOTS - 1)?;
+        Some(n)
+    };
+    Some([start(plot[0])?, start(plot[1])?])
 }
 fn index([x, z]: Point) -> usize {
-    ((z.rem_euclid(PLOTS) / 2) * SIDE + x.rem_euclid(PLOTS) / 2) as usize
+    ((z.rem_euclid(PLOTS) / CELL_PLOTS) * SIDE + x.rem_euclid(PLOTS) / CELL_PLOTS) as usize
 }
 
 impl World {
@@ -116,7 +133,7 @@ impl World {
     }
 
     fn road_node(&self, p: Point) -> route::Node {
-        let origin = district(p);
+        let origin = district(p).expect("surveyed road cell");
         self.road_entry(origin).graph(self, origin).nodes[index(p)]
     }
 
@@ -126,7 +143,7 @@ impl World {
         if !self.generator.scales.roads.enabled {
             return None;
         }
-        let origin = district(plot);
+        let origin = district(plot)?;
         let entry = self.road_entry(origin);
         entry
             .decks
@@ -146,8 +163,7 @@ impl World {
     }
 }
 
-// One 16-stud square is the smallest junction accommodating a main street.
-// Each quarter still belongs to exactly one normal 8×8 terrain plot.
+// Rasterize the junction one normal 8×8 terrain plot at a time.
 struct Spec {
     origin: Point,
     exits: [u8; 4],
@@ -166,11 +182,11 @@ struct Entrance {
     point: Point,
     outward: u8,
     height: i32,
-    // If a wall bisects a routing cell, the first plot is a separate path.
-    extra: bool,
+    // Zero to two plots between the door and the first unobstructed cell.
+    extra: i32,
 }
 
-fn entrance(world: &World, home: Home<'_>) -> Option<Entrance> {
+fn entrance(world: &World, home: Home<'_>, homes: &[Home<'_>]) -> Option<Entrance> {
     let rules = world
         .pack
         .biome(world.generated_surface(home.plot).biome)?
@@ -196,63 +212,75 @@ fn entrance(world: &World, home: Home<'_>) -> Option<Entrance> {
     let width = home.size()[across] * 8;
     let center = home.door()[across].clamp(0, width - 1);
     at[across] += center / 8;
-    let mut cell = at.map(|n| n.div_euclid(2) * 2);
-    let extra = (at[along] != cell[along]) == forward;
-    if extra {
-        cell[along] = cell[along].checked_add(2 * (dx + dz))?;
-    }
+    let n = at[along].rem_euclid(CELL_PLOTS);
+    let extra = if forward { -n } else { n + 1 }.rem_euclid(CELL_PLOTS);
+    at[along] = at[along].checked_add(extra * (dx + dz))?;
+    district(at)?;
+    let cell = at.map(|n| n.div_euclid(CELL_PLOTS) * CELL_PLOTS);
     let half = i32::from(world.generator.scales.roads.path_width / 2);
     let mut point = [0; 2];
-    point[along] = if forward { 0 } else { 16 };
-    point[across] = ((at[across] - cell[across]) * 8 + center % 8).clamp(half, 16 - half);
-    if extra {
-        for side in 0..2 {
-            let offset = point[across] - 8 * side;
-            if offset + half <= 0 || offset - half >= 8 {
-                continue;
-            }
-            let mut plot = at;
-            plot[across] = cell[across] + side;
-            if !route::passable(world, plot) {
-                return None;
-            }
-        }
-    }
-    // One Quad of tile sits on this grade, just below the Full foundation.
-    Some(Entrance {
+    point[along] = if forward { 0 } else { CELL_STUDS };
+    point[across] = ((at[across] - cell[across]) * 8 + center % 8).clamp(half, CELL_STUDS - half);
+    let door = Entrance {
         cell,
         point,
         outward,
-        height: home.elevation + 2,
         extra,
-    })
+        // One Quad of tile sits on this grade, just below the Full foundation.
+        height: home.elevation + 2,
+    };
+    if door.landings(half).any(|(plot, _, _)| {
+        district(plot).is_none()
+            || homes.iter().any(|h| h.contains(plot))
+            || !route::passable(world, plot)
+    }) {
+        return None;
+    }
+    Some(door)
+}
+
+impl Entrance {
+    fn across(self) -> usize {
+        usize::from(DIRECTIONS[self.outward as usize][0] != 0)
+    }
+
+    // Use exactly the same footprint to check obstructions and place paving.
+    fn landings(self, half: i32) -> impl Iterator<Item = (Point, i32, i32)> {
+        let axis = self.across();
+        let forward = DIRECTIONS[self.outward as usize][1 - axis] > 0;
+        (1..=self.extra).flat_map(move |distance| {
+            (0..CELL_PLOTS).filter_map(move |side| {
+                let start = self.point[axis] - side * 8;
+                let (lo, hi) = ((start - half).max(0), (start + half).min(8));
+                if lo >= hi {
+                    return None;
+                }
+                let mut p = self.cell;
+                p[axis] += side;
+                let shift = if forward {
+                    -distance
+                } else {
+                    CELL_PLOTS - 1 + distance
+                };
+                p[1 - axis] = p[1 - axis].checked_add(shift)?;
+                Some((p, lo, hi))
+            })
+        })
+    }
 }
 
 fn grade_landing(out: &mut District, door: Entrance, origin: Point, world: &World) {
     let settings = world.generator.scales.roads;
-    let d = DIRECTIONS[door.outward as usize];
-    let axis = usize::from(d[0] != 0);
     let half = i32::from(settings.path_width / 2);
-    for side in 0..2 {
-        let mut p = door.cell;
-        p[axis] += side;
-        let Some(n) = p[1 - axis].checked_add(if d[1 - axis] > 0 { -1 } else { 2 }) else {
-            continue;
-        };
-        p[1 - axis] = n;
+    for (p, lo, hi) in door.landings(half) {
         if !inside(origin, p) {
-            continue;
-        }
-        let start = door.point[axis] - side * 8;
-        let (lo, hi) = ((start - half).max(0), (start + half).min(8));
-        if lo >= hi {
             continue;
         }
         let node = world.road_node(door.cell);
         if node.door != Some(door) || !node.used() {
             continue;
         }
-        let parts = tiles::landing(axis, lo, hi, settings);
+        let parts = tiles::landing(door.across(), lo, hi, settings);
         out.insert(
             p,
             Arc::new(Deck {
@@ -280,19 +308,20 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
             continue;
         }
         let corner = [
-            origin[0] + 2 * (i as i32 % SIDE),
-            origin[1] + 2 * (i as i32 / SIDE),
+            origin[0] + CELL_PLOTS * (i as i32 % SIDE),
+            origin[1] + CELL_PLOTS * (i as i32 / SIDE),
         ];
         // An isolated pair of border caps is not a street. A street
         // reaching the water or an impassable hill may still end here.
         if let Some([dx, dz]) = node.cap_direction() {
-            let other = world.road_node([corner[0] + 2 * dx, corner[1] + 2 * dz]);
+            let other = world.road_node([corner[0] + CELL_PLOTS * dx, corner[1] + CELL_PLOTS * dz]);
             if other.cap_direction().is_some() {
                 continue;
             }
         }
-        for dz in 0..2 {
-            for dx in 0..2 {
+        let verges = node.verges(nodes, i, settings.path_width);
+        for dz in 0..CELL_PLOTS {
+            for dx in 0..CELL_PLOTS {
                 let p = [corner[0] + dx, corner[1] + dz];
                 let surface = world.generated_surface(p);
                 let style = world
@@ -312,7 +341,7 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
                 let spec = Spec {
                     origin: [dx * 8, dz * 8],
                     exits: node.exits,
-                    verges: node.verges(nodes, i),
+                    verges,
                     hub,
                     approach: node.door.map(|e| (e.point, e.outward)),
                     heights: heights.map(|h| h - base),
@@ -341,7 +370,7 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
             }
         }
     }
-    for &door in graph.doors.iter().filter(|d| d.extra) {
+    for &door in graph.doors.iter().filter(|d| d.extra > 0) {
         grade_landing(&mut out, door, origin, world);
     }
     out

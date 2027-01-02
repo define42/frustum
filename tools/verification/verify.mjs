@@ -517,10 +517,19 @@ try {
     const streets = await compare([1,1],town);
     assert.equal(streets[0].feature,'paving.road');
     assert.equal(streets[2*8+4].feature,'paving.path');
-    assert.ok(streets.some(t => t.feature === 'paving.road' && t.shore));
+    assert.equal(streets[1*8+4].feature,'paving.path');
+    const slope = (await compare([1,0],town))[7*8+1];
+    assert.equal(slope.feature,'paving.road');
+    assert.ok(slope.shore);
     assert.deepEqual(output(wasm.spawn_player(100,84)).position,[100,19/3,84]);
     const start = tours.find(t => t.id === 'roads').position;
-    assert.equal((await compare([9,1],town))[4*8+1].feature,'paving.road');
+    // The full street spans the chunk boundary between plots 15 and 16.
+    const left = await compare([1,9],town);
+    const right = await compare([2,9],town);
+    for (const tile of [left[7],right[0],right[1]]) {
+      assert.equal(tile.feature,'paving.road');
+      assert.equal(tile.elevation,left[7].elevation);
+    }
     const {position:[x,,z],grounded} = output(wasm.spawn_player(...start));
     assert.ok(grounded);
     assert.deepEqual([x,z],start);
