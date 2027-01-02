@@ -95,7 +95,7 @@ The renderer refreshes depth when the active light changes, a scene or window is
 
 [Cloud generation](src/clouds.rs) runs once per renderer. A 512 × 512 RGBA8 texture (1 MiB) stores coverage, edge brightness and two normal components. Both camera rays and rays toward the light intersect the same horizontal layer 240 studs above sea level. The texture repeats every 1,024 studs, an exact divisor of the wrapped world origin. Cloud shadows fade at low light angles and in distant haze. Disabling cloud shadows leaves the sky and its water reflections intact.
 
-To compare synchronized frame times on a fixed test scene, run `python3 examples/world/benchmark-sky.py` after `npm run world`. Use `--baseline path/to/previous.html` to include an earlier build. The benchmark simulates an 8 Hz sun at 32 FPS and counts shadow passes. It uses Chromium SwiftShader and includes synchronization costs. Measure real device performance separately.
+To compare synchronized frame times on a fixed test scene, run `python3 tools/benchmarks/benchmark-sky.py` after `npm run world`. Use `--baseline path/to/previous.html` to include an earlier build. The benchmark simulates an 8 Hz sun at 32 FPS and counts shadow passes. It uses Chromium SwiftShader and includes synchronization costs. Measure real device performance separately.
 
 ## Terrain joints
 
@@ -181,7 +181,7 @@ Shape 42 uses a fixed 2 × 1 Full mounting grid. The [world mesh reader](../frus
 cargo test --locked -p frustum-renderer
 cargo clippy --locked -p frustum-renderer --target wasm32-unknown-unknown --release -- -D warnings
 npm run world
-python3 examples/world/verify-renderer.py
+python3 tools/verification/verify-renderer.py
 ```
 
 Native tests cover edge detection on generated shapes, unchanged geometry, WGSL validation, pose data, spatial batching, camera projections and picking. The [browser checks](../../client/README.md#verify-the-build) use Chromium, Playwright and Pillow to check both backends.

@@ -10,7 +10,7 @@ const source = script('walk') + '\n' + script('viewer').split('\ntry {')[0];
 function controls(online = null) {
   const listeners = {}, nodes = {}, captured = new Map();
   // Use distinctive replies to test the browser/Wasm handoff. The actual
-  // control math runs against the Wasm binary in examples/world/verify.mjs.
+  // control math runs against the Wasm binary in tools/verification/verify.mjs.
   const calls = {stick:[], jumps:0, resets:0};
   const memory = new WebAssembly.Memory({initial:1});
   function pair(x,y) {

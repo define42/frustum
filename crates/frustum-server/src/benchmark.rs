@@ -1,4 +1,4 @@
-//! Opt-in timing for examples/world/benchmark-live-render.py. Keep all I/O
+//! Opt-in timing for tools/benchmarks/benchmark-live-render.py. Keep all I/O
 //! outside the measured interval and collect no player or world data.
 use std::io::Write;
 use tokio::time::Instant;

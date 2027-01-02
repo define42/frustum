@@ -22,7 +22,6 @@ RUN rustup target add wasm32-unknown-unknown \
     && node client/build.mjs \
     && install -D target/release/frustum-server /out/frustum-server \
     && install -Dm0644 -t /out/target/world target/world/index.html target/world/world.frcp \
-    && install -Dm0644 examples/world/harbor.json /out/examples/world/harbor.json \
     && cp -R content /out/content \
     && chmod -R a+rX /out/content
 

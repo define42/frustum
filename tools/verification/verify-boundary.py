@@ -60,17 +60,18 @@ CAPTURE = """
     anchor = null;
   };
   const grass = sceneChunk(-1, 1).tiles.find(t =>
-    t.biome === 'grassland' && t.elevation === 18 && !t.feature && !t.water);
+    t.biome === 'grassland' && !t.shore && !t.basin && !t.column && !t.feature && !t.water);
   if (!grass) throw Error('Missing flat grass fixture');
+  const ground = grass.elevation / 3;
   renderer.setSolarTick(6720);
   renderer.setShadows(false, false);
   window.captureBoundary = cz => {
     sceneChunk = (x, z) => ({x, z, tiles: Array(64).fill(grass)});
-    // Identical world eye (-7.8, 10.65, 64) in the two adjacent chunk origins.
-    const cx = -1, x = -7.8 - cx*64, y = 10.65, z = 64 - cz*64;
+    // Keep the eye 4.65 studs above the same patch at world Z=64 in both origins.
+    const cx = -1, x = -7.8 - cx*64, y = ground + 4.65, z = 64 - cz*64;
     const eye = [x, y, z];
     stream(cx, cz, 2, 3, eye);
-    renderer.walk(eye, [x-.14, y-.03, z-1], 68*rad, innerWidth/innerHeight, 0, [x, 6.14, z]);
+    renderer.walk(eye, [x-.14, y-.03, z-1], 68*rad, innerWidth/innerHeight, 0, [x, ground + .14, z]);
     if (!renderer.render() || !renderer.triangles || renderer.shadowTriangles)
       throw Error('Expected an unshadowed walking frame');
     return renderer.backend;
@@ -98,8 +99,12 @@ def check(pw, args, html, backend):
         page.route(url, lambda route: route.fulfill(body=html, content_type="text/html"))
         page.goto(url)
         page.add_style_tag(content="#game > *:not(#scene) {display: none !important}")
-        page.wait_for_function("typeof window.captureBoundary === 'function'")
+        page.wait_for_function(
+            "typeof window.captureBoundary === 'function' || document.querySelector('#status').textContent.includes('Unable')"
+        )
         assert not errors, errors
+        status = page.locator("#status").text_content()
+        assert "Unable" not in status, status
         page.evaluate("checkStreaming()")
         frames = []
         for cz in (0, 1):

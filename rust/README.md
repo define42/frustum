@@ -184,10 +184,10 @@ from individual bricks and export it to `target/tree.glb`. Open the accompanying
 The viewer works offline. The example uses Serde to load JSON. Its dependencies
 are only needed when building examples and tests.
 
-Run `cargo run --example tree -- --input examples/tree/maple.json --parts`
+Run `cargo run --example tree -- --input rust/model/presets/maple.json --parts`
 to also write `target/tree.parts.json` with a brick ID and grid position for
 each part. You can pass that file back to `--input` to recreate the model.
-See `examples/tree/README.md` for the blueprint format.
+See the [blueprint format](../examples/tree/README.md) and [model presets](model/presets/).
 
 ## Meshes
 

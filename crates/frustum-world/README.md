@@ -35,7 +35,7 @@ Add both crates from the `crates` directory as local path dependencies. Build a 
 
 ## World scale
 
-New games in the browser, multiplayer server and MCP use [generation.json](../../examples/world/generation.json). Rebuild the relevant binaries and run `npm run world` after editing this file. The settings apply to generator version 2.
+New games in the browser, multiplayer server and MCP use [generation.json](../../content/world/generation.json). Rebuild the relevant binaries and run `npm run world` after editing this file. The settings apply to generator version 2.
 
 | Setting | Default | What it controls |
 | --- | --- | --- |
@@ -282,7 +282,7 @@ An outward-opening door can reach 2.35 studs into the next plot. Opening it chec
 
 A street is an inclusive strip between two plots sharing X or Z. Each paving pattern adds one Quad above the chosen elevation. Join several strips at a common endpoint to turn a corner. An intersection takes the latest paving. The entire edit fails if part of the street crosses a saved building.
 
-[Harbor Row](../../examples/world/harbor.json) is a complete JSON example with three palettes, connected paths, a public square and a walkway across the water. Use the same save with the browser or the [MCP tools](../../mcp/README.md#explore-a-world).
+[Harbor Row](../../content/world/harbor.json) is a complete JSON example with three palettes, connected paths, a public square and a walkway across the water. Use the same save with the browser or the [MCP tools](../../mcp/README.md#explore-a-world).
 
 ## Walking through a world
 

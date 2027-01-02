@@ -1,4 +1,4 @@
-// Run node examples/world/benchmark-brick-pages.mjs after npm run world.
+// Run node tools/benchmarks/benchmark-brick-pages.mjs after npm run world.
 // Measure page generation and geometry before view-frustum culling.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';

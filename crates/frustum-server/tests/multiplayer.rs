@@ -96,7 +96,7 @@ fn server_command(dir: &Path) -> Command {
         .arg("--assets")
         .arg(assets)
         .arg("--world")
-        .arg(repo.join("examples/world/harbor.json"))
+        .arg(repo.join("content/world/harbor.json"))
         .args(["--spawn", "4", "36"]);
     command
 }
@@ -237,7 +237,7 @@ async fn start_server(mut command: Command) -> (Server, String) {
 async fn mining_is_private_to_the_sender_and_published_in_both_snapshots() {
     let dir = tempfile::tempdir().unwrap();
     let mut command = server_command(dir.path());
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/harbor.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/world/harbor.json");
     let mut save: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     save["buildings"] = json!([]);
     save["edits"] = json!([
@@ -297,7 +297,7 @@ async fn concurrent_mining() {
     const N: usize = 32;
     let dir = tempfile::tempdir().unwrap();
     let mut command = server_command(dir.path());
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/world/harbor.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/world/harbor.json");
     let mut save: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     save["buildings"] = json!([]);
     save["edits"] = Value::Array(

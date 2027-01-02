@@ -78,12 +78,12 @@ Rebuild the client when upgrading from a server without version support. Players
 
 ## Select a world
 
-With a fresh database and no world options, the server generates seed **201** with no saved edits or buildings. Players start in a grassy clearing at plot `[0,4]`, near a forest and lake. To try another seed or the [Harbor Row example](../../examples/world/harbor.json), use a separate database.
+With a fresh database and no world options, the server generates seed **201** with no saved edits or buildings. Players start in a grassy clearing at plot `[0,4]`, near a forest and lake. To try another seed or the [Harbor Row example](../../content/world/harbor.json), use a separate database.
 
 ```sh
 cargo run --locked -p frustum-server -- --seed 17427 --db frustum-data/seed-17427.sqlite3
-cargo run --locked -p frustum-server -- --world examples/world/harbor.json --spawn 4 36 --db frustum-data/harbor.sqlite3
-cargo run --locked -p frustum-server -- --world examples/world/trail.json --db frustum-data/trail.sqlite3 --spawn 4 4
+cargo run --locked -p frustum-server -- --world content/world/harbor.json --spawn 4 36 --db frustum-data/harbor.sqlite3
+cargo run --locked -p frustum-server -- --world content/world/trail.json --db frustum-data/trail.sqlite3 --spawn 4 4
 ```
 
 | Option | Default | Meaning |
@@ -97,7 +97,7 @@ cargo run --locked -p frustum-server -- --world examples/world/trail.json --db f
 | `--token-file` | `frustum-data/live.token` | Private token for the local MCP client, generated on first use |
 | `--mcp-content` | [`content`](../../content/) | JSON library to copy into a new remote MCP workspace on first use |
 
-Fresh worlds and `reset_live_world` use generator version 2 with the [world scales](../frustum-world/README.md#world-scale) compiled from [generation.json](../../examples/world/generation.json). A restart preserves the saved scales, seed, generator version and edits. Imported saves without scale fields use 1 for each multiplier. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
+Fresh worlds and `reset_live_world` use generator version 2 with the [world scales](../frustum-world/README.md#world-scale) compiled from [generation.json](../../content/world/generation.json). A restart preserves the saved scales, seed, generator version and edits. Imported saves without scale fields use 1 for each multiplier. This lets version 1 worlds retain their original terrain. The server checks the generator version and content checksum on every start. SQLite also stores any active MCP content pack that differs from the bundled library. Keep the matching bundled pack with database backups. Use one running server per database.
 
 The server rejects a save whose [pack checksum](../frustum-world/README.md#pack-checksums) differs from the active pack. When changing the bundled content, use a fresh database or explicitly migrate a backup. Startup leaves mismatched saves untouched.
 
@@ -221,17 +221,17 @@ npm run studio
 npm run world
 cargo build --locked -p frustum-server
 cargo build --locked --manifest-path mcp/Cargo.toml
-node examples/world/verify-server.mjs
-node examples/world/verify-oauth.mjs
+node tools/verification/verify-server.mjs
+node tools/verification/verify-oauth.mjs
 ```
 
 The OAuth test uses loopback only. It checks discovery, consent, both confidential client authentication methods, PKCE, callback and resource checks, and code replay protection. It replaces the database and token file between server starts to verify credential survival and key rotation.
 
-The end-to-end check compares all HTTP and stdio tool names and input schemas. It exercises authentication, model editing, rendering, exports, the content library and a draft world. It also checks native and Wasm plots, all six bundled biomes, another biome created through MCP, a door, two independent MCP guests walking alongside two WebSocket players, live MCP edits, rollback and a restart with remote MCP disabled.
+The end-to-end check compares all HTTP and stdio tool names and input schemas. It exercises authentication, model editing, rendering, exports, the content library and a draft world. It also checks native and Wasm plots, all seven bundled biomes, another biome created through MCP, a door, two independent MCP guests walking alongside two WebSocket players, live MCP edits, rollback and a restart with remote MCP disabled.
 
-On a host with a Vulkan adapter, run `FRUSTUM_LIVE_RENDERER=wgpu FRUSTUM_EXPECT_RENDERER=wgpu node examples/world/verify-server.mjs` to require wgpu for every live image. To test fallback on Linux, set `VK_DRIVER_FILES=/dev/null` and change `FRUSTUM_EXPECT_RENDERER` to `cpu`. The test inspects the PNGs, camera direction, revision and players before and after each capture.
+On a host with a Vulkan adapter, run `FRUSTUM_LIVE_RENDERER=wgpu FRUSTUM_EXPECT_RENDERER=wgpu node tools/verification/verify-server.mjs` to require wgpu for every live image. To test fallback on Linux, set `VK_DRIVER_FILES=/dev/null` and change `FRUSTUM_EXPECT_RENDERER` to `cpu`. The test inspects the PNGs, camera direction, revision and players before and after each capture.
 
-With Python Playwright and Chromium installed, run `python3 examples/world/verify-live-world.py` to check a reset, biome change and draft replacement on one browser connection. Run `python3 examples/world/verify-updates.py` to check a live tab across server restarts, an upgrade, a rollback and a stale page response. Both scripts use temporary databases.
+With Python Playwright and Chromium installed, run `python3 tools/verification/verify-live-world.py` to check a reset, biome change and draft replacement on one browser connection. Run `python3 tools/verification/verify-updates.py` to check a live tab across server restarts, an upgrade, a rollback and a stale page response. Both scripts use temporary databases.
 
 ### Concurrent mining
 
@@ -239,17 +239,17 @@ Run `cargo test --release --locked -p frustum-server --test multiplayer concurre
 
 ## Live render benchmark
 
-Run [the benchmark](../../examples/world/benchmark-live-render.py) from the repository root on Linux with Python 3.10+ and `taskset`. The examples add seven WebSocket players to a walking MCP guest. This requires Python `websockets` 15 or newer. Omit `--observers 7` for a single guest using only the standard library.
+Run [the benchmark](../../tools/benchmarks/benchmark-live-render.py) from the repository root on Linux with Python 3.10+ and `taskset`. The examples add seven WebSocket players to a walking MCP guest. This requires Python `websockets` 15 or newer. Omit `--observers 7` for a single guest using only the standard library.
 
 ```sh
 npm run world
 cargo build --locked --release -p frustum-server
 export LP_NUM_THREADS=1
-FRUSTUM_LIVE_RENDERER=auto python3 examples/world/benchmark-live-render.py --seconds 8 --observers 7
+FRUSTUM_LIVE_RENDERER=auto python3 tools/benchmarks/benchmark-live-render.py --seconds 8 --observers 7
 export FRUSTUM_LIVE_RENDERER=wgpu
-python3 examples/world/benchmark-live-render.py --seconds 8 --observers 7 --expect-renderer wgpu
-python3 examples/world/benchmark-live-render.py --seconds 6 --observers 7 --interval-ms 1000 --expect-renderer wgpu
-python3 examples/world/benchmark-live-render.py --seconds 5 --observers 7 --width 1024 --height 768 --radius 1 --expect-renderer wgpu
+python3 tools/benchmarks/benchmark-live-render.py --seconds 8 --observers 7 --expect-renderer wgpu
+python3 tools/benchmarks/benchmark-live-render.py --seconds 6 --observers 7 --interval-ms 1000 --expect-renderer wgpu
+python3 tools/benchmarks/benchmark-live-render.py --seconds 5 --observers 7 --width 1024 --height 768 --radius 1 --expect-renderer wgpu
 ```
 
 Each command starts three fresh temporary servers in succession. All use the grassland spawn, a loopback MCP connection and the same back-and-forth walk. The first server runs without screenshots. The next two capture the region and the player view respectively. Each render phase warms up with one PNG and waits one second before measuring. Without `--interval-ms`, each response triggers the next request.

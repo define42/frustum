@@ -28,7 +28,7 @@ In this repository, run `cargo test` to check the library or `cargo run --exampl
 
 <img src="docs/maple-demo.jpg" alt="The default summer maple with eight clusters of green leaves above a studded base" width="360">
 
-The [Rust tree demo](examples/tree/main.rs) reads the [maple blueprint](examples/tree/maple.json). Its 160 individual bricks form the ground, trunk and branches. Eight `crown` entries generate the clusters of leaves. The example uses Serde to read JSON. The Rust library still has no external dependencies.
+The [Rust tree demo](examples/tree/main.rs) reads the [maple blueprint](rust/model/presets/maple.json). Its 160 individual bricks form the ground, trunk and branches. Eight `crown` entries generate the clusters of leaves. The example uses Serde to read JSON. The Rust library still has no external dependencies.
 
 ```sh
 cargo run --example tree
@@ -38,10 +38,10 @@ Open `target/tree.html` in a WebGL 2 browser. Drag to orbit, scroll or pinch to 
 
 The demo also writes `target/tree.glb` in metres with Y up. Each brick has its own node with a Studio ID in `extras.brickId`. Repeated parts share geometry.
 
-To edit a model without changing Rust, start with the [four instructions for a sapling](examples/tree/sapling.json) or the full maple. Pass a JSON file with `--input` and add `--parts` for a reusable list of brick IDs and positions.
+To edit a model without changing Rust, start with the [four instructions for a sapling](rust/model/presets/sapling.json) or the full maple. Pass a JSON file with `--input` and add `--parts` for a reusable list of brick IDs and positions.
 
 ```sh
-cargo run --example tree -- --input examples/tree/maple.json --parts
+cargo run --example tree -- --input rust/model/presets/maple.json --parts
 cargo run --example tree -- --input target/tree.parts.json --out target/rebuilt.glb
 ```
 
@@ -94,7 +94,9 @@ cargo run --example tree -- --input target/region.json --out target/region.glb
 
 <img src="docs/world-explorer.png" alt="Generated oak, maple and fir trees beside a river, a two-storey house and snowy hills" width="600">
 
-The world explorer and multiplayer server use [`content/`](content/) as their default game library. Edit [`content/biomes/grassland.json`](content/biomes/grassland.json) to change Grassland’s roughness, terrain smoothing or building weights. Other [biomes](content/biomes/) and reusable [templates](content/templates/) live alongside it.
+The world explorer and multiplayer server use [`content/`](content/) as their default game library. Edit [`content/biomes/grassland.json`](content/biomes/grassland.json) to change Grassland’s roughness, terrain smoothing or building weights. Browse the [biomes](content/biomes/) and [templates](content/templates/) for other terrain and building options.
+
+Find [generation defaults](content/world/generation.json), [tours](content/world/tours.json) and bundled saves in [`content/world/`](content/world/). The Minas Tirith blueprint lives in [`content/landmarks/`](content/landmarks/).
 
 The [`frustum-world` crate](crates/frustum-world/README.md) generates 64 × 64 stud chunks of hills, mountains, rivers, lakes and ocean. The [world explorer](client/README.md) runs the generator and [wgpu renderer](crates/frustum-renderer) in WebAssembly. Both the offline and multiplayer clients use WebGPU where available and fall back to WebGL 2 through wgpu. Pan across the landscape, zoom in to see individual bricks and use the minimap to switch to an overhead view.
 
@@ -111,7 +113,7 @@ Open `target/world/index.html` offline, or run `npm ci` and `npm start` and visi
 
 After building the world explorer, open [Harbor Row](http://127.0.0.1:4173/web/world.html#village) or choose **? → Play Harbor Row** offline. Walk through the open front door with **W**. Once inside, move left with **A** to the staircase along the wall. Climb with **W** and move right with **D** at the landing to reach the middle window. Press **V** to look across the harbor. Use **E** near entrances to open or close them.
 
-The [village save](examples/world/harbor.json) uses [frustum-architecture](crates/frustum-architecture/README.md) to generate nine buildings, each spanning multiple plots. [frustum-camera](crates/frustum-camera/README.md) provides first-person and collision-aware chase views. **V** cycles through those views and the aerial explorer. Use the [MCP world tools](mcp/README.md#explore-a-world) to place buildings, pave streets and check walking routes.
+The [village save](content/world/harbor.json) uses [frustum-architecture](crates/frustum-architecture/README.md) to generate nine buildings, each spanning multiple plots. [frustum-camera](crates/frustum-camera/README.md) provides first-person and collision-aware chase views. **V** cycles through those views and the aerial explorer. Use the [MCP world tools](mcp/README.md#explore-a-world) to place buildings, pave streets and check walking routes.
 
 ## Play together
 

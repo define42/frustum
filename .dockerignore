@@ -10,8 +10,6 @@
 !client/**
 !mcp/Cargo.toml
 !mcp/src/**
-!examples/tree/**
-!examples/world/**
 !content/**
 content/.frustum
 !web/inter.woff2

@@ -63,7 +63,7 @@ try {
 
   const model = await call('export_model', { name: 'pavilion', format: 'json' });
   const mesh = await call('export_model', { name: 'pavilion', format: 'glb' });
-  const template = await readFile(join(root, 'examples/tree/viewer.html'), 'utf8');
+  const template = await readFile(join(root, 'rust/model/viewer.html'), 'utf8');
   const html = template.replaceAll('MODEL_TITLE', 'Garden pavilion')
     .replace('Seed SEED_VALUE', 'Generated with Frustum MCP')
     .replace('SEED_VALUE', 'pavilion')

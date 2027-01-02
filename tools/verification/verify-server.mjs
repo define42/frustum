@@ -23,7 +23,7 @@ const init = {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'liv
 let game, mcp, url, lines, sequence = 0;
 
 async function start(token,fixture = 'harbor') {
-  const options = fixture === 'harbor' ? ['--world','examples/world/harbor.json','--spawn','4','36'] : [];
+  const options = fixture === 'harbor' ? ['--world','content/world/harbor.json','--spawn','4','36'] : [];
   game = spawn('target/debug/frustum-server', ['--bind',url?.host ?? '127.0.0.1:0',
     '--db', join(dir,fixture+'.sqlite3'), '--token-file',tokenFile,...options], {
     stdio:['ignore','pipe','inherit'], env:token === undefined ? env : {...env,FRUSTUM_MCP_TOKEN:token},
@@ -255,7 +255,7 @@ async function verifyFreshWorld() {
   const a = await player(), b = await player();
   assert.notEqual(a.id,b.id);
   assert.notDeepEqual(a.self().position,b.self().position);
-  const profile = JSON.parse(await readFile('examples/world/generation.json'));
+  const profile = JSON.parse(await readFile('content/world/generation.json'));
   for (const client of [a,b]) {
     const {position:[x,,z],grounded} = client.self();
     assert.ok(grounded);

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 // Exercise the shared MCP / offline viewer. Record triangle ranges in draw order.
-const html = readFileSync(new URL('../examples/tree/viewer.html', import.meta.url), 'utf8');
+const html = readFileSync(new URL('../rust/model/viewer.html', import.meta.url), 'utf8');
 const source = html.slice(html.indexOf('function partitionGlass('), html.indexOf('function renderer()'));
 
 function viewer() {

@@ -56,7 +56,7 @@ pub struct WorldScales {
 impl WorldScales {
     /// The starter profile is shared by the viewer, server and MCP.
     pub fn configured() -> Result<Self, String> {
-        serde_json::from_str(include_str!("../../../examples/world/generation.json"))
+        serde_json::from_str(include_str!("../../../content/world/generation.json"))
             .map_err(|e| format!("Invalid generation.json: {e}"))
     }
 

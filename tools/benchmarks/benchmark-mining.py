@@ -86,7 +86,7 @@ SHORE = """
   for(const {x,z,tiles} of cache.values()) {
     tiles.forEach((t,i)=>{
       const u=x*64+(i%8)*8,v=z*64+(i>>3)*8;
-      if(t.shore) for(const [brickId,a,y,c] of t.layers.slice(1)){
+      if(t.shore && t.shore.kind !== 'terrain') for(const [brickId,a,y,c] of t.layers.slice(1)){
         const [w,,d]=design(brickId).size;
         const id={x:u+a,y:api.sea_level()+y,z:v+c,brickId};
         const edge = !(id.x%64) || !(id.z%64) || !((id.x+w)%64) || !((id.z+d)%64);
@@ -94,7 +94,7 @@ SHORE = """
       }
       if(t.feature?.startsWith('tall-')&&t.parts.length) {
         const [brickId,a,y,c]=t.parts[0];
-        trees.push({x:u+a,y:api.sea_level()+t.elevation+y,z:v+c,brickId});
+        trees.push({x:u+a,y:api.sea_level()+(t.featureY ?? t.elevation)+y,z:v+c,brickId});
       }
     });
   }

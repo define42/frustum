@@ -153,7 +153,7 @@ impl Materials {
     }
 }
 
-pub(super) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u8>, usize), Error> {
+pub(crate) fn encode(parts: &[Part], palette: &[(String, u32)]) -> Result<(Vec<u8>, usize), Error> {
     let mut buffers = Buffers::default();
     let mut materials = Materials::default();
     let mut geometry = HashMap::new();

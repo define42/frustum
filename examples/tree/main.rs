@@ -1,17 +1,14 @@
 //! Generate the default maple or load another JSON blueprint with --input.
 
-mod blueprint;
-mod builder;
-mod glb;
+#[path = "../../rust/model/mod.rs"]
+pub mod model;
 #[cfg(test)]
 mod tests;
 
-use blueprint::Model;
+use model::{blueprint::Model, glb, MAPLE};
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
-
-const MAPLE: &str = include_str!("maple.json");
 
 fn main() -> ExitCode {
     if let Err(error) = run() {
@@ -113,7 +110,7 @@ fn viewer(bytes: &[u8], title: &str, seed: u32) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;");
-    include_str!("viewer.html")
+    model::VIEWER
         .replace("SEED_VALUE", &seed.to_string())
         .replace("TREE_DATA", &encoded)
         .replace("MODEL_TITLE", &escaped)

@@ -27,7 +27,7 @@ fn house(id: &str, plot: [i32; 2]) -> Structure {
 
 fn harbor() -> World {
     let save: Changes =
-        serde_json::from_str(include_str!("../../../examples/world/harbor.json")).unwrap();
+        serde_json::from_str(include_str!("../../../content/world/harbor.json")).unwrap();
     World::restore(save, pack()).unwrap()
 }
 

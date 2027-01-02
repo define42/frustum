@@ -1,4 +1,4 @@
-// Run node examples/world/grow-trees.mjs to regenerate woodland trees in content/templates/.
+// Run node tools/content/grow-trees.mjs to regenerate woodland trees in content/templates/.
 // The runtime consumes ordinary JSON. Coordinates are in studs, Y is in Quads.
 import { writeFileSync } from 'node:fs';
 import {

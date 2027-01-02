@@ -4,7 +4,7 @@ Walk through an original brick landscape as a minifigure or explore it from abov
 
 The viewer selects WebGPU when the browser provides an adapter. Use HTTPS or localhost for WebGPU. On browsers without a WebGPU adapter, wgpu uses its WebGL 2 backend. Open **?** and look under **Renderer** to see which backend is active.
 
-The [viewer](viewer.mjs) runs the frame loop and [walk.mjs](walk.mjs) connects keyboard and touch events to WebAssembly. The [Rust walking controls](../crates/frustum-world/src/controls.rs) interpret the joystick, turn and zoom the camera, and produce the same movement, sprint and jump inputs for offline and multiplayer games. The [Rust renderer](../crates/frustum-renderer/src/gait.rs) animates each player from their actual movement after collisions. [`client/build.mjs`](build.mjs) bundles the client with the [example worlds and content library](../examples/world/README.md).
+The [viewer](viewer.mjs) runs the frame loop and [walk.mjs](walk.mjs) connects keyboard and touch events to WebAssembly. The [Rust walking controls](../crates/frustum-world/src/controls.rs) interpret the joystick, turn and zoom the camera, and produce the same movement, sprint and jump inputs for offline and multiplayer games. The [Rust renderer](../crates/frustum-renderer/src/gait.rs) animates each player from their actual movement after collisions. [`client/build.mjs`](build.mjs) bundles the client with the [game library](../content/) and [world saves and tours](../content/world/).
 
 ## Run locally
 
@@ -21,7 +21,7 @@ The opening view, seed field and shuffle button use **generator version 2**. Che
 
 The default seed is **201**. New worlds use half-width climate regions, 75% water scale and full-size terrain formations. In Explore, use **? → Jump to a plot** to visit the lake shore at `[0,-5]`, the ocean at `[-24,-30]`, the desert at `[-31,41]` or a snowy summit at `[-160,-50]`.
 
-**Swim the reef** and **Walk the grassland** use generator version 1. **Visit volcano** and **Cross the glacier** use version 2. Plants and buildings depend on your pack. Tours require their biome in the active pack. Saved worlds such as Harbor Row and [Cross the glacier](../examples/world/glacier.json) also require the pack used to author their edits.
+**Swim the reef** and **Walk the grassland** use generator version 1. **Visit volcano** and **Cross the glacier** use version 2. Plants and buildings depend on your pack. Tours require their biome in the active pack. Saved worlds such as Harbor Row and [Cross the glacier](../content/world/glacier.json) also require the pack used to author their edits.
 
 ## Multiplayer
 
@@ -88,7 +88,7 @@ In an offline world, choose **Walk** to start near the center of the view. Drag 
 
 In multiplayer, the browser runs the same Rust controller immediately for your own character. It replays up to 24 unconfirmed ticks against the latest server position. The server decides where you can move and saves the checkpoint. Other players use delayed snapshots to smooth movement between updates.
 
-Choose **? → Visit Riverbank village** to inspect [15 original plot edits](../examples/world/riverbank.json) made through MCP.
+Choose **? → Visit Riverbank village** to inspect [15 original plot edits](../content/world/riverbank.json) made through MCP.
 
 Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0.1:4173/web/world.html#grassland) for seed **29836** on version 1. You start at plot `[0,4]`. Turn left to see the nearest house. Its entrance faces east at about `[-17,28]` in studs. Walk past the open door and look to your left for the stairs.
 
@@ -96,13 +96,13 @@ Choose **? → Walk the grassland** or open [the grassland start](http://127.0.0
 
 ## Offline tours and surface effects
 
-[Tour definitions](../examples/world/tours.json) supply the offline help buttons and URL fragments. Each entry selects a seed and generator version or a saved world, plus a biome, position in studs and camera angles. The build skips tours whose biome is absent or whose save uses another pack. The radar and particle renderer read the active pack’s [surface settings](../crates/frustum-content/README.md#formations-and-surfaces). The health panel shows the current damage rate in HP per second.
+[Tour definitions](../content/world/tours.json) supply the offline help buttons and URL fragments. Each entry selects a seed and generator version or a saved world, plus a biome, position in studs and camera angles. The build skips tours whose biome is absent or whose save uses another pack. The radar and particle renderer read the active pack’s [surface settings](../crates/frustum-content/README.md#formations-and-surfaces). The health panel shows the current damage rate in HP per second.
 
 Choose **? → Explore the cave** to walk down from the surface into a dry tunnel and a pool chamber. The same save works on a local multiplayer server. [Cave route and server setup](../examples/world/README.md#walk-through-the-cave)
 
 ### Find terrain formations
 
-In Explore, enter seed **201**, then choose **? → Jump to a plot**. These coordinates use generator version 2 with the bundled [generation settings](../examples/world/generation.json).
+In Explore, enter seed **201**, then choose **? → Jump to a plot**. These coordinates use generator version 2 with the bundled [generation settings](../content/world/generation.json).
 
 | Biome | Formation | Plot |
 | --- | --- | --- |
@@ -252,9 +252,9 @@ JavaScript handles browser events, the HUD, WebSocket messages and the handoff b
 
 ## Customize the world
 
-Edit [harbor.json](../examples/world/harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
+Edit [harbor.json](../content/world/harbor.json) to move or rotate a building, choose another palette, change a door state or reroute paving. Each entry under `buildings` stores a [plan](../crates/frustum-architecture/README.md) and a northwest plot. See [multi-plot construction](../crates/frustum-world/README.md#multi-plot-construction) for the placement rules. Open the edited file through the question mark menu or rebuild to update the bundled village. The old Riverbank example keeps its original miniature scenery.
 
-The [default game library](../content/) contains 52 templates and seven biomes. The five tall woodland trees each use 50–69 bricks and stand 20–23 studs tall. Each trunk layer is a single 2 × 2 Full brick. Oak and pine trunks have six layers. Maple, fir and snow fir have five. Edit the [forest weights](../content/biomes/forest.json) or [grassland building weights](../content/biomes/grassland.json) directly. Run `node examples/world/grow-trees.mjs` to regenerate the tall tree templates from the [woodland generator](../examples/world/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The [biome settings](../crates/frustum-content/README.md#world-biome-settings) control the terrain, vegetation, scenery, buildings and radar colors. Multiplayer servers can [load new biomes over MCP](../mcp/README.md#change-biomes-in-the-live-world) without rebuilding the client.
+The [default game library](../content/) contains 52 templates and seven biomes. The five tall woodland trees each use 50–69 bricks and stand 20–23 studs tall. Each trunk layer is a single 2 × 2 Full brick. Oak and pine trunks have six layers. Maple, fir and snow fir have five. Edit the [forest weights](../content/biomes/forest.json) or [grassland building weights](../content/biomes/grassland.json) directly. Run `node tools/content/grow-trees.mjs` to regenerate the tall tree templates from the [woodland generator](../tools/content/grow-trees.mjs). Build again after changes. To use your own copy, run `npm run world -- /path/to/your/library`. The [biome settings](../crates/frustum-content/README.md#world-biome-settings) control the terrain, vegetation, scenery, buildings and radar colors. Multiplayer servers can [load new biomes over MCP](../mcp/README.md#change-biomes-in-the-live-world) without rebuilding the client.
 
 To use MCP edits in the browser, launch the server with `--content-dir` pointing to the same library used to build the page. Call `create_world`, `edit_terrain` or `place_structure`, then `inspect_chunk` with `includeChanges` set to true. Save its `changes` object as JSON. In the explorer, choose **? → Open saved world** and select that file. The viewer also accepts the full structured result of `inspect_chunk`. This is a snapshot. Later edits require another import.
 
@@ -264,14 +264,14 @@ To use MCP edits in the browser, launch the server with `--content-dir` pointing
 cargo test --locked -p frustum-renderer -p frustum-architecture -p frustum-camera -p frustum-physics -p frustum-world
 cargo build --locked --manifest-path mcp/Cargo.toml
 npm run world
-node examples/world/verify.mjs
+node tools/verification/verify.mjs
 ```
 
-The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks. It switches between generator versions for the same seed, checks the distant terrain and restores an edited world. It validates each edited chunk on the [trail](../examples/world/trail.json) and compares player states after jumps, chunk crossings, a dive and a return to the surface. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the front door both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
+The Wasm checks cover the joystick dead zone, buffered jumps, camera rotation, zoom and sliding along a wall. The parity check compares native MCP and WebAssembly terrain, feature choices and brick counts across signed chunks. It switches between generator versions for the same seed, checks the distant terrain and restores an edited world. It validates each edited chunk on the [trail](../content/world/trail.json) and compares player states after jumps, chunk crossings, a dive and a return to the surface. The same check validates Harbor Row, compares generated chunks and replays the street-to-window route with the front door both open and closed. It also checks each of the nine approaches from the street and both tower staircases.
 
-Run `node examples/world/benchmark-brick-pages.mjs` after the default build to compare ordinary and merged pages for three seeds. The benchmark reports generation time, transfer size and triangle counts. The `inRange` column excludes the local 5 × 5 chunks and the preload margin. It counts every camera direction before view culling. Use the in-game HUD to measure frame rates on a particular device.
+Run `node tools/benchmarks/benchmark-brick-pages.mjs` after the default build to compare ordinary and merged pages for three seeds. The benchmark reports generation time, transfer size and triangle counts. The `inRange` column excludes the local 5 × 5 chunks and the preload margin. It counts every camera direction before view culling. Use the in-game HUD to measure frame rates on a particular device.
 
-Run `python3 examples/world/benchmark-mining.py` with Playwright and Chromium after the default build to measure mining uploads. The benchmark replays identical sets of 120 tree removals and 120 terrain cuts in a stationary 5 × 5 walking window. It groups edits at the server’s 20 Hz snapshot cadence and reports bytes per simulated second. Use `--shore` for single shoreline edits, chunk boundaries and batches of six or twenty removals. Each case measures 100 updates per repeat after warmup and excludes drawing and network time. The default uses SwiftShader. Pass `--hardware` to request the system WebGPU adapter and check the reported architecture.
+Run `python3 tools/benchmarks/benchmark-mining.py` with Playwright and Chromium after the default build to measure mining uploads. The benchmark replays identical sets of 120 tree removals and 120 terrain cuts in a stationary 5 × 5 walking window. It groups edits at the server’s 20 Hz snapshot cadence and reports bytes per simulated second. Use `--shore` for single shoreline edits, chunk boundaries and batches of six or twenty removals. Each case measures 100 updates per repeat after warmup and excludes drawing and network time. The default uses SwiftShader. Pass `--hardware` to request the system WebGPU adapter and check the reported architecture.
 
 The rate sweep times snapshot loading and local scene updates. It excludes drawing, network traffic, distant workers and GPU completion. `p95WriteMs` measures CPU time inside WebGPU write calls. `singleSpanPercent` estimates the share of bytes still needed if each buffer received one contiguous write from its first changed instance to its last. `changedRowsPercent` counts only differing instances at matching offsets. Both estimates include new buffers in full. The separate `draws` probes measure vertex uploads on the next rendered frame after a single edit.
 
@@ -280,8 +280,8 @@ To check both graphics backends in Chromium, install Python Playwright and Pillo
 The boundary check compares worker geometry with the synchronous path and checks that a diagonal crossing and reversal use prepared chunks. It also compares the grass at a fixed camera position before and after shifting the window across Z = 64 on both backends. Both renderer checks verify that double-click captures the mouse, movement turns the camera and Esc releases the cursor. The WebGPU check uses a desktop viewport. The WebGL 2 check emulates a touchscreen and verifies that spreading two fingers across the game buttons leaves the page at 1× zoom. The offline check also places four identical bricks flush together and verifies that the two joints are visible and each face is smooth across its triangle diagonal. It checks all six face directions against unmerged boxes, compares terrain and water colors, and verifies that evicting a page reveals the landscape. It compares sun highlights on smooth and rough tiles and checks how three refractive indices affect reflections at two viewing angles. It also checks the day and night sky, cloud alignment across chunk boundaries, moving shade and independent shadow controls.
 
 ```sh
-python3 examples/world/verify-boundary.py
-python3 examples/world/verify-renderer.py
+python3 tools/verification/verify-boundary.py
+python3 tools/verification/verify-renderer.py
 # Optionally check a local multiplayer server with a fresh database.
-python3 examples/world/verify-renderer.py --url http://127.0.0.1:8080
+python3 tools/verification/verify-renderer.py --url http://127.0.0.1:8080
 ```

@@ -1,5 +1,6 @@
-use super::blueprint::{FigureSpec, Finish, Model, Part};
-use super::{glb, viewer, MAPLE};
+use super::model::blueprint::{FigureSpec, Finish, Model, Part};
+use super::model::{glb, MAPLE, SAPLING};
+use super::viewer;
 use frustum_brick::{
     id::{BrickId, Parameters, HAIR_COLORS},
     Brick, Figure, Height, Pose, Shape, HAIR_STYLES, POSES,
@@ -7,7 +8,6 @@ use frustum_brick::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const SAPLING: &str = include_str!("sapling.json");
 const FIGURES: &str = include_str!("minifigures.json");
 
 #[test]

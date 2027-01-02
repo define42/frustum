@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn real_maple_forms_one_assembly() {
-        let maple = include_str!("../../examples/tree/maple.json");
+        let maple = crate::model::MAPLE;
         let tree = Model::from_json(maple, None, None).unwrap();
         let ids: Vec<_> = (1..=tree.parts.len() as u64).collect();
         let report = validate(&tree, &ids).unwrap();

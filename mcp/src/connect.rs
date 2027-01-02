@@ -566,7 +566,7 @@ mod tests {
 
     #[test]
     fn exposed_maple_stud_can_anchor_a_valid_tile() {
-        let maple = include_str!("../../examples/tree/maple.json");
+        let maple = crate::model::MAPLE;
         let mut tree = Editor::new(Model::from_json(maple, None, None).unwrap())
             .unwrap()
             .model;

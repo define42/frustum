@@ -17,7 +17,7 @@ const {tours, trail, harbor, village} = JSON.parse(bundled[1]);
 const tour = id => tours.find(t => t.id === id).save;
 const reef = tour('swim'), meadow = tour('grassland'), cave = tour('cave');
 for (const [name, save] of Object.entries({trail, harbor, cave, glacier:tour('glacier'), riverbank:village})) {
-  assert.deepEqual(save, JSON.parse(await readFile('examples/world/'+name+'.json')), name);
+  assert.deepEqual(save, JSON.parse(await readFile('content/world/'+name+'.json')), name);
 }
 
 function output(ptr) {
@@ -385,7 +385,7 @@ try {
   assert.equal(effects.particles.forest[0].source,'vegetation');
   assert.equal(effects.particles.volcanic[0].brickId,'0x1737000FF9C95461');
   assert.equal(original.generatorVersion, 2);
-  const profile = JSON.parse(await readFile('examples/world/generation.json'));
+  const profile = JSON.parse(await readFile('content/world/generation.json'));
   for (const [k,v] of Object.entries(profile)) {
     assert.equal(fresh[k],v);
     assert.equal(original[k],v);

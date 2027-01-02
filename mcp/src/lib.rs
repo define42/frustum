@@ -1,20 +1,15 @@
 #![forbid(unsafe_code)]
 
 mod analysis;
-// Share the tree example's blueprint loader, generator, and GLB writer.
-#[path = "../../examples/tree/blueprint.rs"]
-mod blueprint;
-#[path = "../../examples/tree/builder.rs"]
-mod builder;
 mod connect;
 mod content;
 mod editor;
 mod export;
-#[path = "../../examples/tree/glb.rs"]
-mod glb;
 mod gravity;
 mod live;
 pub mod live_render;
+#[path = "../../rust/model/mod.rs"]
+mod model;
 mod preview;
 mod render;
 mod route;
@@ -25,6 +20,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use blueprint::Model;
 use editor::{architecture, figures, groups, tools, Add, Create, Editor, Inspect, Remove, Update};
 use export::Export;
+use model::{blueprint, glb};
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},

@@ -50,12 +50,8 @@ impl Create {
     pub fn model(self) -> Result<Model, String> {
         let input = match (self.template, self.blueprint) {
             (Some(_), Some(_)) => return Err("Supply only one of template or blueprint".into()),
-            (Some(Template::Maple), None) => {
-                Some(include_str!("../../examples/tree/maple.json").to_owned())
-            }
-            (Some(Template::Sapling), None) => {
-                Some(include_str!("../../examples/tree/sapling.json").to_owned())
-            }
+            (Some(Template::Maple), None) => Some(crate::model::MAPLE.to_owned()),
+            (Some(Template::Sapling), None) => Some(crate::model::SAPLING.to_owned()),
             (None, Some(obj)) => Some(Value::Object(obj).to_string()),
             (None, None) => None,
         };

@@ -23,7 +23,7 @@ struct Part {
 }
 
 fn main() {
-    const SOURCE: &str = "../../examples/world/landmarks/minas-tirith.json.gz";
+    const SOURCE: &str = "../../content/landmarks/minas-tirith.json.gz";
     println!("cargo:rerun-if-changed={SOURCE}");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut json = Vec::new();

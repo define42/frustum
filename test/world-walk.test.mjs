@@ -9,7 +9,7 @@ const source = ['avatar','walk'].map(name =>
 const rad = Math.PI / 180;
 
 // Check the browser adapters independently of a Wasm build. Rust tests cover
-// the controller and animation math. examples/world/verify.mjs runs the Wasm.
+// the controller and animation math. tools/verification/verify.mjs runs the Wasm.
 function walker(multiplayer = false) {
   const calls = {jumps:0};
   const memory = new WebAssembly.Memory({initial:1});

@@ -24,7 +24,7 @@ The viewers simplify distant geometry. The output folder also contains the full 
 
 ## Multiplayer blueprint
 
-The same build writes `minas-tirith.json.gz`, a compressed Frustum v1 JSON model with the demonstration minifigure removed. It retains all 85,426 scenery parts and their instance IDs. To update the [Alpine landmark](../../crates/frustum-world/README.md#minas-tirith-in-alpine), run the verified build above and copy `target/whitecity/minas-tirith.json.gz` into `examples/world/landmarks/`. Rebuild both the Rust server and the browser client. A normal world build reads the checked-in blueprint and requires no Python or MCP session.
+The same build writes `minas-tirith.json.gz`, a compressed Frustum v1 JSON model with the demonstration minifigure removed. It retains all 85,426 scenery parts and their instance IDs. To update the [Alpine landmark](../../crates/frustum-world/README.md#minas-tirith-in-alpine), run the verified build above and copy `target/whitecity/minas-tirith.json.gz` into [`content/landmarks/`](../../content/landmarks/). Rebuild both the Rust server and the browser client. A normal world build reads the checked-in blueprint and requires no Python or MCP session.
 
 ## How the paths work
 

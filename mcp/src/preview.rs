@@ -24,7 +24,7 @@ pub async fn start(editor: Shared, port: u16) -> std::io::Result<String> {
     let addr = socket.local_addr()?;
     let host = addr.to_string();
     let local = format!("localhost:{}", addr.port());
-    let html = include_str!("../../examples/tree/viewer.html")
+    let html = crate::model::VIEWER
         .replace("TREE_DATA", "")
         .replace("MODEL_TITLE", "Live preview")
         .replace("SEED_VALUE", "");

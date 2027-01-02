@@ -46,11 +46,11 @@ try {
   const colors = runtime.read_map_colors();
   const palette = JSON.parse(Buffer.from(runtime.memory.buffer,colors,runtime.output_len()).toString());
   const example = name => {
-    const save = JSON.parse(read('examples/world/' + name + '.json'));
+    const save = JSON.parse(read('content/world/' + name + '.json'));
     return fresh.contentChecksum === save.contentChecksum ? initialize(save) : null;
   };
   // Tours preserve the authored world and its scales.
-  const tours = JSON.parse(read('examples/world/tours.json'))
+  const tours = JSON.parse(read('content/world/tours.json'))
     .filter(t => Object.hasOwn(palette.biomes,t.biome))
     .flatMap(({seed,generatorVersion,world,...tour}) => {
       const save = world ? example(world)
