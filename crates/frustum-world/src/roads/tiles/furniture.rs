@@ -229,20 +229,22 @@ pub(in crate::roads) fn furnish(spec: &Spec, settings: RoadSettings, parts: &mut
             (true, if sx > 0 { 1 } else { 3 }, sx == sz),
             (false, if sz > 0 { 2 } else { 0 }, sx != sz),
         ] {
-            // Leave room for another bend or junction with a post at
-            // the seam. These stations fit both brackets within a plot.
-            for distance in (8..(length * 0.5) as i32).step_by(19) {
-                let t = f64::from(distance);
+            let mut lamp = |t: f64, right: bool, icon| {
                 let along = if from_x { t } else { length - t };
-                for right in [true, false] {
-                    let icon = (distance == 8 && right && spec.switchback)
-                        .then_some(Sign::Chevron { left });
-                    let side = if right == left { 15.5 } else { -15.5 };
-                    let [x, z] = curve.point(along, side).map(|p| p.floor() as i32);
-                    let d = if right { arm } else { (arm + 2) % 4 };
-                    let [u, v, _, _] = rotate((4 - d) % 4, x, z, 1, 1);
-                    mount(d, u, v, icon);
-                }
+                let side = if right == left { 15.5 } else { -15.5 };
+                let [x, z] = curve.point(along, side).map(|p| p.floor() as i32);
+                let d = if right { arm } else { (arm + 2) % 4 };
+                let [u, v, _, _] = rotate((4 - d) % 4, x, z, 1, 1);
+                mount(d, u, v, icon);
+            };
+            // Share the two approach lamps with any chevrons. On the
+            // diagonal, stagger a second lamp on the opposite sidewalk.
+            lamp(8., true, spec.switchback.then_some(Sign::Chevron { left }));
+            if curve.reach == 2 {
+                lamp(45., false, None);
+            } else if from_x {
+                // Both approaches share the lamp outside the apex.
+                lamp(length / 2., left, None);
             }
         }
         return;
@@ -256,6 +258,21 @@ pub(in crate::roads) fn furnish(spec: &Spec, settings: RoadSettings, parts: &mut
         }
         let across = (CELL_STUDS - i32::from(width)) / 2;
         let bend = arms == 2 && spec.exits[(d + 2) % 4] == 0;
+        if arms == 2 && !spec.switchback && spec.exits.iter().all(|&w| w == 0 || w == width) {
+            if bend {
+                // On an unsigned corner, light the outside of the bend.
+                if spec.exits[(d + 1) % 4] != 0 {
+                    let radius = CELL_STUDS - across;
+                    let mid = (radius.pow(2) / 2).isqrt();
+                    mount(d, LAST - mid, mid, None);
+                }
+            } else if (d >= 2) == spec.alternate_side {
+                // Keep one pole at the centre of each straight cell.
+                let along = CELL_STUDS / 2 - i32::from(d == 1 || d == 2);
+                mount(d, across, along, None);
+            }
+            continue;
+        }
         let along = if bend || arms != 2 { 2 } else { 12 };
         let icon = match arms {
             1 => Some(Sign::DeadEnd),
@@ -317,7 +334,7 @@ fn curved_lamps_fit_their_plots_and_chevrons_point_to_the_exit() {
                 }
             }
         }
-        assert_eq!(lamps, if curve.reach == 1 { 8 } else { 12 });
+        assert_eq!(lamps, if curve.reach == 1 { 3 } else { 4 });
         assert_eq!(signs, [1; 2]);
     };
     for reach in [1, 2] {

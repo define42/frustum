@@ -1143,6 +1143,24 @@ fn roads_keep_their_grade_across_biomes_and_districts_in_either_load_order() {
 }
 
 #[test]
+fn streetlights_alternate_across_world_zero_and_the_district_boundary() {
+    let world = World::configured(201, pack()).unwrap();
+    let mut posts = Vec::new();
+    // The district boundary is at plot X = 2, halfway between two posts.
+    for x in -10..6 {
+        for z in 70..74 {
+            let plot = world.visible_plot([x, z]).unwrap();
+            for part in plot.feature().unwrap().parts {
+                if part.key.starts_with("streetlight-") && part.at[1] == 1 {
+                    posts.push([x * PLOT_STUDS + part.at[0], z * PLOT_STUDS + part.at[2]]);
+                }
+            }
+        }
+    }
+    assert_eq!(posts, [[-64, 560], [-32, 591], [0, 560], [32, 591]]);
+}
+
+#[test]
 fn roads_keep_both_sidewalks_at_a_district_crossing_beside_a_local_street() {
     let world = World::configured(42, pack()).unwrap();
     // The local streets on either side must not shave a stud off either curb.

@@ -247,6 +247,8 @@ If the first dry route cannot meet the grade, a 32-stud main road can try a long
 
 Interior junctions with at least three full-width arms and no door landing become roundabouts. Traffic enters on the right, yields, then travels counterclockwise around a raised island. [Road settings](../frustum-content/README.md#roads-between-buildings) control the structures, lamps and signs. Try the [road tours](../../docs/world-tours.md) on seed 201.
 
+On straight main roads, streetlights alternate between sidewalks every 32 studs. A wide 90° turn has three lamps and a pair of 45° bends has four. Switchback chevrons share the approach poles. Junctions keep a lamp on each eligible approach.
+
 Use `World::paving_at(plot)` to identify a street or path and `World::visible_plot(plot)?.feature()` to read the tiles. Two plots with the same feature ID can have different pieces. Editing a plot or removing a tile leaves the surrounding route in place. Regenerating the chunk restores its original streets. Saves record the road settings and individual edits. `World::new` and authored saves without road settings keep generated roads disabled.
 
 For bridges and tunnels, use the plot's `feature_y` as the mount for brick offsets. The surface elevation describes the outdoor terrain. `World::terrain_at` returns the water or tunnel cavity independently of the bricks.

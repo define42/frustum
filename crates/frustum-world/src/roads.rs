@@ -179,6 +179,7 @@ impl World {
 // Rasterize the junction one normal 8×8 terrain plot at a time.
 struct Spec {
     curve: Option<Curve>,
+    alternate_side: bool,
     roundabout: bool,
     bridge: bool,
     tunnel: bool,
@@ -343,6 +344,10 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
             }
         }
         let verges = node.verges(nodes, i, settings.path_width);
+        // A checkerboard of absolute routing cells alternates lamps along
+        // either axis, including across district boundaries and world zero.
+        let [cx, cz] = corner.map(|v| v.div_euclid(CELL_PLOTS));
+        let alternate_side = (cx ^ cz) & 1 != 0;
         for dz in 0..CELL_PLOTS {
             for dx in 0..CELL_PLOTS {
                 let p = [corner[0] + dx, corner[1] + dz];
@@ -370,6 +375,7 @@ fn plan(world: &World, origin: Point, graph: &Graph) -> District {
                 let base = *heights.iter().min().unwrap();
                 let spec = Spec {
                     curve: node.curve,
+                    alternate_side,
                     roundabout: node.roundabout,
                     bridge: node.bridge,
                     tunnel: node.tunnel,

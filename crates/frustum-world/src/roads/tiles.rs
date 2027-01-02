@@ -339,6 +339,7 @@ mod tests {
     pub(super) fn spec(exits: [u8; 4]) -> Spec {
         Spec {
             curve: None,
+            alternate_side: false,
             origin: [0; 2],
             verges: [false; 4],
             exits,
@@ -528,6 +529,8 @@ mod tests {
         for (exits, roundabout, switchback) in [
             ([32; 4], true, false),
             ([32, 32, 0, 0], false, true),
+            ([32, 32, 0, 0], false, false),
+            ([24, 0, 0, 24], false, false),
             ([32, 8, 32, 0], false, false),
             ([0, 0, 32, 0], false, false),
             ([24, 0, 24, 0], false, false),
@@ -583,9 +586,10 @@ mod tests {
                 }
                 assert_eq!(island, roundabout);
                 let main = exits.iter().filter(|&&w| w >= 24).count();
-                assert_eq!(lamps, if settings.streetlights { main } else { 0 });
-                let straight = exits == [24, 0, 24, 0] || exits == [0, 32, 0, 32];
-                assert_eq!(signs, settings.signs && main > 0 && !straight);
+                let unsigned = exits.iter().filter(|&&w| w > 0).count() == 2 && !switchback;
+                let count = if unsigned { 1 } else { main };
+                assert_eq!(lamps, if settings.streetlights { count } else { 0 });
+                assert_eq!(signs, settings.signs && main > 0 && !unsigned);
             }
         }
     }
